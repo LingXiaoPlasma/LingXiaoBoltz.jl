@@ -56,4 +56,13 @@ export create_sparse_grid_1d3v,
        reorder_and_compact_blocks!,
        get_active_block_ratio
 
+include("IO.jl")
+using .IO
+export save_checkpoint, load_checkpoint, write_vtk_fields, write_vtk_vdf
+
+include("Simulation.jl")
+using .SimulationModule
+export Simulation, step!
+
 end # module VlasovDG
+

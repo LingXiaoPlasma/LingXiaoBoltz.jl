@@ -1,0 +1,171 @@
+module SimulationModule
+
+using KernelAbstractions
+using StaticArrays
+
+using ..BasisGLL: GLLBasis4, gll_basis4
+using ..Grids: PhaseGrid1D3V, HybridFields1D, PhaseSpacePool1D3V, BlockManager,
+               create_dense_grid_1d3v
+using ..BlockSparse: create_sparse_grid_1d3v
+using ..TimeIntegration: ssp_rk3_hybrid_step!, compute_vlasov_dt
+import ..IO: save_checkpoint, load_checkpoint, write_vtk_fields, write_vtk_vdf
+
+export Simulation, step!, save_checkpoint, write_vtk_fields, write_vtk_vdf
+
+
+"""
+    Simulation
+
+High-level simulation state container bundling mathematical grid, basis, macroscopic fields,
+phase-space block pool, and active block manager.
+"""
+mutable struct Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend}
+    grid::Grid
+    basis::Basis
+    fields::Fields
+    pool::Pool
+    mgr::Mgr
+    backend::Backend
+    t::FT
+    step::Int
+    dt::FT
+    cfl::FT
+    n_subcycles::Int
+    metadata::Dict{String, Any}
+end
+
+# Enable clean unpacking: grid, pool, fields, mgr = sim
+function Base.iterate(sim::Simulation, state = 1)
+    if state == 1
+        return (sim.grid, 2)
+    elseif state == 2
+        return (sim.pool, 3)
+    elseif state == 3
+        return (sim.fields, 4)
+    elseif state == 4
+        return (sim.mgr, 5)
+    else
+        return nothing
+    end
+end
+
+"""
+    Simulation(backend; Nx, Nv, x_bounds, v_bounds, FT=Float64, FTF=Float64,
+               sparse=false, max_blocks_factor=4, Bx=1.0, qm=1.0, cfl=0.4, kwargs...)
+
+Construct a high-level `Simulation` object for either dense or dynamically block-sparse grids.
+"""
+function Simulation(backend;
+                    Nx::Integer = 16,
+                    Nv::Union{Integer, NTuple{3, Integer}} = (8, 8, 8),
+                    x_bounds::Tuple{Real, Real} = (0.0, 10.0),
+                    v_bounds::Union{Tuple{Real, Real}, NTuple{3, Tuple{Real, Real}}} = ((-4.0, 4.0), (-4.0, 4.0), (-4.0, 4.0)),
+                    FT::Type = Float64,
+                    FTF::Type = Float64,
+                    sparse::Bool = false,
+                    max_blocks::Union{Nothing, Integer} = nothing,
+                    max_blocks_factor::Integer = 4,
+                    initial_blocks::Union{Nothing, Vector{NTuple{4, Int}}} = nothing,
+                    Bx::Real = 1.0,
+                    qm::Real = 1.0,
+                    cfl::Real = 0.4,
+                    periodic_x::Bool = true,
+                    periodic_v::Bool = false)
+    basis = gll_basis4(FT)
+
+    if sparse
+        nvx, nvy, nvz = Nv isa Integer ? (Nv, Nv, Nv) : Nv
+        total_dense = Nx * nvx * nvy * nvz
+        m_blocks = max_blocks === nothing ? min(total_dense, max(Nx * max_blocks_factor, 32)) : Int(max_blocks)
+        init_blocks = initial_blocks === nothing ?
+            [(ix, max(1, nvx ÷ 2), max(1, nvy ÷ 2), max(1, nvz ÷ 2)) for ix in 1:Nx] : initial_blocks
+
+        grid, pool, fields, mgr = create_sparse_grid_1d3v(backend;
+            Nx = Nx,
+            Nv = Nv,
+            x_bounds = x_bounds,
+            v_bounds = v_bounds,
+            max_blocks = m_blocks,
+            initial_blocks = init_blocks,
+            FT = FT,
+            FTF = FTF,
+            Bx = Bx,
+            qm = qm,
+            periodic_x = periodic_x
+        )
+    else
+        grid, pool, fields, mgr = create_dense_grid_1d3v(backend;
+            Nx = Nx,
+            Nv = Nv,
+            x_bounds = x_bounds,
+            v_bounds = v_bounds,
+            FT = FT,
+            FTF = FTF,
+            Bx = Bx,
+            qm = qm,
+            periodic_x = periodic_x,
+            periodic_v = periodic_v
+        )
+    end
+
+    return Simulation{FT, FTF, typeof(grid), typeof(basis), typeof(fields), typeof(pool), typeof(mgr), typeof(backend)}(
+        grid, basis, fields, pool, mgr, backend,
+        zero(FT), 0, zero(FT), FT(cfl), 1, Dict{String, Any}()
+    )
+end
+
+"""
+    step!(sim::Simulation; dt=nothing, cfl=sim.cfl, apply_limiter=true, boundary_cond=nothing, kwargs...)
+
+Advance the simulation by one coupled hybrid time step.
+"""
+function step!(sim::Simulation;
+               dt = nothing,
+               cfl = sim.cfl,
+               n_sub = 5,
+               apply_limiter = true,
+               boundary_cond = nothing,
+               kwargs...)
+    actual_dt = dt === nothing ? compute_vlasov_dt(sim.grid, sim.fields, sim.basis; c_cfl = cfl) : dt
+    sim.dt = actual_dt
+
+    ssp_rk3_hybrid_step!(
+        sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
+        dt = actual_dt,
+        n_sub = n_sub,
+        use_limiter = apply_limiter,
+        bc = boundary_cond,
+        kwargs...
+    )
+
+    sim.t += actual_dt
+    sim.step += 1
+    sim.n_subcycles = n_sub
+    return actual_dt
+end
+
+# IO wrappers for Simulation
+function save_checkpoint(filepath::AbstractString, sim::Simulation; metadata::AbstractDict = Dict{String, Any}())
+    merged_meta = copy(sim.metadata)
+    merge!(merged_meta, metadata)
+
+    return save_checkpoint(
+        filepath, sim.grid, sim.basis, sim.fields, sim.pool, sim.mgr;
+        t = sim.t,
+        step = sim.step,
+        dt = sim.dt,
+        cfl = sim.cfl,
+        n_subcycles = sim.n_subcycles,
+        metadata = merged_meta
+    )
+end
+
+function write_vtk_fields(filepath::AbstractString, sim::Simulation)
+    return write_vtk_fields(filepath, sim.grid, sim.basis, sim.fields)
+end
+
+function write_vtk_vdf(filepath::AbstractString, sim::Simulation, ix::Int; α_spatial::Int = 0)
+    return write_vtk_vdf(filepath, sim.grid, sim.basis, sim.pool, sim.mgr, ix; α_spatial = α_spatial)
+end
+
+end # module SimulationModule

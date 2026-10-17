@@ -46,7 +46,16 @@ using VlasovDG
         include("test_sparse.jl")
     end
 
+    @testset "IO & Simulation Checkpointing" begin
+        include("test_io_simulation.jl")
+    end
+
+    @testset "Linear Kinetic Dispersion (PlasmaBO)" begin
+        include("test_plasmabo_dispersion.jl")
+    end
+
     @testset "Aqua QA" begin
         include("test_aqua.jl")
     end
 end
+
