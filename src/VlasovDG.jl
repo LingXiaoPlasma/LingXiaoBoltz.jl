@@ -23,6 +23,11 @@ using .Grids2D
 export PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V,
        create_dense_grid_2d3v, allocate_fields_2d
 
+include("Grids3D.jl")
+using .Grids3D
+export PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V,
+       create_dense_grid_3d3v, allocate_fields_3d
+
 include("KernelsVlasov.jl")
 using .KernelsVlasov
 export vlasov_dg_rhs!, vlasov_dg_rhs_kernel!, vlasov_dg_stage_update!
@@ -32,10 +37,16 @@ using .KernelsVlasov2D
 export vlasov_dg_rhs_2d!, vlasov_dg_rhs_2d_kernel!,
        vlasov_dg_stage_update_2d!, vlasov_dg_stage_update_2d_kernel!
 
+include("KernelsVlasov3D.jl")
+using .KernelsVlasov3D
+export vlasov_dg_rhs_3d!, vlasov_dg_rhs_3d_kernel!,
+       vlasov_dg_stage_update_3d!, vlasov_dg_stage_update_3d_kernel!
+
 include("KernelsLimiter.jl")
 using .KernelsLimiter
 export zhang_shu_limiter!, zhang_shu_limiter_kernel!,
-       zhang_shu_limiter_2d!, zhang_shu_limiter_2d_kernel!
+       zhang_shu_limiter_2d!, zhang_shu_limiter_2d_kernel!,
+       zhang_shu_limiter_3d!, zhang_shu_limiter_3d_kernel!
 
 include("KernelsMoments.jl")
 using .KernelsMoments
@@ -44,6 +55,10 @@ export compute_moments!, compute_moments_kernel!
 include("KernelsMoments2D.jl")
 using .KernelsMoments2D
 export compute_moments_2d!, compute_moments_2d_kernel!
+
+include("KernelsMoments3D.jl")
+using .KernelsMoments3D
+export compute_moments_3d!, compute_moments_3d_kernel!
 
 include("FieldSolver.jl")
 using .FieldSolver
@@ -54,6 +69,11 @@ include("FieldSolver2D.jl")
 using .FieldSolver2D
 export spatial_derivative_gll_2d_x!, spatial_derivative_gll_2d_y!,
        compute_ohm_electric_field_2d!, faraday_glm_rhs_2d!, solve_fields_subcycled_2d!
+
+include("FieldSolver3D.jl")
+using .FieldSolver3D
+export spatial_derivative_gll_3d_x!, spatial_derivative_gll_3d_y!, spatial_derivative_gll_3d_z!,
+       compute_ohm_electric_field_3d!, faraday_glm_rhs_3d!, solve_fields_subcycled_3d!
 
 include("Boundaries.jl")
 using .Boundaries
@@ -87,7 +107,8 @@ export VelocityShells, classify_velocity_shells,
        lts_vlasov_step_1d!, lts_hybrid_step_1d!,
        lts_vlasov_step_2d!, lts_hybrid_step_2d!,
        boris_rotation_step_1d!, boris_strang_step_1d!,
-       boris_rotation_step_2d!, boris_strang_step_2d!
+       boris_rotation_step_2d!, boris_strang_step_2d!,
+       boris_rotation_step_3d!
 
 include("Diagnostics.jl")
 using .Diagnostics

@@ -98,6 +98,10 @@ using VlasovDG
         include("test_obstacles.jl")
     end
 
+    @testset "Full 3D3V Phase-Space Architecture" begin
+        include("test_3d3v.jl")
+    end
+
     @testset "Aqua QA" begin
         include("test_aqua.jl")
     end

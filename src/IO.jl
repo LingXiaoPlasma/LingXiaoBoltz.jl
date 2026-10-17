@@ -9,6 +9,7 @@ using ..BasisGLL: GLLBasis4, gll_basis4
 using ..Grids: PhaseGrid1D3V, HybridFields1D, PhaseSpacePool1D3V, BlockManager,
                allocate_fields_1d
 using ..Grids2D: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V, allocate_fields_2d
+using ..Grids3D: PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V, allocate_fields_3d
 
 export save_checkpoint, load_checkpoint, write_vtk_fields, write_vtk_vdf
 
@@ -631,6 +632,172 @@ function write_vtk_vdf(filepath::AbstractString,
     vtk = vtk_grid(filepath, vx_pts, vy_pts, vz_pts)
     vtk["f"] = f_3d
     return vtk_save(vtk)
+end
+
+"""
+    write_vtk_fields(filepath::AbstractString, grid::PhaseGrid3D3V, basis::GLLBasis4, fields::HybridFields3D)
+
+Export 3D macroscopic fields along physical coordinates (x, y, z) at unique GLL nodes to a 3D `.vtr` rectilinear VTK file.
+"""
+function write_vtk_fields(filepath::AbstractString,
+                          grid::PhaseGrid3D3V,
+                          basis::GLLBasis4,
+                          fields::HybridFields3D)
+    Bx_host  = Array(fields.Bx)
+    By_host  = Array(fields.By)
+    Bz_host  = Array(fields.Bz)
+    psi_host = Array(fields.psi)
+    Ex_host  = Array(fields.Ex)
+    Ey_host  = Array(fields.Ey)
+    Ez_host  = Array(fields.Ez)
+    n_host   = Array(fields.n)
+    ux_host  = Array(fields.ux)
+    uy_host  = Array(fields.uy)
+    uz_host  = Array(fields.uz)
+    Pe_host  = Array(fields.Pe)
+
+    Nx = size(Bx_host, 4)
+    Ny = size(Bx_host, 5)
+    Nz = size(Bx_host, 6)
+    dx = grid.dx
+    dy = grid.dy
+    dz = grid.dz
+    ξ = basis.ξ
+
+    N_xpts = 1 + 3 * Nx
+    N_ypts = 1 + 3 * Ny
+    N_zpts = 1 + 3 * Nz
+
+    x_pts = zeros(Float64, N_xpts)
+    y_pts = zeros(Float64, N_ypts)
+    z_pts = zeros(Float64, N_zpts)
+
+    for ix in 1:Nx, ax in 1:4
+        idx = (ix == 1) ? ax : 4 + 3 * (ix - 2) + (ax - 1)
+        x_pts[idx] = grid.xmin + dx * ((ix - 1) + 0.5 * (ξ[ax] + 1.0))
+    end
+    for iy in 1:Ny, ay in 1:4
+        idy = (iy == 1) ? ay : 4 + 3 * (iy - 2) + (ay - 1)
+        y_pts[idy] = grid.ymin + dy * ((iy - 1) + 0.5 * (ξ[ay] + 1.0))
+    end
+    for iz in 1:Nz, az in 1:4
+        idz = (iz == 1) ? az : 4 + 3 * (iz - 2) + (az - 1)
+        z_pts[idz] = grid.zmin + dz * ((iz - 1) + 0.5 * (ξ[az] + 1.0))
+    end
+
+    Bx_pts  = zeros(Float64, N_xpts, N_ypts, N_zpts)
+    By_pts  = zeros(Float64, N_xpts, N_ypts, N_zpts)
+    Bz_pts  = zeros(Float64, N_xpts, N_ypts, N_zpts)
+    psi_pts = zeros(Float64, N_xpts, N_ypts, N_zpts)
+    Ex_pts  = zeros(Float64, N_xpts, N_ypts, N_zpts)
+    Ey_pts  = zeros(Float64, N_xpts, N_ypts, N_zpts)
+    Ez_pts  = zeros(Float64, N_xpts, N_ypts, N_zpts)
+    n_pts   = zeros(Float64, N_xpts, N_ypts, N_zpts)
+    ux_pts  = zeros(Float64, N_xpts, N_ypts, N_zpts)
+    uy_pts  = zeros(Float64, N_xpts, N_ypts, N_zpts)
+    uz_pts  = zeros(Float64, N_xpts, N_ypts, N_zpts)
+    Pe_pts  = zeros(Float64, N_xpts, N_ypts, N_zpts)
+
+    for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx, az in 1:4, ay in 1:4, ax in 1:4
+        idx = (ix == 1) ? ax : 4 + 3 * (ix - 2) + (ax - 1)
+        idy = (iy == 1) ? ay : 4 + 3 * (iy - 2) + (ay - 1)
+        idz = (iz == 1) ? az : 4 + 3 * (iz - 2) + (az - 1)
+
+        Bx_pts[idx, idy, idz]  = Bx_host[ax, ay, az, ix, iy, iz]
+        By_pts[idx, idy, idz]  = By_host[ax, ay, az, ix, iy, iz]
+        Bz_pts[idx, idy, idz]  = Bz_host[ax, ay, az, ix, iy, iz]
+        psi_pts[idx, idy, idz] = psi_host[ax, ay, az, ix, iy, iz]
+        Ex_pts[idx, idy, idz]  = Ex_host[ax, ay, az, ix, iy, iz]
+        Ey_pts[idx, idy, idz]  = Ey_host[ax, ay, az, ix, iy, iz]
+        Ez_pts[idx, idy, idz]  = Ez_host[ax, ay, az, ix, iy, iz]
+        n_pts[idx, idy, idz]   = n_host[ax, ay, az, ix, iy, iz]
+        ux_pts[idx, idy, idz]  = ux_host[ax, ay, az, ix, iy, iz]
+        uy_pts[idx, idy, idz]  = uy_host[ax, ay, az, ix, iy, iz]
+        uz_pts[idx, idy, idz]  = uz_host[ax, ay, az, ix, iy, iz]
+        Pe_pts[idx, idy, idz]  = Pe_host[ax, ay, az, ix, iy, iz]
+    end
+
+    vtk = vtk_grid(filepath, x_pts, y_pts, z_pts)
+
+    B_vec = Array{Float64, 4}(undef, 3, N_xpts, N_ypts, N_zpts)
+    E_vec = Array{Float64, 4}(undef, 3, N_xpts, N_ypts, N_zpts)
+    u_vec = Array{Float64, 4}(undef, 3, N_xpts, N_ypts, N_zpts)
+
+    B_vec[1, :, :, :] = Bx_pts; B_vec[2, :, :, :] = By_pts; B_vec[3, :, :, :] = Bz_pts
+    E_vec[1, :, :, :] = Ex_pts; E_vec[2, :, :, :] = Ey_pts; E_vec[3, :, :, :] = Ez_pts
+    u_vec[1, :, :, :] = ux_pts; u_vec[2, :, :, :] = uy_pts; u_vec[3, :, :, :] = uz_pts
+
+    vtk["B"] = B_vec
+    vtk["E"] = E_vec
+    vtk["u"] = u_vec
+
+    vtk["Bx"]  = Bx_pts
+    vtk["By"]  = By_pts
+    vtk["Bz"]  = Bz_pts
+    vtk["psi"] = psi_pts
+    vtk["Ex"]  = Ex_pts
+    vtk["Ey"]  = Ey_pts
+    vtk["Ez"]  = Ez_pts
+    vtk["n"]   = n_pts
+    vtk["Pe"]  = Pe_pts
+
+    B_mag = @. sqrt(Bx_pts^2 + By_pts^2 + Bz_pts^2)
+    vtk["B_mag"] = B_mag
+    vtk["P_mag"] = @. 0.5 * B_mag^2
+
+    return vtk_save(vtk)
+end
+
+function save_checkpoint(filepath::AbstractString,
+                         grid::PhaseGrid3D3V,
+                         basis::GLLBasis4,
+                         fields::HybridFields3D,
+                         pool::PhaseSpacePool3D3V,
+                         mgr::BlockManager;
+                         t::Real = 0.0,
+                         step::Integer = 0,
+                         dt::Real = 0.0,
+                         cfl::Real = 0.0,
+                         n_subcycles::Integer = 0,
+                         stepper::Symbol = :ssprk3,
+                         metadata::AbstractDict = Dict{String, Any}())
+    n_active = mgr.n_active
+
+    fields_dict = Dict{String, Any}(
+        "Bx"  => Array(fields.Bx),
+        "By"  => Array(fields.By),
+        "Bz"  => Array(fields.Bz),
+        "psi" => Array(fields.psi),
+        "Ex"  => Array(fields.Ex),
+        "Ey"  => Array(fields.Ey),
+        "Ez"  => Array(fields.Ez),
+        "n"   => Array(fields.n),
+        "ux"  => Array(fields.ux),
+        "uy"  => Array(fields.uy),
+        "uz"  => Array(fields.uz),
+        "Pe"  => Array(fields.Pe)
+    )
+
+    pool_dict = Dict{String, Any}(
+        "n_active"     => n_active,
+        "block_coords" => Array(pool.block_coords[:, 1:n_active]),
+        "neighbors"    => Array(pool.neighbors[:, 1:n_active]),
+        "f"            => Array(pool.f[:, :, :, :, :, :, 1:n_active]),
+        "f0"           => Array(pool.f0[:, :, :, :, :, :, 1:n_active]),
+        "free_list"    => Array(mgr.free_list)
+    )
+
+    scalars = Dict{String, Any}(
+        "t"           => Float64(t),
+        "step"        => Int(step),
+        "dt"          => Float64(dt),
+        "cfl"         => Float64(cfl),
+        "n_subcycles" => Int(n_subcycles),
+        "stepper"     => String(stepper)
+    )
+
+    jldsave(filepath; grid, basis, fields_dict, pool_dict, scalars, metadata)
+    return filepath
 end
 
 end # module IO
