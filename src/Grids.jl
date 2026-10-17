@@ -108,7 +108,8 @@ function create_dense_grid_1d3v(backend;
     FTF::Type{<:AbstractFloat} = Float64,
     Bx::Real = 1.0,
     qm::Real = 1.0,
-    periodic_x::Bool = true
+    periodic_x::Bool = true,
+    periodic_v::Bool = false
 )
     nvx, nvy, nvz = Nv isa Int ? (Nv, Nv, Nv) : Nv
     vb = v_bounds isa Tuple{Real, Real} ? (v_bounds, v_bounds, v_bounds) : v_bounds
@@ -155,19 +156,58 @@ function create_dense_grid_1d3v(backend;
         end
 
         # +vx neighbor
-        neighbors_host[3, b] = ivx < nvx ? block_index(ix, ivx + 1, ivy, ivz) : 0
+        if ivx < nvx
+            neighbors_host[3, b] = block_index(ix, ivx + 1, ivy, ivz)
+        elseif periodic_v
+            neighbors_host[3, b] = block_index(ix, 1, ivy, ivz)
+        else
+            neighbors_host[3, b] = 0
+        end
+
         # -vx neighbor
-        neighbors_host[4, b] = ivx > 1 ? block_index(ix, ivx - 1, ivy, ivz) : 0
+        if ivx > 1
+            neighbors_host[4, b] = block_index(ix, ivx - 1, ivy, ivz)
+        elseif periodic_v
+            neighbors_host[4, b] = block_index(ix, nvx, ivy, ivz)
+        else
+            neighbors_host[4, b] = 0
+        end
 
         # +vy neighbor
-        neighbors_host[5, b] = ivy < nvy ? block_index(ix, ivx, ivy + 1, ivz) : 0
+        if ivy < nvy
+            neighbors_host[5, b] = block_index(ix, ivx, ivy + 1, ivz)
+        elseif periodic_v
+            neighbors_host[5, b] = block_index(ix, ivx, 1, ivz)
+        else
+            neighbors_host[5, b] = 0
+        end
+
         # -vy neighbor
-        neighbors_host[6, b] = ivy > 1 ? block_index(ix, ivx, ivy - 1, ivz) : 0
+        if ivy > 1
+            neighbors_host[6, b] = block_index(ix, ivx, ivy - 1, ivz)
+        elseif periodic_v
+            neighbors_host[6, b] = block_index(ix, ivx, nvy, ivz)
+        else
+            neighbors_host[6, b] = 0
+        end
 
         # +vz neighbor
-        neighbors_host[7, b] = ivz < nvz ? block_index(ix, ivx, ivy, ivz + 1) : 0
+        if ivz < nvz
+            neighbors_host[7, b] = block_index(ix, ivx, ivy, ivz + 1)
+        elseif periodic_v
+            neighbors_host[7, b] = block_index(ix, ivx, ivy, 1)
+        else
+            neighbors_host[7, b] = 0
+        end
+
         # -vz neighbor
-        neighbors_host[8, b] = ivz > 1 ? block_index(ix, ivx, ivy, ivz - 1) : 0
+        if ivz > 1
+            neighbors_host[8, b] = block_index(ix, ivx, ivy, ivz - 1)
+        elseif periodic_v
+            neighbors_host[8, b] = block_index(ix, ivx, ivy, nvz)
+        else
+            neighbors_host[8, b] = 0
+        end
     end
 
     # Allocate device memory

@@ -18,4 +18,16 @@ using .Grids
 export PhaseGrid1D3V, HybridFields1D, PhaseSpacePool1D3V, BlockManager,
        create_dense_grid_1d3v, allocate_fields_1d
 
+include("KernelsVlasov.jl")
+using .KernelsVlasov
+export vlasov_dg_rhs!, vlasov_dg_rhs_kernel!
+
+include("KernelsLimiter.jl")
+using .KernelsLimiter
+export zhang_shu_limiter!, zhang_shu_limiter_kernel!
+
+include("TimeIntegration.jl")
+using .TimeIntegration
+export ssp_rk3_vlasov_step!, compute_vlasov_dt
+
 end # module VlasovDG
