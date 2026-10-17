@@ -9,7 +9,9 @@ using ..KernelsMoments
 using ..FieldSolver
 using ..Boundaries
 
-export ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, compute_vlasov_dt
+export ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, compute_vlasov_dt,
+       ssp_rk2_lowstorage_vlasov_step!, ssp_rk2_lowstorage_hybrid_step!
+
 
 """
     compute_vlasov_dt(grid, fields, basis; c_cfl=0.3, p=3)
@@ -181,4 +183,128 @@ function ssp_rk3_hybrid_step!(
     return nothing
 end
 
+"""
+    ssp_rk2_lowstorage_vlasov_step!(pool, fields, basis, grid, mgr; dt, use_limiter=true, bc=nothing)
+
+Low-storage 2-register SSP-RK2 time step for pure Vlasov advection (zero memory allocation for RHS).
+Stage 1: f = f0 + dt * L(f0)
+Stage 2: f0 = 0.5 * f0 + 0.5 * f + 0.5 * dt * L(f); copyto!(f, f0)
+"""
+function ssp_rk2_lowstorage_vlasov_step!(
+    pool::PhaseSpacePool1D3V{A5},
+    fields::HybridFields1D,
+    basis::GLLBasis4{FT},
+    grid::PhaseGrid1D3V{FT},
+    mgr::BlockManager;
+    dt::Real,
+    use_limiter::Bool = true,
+    bc::Union{Nothing, BoundaryCondition1D} = nothing
+) where {A5, FT}
+    backend = get_backend(pool.f)
+    n_active = mgr.n_active
+    Δt = FT(dt)
+
+    copyto!(pool.f0, pool.f)
+
+    # Stage 1: read f0, write f
+    if bc !== nothing
+        apply_boundary_conditions!(fields, pool, basis, grid, bc)
+    end
+    vlasov_dg_stage_update!(pool.f, pool.f0, pool.f0, one(FT), zero(FT), Δt, pool, fields, basis, grid, n_active)
+    if use_limiter
+        zhang_shu_limiter!(pool.f, basis, n_active)
+    end
+
+    # Stage 2: read f for stencils, read own nodes from f0, write f0
+    if bc !== nothing
+        apply_boundary_conditions!(fields, pool, basis, grid, bc)
+    end
+    vlasov_dg_stage_update!(pool.f0, pool.f, pool.f0, FT(0.5), FT(0.5), FT(0.5) * Δt, pool, fields, basis, grid, n_active)
+    if use_limiter
+        zhang_shu_limiter!(pool.f0, basis, n_active)
+    end
+
+    # Copy updated solution back to pool.f
+    copyto!(pool.f, pool.f0)
+
+    if bc !== nothing
+        apply_boundary_conditions!(fields, pool, basis, grid, bc)
+    end
+    KernelAbstractions.synchronize(backend)
+    return nothing
+end
+
+"""
+    ssp_rk2_lowstorage_hybrid_step!(pool, fields, basis, grid, mgr; dt, n_sub=5, Te=0.0, eta=0.0, n_floor=1e-4, use_limiter=true, periodic=true, bc=nothing)
+
+Low-storage 2-register SSP-RK2 time step coupling kinetic ions and fluid electromagnetic fields.
+Operates with strictly 2 memory registers (pool.f and pool.f0), reducing global device memory by 33%.
+"""
+function ssp_rk2_lowstorage_hybrid_step!(
+    pool::PhaseSpacePool1D3V,
+    fields::HybridFields1D{FTF},
+    basis::GLLBasis4{FT},
+    grid::PhaseGrid1D3V{FT},
+    mgr::BlockManager;
+    dt::Real,
+    n_sub::Int = 5,
+    Te::Real = 0.0,
+    eta::Real = 0.0,
+    n_floor::Real = 1e-4,
+    use_limiter::Bool = true,
+    periodic::Bool = true,
+    bc::Union{Nothing, BoundaryCondition1D} = nothing
+) where {FTF, FT}
+    backend = get_backend(pool.f)
+    n_active = mgr.n_active
+    Δt = FT(dt)
+
+    copyto!(pool.f0, pool.f)
+    By0 = copy(fields.By)
+    Bz0 = copy(fields.Bz)
+
+    # Stage 1:
+    if bc !== nothing
+        apply_boundary_conditions!(fields, pool, basis, grid, bc)
+    end
+    compute_moments!(fields, pool, basis, grid, n_active; n_floor = n_floor)
+    compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic)
+
+    vlasov_dg_stage_update!(pool.f, pool.f0, pool.f0, one(FT), zero(FT), Δt, pool, fields, basis, grid, n_active)
+    if use_limiter
+        zhang_shu_limiter!(pool.f, basis, n_active)
+    end
+    solve_fields_subcycled!(fields, basis, grid.dx_inv, dt; n_sub = n_sub, Te = Te, eta = eta, n_floor = n_floor, periodic = periodic)
+
+    # Stage 2:
+    if bc !== nothing
+        apply_boundary_conditions!(fields, pool, basis, grid, bc)
+    end
+    compute_moments!(fields, pool, basis, grid, n_active; n_floor = n_floor)
+    compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic)
+
+    vlasov_dg_stage_update!(pool.f0, pool.f, pool.f0, FT(0.5), FT(0.5), FT(0.5) * Δt, pool, fields, basis, grid, n_active)
+    if use_limiter
+        zhang_shu_limiter!(pool.f0, basis, n_active)
+    end
+
+    # Convex combination for magnetic fields
+    fields.By .= FTF(0.5) .* By0 .+ FTF(0.5) .* fields.By
+    fields.Bz .= FTF(0.5) .* Bz0 .+ FTF(0.5) .* fields.Bz
+    solve_fields_subcycled!(fields, basis, grid.dx_inv, dt * 0.5; n_sub = max(1, round(Int, n_sub * 0.5)), Te = Te, eta = eta, n_floor = n_floor, periodic = periodic)
+
+    copyto!(pool.f, pool.f0)
+
+    # Final moment update for diagnostics
+    if bc !== nothing
+        apply_boundary_conditions!(fields, pool, basis, grid, bc)
+    end
+    compute_moments!(fields, pool, basis, grid, n_active; n_floor = n_floor)
+    compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic)
+
+    KernelAbstractions.synchronize(backend)
+    return nothing
+end
+
 end # module TimeIntegration
+

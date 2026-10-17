@@ -25,6 +25,33 @@ function compute_total_mass(fields::HybridFields1D, basis::GLLBasis4, grid::Phas
 end
 
 """
+    compute_total_mass(pool, basis, grid, mgr)
+
+Compute the total ion mass directly from the phase-space distribution: ∫∫ f d³v dx.
+"""
+function compute_total_mass(
+    pool::PhaseSpacePool1D3V,
+    basis::GLLBasis4,
+    grid::PhaseGrid1D3V,
+    mgr::BlockManager
+)
+    w = basis.w
+    dx_half = grid.dx * 0.5
+    vol_factor = (grid.dv[1] * grid.dv[2] * grid.dv[3]) * 0.125
+    total_mass = 0.0
+
+    f_arr = Array(pool.f)
+    for b in 1:mgr.n_active
+        for α in 1:4, δ in 1:4, γ in 1:4, β in 1:4
+            weight_4d = w[β] * w[γ] * w[δ] * w[α]
+            total_mass += f_arr[β, γ, δ, α, b] * weight_4d * vol_factor * dx_half
+        end
+    end
+    return total_mass
+end
+
+
+"""
     compute_total_energy(fields, pool, basis, grid, mgr)
 
 Compute total energy partition:

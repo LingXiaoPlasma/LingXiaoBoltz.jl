@@ -29,6 +29,7 @@ function save_checkpoint(filepath::AbstractString,
                          dt::Real = 0.0,
                          cfl::Real = 0.0,
                          n_subcycles::Integer = 0,
+                         stepper::Symbol = :ssprk3,
                          metadata::AbstractDict = Dict{String, Any}())
     n_active = mgr.n_active
 
@@ -60,7 +61,8 @@ function save_checkpoint(filepath::AbstractString,
         "step"        => Int(step),
         "dt"          => Float64(dt),
         "cfl"         => Float64(cfl),
-        "n_subcycles" => Int(n_subcycles)
+        "n_subcycles" => Int(n_subcycles),
+        "stepper"     => String(stepper)
     )
 
     jldsave(filepath; grid, basis, fields_dict, pool_dict, scalars, metadata)
@@ -147,6 +149,7 @@ function load_checkpoint(filepath::AbstractString; backend = CPU(), MaxBlocks = 
         dt = scalars["dt"],
         cfl = scalars["cfl"],
         n_subcycles = scalars["n_subcycles"],
+        stepper = Symbol(get(scalars, "stepper", "ssprk3")),
         metadata = metadata
     )
 end

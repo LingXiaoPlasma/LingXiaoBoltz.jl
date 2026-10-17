@@ -28,7 +28,8 @@ function create_sparse_grid_1d3v(backend;
     FTF::Type{<:AbstractFloat} = Float64,
     Bx::Real = 1.0,
     qm::Real = 1.0,
-    periodic_x::Bool = true
+    periodic_x::Bool = true,
+    low_storage::Bool = false
 )
     nvx, nvy, nvz = Nv isa Int ? (Nv, Nv, Nv) : Nv
     vb = v_bounds isa Tuple{Real, Real} ? (v_bounds, v_bounds, v_bounds) : v_bounds
@@ -46,7 +47,9 @@ function create_sparse_grid_1d3v(backend;
 
     f = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, max_blocks)
     f0 = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, max_blocks)
-    rhs = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, max_blocks)
+    rhs = low_storage ? KernelAbstractions.zeros(backend, FT, 0, 0, 0, 0, 0) :
+                        KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, max_blocks)
+
 
     f_bc_left = KernelAbstractions.zeros(backend, FT, 4, 4, 4, max_blocks)
     f_bc_right = KernelAbstractions.zeros(backend, FT, 4, 4, 4, max_blocks)

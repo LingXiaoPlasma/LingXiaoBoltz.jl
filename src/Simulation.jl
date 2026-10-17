@@ -7,11 +7,10 @@ using ..BasisGLL: GLLBasis4, gll_basis4
 using ..Grids: PhaseGrid1D3V, HybridFields1D, PhaseSpacePool1D3V, BlockManager,
                create_dense_grid_1d3v
 using ..BlockSparse: create_sparse_grid_1d3v
-using ..TimeIntegration: ssp_rk3_hybrid_step!, compute_vlasov_dt
+using ..TimeIntegration: ssp_rk3_hybrid_step!, ssp_rk2_lowstorage_hybrid_step!, compute_vlasov_dt
 import ..IO: save_checkpoint, load_checkpoint, write_vtk_fields, write_vtk_vdf
 
 export Simulation, step!, save_checkpoint, write_vtk_fields, write_vtk_vdf
-
 
 """
     Simulation
@@ -31,7 +30,30 @@ mutable struct Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend}
     dt::FT
     cfl::FT
     n_subcycles::Int
+    stepper::Symbol
     metadata::Dict{String, Any}
+end
+
+# Outer constructor for backward compatibility with 12 arguments (defaults stepper to :ssprk3)
+function Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend}(
+    grid, basis, fields, pool, mgr, backend,
+    t, step, dt, cfl, n_subcycles, metadata::Dict{String, Any} = Dict{String, Any}()
+) where {FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend}
+    return Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend}(
+        grid, basis, fields, pool, mgr, backend,
+        t, step, dt, cfl, n_subcycles, :ssprk3, metadata
+    )
+end
+
+# Outer constructor to directly build Simulation from load_checkpoint NamedTuple
+function Simulation(loaded::NamedTuple, backend = CPU())
+    FT = eltype(loaded.grid.xmin)
+    FTF = eltype(loaded.fields.By)
+    stepper = hasproperty(loaded, :stepper) ? loaded.stepper : :ssprk3
+    return Simulation{FT, FTF, typeof(loaded.grid), typeof(loaded.basis), typeof(loaded.fields), typeof(loaded.pool), typeof(loaded.mgr), typeof(backend)}(
+        loaded.grid, loaded.basis, loaded.fields, loaded.pool, loaded.mgr, backend,
+        loaded.t, loaded.step, loaded.dt, loaded.cfl, loaded.n_subcycles, stepper, loaded.metadata
+    )
 end
 
 # Enable clean unpacking: grid, pool, fields, mgr = sim
@@ -51,9 +73,11 @@ end
 
 """
     Simulation(backend; Nx, Nv, x_bounds, v_bounds, FT=Float64, FTF=Float64,
-               sparse=false, max_blocks_factor=4, Bx=1.0, qm=1.0, cfl=0.4, kwargs...)
+               sparse=false, stepper=:ssprk3, low_storage=false, max_blocks_factor=4,
+               Bx=1.0, qm=1.0, cfl=0.4, kwargs...)
 
 Construct a high-level `Simulation` object for either dense or dynamically block-sparse grids.
+`stepper` can be `:ssprk3` (3-register Shu-Osher SSP-RK3) or `:lowstorage_rk2` (2-register SSP-RK2, saving 33% memory).
 """
 function Simulation(backend;
                     Nx::Integer = 16,
@@ -63,6 +87,8 @@ function Simulation(backend;
                     FT::Type = Float64,
                     FTF::Type = Float64,
                     sparse::Bool = false,
+                    stepper::Symbol = :ssprk3,
+                    low_storage::Bool = (stepper == :lowstorage_rk2),
                     max_blocks::Union{Nothing, Integer} = nothing,
                     max_blocks_factor::Integer = 4,
                     initial_blocks::Union{Nothing, Vector{NTuple{4, Int}}} = nothing,
@@ -91,7 +117,8 @@ function Simulation(backend;
             FTF = FTF,
             Bx = Bx,
             qm = qm,
-            periodic_x = periodic_x
+            periodic_x = periodic_x,
+            low_storage = low_storage
         )
     else
         grid, pool, fields, mgr = create_dense_grid_1d3v(backend;
@@ -104,13 +131,14 @@ function Simulation(backend;
             Bx = Bx,
             qm = qm,
             periodic_x = periodic_x,
-            periodic_v = periodic_v
+            periodic_v = periodic_v,
+            low_storage = low_storage
         )
     end
 
     return Simulation{FT, FTF, typeof(grid), typeof(basis), typeof(fields), typeof(pool), typeof(mgr), typeof(backend)}(
         grid, basis, fields, pool, mgr, backend,
-        zero(FT), 0, zero(FT), FT(cfl), 1, Dict{String, Any}()
+        zero(FT), 0, zero(FT), FT(cfl), 1, stepper, Dict{String, Any}()
     )
 end
 
@@ -129,14 +157,25 @@ function step!(sim::Simulation;
     actual_dt = dt === nothing ? compute_vlasov_dt(sim.grid, sim.fields, sim.basis; c_cfl = cfl) : dt
     sim.dt = actual_dt
 
-    ssp_rk3_hybrid_step!(
-        sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
-        dt = actual_dt,
-        n_sub = n_sub,
-        use_limiter = apply_limiter,
-        bc = boundary_cond,
-        kwargs...
-    )
+    if sim.stepper == :lowstorage_rk2
+        ssp_rk2_lowstorage_hybrid_step!(
+            sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
+            dt = actual_dt,
+            n_sub = n_sub,
+            use_limiter = apply_limiter,
+            bc = boundary_cond,
+            kwargs...
+        )
+    else
+        ssp_rk3_hybrid_step!(
+            sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
+            dt = actual_dt,
+            n_sub = n_sub,
+            use_limiter = apply_limiter,
+            bc = boundary_cond,
+            kwargs...
+        )
+    end
 
     sim.t += actual_dt
     sim.step += 1
@@ -156,6 +195,7 @@ function save_checkpoint(filepath::AbstractString, sim::Simulation; metadata::Ab
         dt = sim.dt,
         cfl = sim.cfl,
         n_subcycles = sim.n_subcycles,
+        stepper = sim.stepper,
         metadata = merged_meta
     )
 end

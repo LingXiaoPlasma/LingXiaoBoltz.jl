@@ -50,6 +50,10 @@ using VlasovDG
         include("test_io_simulation.jl")
     end
 
+    @testset "Low-Storage 2-Register RK2" begin
+        include("test_lowstorage_rk.jl")
+    end
+
     @testset "Linear Kinetic Dispersion (PlasmaBO)" begin
         include("test_plasmabo_dispersion.jl")
     end

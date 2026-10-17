@@ -20,7 +20,7 @@ export PhaseGrid1D3V, HybridFields1D, PhaseSpacePool1D3V, BlockManager,
 
 include("KernelsVlasov.jl")
 using .KernelsVlasov
-export vlasov_dg_rhs!, vlasov_dg_rhs_kernel!
+export vlasov_dg_rhs!, vlasov_dg_rhs_kernel!, vlasov_dg_stage_update!
 
 include("KernelsLimiter.jl")
 using .KernelsLimiter
@@ -41,7 +41,8 @@ export BoundaryCondition1D, apply_boundary_conditions!
 
 include("TimeIntegration.jl")
 using .TimeIntegration
-export ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, compute_vlasov_dt
+export ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, compute_vlasov_dt,
+       ssp_rk2_lowstorage_vlasov_step!, ssp_rk2_lowstorage_hybrid_step!
 
 include("Diagnostics.jl")
 using .Diagnostics

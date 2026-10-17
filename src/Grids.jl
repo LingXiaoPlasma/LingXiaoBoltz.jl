@@ -115,9 +115,11 @@ function create_dense_grid_1d3v(backend;
     Bx::Real = 1.0,
     qm::Real = 1.0,
     periodic_x::Bool = true,
-    periodic_v::Bool = false
+    periodic_v::Bool = false,
+    low_storage::Bool = false
 )
     nvx, nvy, nvz = Nv isa Int ? (Nv, Nv, Nv) : Nv
+
     vb = v_bounds isa Tuple{Real, Real} ? (v_bounds, v_bounds, v_bounds) : v_bounds
 
     xmin, xmax = FT(x_bounds[1]), FT(x_bounds[2])
@@ -219,7 +221,9 @@ function create_dense_grid_1d3v(backend;
     # Allocate device memory
     f = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, total_blocks)
     f0 = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, total_blocks)
-    rhs = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, total_blocks)
+    rhs = low_storage ? KernelAbstractions.zeros(backend, FT, 0, 0, 0, 0, 0) :
+                        KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, total_blocks)
+
 
     f_bc_left = KernelAbstractions.zeros(backend, FT, 4, 4, 4, total_blocks)
     f_bc_right = KernelAbstractions.zeros(backend, FT, 4, 4, 4, total_blocks)

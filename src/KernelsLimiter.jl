@@ -63,15 +63,20 @@ export zhang_shu_limiter!, zhang_shu_limiter_kernel!
 end
 
 """
+    zhang_shu_limiter!(f_array, basis, n_active; eps_tiny=1e-10)
     zhang_shu_limiter!(pool, basis, n_active; eps_tiny=1e-10)
 
 Apply the branchless Zhang-Shu positivity limiter to all active 4D elements.
 """
-function zhang_shu_limiter!(pool::PhaseSpacePool1D3V, basis::GLLBasis4{FT}, n_active::Int; eps_tiny::Real=1e-10) where {FT}
-    backend = get_backend(pool.f)
+function zhang_shu_limiter!(f_array::AbstractArray{FT, 5}, basis::GLLBasis4{FT}, n_active::Int; eps_tiny::Real=1e-10) where {FT}
+    backend = get_backend(f_array)
     kernel! = zhang_shu_limiter_kernel!(backend, (4, 4, 4, 4))
-    kernel!(pool.f, basis, n_active, FT(eps_tiny); ndrange=(4, 4, 4, 4 * n_active))
+    kernel!(f_array, basis, n_active, FT(eps_tiny); ndrange=(4, 4, 4, 4 * n_active))
     return nothing
 end
 
+zhang_shu_limiter!(pool::PhaseSpacePool1D3V, basis::GLLBasis4, n_active::Int; kwargs...) =
+    zhang_shu_limiter!(pool.f, basis, n_active; kwargs...)
+
 end # module KernelsLimiter
+
