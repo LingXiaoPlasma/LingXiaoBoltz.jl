@@ -8,6 +8,7 @@ using StaticArrays
 using ..BasisGLL: GLLBasis4, gll_basis4
 using ..Grids: PhaseGrid1D3V, HybridFields1D, PhaseSpacePool1D3V, BlockManager,
                allocate_fields_1d
+using ..Grids2D: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V, allocate_fields_2d
 
 export save_checkpoint, load_checkpoint, write_vtk_fields, write_vtk_vdf
 
@@ -69,6 +70,58 @@ function save_checkpoint(filepath::AbstractString,
     return filepath
 end
 
+function save_checkpoint(filepath::AbstractString,
+                         grid::PhaseGrid2D3V,
+                         basis::GLLBasis4,
+                         fields::HybridFields2D,
+                         pool::PhaseSpacePool2D3V,
+                         mgr::BlockManager;
+                         t::Real = 0.0,
+                         step::Integer = 0,
+                         dt::Real = 0.0,
+                         cfl::Real = 0.0,
+                         n_subcycles::Integer = 0,
+                         stepper::Symbol = :ssprk3,
+                         metadata::AbstractDict = Dict{String, Any}())
+    n_active = mgr.n_active
+
+    fields_dict = Dict{String, Any}(
+        "Bx"  => Array(fields.Bx),
+        "By"  => Array(fields.By),
+        "Bz"  => Array(fields.Bz),
+        "psi" => Array(fields.psi),
+        "Ex"  => Array(fields.Ex),
+        "Ey"  => Array(fields.Ey),
+        "Ez"  => Array(fields.Ez),
+        "n"   => Array(fields.n),
+        "ux"  => Array(fields.ux),
+        "uy"  => Array(fields.uy),
+        "uz"  => Array(fields.uz),
+        "Pe"  => Array(fields.Pe)
+    )
+
+    pool_dict = Dict{String, Any}(
+        "n_active"     => n_active,
+        "block_coords" => Array(pool.block_coords[:, 1:n_active]),
+        "neighbors"    => Array(pool.neighbors[:, 1:n_active]),
+        "f"            => Array(pool.f[:, :, :, :, :, 1:n_active]),
+        "f0"           => Array(pool.f0[:, :, :, :, :, 1:n_active]),
+        "free_list"    => Array(mgr.free_list)
+    )
+
+    scalars = Dict{String, Any}(
+        "t"           => Float64(t),
+        "step"        => Int(step),
+        "dt"          => Float64(dt),
+        "cfl"         => Float64(cfl),
+        "n_subcycles" => Int(n_subcycles),
+        "stepper"     => String(stepper)
+    )
+
+    jldsave(filepath; grid, basis, fields_dict, pool_dict, scalars, metadata)
+    return filepath
+end
+
 """
     load_checkpoint(filepath::AbstractString; backend=CPU(), MaxBlocks=nothing)
 
@@ -94,44 +147,78 @@ function load_checkpoint(filepath::AbstractString; backend = CPU(), MaxBlocks = 
     scalars = file_data["scalars"]
     metadata = file_data["metadata"]
 
-    Nx = size(fields_dict["By"], 2)
-    FTF = eltype(fields_dict["By"])
     FT = eltype(grid.xmin)
-
-    # Reconstruct fields on target backend
-    fields = allocate_fields_1d(backend, Nx; FTF = FTF, Bx = FTF(fields_dict["Bx"]))
-    copyto!(fields.By, fields_dict["By"])
-    copyto!(fields.Bz, fields_dict["Bz"])
-    copyto!(fields.Ex, fields_dict["Ex"])
-    copyto!(fields.Ey, fields_dict["Ey"])
-    copyto!(fields.Ez, fields_dict["Ez"])
-    copyto!(fields.n,  fields_dict["n"])
-    copyto!(fields.ux, fields_dict["ux"])
-    copyto!(fields.uy, fields_dict["uy"])
-    copyto!(fields.uz, fields_dict["uz"])
-    copyto!(fields.Pe, fields_dict["Pe"])
-
-    # Reconstruct block pool on target backend
     n_active = pool_dict["n_active"]
     capacity = MaxBlocks === nothing ? max(n_active, 64) : max(MaxBlocks, n_active)
 
-    f_dev = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, capacity)
-    f0_dev = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, capacity)
-    rhs_dev = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, capacity)
-    bcoords_dev = KernelAbstractions.zeros(backend, Int32, 4, capacity)
-    neigh_dev = KernelAbstractions.zeros(backend, Int32, 8, capacity)
-    f_bc_left = KernelAbstractions.zeros(backend, FT, 4, 4, 4, capacity)
-    f_bc_right = KernelAbstractions.zeros(backend, FT, 4, 4, 4, capacity)
+    if grid isa PhaseGrid2D3V
+        Nx = size(fields_dict["Bx"], 3)
+        Ny = size(fields_dict["Bx"], 4)
+        FTF = eltype(fields_dict["Bx"])
 
-    # Copy active data into device pool
-    copyto!(view(f_dev, :, :, :, :, 1:n_active), pool_dict["f"])
-    copyto!(view(f0_dev, :, :, :, :, 1:n_active), pool_dict["f0"])
-    copyto!(view(bcoords_dev, :, 1:n_active), pool_dict["block_coords"])
-    copyto!(view(neigh_dev, :, 1:n_active), pool_dict["neighbors"])
+        fields = allocate_fields_2d(backend, Nx, Ny; FTF = FTF)
+        copyto!(fields.Bx, fields_dict["Bx"])
+        copyto!(fields.By, fields_dict["By"])
+        copyto!(fields.Bz, fields_dict["Bz"])
+        copyto!(fields.psi, fields_dict["psi"])
+        copyto!(fields.Ex, fields_dict["Ex"])
+        copyto!(fields.Ey, fields_dict["Ey"])
+        copyto!(fields.Ez, fields_dict["Ez"])
+        copyto!(fields.n,  fields_dict["n"])
+        copyto!(fields.ux, fields_dict["ux"])
+        copyto!(fields.uy, fields_dict["uy"])
+        copyto!(fields.uz, fields_dict["uz"])
+        copyto!(fields.Pe, fields_dict["Pe"])
 
-    pool = PhaseSpacePool1D3V(f_dev, f0_dev, rhs_dev, bcoords_dev, neigh_dev, f_bc_left, f_bc_right)
+        f_dev = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, capacity)
+        f0_dev = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, capacity)
+        rhs_dev = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, capacity)
+        bcoords_dev = KernelAbstractions.zeros(backend, Int32, 5, capacity)
+        neigh_dev = KernelAbstractions.zeros(backend, Int32, 10, capacity)
+        f_bc_x_left  = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, capacity)
+        f_bc_x_right = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, capacity)
+        f_bc_y_left  = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, capacity)
+        f_bc_y_right = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, capacity)
 
-    # Reconstruct manager and free list
+        copyto!(view(f_dev, :, :, :, :, :, 1:n_active), pool_dict["f"])
+        copyto!(view(f0_dev, :, :, :, :, :, 1:n_active), pool_dict["f0"])
+        copyto!(view(bcoords_dev, :, 1:n_active), pool_dict["block_coords"])
+        copyto!(view(neigh_dev, :, 1:n_active), pool_dict["neighbors"])
+
+        pool = PhaseSpacePool2D3V(f_dev, f0_dev, rhs_dev, bcoords_dev, neigh_dev,
+                                  f_bc_x_left, f_bc_x_right, f_bc_y_left, f_bc_y_right)
+    else
+        Nx = size(fields_dict["By"], 2)
+        FTF = eltype(fields_dict["By"])
+
+        fields = allocate_fields_1d(backend, Nx; FTF = FTF, Bx = FTF(fields_dict["Bx"]))
+        copyto!(fields.By, fields_dict["By"])
+        copyto!(fields.Bz, fields_dict["Bz"])
+        copyto!(fields.Ex, fields_dict["Ex"])
+        copyto!(fields.Ey, fields_dict["Ey"])
+        copyto!(fields.Ez, fields_dict["Ez"])
+        copyto!(fields.n,  fields_dict["n"])
+        copyto!(fields.ux, fields_dict["ux"])
+        copyto!(fields.uy, fields_dict["uy"])
+        copyto!(fields.uz, fields_dict["uz"])
+        copyto!(fields.Pe, fields_dict["Pe"])
+
+        f_dev = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, capacity)
+        f0_dev = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, capacity)
+        rhs_dev = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, capacity)
+        bcoords_dev = KernelAbstractions.zeros(backend, Int32, 4, capacity)
+        neigh_dev = KernelAbstractions.zeros(backend, Int32, 8, capacity)
+        f_bc_left = KernelAbstractions.zeros(backend, FT, 4, 4, 4, capacity)
+        f_bc_right = KernelAbstractions.zeros(backend, FT, 4, 4, 4, capacity)
+
+        copyto!(view(f_dev, :, :, :, :, 1:n_active), pool_dict["f"])
+        copyto!(view(f0_dev, :, :, :, :, 1:n_active), pool_dict["f0"])
+        copyto!(view(bcoords_dev, :, 1:n_active), pool_dict["block_coords"])
+        copyto!(view(neigh_dev, :, 1:n_active), pool_dict["neighbors"])
+
+        pool = PhaseSpacePool1D3V(f_dev, f0_dev, rhs_dev, bcoords_dev, neigh_dev, f_bc_left, f_bc_right)
+    end
+
     free_list_host = pool_dict["free_list"]
     free_list_dev = KernelAbstractions.allocate(backend, Int32, length(free_list_host))
     copyto!(free_list_dev, free_list_host)
@@ -347,6 +434,194 @@ function write_vtk_vdf(filepath::AbstractString,
                         val = f_host[β, γ, δ, α_spatial, b]
                     end
                     # Max in case of shared face nodes across adjacent active blocks
+                    f_3d[x_idx, y_idx, z_idx] = max(f_3d[x_idx, y_idx, z_idx], Float64(val))
+                end
+            end
+        end
+    end
+
+    vtk = vtk_grid(filepath, vx_pts, vy_pts, vz_pts)
+    vtk["f"] = f_3d
+    return vtk_save(vtk)
+end
+
+"""
+    write_vtk_fields(filepath::AbstractString, grid::PhaseGrid2D3V, basis::GLLBasis4, fields::HybridFields2D)
+
+Export 2D macroscopic fields along physical coordinates (x, y) at unique GLL nodes to a 2D `.vtr` rectilinear VTK file.
+"""
+function write_vtk_fields(filepath::AbstractString,
+                          grid::PhaseGrid2D3V,
+                          basis::GLLBasis4,
+                          fields::HybridFields2D)
+    Bx_host  = Array(fields.Bx)
+    By_host  = Array(fields.By)
+    Bz_host  = Array(fields.Bz)
+    psi_host = Array(fields.psi)
+    Ex_host  = Array(fields.Ex)
+    Ey_host  = Array(fields.Ey)
+    Ez_host  = Array(fields.Ez)
+    n_host   = Array(fields.n)
+    ux_host  = Array(fields.ux)
+    uy_host  = Array(fields.uy)
+    uz_host  = Array(fields.uz)
+    Pe_host  = Array(fields.Pe)
+
+    Nx = size(Bx_host, 3)
+    Ny = size(Bx_host, 4)
+    dx = grid.dx
+    dy = grid.dy
+    ξ = basis.ξ
+
+    N_xpts = 1 + 3 * Nx
+    N_ypts = 1 + 3 * Ny
+
+    x_pts = zeros(Float64, N_xpts)
+    y_pts = zeros(Float64, N_ypts)
+
+    for ix in 1:Nx, ax in 1:4
+        idx = (ix == 1) ? ax : 4 + 3 * (ix - 2) + (ax - 1)
+        x_pts[idx] = grid.xmin + dx * ((ix - 1) + 0.5 * (ξ[ax] + 1.0))
+    end
+    for iy in 1:Ny, ay in 1:4
+        idy = (iy == 1) ? ay : 4 + 3 * (iy - 2) + (ay - 1)
+        y_pts[idy] = grid.ymin + dy * ((iy - 1) + 0.5 * (ξ[ay] + 1.0))
+    end
+
+    # 2D point arrays
+    Bx_pts  = zeros(Float64, N_xpts, N_ypts)
+    By_pts  = zeros(Float64, N_xpts, N_ypts)
+    Bz_pts  = zeros(Float64, N_xpts, N_ypts)
+    psi_pts = zeros(Float64, N_xpts, N_ypts)
+    Ex_pts  = zeros(Float64, N_xpts, N_ypts)
+    Ey_pts  = zeros(Float64, N_xpts, N_ypts)
+    Ez_pts  = zeros(Float64, N_xpts, N_ypts)
+    n_pts   = zeros(Float64, N_xpts, N_ypts)
+    ux_pts  = zeros(Float64, N_xpts, N_ypts)
+    uy_pts  = zeros(Float64, N_xpts, N_ypts)
+    uz_pts  = zeros(Float64, N_xpts, N_ypts)
+    Pe_pts  = zeros(Float64, N_xpts, N_ypts)
+
+    for iy in 1:Ny, ix in 1:Nx, ay in 1:4, ax in 1:4
+        idx = (ix == 1) ? ax : 4 + 3 * (ix - 2) + (ax - 1)
+        idy = (iy == 1) ? ay : 4 + 3 * (iy - 2) + (ay - 1)
+
+        Bx_pts[idx, idy]  = Bx_host[ax, ay, ix, iy]
+        By_pts[idx, idy]  = By_host[ax, ay, ix, iy]
+        Bz_pts[idx, idy]  = Bz_host[ax, ay, ix, iy]
+        psi_pts[idx, idy] = psi_host[ax, ay, ix, iy]
+        Ex_pts[idx, idy]  = Ex_host[ax, ay, ix, iy]
+        Ey_pts[idx, idy]  = Ey_host[ax, ay, ix, iy]
+        Ez_pts[idx, idy]  = Ez_host[ax, ay, ix, iy]
+        n_pts[idx, idy]   = n_host[ax, ay, ix, iy]
+        ux_pts[idx, idy]  = ux_host[ax, ay, ix, iy]
+        uy_pts[idx, idy]  = uy_host[ax, ay, ix, iy]
+        uz_pts[idx, idy]  = uz_host[ax, ay, ix, iy]
+        Pe_pts[idx, idy]  = Pe_host[ax, ay, ix, iy]
+    end
+
+    vtk = vtk_grid(filepath, x_pts, y_pts)
+
+    # 3-component vector fields
+    B_vec = Array{Float64, 3}(undef, 3, N_xpts, N_ypts)
+    E_vec = Array{Float64, 3}(undef, 3, N_xpts, N_ypts)
+    u_vec = Array{Float64, 3}(undef, 3, N_xpts, N_ypts)
+
+    B_vec[1, :, :] = Bx_pts; B_vec[2, :, :] = By_pts; B_vec[3, :, :] = Bz_pts
+    E_vec[1, :, :] = Ex_pts; E_vec[2, :, :] = Ey_pts; E_vec[3, :, :] = Ez_pts
+    u_vec[1, :, :] = ux_pts; u_vec[2, :, :] = uy_pts; u_vec[3, :, :] = uz_pts
+
+    vtk["B"] = B_vec
+    vtk["E"] = E_vec
+    vtk["u"] = u_vec
+
+    vtk["Bx"]  = Bx_pts
+    vtk["By"]  = By_pts
+    vtk["Bz"]  = Bz_pts
+    vtk["psi"] = psi_pts
+    vtk["Ex"]  = Ex_pts
+    vtk["Ey"]  = Ey_pts
+    vtk["Ez"]  = Ez_pts
+    vtk["n"]   = n_pts
+    vtk["Pe"]  = Pe_pts
+
+    B_mag = @. sqrt(Bx_pts^2 + By_pts^2 + Bz_pts^2)
+    vtk["B_mag"] = B_mag
+    vtk["P_mag"] = @. 0.5 * B_mag^2
+
+    return vtk_save(vtk)
+end
+
+"""
+    write_vtk_vdf(filepath::AbstractString, grid::PhaseGrid2D3V, basis::GLLBasis4,
+                  pool::PhaseSpacePool2D3V, mgr::BlockManager, ix::Int, iy::Int)
+
+Export 3D velocity distribution function f(vx, vy, vz) at 2D spatial element (ix, iy) to a `.vtr` file.
+"""
+function write_vtk_vdf(filepath::AbstractString,
+                       grid::PhaseGrid2D3V,
+                       basis::GLLBasis4,
+                       pool::PhaseSpacePool2D3V,
+                       mgr::BlockManager,
+                       ix::Int,
+                       iy::Int)
+    coords = Array(pool.block_coords)
+    active_b = [b for b in 1:mgr.n_active if coords[1, b] == ix && coords[2, b] == iy]
+    isempty(active_b) && return String[]
+
+    ivx_min = minimum(coords[3, b] for b in active_b)
+    ivx_max = maximum(coords[3, b] for b in active_b)
+    ivy_min = minimum(coords[4, b] for b in active_b)
+    ivy_max = maximum(coords[4, b] for b in active_b)
+    ivz_min = minimum(coords[5, b] for b in active_b)
+    ivz_max = maximum(coords[5, b] for b in active_b)
+
+    Nbx = ivx_max - ivx_min + 1
+    Nby = ivy_max - ivy_min + 1
+    Nbz = ivz_max - ivz_min + 1
+
+    ξ = basis.ξ
+    Nvx_pts = 1 + 3 * Nbx
+    Nvy_pts = 1 + 3 * Nby
+    Nvz_pts = 1 + 3 * Nbz
+
+    vx_pts = zeros(Float64, Nvx_pts)
+    vy_pts = zeros(Float64, Nvy_pts)
+    vz_pts = zeros(Float64, Nvz_pts)
+
+    for (k, ivx) in enumerate(ivx_min:ivx_max), β in 1:4
+        idx = (k == 1) ? β : 4 + 3 * (k - 2) + (β - 1)
+        vx_pts[idx] = grid.vmin[1] + grid.dv[1] * ((ivx - 1) + 0.5 * (ξ[β] + 1.0))
+    end
+    for (k, ivy) in enumerate(ivy_min:ivy_max), γ in 1:4
+        idx = (k == 1) ? γ : 4 + 3 * (k - 2) + (γ - 1)
+        vy_pts[idx] = grid.vmin[2] + grid.dv[2] * ((ivy - 1) + 0.5 * (ξ[γ] + 1.0))
+    end
+    for (k, ivz) in enumerate(ivz_min:ivz_max), δ in 1:4
+        idx = (k == 1) ? δ : 4 + 3 * (k - 2) + (δ - 1)
+        vz_pts[idx] = grid.vmin[3] + grid.dv[3] * ((ivz - 1) + 0.5 * (ξ[δ] + 1.0))
+    end
+
+    f_3d = zeros(Float64, Nvx_pts, Nvy_pts, Nvz_pts)
+    f_host = Array(pool.f)
+
+    for b in active_b
+        ivx = coords[3, b]
+        ivy = coords[4, b]
+        ivz = coords[5, b]
+
+        kx = ivx - ivx_min + 1
+        ky = ivy - ivy_min + 1
+        kz = ivz - ivz_min + 1
+
+        for δ in 1:4
+            z_idx = (kz == 1) ? δ : 4 + 3 * (kz - 2) + (δ - 1)
+            for γ in 1:4
+                y_idx = (ky == 1) ? γ : 4 + 3 * (ky - 2) + (γ - 1)
+                for β in 1:4
+                    x_idx = (kx == 1) ? β : 4 + 3 * (kx - 2) + (β - 1)
+                    # Average over 16 spatial nodes
+                    val = sum(f_host[β, γ, δ, ax, ay, b] for ay in 1:4, ax in 1:4) * (1 / 16)
                     f_3d[x_idx, y_idx, z_idx] = max(f_3d[x_idx, y_idx, z_idx], Float64(val))
                 end
             end

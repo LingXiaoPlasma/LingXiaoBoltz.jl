@@ -6,8 +6,11 @@ using StaticArrays
 using ..BasisGLL: GLLBasis4, gll_basis4
 using ..Grids: PhaseGrid1D3V, HybridFields1D, PhaseSpacePool1D3V, BlockManager,
                create_dense_grid_1d3v
+using ..Grids2D: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V,
+                 create_dense_grid_2d3v
 using ..BlockSparse: create_sparse_grid_1d3v
-using ..TimeIntegration: ssp_rk3_hybrid_step!, ssp_rk2_lowstorage_hybrid_step!, compute_vlasov_dt
+using ..TimeIntegration: ssp_rk3_hybrid_step!, ssp_rk2_lowstorage_hybrid_step!, compute_vlasov_dt,
+                         ssp_rk3_hybrid_step_2d!, ssp_rk2_lowstorage_hybrid_step_2d!
 import ..IO: save_checkpoint, load_checkpoint, write_vtk_fields, write_vtk_vdf
 
 export Simulation, step!, save_checkpoint, write_vtk_fields, write_vtk_vdf
@@ -48,7 +51,7 @@ end
 # Outer constructor to directly build Simulation from load_checkpoint NamedTuple
 function Simulation(loaded::NamedTuple, backend = CPU())
     FT = eltype(loaded.grid.xmin)
-    FTF = eltype(loaded.fields.By)
+    FTF = loaded.fields isa HybridFields2D ? eltype(loaded.fields.Bx) : eltype(loaded.fields.By)
     stepper = hasproperty(loaded, :stepper) ? loaded.stepper : :ssprk3
     return Simulation{FT, FTF, typeof(loaded.grid), typeof(loaded.basis), typeof(loaded.fields), typeof(loaded.pool), typeof(loaded.mgr), typeof(backend)}(
         loaded.grid, loaded.basis, loaded.fields, loaded.pool, loaded.mgr, backend,
@@ -72,17 +75,20 @@ function Base.iterate(sim::Simulation, state = 1)
 end
 
 """
-    Simulation(backend; Nx, Nv, x_bounds, v_bounds, FT=Float64, FTF=Float64,
+    Simulation(backend; dim=1, Nx, Ny=nothing, Nv, x_bounds, y_bounds=nothing, v_bounds, FT=Float64, FTF=Float64,
                sparse=false, stepper=:ssprk3, low_storage=false, max_blocks_factor=4,
-               Bx=1.0, qm=1.0, cfl=0.4, kwargs...)
+               Bx=1.0, qm=1.0, ch=1.0, cp=0.1, cfl=0.4, kwargs...)
 
-Construct a high-level `Simulation` object for either dense or dynamically block-sparse grids.
+Construct a high-level `Simulation` object for either 1D3V or 2D3V dense or dynamically block-sparse grids.
 `stepper` can be `:ssprk3` (3-register Shu-Osher SSP-RK3) or `:lowstorage_rk2` (2-register SSP-RK2, saving 33% memory).
 """
 function Simulation(backend;
+                    dim::Union{Nothing, Integer} = nothing,
                     Nx::Integer = 16,
+                    Ny::Union{Nothing, Integer} = nothing,
                     Nv::Union{Integer, NTuple{3, Integer}} = (8, 8, 8),
                     x_bounds::Tuple{Real, Real} = (0.0, 10.0),
+                    y_bounds::Union{Nothing, Tuple{Real, Real}} = nothing,
                     v_bounds::Union{Tuple{Real, Real}, NTuple{3, Tuple{Real, Real}}} = ((-4.0, 4.0), (-4.0, 4.0), (-4.0, 4.0)),
                     FT::Type = Float64,
                     FTF::Type = Float64,
@@ -91,15 +97,40 @@ function Simulation(backend;
                     low_storage::Bool = (stepper == :lowstorage_rk2),
                     max_blocks::Union{Nothing, Integer} = nothing,
                     max_blocks_factor::Integer = 4,
-                    initial_blocks::Union{Nothing, Vector{NTuple{4, Int}}} = nothing,
+                    initial_blocks = nothing,
                     Bx::Real = 1.0,
                     qm::Real = 1.0,
+                    ch::Real = 1.0,
+                    cp::Real = 0.1,
                     cfl::Real = 0.4,
                     periodic_x::Bool = true,
+                    periodic_y::Bool = true,
                     periodic_v::Bool = false)
     basis = gll_basis4(FT)
+    actual_dim = dim === nothing ? ((Ny !== nothing || y_bounds !== nothing) ? 2 : 1) : dim
 
-    if sparse
+    if actual_dim == 2
+        actual_Ny = Ny === nothing ? Nx : Ny
+        actual_yb = y_bounds === nothing ? x_bounds : y_bounds
+        res = create_dense_grid_2d3v(backend;
+            Nx = Nx,
+            Ny = actual_Ny,
+            Nv = Nv,
+            x_bounds = x_bounds,
+            y_bounds = actual_yb,
+            v_bounds = v_bounds,
+            FT = FT,
+            FTF = FTF,
+            qm = qm,
+            ch = ch,
+            cp = cp,
+            periodic_x = periodic_x,
+            periodic_y = periodic_y,
+            periodic_v = periodic_v,
+            low_storage = low_storage
+        )
+        grid, pool, fields, mgr = res.grid, res.pool, res.fields, res.mgr
+    elseif sparse
         nvx, nvy, nvz = Nv isa Integer ? (Nv, Nv, Nv) : Nv
         total_dense = Nx * nvx * nvy * nvz
         m_blocks = max_blocks === nothing ? min(total_dense, max(Nx * max_blocks_factor, 32)) : Int(max_blocks)
@@ -157,24 +188,42 @@ function step!(sim::Simulation;
     actual_dt = dt === nothing ? compute_vlasov_dt(sim.grid, sim.fields, sim.basis; c_cfl = cfl) : dt
     sim.dt = actual_dt
 
-    if sim.stepper == :lowstorage_rk2
-        ssp_rk2_lowstorage_hybrid_step!(
-            sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
-            dt = actual_dt,
-            n_sub = n_sub,
-            use_limiter = apply_limiter,
-            bc = boundary_cond,
-            kwargs...
-        )
+    if sim.grid isa PhaseGrid2D3V
+        if sim.stepper == :lowstorage_rk2
+            ssp_rk2_lowstorage_hybrid_step_2d!(
+                sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
+                dt = actual_dt,
+                n_sub = n_sub,
+                kwargs...
+            )
+        else
+            ssp_rk3_hybrid_step_2d!(
+                sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
+                dt = actual_dt,
+                n_sub = n_sub,
+                kwargs...
+            )
+        end
     else
-        ssp_rk3_hybrid_step!(
-            sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
-            dt = actual_dt,
-            n_sub = n_sub,
-            use_limiter = apply_limiter,
-            bc = boundary_cond,
-            kwargs...
-        )
+        if sim.stepper == :lowstorage_rk2
+            ssp_rk2_lowstorage_hybrid_step!(
+                sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
+                dt = actual_dt,
+                n_sub = n_sub,
+                use_limiter = apply_limiter,
+                bc = boundary_cond,
+                kwargs...
+            )
+        else
+            ssp_rk3_hybrid_step!(
+                sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
+                dt = actual_dt,
+                n_sub = n_sub,
+                use_limiter = apply_limiter,
+                bc = boundary_cond,
+                kwargs...
+            )
+        end
     end
 
     sim.t += actual_dt
@@ -206,6 +255,10 @@ end
 
 function write_vtk_vdf(filepath::AbstractString, sim::Simulation, ix::Int; α_spatial::Int = 0)
     return write_vtk_vdf(filepath, sim.grid, sim.basis, sim.pool, sim.mgr, ix; α_spatial = α_spatial)
+end
+
+function write_vtk_vdf(filepath::AbstractString, sim::Simulation, ix::Int, iy::Int)
+    return write_vtk_vdf(filepath, sim.grid, sim.basis, sim.pool, sim.mgr, ix, iy)
 end
 
 end # module SimulationModule

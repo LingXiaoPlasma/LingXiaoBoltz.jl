@@ -62,6 +62,14 @@ using VlasovDG
         include("test_2d3v.jl")
     end
 
+    @testset "GEM Magnetic Reconnection" begin
+        include("test_gem_reconnection.jl")
+    end
+
+    @testset "2D Collisionless Bow Shock" begin
+        include("test_bow_shock.jl")
+    end
+
     @testset "Aqua QA" begin
         include("test_aqua.jl")
     end

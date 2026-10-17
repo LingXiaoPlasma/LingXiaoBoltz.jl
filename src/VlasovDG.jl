@@ -18,9 +18,19 @@ using .Grids
 export PhaseGrid1D3V, HybridFields1D, PhaseSpacePool1D3V, BlockManager,
        create_dense_grid_1d3v, allocate_fields_1d
 
+include("Grids2D.jl")
+using .Grids2D
+export PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V,
+       create_dense_grid_2d3v, allocate_fields_2d
+
 include("KernelsVlasov.jl")
 using .KernelsVlasov
 export vlasov_dg_rhs!, vlasov_dg_rhs_kernel!, vlasov_dg_stage_update!
+
+include("KernelsVlasov2D.jl")
+using .KernelsVlasov2D
+export vlasov_dg_rhs_2d!, vlasov_dg_rhs_2d_kernel!,
+       vlasov_dg_stage_update_2d!, vlasov_dg_stage_update_2d_kernel!
 
 include("KernelsLimiter.jl")
 using .KernelsLimiter
@@ -30,10 +40,19 @@ include("KernelsMoments.jl")
 using .KernelsMoments
 export compute_moments!, compute_moments_kernel!
 
+include("KernelsMoments2D.jl")
+using .KernelsMoments2D
+export compute_moments_2d!, compute_moments_2d_kernel!
+
 include("FieldSolver.jl")
 using .FieldSolver
 export solve_fields_subcycled!, compute_ohm_electric_field!,
        spatial_derivative_gll!, faraday_rhs!
+
+include("FieldSolver2D.jl")
+using .FieldSolver2D
+export spatial_derivative_gll_2d_x!, spatial_derivative_gll_2d_y!,
+       compute_ohm_electric_field_2d!, faraday_glm_rhs_2d!, solve_fields_subcycled_2d!
 
 include("Boundaries.jl")
 using .Boundaries
@@ -42,7 +61,8 @@ export BoundaryCondition1D, apply_boundary_conditions!
 include("TimeIntegration.jl")
 using .TimeIntegration
 export ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, compute_vlasov_dt,
-       ssp_rk2_lowstorage_vlasov_step!, ssp_rk2_lowstorage_hybrid_step!
+       ssp_rk2_lowstorage_vlasov_step!, ssp_rk2_lowstorage_hybrid_step!,
+       ssp_rk3_hybrid_step_2d!, ssp_rk2_lowstorage_hybrid_step_2d!
 
 include("Diagnostics.jl")
 using .Diagnostics
@@ -64,25 +84,6 @@ export save_checkpoint, load_checkpoint, write_vtk_fields, write_vtk_vdf
 include("Simulation.jl")
 using .SimulationModule
 export Simulation, step!
-
-include("Grids2D.jl")
-using .Grids2D
-export PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V,
-       create_dense_grid_2d3v, allocate_fields_2d
-
-include("FieldSolver2D.jl")
-using .FieldSolver2D
-export spatial_derivative_gll_2d_x!, spatial_derivative_gll_2d_y!,
-       compute_ohm_electric_field_2d!, faraday_glm_rhs_2d!, solve_fields_subcycled_2d!
-
-include("KernelsMoments2D.jl")
-using .KernelsMoments2D
-export compute_moments_2d!, compute_moments_2d_kernel!
-
-include("KernelsVlasov2D.jl")
-using .KernelsVlasov2D
-export vlasov_dg_rhs_2d!, vlasov_dg_rhs_2d_kernel!,
-       vlasov_dg_stage_update_2d!, vlasov_dg_stage_update_2d_kernel!
 
 end # module VlasovDG
 
