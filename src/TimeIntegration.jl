@@ -7,6 +7,7 @@ using ..KernelsVlasov
 using ..KernelsLimiter
 using ..KernelsMoments
 using ..FieldSolver
+using ..Boundaries
 
 export ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, compute_vlasov_dt
 
@@ -50,7 +51,8 @@ function ssp_rk3_vlasov_step!(
     grid::PhaseGrid1D3V{FT},
     mgr::BlockManager;
     dt::Real,
-    use_limiter::Bool = true
+    use_limiter::Bool = true,
+    bc::Union{Nothing, BoundaryCondition1D} = nothing
 ) where {A5, FT}
     backend = get_backend(pool.f)
     n_active = mgr.n_active
@@ -59,6 +61,9 @@ function ssp_rk3_vlasov_step!(
     copyto!(pool.f0, pool.f)
 
     # Stage 1
+    if bc !== nothing
+        apply_boundary_conditions!(fields, pool, basis, grid, bc)
+    end
     vlasov_dg_rhs!(pool, fields, basis, grid, n_active)
     pool.f .= pool.f0 .+ Δt .* pool.rhs
     if use_limiter
@@ -66,6 +71,9 @@ function ssp_rk3_vlasov_step!(
     end
 
     # Stage 2
+    if bc !== nothing
+        apply_boundary_conditions!(fields, pool, basis, grid, bc)
+    end
     vlasov_dg_rhs!(pool, fields, basis, grid, n_active)
     pool.f .= FT(0.75) .* pool.f0 .+ FT(0.25) .* (pool.f .+ Δt .* pool.rhs)
     if use_limiter
@@ -73,18 +81,24 @@ function ssp_rk3_vlasov_step!(
     end
 
     # Stage 3
+    if bc !== nothing
+        apply_boundary_conditions!(fields, pool, basis, grid, bc)
+    end
     vlasov_dg_rhs!(pool, fields, basis, grid, n_active)
     pool.f .= FT(1 / 3) .* pool.f0 .+ FT(2 / 3) .* (pool.f .+ Δt .* pool.rhs)
     if use_limiter
         zhang_shu_limiter!(pool, basis, n_active)
     end
 
+    if bc !== nothing
+        apply_boundary_conditions!(fields, pool, basis, grid, bc)
+    end
     KernelAbstractions.synchronize(backend)
     return nothing
 end
 
 """
-    ssp_rk3_hybrid_step!(pool, fields, basis, grid, mgr; dt, n_sub=5, Te=0.0, eta=0.0, n_floor=1e-4, use_limiter=true, periodic=true)
+    ssp_rk3_hybrid_step!(pool, fields, basis, grid, mgr; dt, n_sub=5, Te=0.0, eta=0.0, n_floor=1e-4, use_limiter=true, periodic=true, bc=nothing)
 
 Fully self-consistent hybrid-Vlasov time step coupling kinetic ions and fluid electromagnetic fields.
 Uses SSP-RK3 with subcycled Faraday/Ohm solver.
@@ -101,7 +115,8 @@ function ssp_rk3_hybrid_step!(
     eta::Real = 0.0,
     n_floor::Real = 1e-4,
     use_limiter::Bool = true,
-    periodic::Bool = true
+    periodic::Bool = true,
+    bc::Union{Nothing, BoundaryCondition1D} = nothing
 ) where {FTF, FT}
     backend = get_backend(pool.f)
     n_active = mgr.n_active
@@ -113,6 +128,9 @@ function ssp_rk3_hybrid_step!(
     Bz0 = copy(fields.Bz)
 
     # Stage 1:
+    if bc !== nothing
+        apply_boundary_conditions!(fields, pool, basis, grid, bc)
+    end
     compute_moments!(fields, pool, basis, grid, n_active; n_floor=n_floor)
     compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te=Te, eta=eta, n_floor=n_floor, periodic=periodic)
     vlasov_dg_rhs!(pool, fields, basis, grid, n_active)
@@ -123,6 +141,9 @@ function ssp_rk3_hybrid_step!(
     solve_fields_subcycled!(fields, basis, grid.dx_inv, dt; n_sub=n_sub, Te=Te, eta=eta, n_floor=n_floor, periodic=periodic)
 
     # Stage 2:
+    if bc !== nothing
+        apply_boundary_conditions!(fields, pool, basis, grid, bc)
+    end
     compute_moments!(fields, pool, basis, grid, n_active; n_floor=n_floor)
     compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te=Te, eta=eta, n_floor=n_floor, periodic=periodic)
     vlasov_dg_rhs!(pool, fields, basis, grid, n_active)
@@ -135,6 +156,9 @@ function ssp_rk3_hybrid_step!(
     solve_fields_subcycled!(fields, basis, grid.dx_inv, dt * 0.25; n_sub=max(1, round(Int, n_sub/4)), Te=Te, eta=eta, n_floor=n_floor, periodic=periodic)
 
     # Stage 3:
+    if bc !== nothing
+        apply_boundary_conditions!(fields, pool, basis, grid, bc)
+    end
     compute_moments!(fields, pool, basis, grid, n_active; n_floor=n_floor)
     compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te=Te, eta=eta, n_floor=n_floor, periodic=periodic)
     vlasov_dg_rhs!(pool, fields, basis, grid, n_active)
@@ -147,6 +171,9 @@ function ssp_rk3_hybrid_step!(
     solve_fields_subcycled!(fields, basis, grid.dx_inv, dt * (2 / 3); n_sub=max(1, round(Int, n_sub*2/3)), Te=Te, eta=eta, n_floor=n_floor, periodic=periodic)
 
     # Final moment update for diagnostics
+    if bc !== nothing
+        apply_boundary_conditions!(fields, pool, basis, grid, bc)
+    end
     compute_moments!(fields, pool, basis, grid, n_active; n_floor=n_floor)
     compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te=Te, eta=eta, n_floor=n_floor, periodic=periodic)
 

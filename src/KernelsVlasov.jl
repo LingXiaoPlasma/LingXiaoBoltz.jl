@@ -19,6 +19,8 @@ export vlasov_dg_rhs!, vlasov_dg_rhs_kernel!
     @Const(Bz),
     @Const(block_coords),
     @Const(neighbors),
+    @Const(f_bc_left),
+    @Const(f_bc_right),
     basis::GLLBasis4{FT},
     grid::PhaseGrid1D3V{FT}
 ) where {FT}
@@ -118,12 +120,12 @@ export vlasov_dg_rhs!, vlasov_dg_rhs_kernel!
         # Direction x (index α)
         if α == 4
             nb = neighbors[1, b]
-            fp = nb == 0 ? zero(FT) : f[β, γ, δ, 1, nb]
+            fp = nb == 0 ? f_bc_right[β, γ, δ, b] : f[β, γ, δ, 1, nb]
             flux_R = upwind_flux(vx, sh[β, γ, δ, 4], fp)
             Lx += flux_R * winv[4]
         elseif α == 1
             nb = neighbors[2, b]
-            fm = nb == 0 ? zero(FT) : f[β, γ, δ, 4, nb]
+            fm = nb == 0 ? f_bc_left[β, γ, δ, b] : f[β, γ, δ, 4, nb]
             flux_L = upwind_flux(vx, fm, sh[β, γ, δ, 1])
             Lx -= flux_L * winv[1]
         end
@@ -156,6 +158,8 @@ function vlasov_dg_rhs!(pool::PhaseSpacePool1D3V, fields::HybridFields1D, basis:
         fields.Bz,
         pool.block_coords,
         pool.neighbors,
+        pool.f_bc_left,
+        pool.f_bc_right,
         basis,
         grid;
         ndrange = (4, 4, 4, 4 * n_active)

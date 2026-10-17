@@ -35,8 +35,17 @@ using .FieldSolver
 export solve_fields_subcycled!, compute_ohm_electric_field!,
        spatial_derivative_gll!, faraday_rhs!
 
+include("Boundaries.jl")
+using .Boundaries
+export BoundaryCondition1D, apply_boundary_conditions!
+
 include("TimeIntegration.jl")
 using .TimeIntegration
 export ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, compute_vlasov_dt
+
+include("Diagnostics.jl")
+using .Diagnostics
+export compute_total_energy, compute_total_mass,
+       extract_vdf_slice_vx_vy, extract_vdf_slice_x_vx
 
 end # module VlasovDG

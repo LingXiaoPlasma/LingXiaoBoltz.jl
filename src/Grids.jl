@@ -52,12 +52,18 @@ Contiguous memory pool for 4D phase-space spectral elements.
 Memory layout for `f`: `(4, 4, 4, 4, MaxBlocks)`, where the first 4 indices are
 `(vx, vy, vz, x)` GLL nodes inside the block, and the 5th index is the active block ID.
 """
-struct PhaseSpacePool1D3V{A5 <: AbstractArray{<:AbstractFloat, 5}, AI <: AbstractMatrix{Int32}}
+struct PhaseSpacePool1D3V{
+    A5 <: AbstractArray{<:AbstractFloat, 5},
+    AI <: AbstractMatrix{Int32},
+    A4 <: AbstractArray{<:AbstractFloat, 4}
+}
     f::A5
     f0::A5
     rhs::A5
     block_coords::AI # (4, MaxBlocks) storing (ix, ivx, ivy, ivz)
-    neighbors::AI    # (8, MaxBlocks) storing indices of neighbors in (+x, -x, +vx, -vx, +vy, -vy, +vz, -vz)
+    neighbors::AI    # (8, MaxBlocks) storing indices of neighbors
+    f_bc_left::A4    # (4, 4, 4, Nv_total) left boundary face buffer
+    f_bc_right::A4   # (4, 4, 4, Nv_total) right boundary face buffer
 end
 Adapt.@adapt_structure PhaseSpacePool1D3V
 
@@ -215,13 +221,16 @@ function create_dense_grid_1d3v(backend;
     f0 = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, total_blocks)
     rhs = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, total_blocks)
 
+    f_bc_left = KernelAbstractions.zeros(backend, FT, 4, 4, 4, total_blocks)
+    f_bc_right = KernelAbstractions.zeros(backend, FT, 4, 4, 4, total_blocks)
+
     block_coords = KernelAbstractions.allocate(backend, Int32, 4, total_blocks)
     KernelAbstractions.copyto!(backend, block_coords, coords_host)
 
     neighbors = KernelAbstractions.allocate(backend, Int32, 8, total_blocks)
     KernelAbstractions.copyto!(backend, neighbors, neighbors_host)
 
-    pool = PhaseSpacePool1D3V(f, f0, rhs, block_coords, neighbors)
+    pool = PhaseSpacePool1D3V(f, f0, rhs, block_coords, neighbors, f_bc_left, f_bc_right)
     fields = allocate_fields_1d(backend, Nx; FTF=FTF, Bx=Bx)
 
     # Empty free list for dense grid

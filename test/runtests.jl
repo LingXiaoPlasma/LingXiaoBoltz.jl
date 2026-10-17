@@ -38,6 +38,10 @@ using VlasovDG
         include("test_alfven_wave.jl")
     end
 
+    @testset "Hybrid Shock Tube & Boundaries" begin
+        include("test_shock_tube.jl")
+    end
+
     @testset "Aqua QA" begin
         include("test_aqua.jl")
     end
