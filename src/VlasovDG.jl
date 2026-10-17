@@ -34,7 +34,8 @@ export vlasov_dg_rhs_2d!, vlasov_dg_rhs_2d_kernel!,
 
 include("KernelsLimiter.jl")
 using .KernelsLimiter
-export zhang_shu_limiter!, zhang_shu_limiter_kernel!
+export zhang_shu_limiter!, zhang_shu_limiter_kernel!,
+       zhang_shu_limiter_2d!, zhang_shu_limiter_2d_kernel!
 
 include("KernelsMoments.jl")
 using .KernelsMoments
@@ -69,7 +70,8 @@ using .CFLAlleviation
 export VelocityShells, classify_velocity_shells,
        lts_vlasov_step_1d!, lts_hybrid_step_1d!,
        lts_vlasov_step_2d!, lts_hybrid_step_2d!,
-       boris_rotation_step_1d!, boris_strang_step_1d!
+       boris_rotation_step_1d!, boris_strang_step_1d!,
+       boris_rotation_step_2d!, boris_strang_step_2d!
 
 include("Diagnostics.jl")
 using .Diagnostics
@@ -106,6 +108,13 @@ export DomainPartition2D, HaloBuffer2D,
        create_domain_partition_2d, allocate_halo_buffer_2d,
        pack_halo_buffers!, unpack_halo_buffers!, exchange_halos!,
        measure_phase_space_throughput
+
+include("MultiSpecies.jl")
+using .MultiSpecies
+export IonSpecies, Proton, Alpha, Oxygen,
+       MultiSpeciesState1D, MultiSpeciesState2D,
+       compute_multispecies_moments_1d!, compute_multispecies_moments_2d!,
+       step_multispecies_1d!, step_multispecies_2d!
 
 end # module VlasovDG
 

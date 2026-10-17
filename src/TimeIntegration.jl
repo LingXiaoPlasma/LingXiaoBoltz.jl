@@ -468,5 +468,21 @@ function ssp_rk3_hybrid_step_2d!(
     return nothing
 end
 
+"""
+    ssp_rk2_lowstorage_hybrid_step_2d!(pool, fields, basis, grid, dt; kwargs...)
+
+Convenience overload automatically wrapping active elements into a BlockManager.
+"""
+ssp_rk2_lowstorage_hybrid_step_2d!(pool::PhaseSpacePool2D3V, fields::HybridFields2D, basis::GLLBasis4, grid::PhaseGrid2D3V, dt::Real; kwargs...) =
+    ssp_rk2_lowstorage_hybrid_step_2d!(pool, fields, basis, grid, BlockManager(size(pool.f, 6), size(pool.f, 6), Int32[]); dt=dt, kwargs...)
+
+"""
+    ssp_rk3_hybrid_step_2d!(pool, fields, basis, grid, dt; kwargs...)
+
+Convenience overload automatically wrapping active elements into a BlockManager.
+"""
+ssp_rk3_hybrid_step_2d!(pool::PhaseSpacePool2D3V, fields::HybridFields2D, basis::GLLBasis4, grid::PhaseGrid2D3V, dt::Real; kwargs...) =
+    ssp_rk3_hybrid_step_2d!(pool, fields, basis, grid, BlockManager(size(pool.f, 6), size(pool.f, 6), Int32[]); dt=dt, kwargs...)
+
 end # module TimeIntegration
 

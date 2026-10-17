@@ -10,13 +10,15 @@ using ..KernelsMoments: compute_moments!
 using ..KernelsMoments2D: compute_moments_2d!
 using ..FieldSolver: solve_fields_subcycled!, compute_ohm_electric_field!
 using ..FieldSolver2D: solve_fields_subcycled_2d!, compute_ohm_electric_field_2d!
+using ..TimeIntegration: ssp_rk2_lowstorage_hybrid_step_2d!
 
 export VelocityShells, classify_velocity_shells,
        lagrange4, rodrigues_rotate,
        vlasov_dg_stage_update_subset!, vlasov_dg_stage_update_subset_2d!,
        lts_vlasov_step_1d!, lts_hybrid_step_1d!,
        lts_vlasov_step_2d!, lts_hybrid_step_2d!,
-       boris_rotation_step_1d!, boris_strang_step_1d!
+       boris_rotation_step_1d!, boris_strang_step_1d!,
+       boris_rotation_step_2d!, boris_strang_step_2d!
 
 """
     VelocityShells{AI <: AbstractVector{Int32}}
@@ -862,6 +864,160 @@ function boris_strang_step_1d!(
     copyto!(pool.f0, pool.f)
     vlasov_dg_advection_es_stage_update!(pool.f, pool.f0, pool.f0, one(FT), zero(FT), FT(0.5) * Δt,
                                         pool, fields, basis, grid, n_act)
+
+    return nothing
+end
+
+@kernel unsafe_indices = true function boris_rotation_kernel_2d!(
+    dest,
+    @Const(src),
+    @Const(Bx),
+    @Const(By),
+    @Const(Bz),
+    @Const(block_coords),
+    basis::GLLBasis4{FT},
+    grid::PhaseGrid2D3V{FT},
+    dt::FT,
+    Nx::Int,
+    Ny::Int,
+    nvx::Int,
+    nvy::Int,
+    nvz::Int
+) where {FT}
+    β, γ, δ, α_x = @index(Local, NTuple)
+    b = @index(Group, NTuple)[4]
+
+    @inbounds begin
+        ix  = block_coords[1, b]
+        iy  = block_coords[2, b]
+        ivx = block_coords[3, b]
+        ivy = block_coords[4, b]
+        ivz = block_coords[5, b]
+
+        ξ = basis.ξ
+
+        vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
+        vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
+        vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
+        v = SVector{3, FT}(vx, vy, vz)
+
+        for α_y in 1:4
+            bx = FT(Bx[α_x, α_y, ix, iy])
+            by = FT(By[α_x, α_y, ix, iy])
+            bz = FT(Bz[α_x, α_y, ix, iy])
+            B_mag = sqrt(bx^2 + by^2 + bz^2)
+
+            if B_mag > eps(FT)
+                b_hat = SVector{3, FT}(bx / B_mag, by / B_mag, bz / B_mag)
+                θ = -grid.qm * B_mag * dt
+                # Trace backward to find original velocity
+                v_orig = rodrigues_rotate(v, b_hat, -θ)
+
+                vx_orig = clamp(v_orig[1], grid.vmin[1], grid.vmin[1] + grid.dv[1] * nvx)
+                vy_orig = clamp(v_orig[2], grid.vmin[2], grid.vmin[2] + grid.dv[2] * nvy)
+                vz_orig = clamp(v_orig[3], grid.vmin[3], grid.vmin[3] + grid.dv[3] * nvz)
+
+                ivx_p = clamp(floor(Int, (vx_orig - grid.vmin[1]) * grid.dv_inv[1]) + 1, 1, nvx)
+                ivy_p = clamp(floor(Int, (vy_orig - grid.vmin[2]) * grid.dv_inv[2]) + 1, 1, nvy)
+                ivz_p = clamp(floor(Int, (vz_orig - grid.vmin[3]) * grid.dv_inv[3]) + 1, 1, nvz)
+
+                b_orig = ix + Nx * (iy - 1) + Nx * Ny * (ivx_p - 1) + Nx * Ny * nvx * (ivy_p - 1) + Nx * Ny * nvx * nvy * (ivz_p - 1)
+
+                xi_x = FT(2) * (vx_orig - (grid.vmin[1] + grid.dv[1] * FT(ivx_p - 1))) * grid.dv_inv[1] - one(FT)
+                xi_y = FT(2) * (vy_orig - (grid.vmin[2] + grid.dv[2] * FT(ivy_p - 1))) * grid.dv_inv[2] - one(FT)
+                xi_z = FT(2) * (vz_orig - (grid.vmin[3] + grid.dv[3] * FT(ivz_p - 1))) * grid.dv_inv[3] - one(FT)
+
+                xi_x = clamp(xi_x, -one(FT), one(FT))
+                xi_y = clamp(xi_y, -one(FT), one(FT))
+                xi_z = clamp(xi_z, -one(FT), one(FT))
+
+                Lx = lagrange4(ξ, xi_x)
+                Ly = lagrange4(ξ, xi_y)
+                Lz = lagrange4(ξ, xi_z)
+
+                f_interp = zero(FT)
+                for d in 1:4
+                    w_z = Lz[d]
+                    for g in 1:4
+                        w_yz = Ly[g] * w_z
+                        for b_idx in 1:4
+                            f_interp += Lx[b_idx] * w_yz * src[b_idx, g, d, α_x, α_y, b_orig]
+                        end
+                    end
+                end
+                dest[β, γ, δ, α_x, α_y, b] = f_interp
+            else
+                dest[β, γ, δ, α_x, α_y, b] = src[β, γ, δ, α_x, α_y, b]
+            end
+        end
+    end
+end
+
+"""
+    boris_rotation_step_2d!(dest, src, pool, fields, basis, grid, dt; n_active)
+
+Execute exact rigid-body analytical rotation of 3D velocity coordinates under magnetic field B in 2D3V.
+"""
+function boris_rotation_step_2d!(
+    dest, src, pool::PhaseSpacePool2D3V, fields::HybridFields2D, basis::GLLBasis4{FT},
+    grid::PhaseGrid2D3V{FT}, dt::Real; n_active::Integer = size(pool.f, 6)
+) where {FT}
+    backend = get_backend(dest)
+    Nx = size(fields.By, 3)
+    Ny = size(fields.By, 4)
+    nvx = round(Int, (abs(grid.vmin[1]) * 2) * grid.dv_inv[1])
+    nvy = round(Int, (abs(grid.vmin[2]) * 2) * grid.dv_inv[2])
+    nvz = round(Int, (abs(grid.vmin[3]) * 2) * grid.dv_inv[3])
+
+    kernel! = boris_rotation_kernel_2d!(backend, (4, 4, 4, 4))
+    kernel!(
+        dest, src, fields.Bx, fields.By, fields.Bz, pool.block_coords,
+        basis, grid, FT(dt), Nx, Ny, nvx, nvy, nvz;
+        ndrange = (4, 4, 4, 4 * n_active)
+    )
+    KernelAbstractions.synchronize(backend)
+    return nothing
+end
+
+"""
+    boris_strang_step_2d!(pool, fields, basis, grid; dt, N_sub_fields=4, gamma_e=5/3, T_e=0.5, eta=0.0)
+
+Second-order Strang-split Boris operator in 2D3V:
+1. Exact Boris velocity rotation: dt / 2
+2. Spatial advection + electrostatic acceleration: dt
+3. Subcycled Faraday-GLM field solve
+4. Exact Boris velocity rotation: dt / 2
+"""
+function boris_strang_step_2d!(
+    pool::PhaseSpacePool2D3V,
+    fields::HybridFields2D,
+    basis::GLLBasis4{FT},
+    grid::PhaseGrid2D3V{FT};
+    dt::Real,
+    N_sub_fields::Int = 4,
+    gamma_e::Real = 5/3,
+    T_e::Real = 0.5,
+    eta::Real = 0.0
+) where {FT}
+    Δt = FT(dt)
+    dt_half = Δt * FT(0.5)
+    n_act = size(pool.f, 6)
+
+    # 1. R(dt/2)
+    boris_rotation_step_2d!(pool.f0, pool.f, pool, fields, basis, grid, dt_half; n_active=n_act)
+    copyto!(pool.f, pool.f0)
+
+    # 2. Advection + Field step: A(dt)
+    ssp_rk2_lowstorage_hybrid_step_2d!(
+        pool, fields, basis, grid, Δt;
+        n_sub = N_sub_fields,
+        Te = T_e,
+        eta = eta
+    )
+
+    # 3. R(dt/2)
+    boris_rotation_step_2d!(pool.f0, pool.f, pool, fields, basis, grid, dt_half; n_active=n_act)
+    copyto!(pool.f, pool.f0)
 
     return nothing
 end

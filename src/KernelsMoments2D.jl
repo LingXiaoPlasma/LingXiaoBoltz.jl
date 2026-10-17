@@ -131,4 +131,12 @@ function compute_moments_2d!(
     return nothing
 end
 
+"""
+    compute_moments_2d!(fields, pool, basis, grid; n_floor=1e-4)
+
+Convenience overload automatically determining active element count from pool size.
+"""
+compute_moments_2d!(fields::HybridFields2D, pool::PhaseSpacePool2D3V, basis::GLLBasis4, grid::PhaseGrid2D3V; kwargs...) =
+    compute_moments_2d!(fields, pool, basis, grid, size(pool.f, 6); kwargs...)
+
 end # module KernelsMoments2D

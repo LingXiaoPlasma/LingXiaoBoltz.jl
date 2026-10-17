@@ -121,4 +121,16 @@ function compute_moments!(
     return nothing
 end
 
+"""
+    compute_moments!(fields, pool, basis, grid, mgr; n_floor=1e-4)
+    compute_moments!(fields, pool, basis, grid; n_floor=1e-4)
+
+Convenience overloads taking BlockManager or defaulting to all allocated blocks in pool.
+"""
+compute_moments!(fields::HybridFields1D, pool::PhaseSpacePool1D3V, basis::GLLBasis4, grid::PhaseGrid1D3V, mgr::BlockManager; kwargs...) =
+    compute_moments!(fields, pool, basis, grid, mgr.n_active; kwargs...)
+
+compute_moments!(fields::HybridFields1D, pool::PhaseSpacePool1D3V, basis::GLLBasis4, grid::PhaseGrid1D3V; kwargs...) =
+    compute_moments!(fields, pool, basis, grid, size(pool.f, 5); kwargs...)
+
 end # module KernelsMoments

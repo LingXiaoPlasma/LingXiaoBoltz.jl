@@ -78,6 +78,10 @@ using VlasovDG
         include("test_spatial_amr_scaling.jl")
     end
 
+    @testset "Parity & Multi-Species" begin
+        include("test_parity_multispecies.jl")
+    end
+
     @testset "Aqua QA" begin
         include("test_aqua.jl")
     end
