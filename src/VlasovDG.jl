@@ -92,5 +92,20 @@ include("Simulation.jl")
 using .SimulationModule
 export Simulation, step!
 
+include("SpatialAMR.jl")
+using .SpatialAMR
+export MortarProjection4, compute_mortar_projection,
+       project_coarse_to_fine, restrict_fine_to_coarse,
+       QuadtreeElement, QuadtreeGrid2D,
+       create_quadtree_2d, refine_element!, coarsen_element!,
+       evaluate_refinement_criteria, balance_quadtree!
+
+include("DistributedDomain.jl")
+using .DistributedDomain
+export DomainPartition2D, HaloBuffer2D,
+       create_domain_partition_2d, allocate_halo_buffer_2d,
+       pack_halo_buffers!, unpack_halo_buffers!, exchange_halos!,
+       measure_phase_space_throughput
+
 end # module VlasovDG
 

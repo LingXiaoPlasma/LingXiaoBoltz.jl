@@ -74,6 +74,10 @@ using VlasovDG
         include("test_cfl_alleviation.jl")
     end
 
+    @testset "Spatial AMR & Distributed Scaling" begin
+        include("test_spatial_amr_scaling.jl")
+    end
+
     @testset "Aqua QA" begin
         include("test_aqua.jl")
     end
