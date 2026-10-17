@@ -4,6 +4,7 @@ using StaticArrays
 using ..BasisGLL
 using ..Grids
 using ..Grids2D: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V
+using ..Grids3D: PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V
 
 export BoundaryCondition1D, apply_boundary_conditions!,
        AbstractBoundaryCondition,
@@ -462,7 +463,7 @@ function apply_domain_boundaries_2d!(
 end
 
 """
-    apply_domain_boundaries_3d!(Bx, By, Bz, psi, f, block_coords, basis, xmin, xmax, ymin, ymax, zmin, zmax, bcs, n_active)
+    apply_domain_boundaries_3d!(Bx, By, Bz, psi, f, block_coords, basis, bcs, n_active; grid=nothing)
 
 Apply directional domain boundary conditions to 3D fields and distribution function.
 """
@@ -475,11 +476,12 @@ function apply_domain_boundaries_3d!(
     block_coords::AbstractMatrix{<:Integer},
     basis::GLLBasis4{FT},
     bcs::DomainBoundaries3D,
-    n_active::Integer
+    n_active::Integer;
+    grid::Union{Nothing, PhaseGrid3D3V{FT}} = nothing
 ) where {FTF, FT}
     Nx, Ny, Nz = size(Bx, 4), size(Bx, 5), size(Bx, 6)
 
-    # Inflow / Outflow on X faces
+    # 1. Electromagnetic fields on X faces
     if bcs.x_min isa InflowBoundary
         b_ext = bcs.x_min.B1_ext
         for iz in 1:Nz, iy in 1:Ny, az in 1:4, ay in 1:4
@@ -510,7 +512,97 @@ function apply_domain_boundaries_3d!(
         end
     end
 
+    # Y faces
+    if bcs.y_min isa OutflowBoundary
+        for iz in 1:Nz, ix in 1:Nx, az in 1:4, ax in 1:4
+            Bx[ax, 1, az, ix, 1, iz] = Bx[ax, 2, az, ix, 1, iz]
+            By[ax, 1, az, ix, 1, iz] = By[ax, 2, az, ix, 1, iz]
+            Bz[ax, 1, az, ix, 1, iz] = Bz[ax, 2, az, ix, 1, iz]
+        end
+    end
+    if bcs.y_max isa OutflowBoundary
+        for iz in 1:Nz, ix in 1:Nx, az in 1:4, ax in 1:4
+            Bx[ax, 4, az, ix, Ny, iz] = Bx[ax, 3, az, ix, Ny, iz]
+            By[ax, 4, az, ix, Ny, iz] = By[ax, 3, az, ix, Ny, iz]
+            Bz[ax, 4, az, ix, Ny, iz] = Bz[ax, 3, az, ix, Ny, iz]
+        end
+    end
+
+    # Z faces
+    if bcs.z_min isa OutflowBoundary
+        for iy in 1:Ny, ix in 1:Nx, ay in 1:4, ax in 1:4
+            Bx[ax, ay, 1, ix, iy, 1] = Bx[ax, ay, 2, ix, iy, 1]
+            By[ax, ay, 1, ix, iy, 1] = By[ax, ay, 2, ix, iy, 1]
+            Bz[ax, ay, 1, ix, iy, 1] = Bz[ax, ay, 2, ix, iy, 1]
+        end
+    end
+    if bcs.z_max isa OutflowBoundary
+        for iy in 1:Ny, ix in 1:Nx, ay in 1:4, ax in 1:4
+            Bx[ax, ay, 4, ix, iy, Nz] = Bx[ax, ay, 3, ix, iy, Nz]
+            By[ax, ay, 4, ix, iy, Nz] = By[ax, ay, 3, ix, iy, Nz]
+            Bz[ax, ay, 4, ix, iy, Nz] = Bz[ax, ay, 3, ix, iy, Nz]
+        end
+    end
+
+    # 2. Distribution function boundaries (if grid provided)
+    if grid !== nothing
+        ξ = basis.ξ
+        if bcs.x_min isa InflowBoundary
+            n0 = bcs.x_min.n0
+            u0 = bcs.x_min.u0
+            T0 = bcs.x_min.T0
+            vth2 = FT(2) * T0
+            norm_const = FT(n0 / ((2 * π * T0)^1.5))
+            for b in 1:n_active
+                if block_coords[1, b] == 1
+                    ivx = block_coords[4, b]
+                    ivy = block_coords[5, b]
+                    ivz = block_coords[6, b]
+                    for az in 1:4, ay in 1:4, δ in 1:4, γ in 1:4, β in 1:4
+                        vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
+                        vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
+                        vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
+                        if vx > zero(FT)
+                            dist2 = (vx - u0[1])^2 + (vy - u0[2])^2 + (vz - u0[3])^2
+                            f[β, γ, δ, 1, ay, az, b] = norm_const * exp(-dist2 / vth2)
+                        end
+                    end
+                end
+            end
+        end
+
+        if bcs.x_max isa OutflowBoundary
+            for b in 1:n_active
+                if block_coords[1, b] == Nx
+                    for az in 1:4, ay in 1:4, δ in 1:4, γ in 1:4, β in 1:4
+                        f[β, γ, δ, 4, ay, az, b] = f[β, γ, δ, 3, ay, az, b]
+                    end
+                end
+            end
+        end
+    end
+
     return nothing
+end
+
+"""
+    apply_domain_boundaries_3d!(fields, pool, basis, grid, bcs, n_active)
+
+Convenience overload applying directional boundary conditions to 3D fields and pool.
+"""
+function apply_domain_boundaries_3d!(
+    fields::HybridFields3D,
+    pool::PhaseSpacePool3D3V,
+    basis::GLLBasis4,
+    grid::PhaseGrid3D3V,
+    bcs::DomainBoundaries3D,
+    n_active::Integer = size(pool.block_coords, 2)
+)
+    apply_domain_boundaries_3d!(
+        fields.Bx, fields.By, fields.Bz, fields.psi,
+        pool.f, pool.block_coords, basis, bcs, n_active;
+        grid = grid
+    )
 end
 
 end # module Boundaries

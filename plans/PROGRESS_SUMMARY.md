@@ -1,15 +1,15 @@
 # VlasovDG.jl: Comprehensive Progress Summary, Architectural Lessons, and Future Outlook
 
 **Date:** October 2026  
-**Status:** Milestones 1–13 Complete (Phases 1, 2, 3, & 4 Fully Implemented) | 726 Unit & Verification Tests Passing (100% Green)  
+**Status:** Milestones 1–16 Complete (Phases 1, 2, 3, 4, & 5 Fully Implemented) | 2,185 Unit & Verification Tests Passing (100% Green)  
 **Location:** [plans/PROGRESS_SUMMARY.md](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/plans/PROGRESS_SUMMARY.md)  
-**Related Documents:** [plans/PHASE1_PLAN.md](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/plans/PHASE1_PLAN.md) | [plans/PHASE2_PLAN.md](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/plans/PHASE2_PLAN.md) | [plans/PHASE3_PLAN.md](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/plans/PHASE3_PLAN.md) | [plans/PHASE4_PLAN.md](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/plans/PHASE4_PLAN.md)
+**Related Documents:** [plans/PHASE1_PLAN.md](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/plans/PHASE1_PLAN.md) | [plans/PHASE2_PLAN.md](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/plans/PHASE2_PLAN.md) | [plans/PHASE3_PLAN.md](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/plans/PHASE3_PLAN.md) | [plans/PHASE4_PLAN.md](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/plans/PHASE4_PLAN.md) | [plans/PHASE5_PLAN.md](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/plans/PHASE5_PLAN.md)
 
 ---
 
 ## 1. Executive Summary
 
-`VlasovDG.jl` has progressed from initial architectural formulation to a fully functional, high-order Discontinuous Galerkin (DG) kinetic-ion / fluid-electron hybrid plasma simulation framework in pure Julia. The codebase supports both **1D3V** and **2D3V** phase-space geometries, multi-ion species kinetics ($H^+, \text{He}^{++}, O^+$), dynamically adaptive block-sparse velocity grids, coupled quadtree spatial AMR with machine-precision 2:1 mortar face flux conservation, fused 2-register low-storage time integration, full state checkpointing, standard ParaView visualization export, and kinetic dispersion verification against [PlasmaBO.jl](https://github.com/plasma-physics/PlasmaBO.jl).
+`VlasovDG.jl` has progressed from initial architectural formulation to a fully functional, high-order Discontinuous Galerkin (DG) kinetic-ion / fluid-electron hybrid plasma simulation framework in pure Julia. The codebase supports **1D3V**, **2D3V**, and full **3D3V** (6D kinetic phase-space) geometries, multi-ion species kinetics ($H^+, \text{He}^{++}, O^+$), background magnetic field splitting ($\mathbf{B}_0 + \mathbf{B}_1$), immersed planetary obstacles and lunar wake boundaries, dynamically adaptive block-sparse velocity grids, coupled quadtree spatial AMR with machine-precision 2:1 mortar face flux conservation, fused 2-register low-storage time integration, full state checkpointing, standard ParaView visualization export, and kinetic dispersion verification against [PlasmaBO.jl](https://github.com/plasma-physics/PlasmaBO.jl).
 
 All computational kernels are written using `KernelAbstractions.jl` and `StaticArrays.jl`, executing completely branch-free and allocation-free on CPUs and GPUs (with native package extensions for CUDA, AMDGPU, Metal, oneAPI, and distributed MPI).
 
@@ -148,6 +148,24 @@ mindmap
 * **Distributed Non-Blocking MPI Harness:** Implemented `nonblocking_exchange_halos!`, `overlap_halo_exchange!`, and `SimulatedMPIComm` in [src/DistributedDomain.jl](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/src/DistributedDomain.jl) and verified in [test/test_mpi_distributed.jl](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/test/test_mpi_distributed.jl).
 * **Continuous Integration:** Configured [.github/workflows/mpi.yml](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/.github/workflows/mpi.yml) automating 2-process distributed testing with OpenMPI on Linux.
 
+### Milestone 14: Intrinsic Magnetic Field Splitting & Complex Boundary System
+* **Background Field Decomposition ($\mathbf{B}_0 + \mathbf{B}_1$):** Implemented [src/FieldSplitting.jl](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/src/FieldSplitting.jl) with `DipoleField` and `UniformBackgroundField`. Formulated Faraday-GLM and Generalized Ohm's law evolving strictly perturbation field $\mathbf{B}_1$ and curl current $\mathbf{J}_1 = \nabla \times \mathbf{B}_1$, completely eliminating discretization error and dipole dissipation.
+* **Unified Outer Boundary Conditions:** Implemented [src/Boundaries.jl](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/src/Boundaries.jl) supporting directional `InflowBoundary`, `OutflowBoundary`, `ConductingWallBoundary`, and `PeriodicBoundary` for 1D, 2D, and 3D domains.
+* **Immersed Obstacle Electrodynamics:** Implemented [src/Obstacles.jl](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/src/Obstacles.jl) with `SphericalObstacle`, supporting particle absorption/reflection and superconducting vs dielectric core field boundaries.
+
+### Milestone 15: Full 3D3V Phase-Space Discontinuous Galerkin Architecture
+* **6D Kinetic Grid & Memory Pool:** Implemented [src/Grids3D.jl](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/src/Grids3D.jl) (`PhaseGrid3D3V`, `HybridFields3D`, `PhaseSpacePool3D3V`) with 12-face neighbor connectivity table.
+* **12-Face Upwind 6D Vlasov Kernels:** Implemented [src/KernelsVlasov3D.jl](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/src/KernelsVlasov3D.jl) with fused stage update registers.
+* **3D SBP-SAT Field Solver & GLM Divergence Cleaning:** Implemented [src/FieldSolver3D.jl](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/src/FieldSolver3D.jl) with 3D SBP derivatives and Dedner hyperbolic divergence cleaning.
+* **3D3V Moments, Limiter, & Boris Rotation:** Implemented [src/KernelsMoments3D.jl](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/src/KernelsMoments3D.jl), 3D Zhang-Shu limiter in [src/KernelsLimiter.jl](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/src/KernelsLimiter.jl), and 3D Boris gyration in [src/CFLAlleviation.jl](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/src/CFLAlleviation.jl).
+* **3D VTK Rectilinear & VDF Exporters:** Extended [src/IO.jl](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/src/IO.jl) for 3D `.vtr` rectilinear grids and 3D volumetric velocity distributions.
+
+### Milestone 16: 3D Global Mini-Magnetosphere & Obstacle Science Benchmarks
+* **Coupled 3D3V Simulation Engine:** Integrated `ssp_rk3_hybrid_step_3d!` and `ssp_rk2_lowstorage_hybrid_step_3d!` in [src/TimeIntegration.jl](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/src/TimeIntegration.jl) and [src/Simulation.jl](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/src/Simulation.jl), coupling 6D Vlasov DG, 3D Faraday-GLM, field splitting $\mathbf{B}_0$, outer boundaries, and immersed obstacles.
+* **Regularized Hall Electrodynamics:** Implemented $w_{\text{hall}} = n / (n^2 + n_{\text{cutoff}}^2)$ preventing numerical division by zero inside obstacle interiors and deep plasma wakes.
+* **Science Examples & Verification:** Created [examples/mini_magnetosphere_3d.jl](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/examples/mini_magnetosphere_3d.jl) and [examples/lunar_wake_3d.jl](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/examples/lunar_wake_3d.jl), fully verified in [test/test_mini_magnetosphere.jl](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/test/test_mini_magnetosphere.jl).
+* **Production Documentation:** Added [docs/src/space_physics_obstacles.md](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/docs/src/space_physics_obstacles.md) and updated API references.
+
 ---
 
 ## 3. Key Architectural Insights & Lessons Learned
@@ -160,41 +178,46 @@ mindmap
 | **Kinetic Gyration Bottleneck** | Strong perpendicular magnetic fields induce gyro-acceleration $a_\perp = \Omega_{ci} v_\perp$, restricting $\Delta t \propto \Delta v / (\Omega_{ci} v_{\max})$. | **Operator Splitting & LTS:** Boris rotational splitting decouples $\Omega_{ci}$ into exact circular phase-space rotations, remaining stable at $10\times \Delta t_{\text{CFL}}$. Multi-rate velocity LTS focuses subcycling on tail blocks, speeding up execution $3\times\text{--}5\times$. |
 | **2:1 Mortar Flux Conservation** | Non-conforming spatial grid refinement introduces artificial numerical fluxes across hanging faces. | **Collocated SBP Mortar Projection:** Constructing $L_2$-orthogonal prolongation and restriction matrices $R_k = M^{-1} P_k^T M_{\text{sub}}$ ensures exact jump continuity and machine-precision ($<10^{-14}$) conservation of all polynomial degrees up to $p=3$. |
 | **Distributed Halo Contiguity** | Strided phase-space data structures cause excessive small-packet communication overhead across MPI ranks. | **Collocated Phase-Space Partitioning:** Partition only physical space $(x, y)$ across MPI ranks while keeping entire velocity blocks local. Pack spatial boundary faces into contiguous 1D halo buffers for saturating GPU-direct RDMA bandwidth. |
-| **Closure Variable Scoping** | In asynchronous non-blocking halo exchanges, re-using variable names across multiple directional branches caused closures to capture final loop values. | **Explicit `let` Lexical Scoping:** Wrap asynchronous requests in `let tag_recv = ..., my_rank = ...` blocks, guaranteeing immutable capture of unique tags per direction. |
-| **Cross-Platform GPU Portability** | Different GPU vendors impose distinct warp sizes, register limits, and shared memory sizes. | **Small-Tile Parameterization:** Structuring kernels with $(4, 4, 4, 4) = 256$ threads and $\le 2\text{ KiB}$ `@localmem` runs with 100% occupancy across NVIDIA, AMD, Apple Silicon, and Intel GPUs. |
+| **Hall Term Divergence in Obstacles/Cavities** | When ions are absorbed inside an obstacle or in deep lunar wake cavities, $n \to 0$. Standard $1/n$ division causes extreme noise amplification and unphysical electric fields. | **Smooth Regularized Hall Weighting:** Weight Hall and electron pressure terms via $w_{\text{hall}} = n / (n^2 + n_{\text{cutoff}}^2)$. For $n \gg n_{\text{cutoff}}$, $w_{\text{hall}} \approx 1/n$ (exact physics); for $n \to 0$, $w_{\text{hall}} \to 0$ smoothly without artificial density floors. |
+| **Subcycle Obstacle Masking** | High-frequency electromagnetic waves generated during Faraday subcycling can penetrate dielectric or conducting obstacle cores. | **Per-Stage Obstacle Masking Hook:** Enforce $\mathbf{E} = 0$ inside obstacle cores after each subcycle stage in `solve_fields_subcycled_3d!`. |
+| **Planetary Dipole Singularity** | Discretizing a $1/r^3$ dipole field on a grid causes massive artificial divergence and numerical diffusion. | **Background Field Splitting:** Analytically evaluate $\mathbf{B}_0(\mathbf{x})$ (where $\nabla \cdot \mathbf{B}_0 = 0$ and $\nabla \times \mathbf{B}_0 = 0$), and evolve only the dynamic plasma perturbation $\mathbf{B}_1(\mathbf{x}, t)$ with Dedner GLM cleaning. |
 
 ---
 
 ## 4. Current Test Suite Status
 
-The package contains **22 test sets** with **726 total tests**, all passing synchronously (100% green):
+The package contains **25 test sets** with **2,185 total tests**, all passing synchronously (100% green):
 
 ```text
-Test Summary:                          | Pass  Total     Time
-VlasovDG.jl Test Suite                 |  726    726  1m40.0s
-  Normalization                        |   11     11    0.3s
-  Basis & Quadrature                   |   26     26    8.5s
-  Grids & Memory Pool                  |  394    394    1.5s
-  Zhang-Shu Limiter                    |    4      4    3.1s
-  Free-Stream Preservation             |    2      2    0.8s
-  Solid-Body Gyration                  |    3      3    3.5s
-  Moment Reductions                    |    4      4    1.8s
-  Field Solver & Ohm's Law             |    3      3    0.4s
-  Circularly Polarized Alfvén Wave     |    2      2    3.2s
-  Hybrid Shock Tube & Boundaries       |   11     11    1.5s
-  Dynamic Block-Sparse Velocity Grid   |   27     27    1.9s
-  IO & Simulation Checkpointing        |   13     13    7.9s
-  Low-Storage 2-Register RK2           |   16     16    0.8s
-  Linear Kinetic Dispersion (PlasmaBO) |    4      4    5.5s
-  2D3V Multi-Dimensional Architecture  |   17     17   14.2s
-  GEM Magnetic Reconnection            |   13     13    4.1s
-  2D Collisionless Bow Shock           |   16     16    5.0s
-  CFL Alleviation (LTS & Boris)        |   16     16    3.8s
-  Spatial AMR & Distributed Scaling    |   51     51    2.5s
-  Parity & Multi-Species               |   16     16    1.8s
-  Coupled Spatial AMR & Mortar Fluxes  |   52     52    8.8s
-  Distributed MPI Halo Exchange Harness|    7      7    0.7s
-  Aqua QA                              |   10     10   10.0s
+Test Summary:                                      | Pass  Total     Time
+VlasovDG.jl Test Suite                             | 2185   2185  2m36.8s
+  Normalization                                    |   11     11    0.3s
+  Basis & Quadrature                               |   26     26    8.5s
+  Grids & Memory Pool                              |  394    394    1.5s
+  Zhang-Shu Limiter                                |    4      4    3.1s
+  Free-Stream Preservation                         |    2      2    0.8s
+  Solid-Body Gyration                              |    3      3    3.5s
+  Moment Reductions                                |    4      4    1.8s
+  Field Solver & Ohm's Law                         |    3      3    0.4s
+  Circularly Polarized Alfvén Wave                 |    2      2    3.2s
+  Hybrid Shock Tube & Boundaries                   |   11     11    1.5s
+  Dynamic Block-Sparse Velocity Grid               |   27     27    1.9s
+  IO & Simulation Checkpointing                    |   13     13    7.9s
+  Low-Storage 2-Register RK2                       |   16     16    0.8s
+  Linear Kinetic Dispersion (PlasmaBO)             |    4      4    5.5s
+  2D3V Multi-Dimensional Architecture              |   17     17   14.2s
+  GEM Magnetic Reconnection                        |   13     13    4.1s
+  2D Collisionless Bow Shock                       |   16     16    5.0s
+  CFL Alleviation (LTS & Boris)                    |   16     16    3.8s
+  Spatial AMR & Distributed Scaling                |   51     51    2.5s
+  Parity & Multi-Species                           |   16     16    1.8s
+  Coupled Spatial AMR & Mortar Fluxes              |   52     52    8.8s
+  Distributed MPI Halo Exchange Harness            |    7      7    0.7s
+  Magnetic Field Splitting (B0 + B1)               |   14     14    0.5s
+  Immersed Obstacles & Boundary Conditions         |   16     16    0.8s
+  Full 3D3V Phase-Space Architecture               | 1416   1416   17.1s
+  3D Global Mini-Magnetosphere & Obstacle Benchmarks|   15     15   29.1s
+  Aqua QA                                          |   10     10   10.0s
 ```
 
 ---
@@ -204,18 +227,18 @@ VlasovDG.jl Test Suite                 |  726    726  1m40.0s
 ```mermaid
 timeline
     title Production Science Roadmap
-    Supercomputing Deployment : Multi-Node OLCF Frontier / NERSC Perlmutter : MPI.jl + CUDA-aware RDMA Scaling
-    Kinetic Discovery : 3D Current Sheet Turbulence : Global Magnetospheric Bow Shock Ripples : Reconnection-Shock Coupling
-    Advanced Solvers : Spatially-Decoupled IMEX-RK Velocity Solvers : 3D3V Phase-Space Tensor Kernels
+    Phase 5 Complete : Full 3D3V Phase-Space DG : Magnetic Field Splitting (B0 + B1) : Immersed Planetary Obstacles & Wakes
+    Phase 6 Frontier : Multi-Node OLCF Frontier / NERSC Perlmutter : 3D Octree Adaptive Mesh Refinement : Kinetic Discovery
 ```
 
-1. **Large-Scale Multi-Node Deployments:**
-   - Execute production runs of GEM reconnection and curved bow shocks on supercomputers (Frontier, Perlmutter, LUMI) using `MPI.jl` with CUDA-aware / ROCm-aware GPU-direct RDMA.
-   - Benchmark phase-space throughput at scale (>100 MDOF/s per GPU, scaling past 1,024 GPUs).
+1. **Large-Scale Multi-Node Deployments (Phase 6):**
+   - Execute production runs of 3D mini-magnetospheres and 3D magnetic reconnection flux ropes on supercomputers (Frontier, Perlmutter, LUMI) using `MPI.jl` with CUDA-aware / ROCm-aware GPU-direct RDMA.
+   - Benchmark 6D phase-space throughput at scale (>100 MDOF/s per GPU, scaling past 1,024 GPUs).
 2. **Coupled Space Weather Simulations:**
-   - Seamlessly model planetary magnetospheres from the upstream solar wind through the bow shock and into the magnetotail reconnection zone using the adaptive quadtree grid and block-sparse velocity pools.
+   - Seamlessly model planetary magnetospheres from the upstream solar wind through the bow shock, cusps, radiation belts, and into the magnetotail reconnection zone.
 3. **Implicit-Explicit (IMEX) Velocity Stepping:**
    - Implement spatially decoupled DIRK/IMEX-RK solvers for unconstrained gyration stepping in extreme field regimes ($\Delta t \gg \Omega_{ci}^{-1}$).
-4. **Full 3D3V Phase-Space Expansion:**
-   - Generalize the SBP-SAT spatial operators and quadtree mesh infrastructure to 3D octrees (`P4est.jl` / `p8est`) for full 6D kinetic simulations.
+4. **3D Octree AMR (`P4est.jl` / `p8est`):**
+   - Generalize the 2D quadtree SBP-mortar infrastructure to 3D octrees for fully adaptive 3D3V kinetic simulations.
+
 

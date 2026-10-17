@@ -102,6 +102,10 @@ using VlasovDG
         include("test_3d3v.jl")
     end
 
+    @testset "3D Global Mini-Magnetosphere & Obstacle Benchmarks" begin
+        include("test_mini_magnetosphere.jl")
+    end
+
     @testset "Aqua QA" begin
         include("test_aqua.jl")
     end

@@ -192,7 +192,10 @@ function vlasov_dg_rhs_3d!(
     fields::HybridFields3D,
     basis::GLLBasis4,
     grid::PhaseGrid3D3V,
-    n_active::Int
+    n_active::Int;
+    Bx = fields.Bx,
+    By = fields.By,
+    Bz = fields.Bz
 )
     backend = get_backend(pool.f)
     kernel! = vlasov_dg_rhs_3d_kernel!(backend, (4, 4, 4, 4))
@@ -202,9 +205,9 @@ function vlasov_dg_rhs_3d!(
         fields.Ex,
         fields.Ey,
         fields.Ez,
-        fields.Bx,
-        fields.By,
-        fields.Bz,
+        Bx,
+        By,
+        Bz,
         pool.block_coords,
         pool.neighbors,
         basis,
@@ -395,7 +398,10 @@ function vlasov_dg_stage_update_3d!(
     fields::HybridFields3D,
     basis::GLLBasis4{FT},
     grid::PhaseGrid3D3V{FT},
-    n_active::Int
+    n_active::Int;
+    Bx = fields.Bx,
+    By = fields.By,
+    Bz = fields.Bz
 ) where {FT}
     backend = get_backend(pool.f)
     kernel! = vlasov_dg_stage_update_3d_kernel!(backend, (4, 4, 4, 4))
@@ -409,9 +415,9 @@ function vlasov_dg_stage_update_3d!(
         fields.Ex,
         fields.Ey,
         fields.Ez,
-        fields.Bx,
-        fields.By,
-        fields.Bz,
+        Bx,
+        By,
+        Bz,
         pool.block_coords,
         pool.neighbors,
         basis,

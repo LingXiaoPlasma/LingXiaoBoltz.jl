@@ -8,9 +8,12 @@ using ..Grids: PhaseGrid1D3V, HybridFields1D, PhaseSpacePool1D3V, BlockManager,
                create_dense_grid_1d3v
 using ..Grids2D: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V,
                  create_dense_grid_2d3v
+using ..Grids3D: PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V,
+                 create_dense_grid_3d3v
 using ..BlockSparse: create_sparse_grid_1d3v
 using ..TimeIntegration: ssp_rk3_hybrid_step!, ssp_rk2_lowstorage_hybrid_step!, compute_vlasov_dt,
-                         ssp_rk3_hybrid_step_2d!, ssp_rk2_lowstorage_hybrid_step_2d!
+                         ssp_rk3_hybrid_step_2d!, ssp_rk2_lowstorage_hybrid_step_2d!,
+                         ssp_rk3_hybrid_step_3d!, ssp_rk2_lowstorage_hybrid_step_3d!
 using ..SpatialAMR: QuadtreeGrid2D, AMRFields2D, create_quadtree_2d, allocate_amr_fields_2d,
                     adapt_grid!, step_amr_fields!
 import ..IO: save_checkpoint, load_checkpoint, write_vtk_fields, write_vtk_vdf
@@ -88,9 +91,11 @@ function Simulation(backend;
                     dim::Union{Nothing, Integer} = nothing,
                     Nx::Integer = 16,
                     Ny::Union{Nothing, Integer} = nothing,
+                    Nz::Union{Nothing, Integer} = nothing,
                     Nv::Union{Integer, NTuple{3, Integer}} = (8, 8, 8),
                     x_bounds::Tuple{Real, Real} = (0.0, 10.0),
                     y_bounds::Union{Nothing, Tuple{Real, Real}} = nothing,
+                    z_bounds::Union{Nothing, Tuple{Real, Real}} = nothing,
                     v_bounds::Union{Tuple{Real, Real}, NTuple{3, Tuple{Real, Real}}} = ((-4.0, 4.0), (-4.0, 4.0), (-4.0, 4.0)),
                     FT::Type = Float64,
                     FTF::Type = Float64,
@@ -110,11 +115,38 @@ function Simulation(backend;
                     adapt_interval::Integer = 5,
                     periodic_x::Bool = true,
                     periodic_y::Bool = true,
+                    periodic_z::Bool = true,
                     periodic_v::Bool = false)
     basis = gll_basis4(FT)
-    actual_dim = dim === nothing ? ((Ny !== nothing || y_bounds !== nothing) ? 2 : 1) : dim
+    actual_dim = dim === nothing ? ((Nz !== nothing || z_bounds !== nothing) ? 3 : ((Ny !== nothing || y_bounds !== nothing) ? 2 : 1)) : dim
 
-    if actual_dim == 2 && amr
+    if actual_dim == 3
+        actual_Ny = Ny === nothing ? Nx : Ny
+        actual_Nz = Nz === nothing ? Nx : Nz
+        actual_yb = y_bounds === nothing ? x_bounds : y_bounds
+        actual_zb = z_bounds === nothing ? x_bounds : z_bounds
+        res = create_dense_grid_3d3v(backend;
+            Nx = Nx,
+            Ny = actual_Ny,
+            Nz = actual_Nz,
+            Nv = Nv,
+            x_bounds = x_bounds,
+            y_bounds = actual_yb,
+            z_bounds = actual_zb,
+            v_bounds = v_bounds,
+            FT = FT,
+            FTF = FTF,
+            qm = qm,
+            ch = ch,
+            cp = cp,
+            periodic_x = periodic_x,
+            periodic_y = periodic_y,
+            periodic_z = periodic_z,
+            periodic_v = periodic_v,
+            low_storage = low_storage
+        )
+        grid, pool, fields, mgr = res.grid, res.pool, res.fields, res.mgr
+    elseif actual_dim == 2 && amr
         actual_Ny = Ny === nothing ? Nx : Ny
         actual_yb = y_bounds === nothing ? x_bounds : y_bounds
         tree = create_quadtree_2d(Nx, actual_Ny; x_bounds = x_bounds, y_bounds = actual_yb, max_level = Int(max_amr_level))
@@ -234,7 +266,25 @@ function step!(sim::Simulation;
     actual_dt = dt === nothing ? compute_vlasov_dt(sim.grid, sim.fields, sim.basis; c_cfl = cfl) : dt
     sim.dt = actual_dt
 
-    if sim.grid isa PhaseGrid2D3V
+    if sim.grid isa PhaseGrid3D3V
+        if sim.stepper == :lowstorage_rk2
+            ssp_rk2_lowstorage_hybrid_step_3d!(
+                sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
+                dt = actual_dt,
+                n_sub = n_sub,
+                use_limiter = apply_limiter,
+                kwargs...
+            )
+        else
+            ssp_rk3_hybrid_step_3d!(
+                sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
+                dt = actual_dt,
+                n_sub = n_sub,
+                use_limiter = apply_limiter,
+                kwargs...
+            )
+        end
+    elseif sim.grid isa PhaseGrid2D3V
         if sim.stepper == :lowstorage_rk2
             ssp_rk2_lowstorage_hybrid_step_2d!(
                 sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
@@ -305,6 +355,10 @@ end
 
 function write_vtk_vdf(filepath::AbstractString, sim::Simulation, ix::Int, iy::Int)
     return write_vtk_vdf(filepath, sim.grid, sim.basis, sim.pool, sim.mgr, ix, iy)
+end
+
+function write_vtk_vdf(filepath::AbstractString, sim::Simulation, ix::Int, iy::Int, iz::Int)
+    return write_vtk_vdf(filepath, sim.grid, sim.basis, sim.pool, sim.mgr, ix, iy, iz)
 end
 
 end # module SimulationModule

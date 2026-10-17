@@ -49,8 +49,8 @@ struct DipoleField{FT} <: AbstractBackgroundField
 end
 
 function DipoleField(;
-    center::Tuple{Real, Real, Real} = (0.0, 0.0, 0.0),
-    moment::Tuple{Real, Real, Real} = (0.0, 0.0, -1.0),
+    center::Union{Tuple{Real, Real, Real}, AbstractVector{<:Real}} = (0.0, 0.0, 0.0),
+    moment::Union{Tuple{Real, Real, Real}, AbstractVector{<:Real}} = (0.0, 0.0, -1.0),
     core_radius::Real = 1.0,
     FT::Type = Float64
 )

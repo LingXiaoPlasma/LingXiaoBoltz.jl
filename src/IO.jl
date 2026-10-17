@@ -152,7 +152,47 @@ function load_checkpoint(filepath::AbstractString; backend = CPU(), MaxBlocks = 
     n_active = pool_dict["n_active"]
     capacity = MaxBlocks === nothing ? max(n_active, 64) : max(MaxBlocks, n_active)
 
-    if grid isa PhaseGrid2D3V
+    if grid isa PhaseGrid3D3V
+        Nx = size(fields_dict["Bx"], 4)
+        Ny = size(fields_dict["Bx"], 5)
+        Nz = size(fields_dict["Bx"], 6)
+        FTF = eltype(fields_dict["Bx"])
+
+        fields = allocate_fields_3d(backend, Nx, Ny, Nz; FTF = FTF)
+        copyto!(fields.Bx, fields_dict["Bx"])
+        copyto!(fields.By, fields_dict["By"])
+        copyto!(fields.Bz, fields_dict["Bz"])
+        copyto!(fields.psi, fields_dict["psi"])
+        copyto!(fields.Ex, fields_dict["Ex"])
+        copyto!(fields.Ey, fields_dict["Ey"])
+        copyto!(fields.Ez, fields_dict["Ez"])
+        copyto!(fields.n,  fields_dict["n"])
+        copyto!(fields.ux, fields_dict["ux"])
+        copyto!(fields.uy, fields_dict["uy"])
+        copyto!(fields.uz, fields_dict["uz"])
+        copyto!(fields.Pe, fields_dict["Pe"])
+
+        f_dev = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, 4, capacity)
+        f0_dev = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, 4, capacity)
+        rhs_dev = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, 4, capacity)
+        bcoords_dev = KernelAbstractions.zeros(backend, Int32, 6, capacity)
+        neigh_dev = KernelAbstractions.zeros(backend, Int32, 12, capacity)
+        f_bc_x_left  = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, capacity)
+        f_bc_x_right = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, capacity)
+        f_bc_y_left  = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, capacity)
+        f_bc_y_right = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, capacity)
+        f_bc_z_left  = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, capacity)
+        f_bc_z_right = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, capacity)
+
+        copyto!(view(f_dev, :, :, :, :, :, :, 1:n_active), pool_dict["f"])
+        copyto!(view(f0_dev, :, :, :, :, :, :, 1:n_active), pool_dict["f0"])
+        copyto!(view(bcoords_dev, :, 1:n_active), pool_dict["block_coords"])
+        copyto!(view(neigh_dev, :, 1:n_active), pool_dict["neighbors"])
+
+        pool = PhaseSpacePool3D3V(f_dev, f0_dev, rhs_dev, bcoords_dev, neigh_dev,
+                                  f_bc_x_left, f_bc_x_right, f_bc_y_left, f_bc_y_right,
+                                  f_bc_z_left, f_bc_z_right)
+    elseif grid isa PhaseGrid2D3V
         Nx = size(fields_dict["Bx"], 3)
         Ny = size(fields_dict["Bx"], 4)
         FTF = eltype(fields_dict["Bx"])
@@ -746,6 +786,83 @@ function write_vtk_fields(filepath::AbstractString,
     vtk["P_mag"] = @. 0.5 * B_mag^2
 
     return vtk_save(vtk)
+end
+
+"""
+    write_vtk_vdf(filepath::AbstractString, grid::PhaseGrid3D3V, basis::GLLBasis4,
+                  pool::PhaseSpacePool3D3V, mgr::BlockManager, ix::Int, iy::Int, iz::Int)
+
+Export 3D velocity distribution function f(vx, vy, vz) at 3D spatial element (ix, iy, iz) to a `.vtr` file.
+"""
+function write_vtk_vdf(filepath::AbstractString,
+                       grid::PhaseGrid3D3V,
+                       basis::GLLBasis4,
+                       pool::PhaseSpacePool3D3V,
+                       mgr::BlockManager,
+                       ix::Int,
+                       iy::Int,
+                       iz::Int)
+    coords = Array(pool.block_coords)
+    active_b = [b for b in 1:mgr.n_active if coords[1, b] == ix && coords[2, b] == iy && coords[3, b] == iz]
+    isempty(active_b) && return String[]
+
+    ivx_min = minimum(coords[4, b] for b in active_b)
+    ivx_max = maximum(coords[4, b] for b in active_b)
+    ivy_min = minimum(coords[5, b] for b in active_b)
+    ivy_max = maximum(coords[5, b] for b in active_b)
+    ivz_min = minimum(coords[6, b] for b in active_b)
+    ivz_max = maximum(coords[6, b] for b in active_b)
+
+    Nbx = ivx_max - ivx_min + 1
+    Nby = ivy_max - ivy_min + 1
+    Nbz = ivz_max - ivz_min + 1
+
+    ξ = basis.ξ
+    Nvx_pts = 1 + 3 * Nbx
+    Nvy_pts = 1 + 3 * Nby
+    Nvz_pts = 1 + 3 * Nbz
+
+    vx_pts = zeros(Float64, Nvx_pts)
+    vy_pts = zeros(Float64, Nvy_pts)
+    vz_pts = zeros(Float64, Nvz_pts)
+
+    for (k, ivx) in enumerate(ivx_min:ivx_max), β in 1:4
+        idx = (k == 1) ? β : 4 + 3 * (k - 2) + (β - 1)
+        vx_pts[idx] = grid.vmin[1] + grid.dv[1] * ((ivx - 1) + 0.5 * (ξ[β] + 1.0))
+    end
+    for (k, ivy) in enumerate(ivy_min:ivy_max), γ in 1:4
+        idx = (k == 1) ? γ : 4 + 3 * (k - 2) + (γ - 1)
+        vy_pts[idx] = grid.vmin[2] + grid.dv[2] * ((ivy - 1) + 0.5 * (ξ[γ] + 1.0))
+    end
+    for (k, ivz) in enumerate(ivz_min:ivz_max), δ in 1:4
+        idx = (k == 1) ? δ : 4 + 3 * (k - 2) + (δ - 1)
+        vz_pts[idx] = grid.vmin[3] + grid.dv[3] * ((ivz - 1) + 0.5 * (ξ[δ] + 1.0))
+    end
+
+    f_data = zeros(Float64, Nvx_pts, Nvy_pts, Nvz_pts)
+    f_arr = Array(pool.f)
+
+    for b in active_b
+        ivx = coords[4, b]
+        ivy = coords[5, b]
+        ivz = coords[6, b]
+        kx = ivx - ivx_min + 1
+        ky = ivy - ivy_min + 1
+        kz = ivz - ivz_min + 1
+
+        for δ in 1:4, γ in 1:4, β in 1:4
+            idx_x = (kx == 1) ? β : 4 + 3 * (kx - 2) + (β - 1)
+            idx_y = (ky == 1) ? γ : 4 + 3 * (ky - 2) + (γ - 1)
+            idx_z = (kz == 1) ? δ : 4 + 3 * (kz - 2) + (δ - 1)
+            f_data[idx_x, idx_y, idx_z] = f_arr[β, γ, δ, 1, 1, 1, b]
+        end
+    end
+
+    out_file = filepath * ".vtr"
+    vtk_grid(filepath, vx_pts, vy_pts, vz_pts) do vtk
+        vtk["f"] = f_data
+    end
+    return [out_file]
 end
 
 function save_checkpoint(filepath::AbstractString,

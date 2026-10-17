@@ -3,6 +3,7 @@ module Obstacles
 using StaticArrays
 using ..BasisGLL: GLLBasis4
 using ..Grids2D: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V
+using ..Grids3D: PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V
 
 export SphericalObstacle,
        is_inside_obstacle,
@@ -291,6 +292,35 @@ function apply_obstacle_fields_3d!(
         end
     end
     return nothing
+end
+
+"""
+    apply_obstacle_particles_3d!(pool, obs, grid, basis, n_active)
+
+Apply obstacle particle absorption to 3D3V phase-space pool.
+"""
+function apply_obstacle_particles_3d!(
+    pool::PhaseSpacePool3D3V,
+    obs::SphericalObstacle,
+    grid::PhaseGrid3D3V,
+    basis::GLLBasis4,
+    n_active::Integer = size(pool.block_coords, 2)
+)
+    apply_obstacle_particles_3d!(pool.f, pool.block_coords, obs, grid.xmin, grid.ymin, grid.zmin, grid.dx, grid.dy, grid.dz, basis, n_active)
+end
+
+"""
+    apply_obstacle_fields_3d!(fields, obs, grid, basis)
+
+Apply obstacle electrodynamic boundary conditions to 3D hybrid fields.
+"""
+function apply_obstacle_fields_3d!(
+    fields::HybridFields3D,
+    obs::SphericalObstacle,
+    grid::PhaseGrid3D3V,
+    basis::GLLBasis4
+)
+    apply_obstacle_fields_3d!(fields.Bx, fields.By, fields.Bz, fields.Ex, fields.Ey, fields.Ez, fields.psi, obs, grid.xmin, grid.ymin, grid.zmin, grid.dx, grid.dy, grid.dz, basis)
 end
 
 end # module Obstacles

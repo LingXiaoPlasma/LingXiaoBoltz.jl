@@ -18,6 +18,7 @@ makedocs(;
         "Mathematical Formulation" => "mathematical_formulation.md",
         "CFL Alleviation & Steppers" => "cfl_alleviation.md",
         "Spatial AMR & Scaling" => "spatial_amr_scaling.md",
+        "3D Space Physics & Obstacles" => "space_physics_obstacles.md",
         "Visualization & I/O" => "visualization.md",
         "Benchmarks" => "benchmarks.md",
         "API Reference" => "api.md",

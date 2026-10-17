@@ -23,6 +23,7 @@ const navTemp = {
 { text: 'Mathematical Formulation', link: '/mathematical_formulation' },
 { text: 'CFL Alleviation & Steppers', link: '/cfl_alleviation' },
 { text: 'Spatial AMR & Scaling', link: '/spatial_amr_scaling' },
+{ text: '3D Space Physics & Obstacles', link: '/space_physics_obstacles' },
 { text: 'Visualization & I/O', link: '/visualization' },
 { text: 'Benchmarks', link: '/benchmarks' },
 { text: 'API Reference', link: '/api' }]
@@ -107,6 +108,7 @@ export default defineConfig({
 { text: 'Mathematical Formulation', link: '/mathematical_formulation' },
 { text: 'CFL Alleviation & Steppers', link: '/cfl_alleviation' },
 { text: 'Spatial AMR & Scaling', link: '/spatial_amr_scaling' },
+{ text: '3D Space Physics & Obstacles', link: '/space_physics_obstacles' },
 { text: 'Visualization & I/O', link: '/visualization' },
 { text: 'Benchmarks', link: '/benchmarks' },
 { text: 'API Reference', link: '/api' }]
