@@ -24,6 +24,7 @@ Modules = [
     VlasovDG.IO,
     VlasovDG.SimulationModule,
     VlasovDG.SpatialAMR,
-    VlasovDG.DistributedDomain
+    VlasovDG.DistributedDomain,
+    VlasovDG.MultiSpecies
 ]
 ```

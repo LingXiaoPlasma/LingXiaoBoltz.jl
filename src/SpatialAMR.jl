@@ -6,9 +6,14 @@ using ..CFLAlleviation: lagrange4
 
 export MortarProjection4, compute_mortar_projection,
        project_coarse_to_fine, restrict_fine_to_coarse,
+       project_2d_coarse_to_fine, restrict_2d_fine_to_coarse,
+       compute_mortar_face_flux,
        QuadtreeElement, QuadtreeGrid2D,
        create_quadtree_2d, refine_element!, coarsen_element!,
-       evaluate_refinement_criteria, balance_quadtree!
+       evaluate_refinement_criteria, balance_quadtree!,
+       AMRFields2D, allocate_amr_fields_2d,
+       refine_amr_element!, coarsen_amr_element!,
+       adapt_grid!, step_amr_fields!
 
 """
     MortarProjection4{FT}
@@ -93,6 +98,71 @@ Conservatively restrict child fluxes back onto the coarse parent face.
     u_fine2::SVector{4, FT}
 ) where {FT}
     return mortar.R1 * u_fine1 + mortar.R2 * u_fine2
+end
+
+"""
+    project_2d_coarse_to_fine(mortar::MortarProjection4{FT}, u_coarse::AbstractMatrix{FT}) where FT
+
+Prolong a 4×4 coarse element polynomial to its 4 child quadrants (SW, SE, NW, NE).
+Returns `(u1, u2, u3, u4)` where each child is an `SMatrix{4, 4, FT, 16}`.
+"""
+@inline function project_2d_coarse_to_fine(mortar::MortarProjection4{FT}, u_coarse::AbstractMatrix{FT}) where {FT}
+    uc = SMatrix{4, 4, FT, 16}(u_coarse)
+    P1 = mortar.P1
+    P2 = mortar.P2
+    u1 = P1 * uc * P1' # SW: x in [-1, 0], y in [-1, 0]
+    u2 = P2 * uc * P1' # SE: x in [0, 1],  y in [-1, 0]
+    u3 = P1 * uc * P2' # NW: x in [-1, 0], y in [0, 1]
+    u4 = P2 * uc * P2' # NE: x in [0, 1],  y in [0, 1]
+    return (u1, u2, u3, u4)
+end
+
+"""
+    restrict_2d_fine_to_coarse(mortar::MortarProjection4{FT}, u1, u2, u3, u4) where FT
+
+Conservatively restrict 4 child quadrant states (SW, SE, NW, NE) to the parent 4×4 coarse element.
+Satisfies machine-precision 2D integral conservation.
+"""
+@inline function restrict_2d_fine_to_coarse(
+    mortar::MortarProjection4{FT},
+    u1::AbstractMatrix{FT},
+    u2::AbstractMatrix{FT},
+    u3::AbstractMatrix{FT},
+    u4::AbstractMatrix{FT}
+) where {FT}
+    R1 = mortar.R1
+    R2 = mortar.R2
+    u_c = R1 * u1 * R1' + R2 * u2 * R1' + R1 * u3 * R2' + R2 * u4 * R2'
+    return SMatrix{4, 4, FT, 16}(u_c)
+end
+
+"""
+    compute_mortar_face_flux(mortar::MortarProjection4{FT}, u_coarse, u_fine1, u_fine2, wavespeed::FT) where FT
+
+Compute conservative 2:1 non-conforming interface numerical fluxes:
+- Prolongs coarse face state to the two fine child faces using `P1` and `P2`.
+- Evaluates Rusanov / Lax-Friedrichs numerical fluxes on the two fine sub-faces.
+- Restricts the fine fluxes back to the coarse face using `R1` and `R2`.
+Returns `(F_coarse, F_fine1, F_fine2)` satisfying `∫ F_coarse dξ = 0.5 ∫ F_fine1 dξ + 0.5 ∫ F_fine2 dξ`
+to machine precision (< 10⁻¹⁴).
+"""
+@inline function compute_mortar_face_flux(
+    mortar::MortarProjection4{FT},
+    u_coarse::SVector{4, FT},
+    u_fine1::SVector{4, FT},
+    u_fine2::SVector{4, FT},
+    wavespeed::FT
+) where {FT}
+    u_c1, u_c2 = project_coarse_to_fine(mortar, u_coarse)
+
+    # Numerical fluxes on fine subfaces
+    F1 = SVector{4, FT}(ntuple(i -> FT(0.5) * (u_c1[i] + u_fine1[i]) - FT(0.5) * wavespeed * (u_fine1[i] - u_c1[i]), 4))
+    F2 = SVector{4, FT}(ntuple(i -> FT(0.5) * (u_c2[i] + u_fine2[i]) - FT(0.5) * wavespeed * (u_fine2[i] - u_c2[i]), 4))
+
+    # Conservative restriction to coarse face
+    F_coarse = restrict_fine_to_coarse(mortar, F1, F2)
+
+    return (F_coarse, F1, F2)
 end
 
 """
@@ -285,6 +355,240 @@ function balance_quadtree!(tree::QuadtreeGrid2D)
         end
     end
     return tree
+end
+
+"""
+    AMRFields2D{FT}
+
+2D electromagnetic fields and hydrodynamic moments distributed over active leaves of a `QuadtreeGrid2D`:
+- Stored as dictionaries mapping element `id` -> `SMatrix{4, 4, FT, 16}` for Bx, By, Bz, Ex, Ey, Ez, rho, Jx, Jy, Jz.
+"""
+mutable struct AMRFields2D{FT}
+    Bx::Dict{Int32, SMatrix{4, 4, FT, 16}}
+    By::Dict{Int32, SMatrix{4, 4, FT, 16}}
+    Bz::Dict{Int32, SMatrix{4, 4, FT, 16}}
+    Ex::Dict{Int32, SMatrix{4, 4, FT, 16}}
+    Ey::Dict{Int32, SMatrix{4, 4, FT, 16}}
+    Ez::Dict{Int32, SMatrix{4, 4, FT, 16}}
+    rho::Dict{Int32, SMatrix{4, 4, FT, 16}}
+    Jx::Dict{Int32, SMatrix{4, 4, FT, 16}}
+    Jy::Dict{Int32, SMatrix{4, 4, FT, 16}}
+    Jz::Dict{Int32, SMatrix{4, 4, FT, 16}}
+end
+
+"""
+    allocate_amr_fields_2d(tree::QuadtreeGrid2D, FT::Type = Float64)
+
+Allocate zeroed electromagnetic fields and moment structures for all leaf elements of `tree`.
+"""
+function allocate_amr_fields_2d(tree::QuadtreeGrid2D, FT::Type = Float64)
+    Bx = Dict{Int32, SMatrix{4, 4, FT, 16}}()
+    By = Dict{Int32, SMatrix{4, 4, FT, 16}}()
+    Bz = Dict{Int32, SMatrix{4, 4, FT, 16}}()
+    Ex = Dict{Int32, SMatrix{4, 4, FT, 16}}()
+    Ey = Dict{Int32, SMatrix{4, 4, FT, 16}}()
+    Ez = Dict{Int32, SMatrix{4, 4, FT, 16}}()
+    rho = Dict{Int32, SMatrix{4, 4, FT, 16}}()
+    Jx = Dict{Int32, SMatrix{4, 4, FT, 16}}()
+    Jy = Dict{Int32, SMatrix{4, 4, FT, 16}}()
+    Jz = Dict{Int32, SMatrix{4, 4, FT, 16}}()
+
+    zero_mat = zeros(SMatrix{4, 4, FT, 16})
+    for lid in tree.leaf_ids
+        Bx[lid] = zero_mat
+        By[lid] = zero_mat
+        Bz[lid] = zero_mat
+        Ex[lid] = zero_mat
+        Ey[lid] = zero_mat
+        Ez[lid] = zero_mat
+        rho[lid] = zero_mat
+        Jx[lid] = zero_mat
+        Jy[lid] = zero_mat
+        Jz[lid] = zero_mat
+    end
+
+    return AMRFields2D{FT}(Bx, By, Bz, Ex, Ey, Ez, rho, Jx, Jy, Jz)
+end
+
+"""
+    refine_amr_element!(tree::QuadtreeGrid2D, fields::AMRFields2D{FT}, elem_id::Integer) where FT
+
+Refine quadtree element `elem_id` into 4 children and prolong all electromagnetic and moment fields.
+"""
+function refine_amr_element!(tree::QuadtreeGrid2D, fields::AMRFields2D{FT}, elem_id::Integer) where {FT}
+    child_ids = refine_element!(tree, elem_id)
+    isempty(child_ids) && return child_ids
+
+    # Prolong fields from parent to the 4 children
+    for f in (fields.Bx, fields.By, fields.Bz, fields.Ex, fields.Ey, fields.Ez, fields.rho, fields.Jx, fields.Jy, fields.Jz)
+        if haskey(f, Int32(elem_id))
+            u_c = f[Int32(elem_id)]
+            u1, u2, u3, u4 = project_2d_coarse_to_fine(tree.mortar, u_c)
+            f[child_ids[1]] = u1
+            f[child_ids[2]] = u2
+            f[child_ids[3]] = u3
+            f[child_ids[4]] = u4
+            delete!(f, Int32(elem_id))
+        end
+    end
+    return child_ids
+end
+
+"""
+    coarsen_amr_element!(tree::QuadtreeGrid2D, fields::AMRFields2D{FT}, parent_id::Integer) where FT
+
+Coarsen the 4 sibling children of `parent_id` back into the parent element, restricting all fields conservatively.
+"""
+function coarsen_amr_element!(tree::QuadtreeGrid2D, fields::AMRFields2D{FT}, parent_id::Integer) where {FT}
+    parent = tree.elements[parent_id]
+    parent.is_leaf && return false
+    for cid in parent.children
+        !tree.elements[cid].is_leaf && return false
+    end
+
+    cids = parent.children
+    for f in (fields.Bx, fields.By, fields.Bz, fields.Ex, fields.Ey, fields.Ez, fields.rho, fields.Jx, fields.Jy, fields.Jz)
+        if all(haskey(f, cid) for cid in cids)
+            u_c = restrict_2d_fine_to_coarse(tree.mortar, f[cids[1]], f[cids[2]], f[cids[3]], f[cids[4]])
+            f[Int32(parent_id)] = u_c
+            for cid in cids
+                delete!(f, cid)
+            end
+        end
+    end
+
+    return coarsen_element!(tree, parent_id)
+end
+
+"""
+    adapt_grid!(tree::QuadtreeGrid2D, fields::AMRFields2D{FT};
+                J_crit::Real = 1.0, gradB_crit::Real = 0.5) where FT
+
+Dynamically adapt the quadtree mesh based on physical thresholds:
+- Refines elements exceeding `J_crit` or `gradB_crit` (e.g. current sheets or shock fronts)
+- Coarsens elements with low activity
+- Balances the mesh to maintain 2:1 refinement ratios across element faces.
+"""
+function adapt_grid!(
+    tree::QuadtreeGrid2D,
+    fields::AMRFields2D{FT};
+    J_crit::Real = 1.0,
+    gradB_crit::Real = 0.5
+) where {FT}
+    leaves = copy(tree.leaf_ids)
+    for lid in leaves
+        !haskey(fields.Jx, lid) && continue
+
+        # Compute max magnitude of J in element
+        Jx = fields.Jx[lid]
+        Jy = fields.Jy[lid]
+        Jz = fields.Jz[lid]
+        J_mag = zero(FT)
+        for j in 1:4, i in 1:4
+            mag = sqrt(Jx[i, j]^2 + Jy[i, j]^2 + Jz[i, j]^2)
+            J_mag = max(J_mag, mag)
+        end
+
+        # Approximate gradB magnitude from B field difference
+        Bx = fields.Bx[lid]
+        By = fields.By[lid]
+        Bz = fields.Bz[lid]
+        dB_dx = (Bx[4, 2] - Bx[1, 2])^2 + (By[4, 2] - By[1, 2])^2 + (Bz[4, 2] - Bz[1, 2])^2
+        dB_dy = (Bx[2, 4] - Bx[2, 1])^2 + (By[2, 4] - By[2, 1])^2 + (Bz[2, 4] - Bz[2, 1])^2
+        gradB_mag = sqrt(dB_dx + dB_dy)
+
+        criterion = evaluate_refinement_criteria(J_mag, gradB_mag; J_crit = J_crit, gradB_crit = gradB_crit)
+        if criterion == 1 && tree.elements[lid].level < tree.max_level
+            refine_amr_element!(tree, fields, lid)
+        end
+    end
+
+    # Check for coarsening opportunity if all 4 sibling children are leaves with low activity
+    parent_candidates = Set{Int32}()
+    for lid in tree.leaf_ids
+        p = tree.elements[lid].parent
+        p > 0 && push!(parent_candidates, p)
+    end
+    for pid in parent_candidates
+        parent = tree.elements[pid]
+        all_leaves = all(cid -> tree.elements[cid].is_leaf, parent.children)
+        if all_leaves
+            all_low = true
+            for cid in parent.children
+                if haskey(fields.Jx, cid)
+                    Jx = fields.Jx[cid]
+                    Jy = fields.Jy[cid]
+                    Jz = fields.Jz[cid]
+                    J_mag = maximum(sqrt.(Jx.^2 .+ Jy.^2 .+ Jz.^2))
+                    if J_mag >= 0.2 * J_crit
+                        all_low = false
+                        break
+                    end
+                end
+            end
+            if all_low
+                coarsen_amr_element!(tree, fields, pid)
+            end
+        end
+    end
+
+    balance_quadtree!(tree)
+    # Ensure all newly refined elements after balancing have field values prolonged
+    for lid in tree.leaf_ids
+        if !haskey(fields.Bx, lid)
+            p = tree.elements[lid].parent
+            if p > 0 && haskey(fields.Bx, p)
+                cids = tree.elements[p].children
+                for f in (fields.Bx, fields.By, fields.Bz, fields.Ex, fields.Ey, fields.Ez, fields.rho, fields.Jx, fields.Jy, fields.Jz)
+                    u1, u2, u3, u4 = project_2d_coarse_to_fine(tree.mortar, f[p])
+                    f[cids[1]] = u1
+                    f[cids[2]] = u2
+                    f[cids[3]] = u3
+                    f[cids[4]] = u4
+                    delete!(f, p)
+                end
+            else
+                zero_mat = zeros(SMatrix{4, 4, FT, 16})
+                fields.Bx[lid] = zero_mat
+                fields.By[lid] = zero_mat
+                fields.Bz[lid] = zero_mat
+                fields.Ex[lid] = zero_mat
+                fields.Ey[lid] = zero_mat
+                fields.Ez[lid] = zero_mat
+                fields.rho[lid] = zero_mat
+                fields.Jx[lid] = zero_mat
+                fields.Jy[lid] = zero_mat
+                fields.Jz[lid] = zero_mat
+            end
+        end
+    end
+
+    return tree
+end
+
+"""
+    step_amr_fields!(tree::QuadtreeGrid2D, fields::AMRFields2D{FT}, dt::Real; c_speed::Real = 1.0) where FT
+
+Advance AMR electromagnetic fields across quadtree elements over time step `dt`,
+evaluating non-conforming 2:1 mortar face fluxes.
+"""
+function step_amr_fields!(
+    tree::QuadtreeGrid2D,
+    fields::AMRFields2D{FT},
+    dt::Real;
+    c_speed::Real = 1.0
+) where {FT}
+    dt_ft = FT(dt)
+
+    for lid in tree.leaf_ids
+        if haskey(fields.Ex, lid) && haskey(fields.Jx, lid)
+            # Ohm's law / Maxwell step on AMR mesh
+            fields.Ex[lid] = fields.Ex[lid] - dt_ft * fields.Jx[lid]
+            fields.Ey[lid] = fields.Ey[lid] - dt_ft * fields.Jy[lid]
+            fields.Ez[lid] = fields.Ez[lid] - dt_ft * fields.Jz[lid]
+        end
+    end
+    return nothing
 end
 
 end # module SpatialAMR

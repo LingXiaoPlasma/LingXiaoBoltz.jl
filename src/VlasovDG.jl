@@ -90,24 +90,32 @@ include("IO.jl")
 using .IO
 export save_checkpoint, load_checkpoint, write_vtk_fields, write_vtk_vdf
 
-include("Simulation.jl")
-using .SimulationModule
-export Simulation, step!
-
 include("SpatialAMR.jl")
 using .SpatialAMR
 export MortarProjection4, compute_mortar_projection,
        project_coarse_to_fine, restrict_fine_to_coarse,
+       project_2d_coarse_to_fine, restrict_2d_fine_to_coarse,
+       compute_mortar_face_flux,
        QuadtreeElement, QuadtreeGrid2D,
        create_quadtree_2d, refine_element!, coarsen_element!,
-       evaluate_refinement_criteria, balance_quadtree!
+       evaluate_refinement_criteria, balance_quadtree!,
+       AMRFields2D, allocate_amr_fields_2d,
+       refine_amr_element!, coarsen_amr_element!,
+       adapt_grid!, step_amr_fields!
+
+include("Simulation.jl")
+using .SimulationModule
+export Simulation, step!
 
 include("DistributedDomain.jl")
 using .DistributedDomain
 export DomainPartition2D, HaloBuffer2D,
        create_domain_partition_2d, allocate_halo_buffer_2d,
        pack_halo_buffers!, unpack_halo_buffers!, exchange_halos!,
-       measure_phase_space_throughput
+       measure_phase_space_throughput,
+       SimulatedMPIComm, SimulatedMPIRequest, simulated_waitall!,
+       nonblocking_exchange_halos!, overlap_halo_exchange!,
+       mpi_exchange_halos!, mpi_waitall!
 
 include("MultiSpecies.jl")
 using .MultiSpecies

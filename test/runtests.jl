@@ -82,6 +82,14 @@ using VlasovDG
         include("test_parity_multispecies.jl")
     end
 
+    @testset "Coupled Spatial AMR & Mortar Fluxes" begin
+        include("test_coupled_amr.jl")
+    end
+
+    @testset "Distributed MPI Halo Exchange Harness" begin
+        include("test_mpi_distributed.jl")
+    end
+
     @testset "Aqua QA" begin
         include("test_aqua.jl")
     end

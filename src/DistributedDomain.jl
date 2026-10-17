@@ -7,7 +7,10 @@ using ..Grids2D: PhaseGrid2D3V, HybridFields2D
 export DomainPartition2D, HaloBuffer2D,
        create_domain_partition_2d, allocate_halo_buffer_2d,
        pack_halo_buffers!, unpack_halo_buffers!, exchange_halos!,
-       measure_phase_space_throughput
+       measure_phase_space_throughput,
+       SimulatedMPIComm, SimulatedMPIRequest, simulated_waitall!,
+       nonblocking_exchange_halos!, overlap_halo_exchange!,
+       mpi_exchange_halos!, mpi_waitall!
 
 """
     DomainPartition2D
@@ -206,5 +209,162 @@ function measure_phase_space_throughput(n_dofs::Integer, n_steps::Integer, elaps
     elapsed_seconds <= 0.0 && return 0.0
     return (Float64(n_dofs) * Float64(n_steps)) / (elapsed_seconds * 1e6)
 end
+
+"""
+    SimulatedMPIComm
+
+In-memory communication channel simulating non-blocking MPI point-to-point exchanges across ranks:
+- `rank`: Current rank ID (0-indexed)
+- `size`: Total number of ranks
+- `mailbox`: Shared dictionary mapping `(dest, tag)` -> message data
+"""
+struct SimulatedMPIComm
+    rank::Int
+    size::Int
+    mailbox::Dict{Tuple{Int, Int}, Any}
+end
+
+SimulatedMPIComm(rank::Int, size::Int) = SimulatedMPIComm(rank, size, Dict{Tuple{Int, Int}, Any}())
+
+"""
+    SimulatedMPIRequest
+
+Asynchronous request handle tracking in-flight simulated non-blocking sends and receives.
+"""
+mutable struct SimulatedMPIRequest
+    completed::Bool
+    action::Function
+end
+
+"""
+    simulated_waitall!(requests::Vector{SimulatedMPIRequest})
+
+Wait for all pending simulated non-blocking communication requests to complete.
+"""
+@inline function simulated_waitall!(requests::Vector{SimulatedMPIRequest})
+    for req in requests
+        if !req.completed
+            req.action()
+            req.completed = true
+        end
+    end
+    return nothing
+end
+
+"""
+    nonblocking_exchange_halos!(halo::HaloBuffer2D, partition::DomainPartition2D, comm::SimulatedMPIComm; tag_base::Int = 100)
+
+Initiate non-blocking halo exchange across subdomain boundaries using `SimulatedMPIComm`.
+Returns a vector of `SimulatedMPIRequest` handles allowing concurrent overlapping with interior DG volume evaluations.
+"""
+function nonblocking_exchange_halos!(
+    halo::HaloBuffer2D,
+    partition::DomainPartition2D,
+    comm::SimulatedMPIComm;
+    tag_base::Int = 100
+)
+    requests = SimulatedMPIRequest[]
+    left_r, right_r, bot_r, top_r = partition.neighbors
+    my_rank = partition.rank
+
+    # Left neighbor
+    if left_r >= 0
+        tag_send = tag_base + my_rank * 10 + 1
+        let tag_recv = tag_base + left_r * 10 + 2
+            comm.mailbox[(left_r, tag_send)] = copy(halo.send_left)
+            req_recv = SimulatedMPIRequest(false, () -> begin
+                if haskey(comm.mailbox, (my_rank, tag_recv))
+                    copyto!(halo.recv_left, comm.mailbox[(my_rank, tag_recv)])
+                end
+            end)
+            push!(requests, req_recv)
+        end
+    end
+
+    # Right neighbor
+    if right_r >= 0
+        tag_send = tag_base + my_rank * 10 + 2
+        let tag_recv = tag_base + right_r * 10 + 1
+            comm.mailbox[(right_r, tag_send)] = copy(halo.send_right)
+            req_recv = SimulatedMPIRequest(false, () -> begin
+                if haskey(comm.mailbox, (my_rank, tag_recv))
+                    copyto!(halo.recv_right, comm.mailbox[(my_rank, tag_recv)])
+                end
+            end)
+            push!(requests, req_recv)
+        end
+    end
+
+    # Bottom neighbor
+    if bot_r >= 0
+        tag_send = tag_base + my_rank * 10 + 3
+        let tag_recv = tag_base + bot_r * 10 + 4
+            comm.mailbox[(bot_r, tag_send)] = copy(halo.send_bottom)
+            req_recv = SimulatedMPIRequest(false, () -> begin
+                if haskey(comm.mailbox, (my_rank, tag_recv))
+                    copyto!(halo.recv_bottom, comm.mailbox[(my_rank, tag_recv)])
+                end
+            end)
+            push!(requests, req_recv)
+        end
+    end
+
+    # Top neighbor
+    if top_r >= 0
+        tag_send = tag_base + my_rank * 10 + 4
+        let tag_recv = tag_base + top_r * 10 + 3
+            comm.mailbox[(top_r, tag_send)] = copy(halo.send_top)
+            req_recv = SimulatedMPIRequest(false, () -> begin
+                if haskey(comm.mailbox, (my_rank, tag_recv))
+                    copyto!(halo.recv_top, comm.mailbox[(my_rank, tag_recv)])
+                end
+            end)
+            push!(requests, req_recv)
+        end
+    end
+
+    return requests
+end
+
+"""
+    overlap_halo_exchange!(halo::HaloBuffer2D, partition::DomainPartition2D, comm::SimulatedMPIComm, inner_work_fn::Function)
+
+Execute communication-computation overlap:
+1. Initiates non-blocking halo exchanges across subdomain boundaries
+2. Concurrently computes `inner_work_fn()` for inner-domain DG degrees of freedom
+3. Waits for all boundary transfers to complete (`simulated_waitall!`)
+"""
+function overlap_halo_exchange!(
+    halo::HaloBuffer2D,
+    partition::DomainPartition2D,
+    comm::SimulatedMPIComm,
+    inner_work_fn::Function
+)
+    requests = nonblocking_exchange_halos!(halo, partition, comm)
+    inner_result = inner_work_fn()
+    simulated_waitall!(requests)
+    return inner_result
+end
+
+# Generic fallback stubs for MPI.jl extensions
+"""
+    mpi_exchange_halos!(halo::HaloBuffer2D, partition::DomainPartition2D, comm; tag_base=100)
+
+Interface function overloaded when `MPI.jl` is loaded to launch non-blocking `MPI_Isend` and `MPI_Irecv!`.
+"""
+function mpi_exchange_halos! end
+
+"""
+    mpi_waitall!(requests)
+
+Interface function overloaded when `MPI.jl` is loaded to call `MPI.Waitall!`.
+"""
+function mpi_waitall! end
+
+# Default fallback for SimulatedMPIComm
+mpi_exchange_halos!(halo::HaloBuffer2D, partition::DomainPartition2D, comm::SimulatedMPIComm; tag_base::Int = 100) =
+    nonblocking_exchange_halos!(halo, partition, comm; tag_base = tag_base)
+
+mpi_waitall!(requests::Vector{SimulatedMPIRequest}) = simulated_waitall!(requests)
 
 end # module DistributedDomain

@@ -11,6 +11,8 @@ using ..Grids2D: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V,
 using ..BlockSparse: create_sparse_grid_1d3v
 using ..TimeIntegration: ssp_rk3_hybrid_step!, ssp_rk2_lowstorage_hybrid_step!, compute_vlasov_dt,
                          ssp_rk3_hybrid_step_2d!, ssp_rk2_lowstorage_hybrid_step_2d!
+using ..SpatialAMR: QuadtreeGrid2D, AMRFields2D, create_quadtree_2d, allocate_amr_fields_2d,
+                    adapt_grid!, step_amr_fields!
 import ..IO: save_checkpoint, load_checkpoint, write_vtk_fields, write_vtk_vdf
 
 export Simulation, step!, save_checkpoint, write_vtk_fields, write_vtk_vdf
@@ -103,13 +105,44 @@ function Simulation(backend;
                     ch::Real = 1.0,
                     cp::Real = 0.1,
                     cfl::Real = 0.4,
+                    amr::Bool = false,
+                    max_amr_level::Integer = 3,
+                    adapt_interval::Integer = 5,
                     periodic_x::Bool = true,
                     periodic_y::Bool = true,
                     periodic_v::Bool = false)
     basis = gll_basis4(FT)
     actual_dim = dim === nothing ? ((Ny !== nothing || y_bounds !== nothing) ? 2 : 1) : dim
 
-    if actual_dim == 2
+    if actual_dim == 2 && amr
+        actual_Ny = Ny === nothing ? Nx : Ny
+        actual_yb = y_bounds === nothing ? x_bounds : y_bounds
+        tree = create_quadtree_2d(Nx, actual_Ny; x_bounds = x_bounds, y_bounds = actual_yb, max_level = Int(max_amr_level))
+        amr_fields = allocate_amr_fields_2d(tree, FT)
+        res = create_dense_grid_2d3v(backend;
+            Nx = Nx,
+            Ny = actual_Ny,
+            Nv = Nv,
+            x_bounds = x_bounds,
+            y_bounds = actual_yb,
+            v_bounds = v_bounds,
+            FT = FT,
+            FTF = FTF,
+            qm = qm,
+            ch = ch,
+            cp = cp,
+            periodic_x = periodic_x,
+            periodic_y = periodic_y,
+            periodic_v = periodic_v,
+            low_storage = low_storage
+        )
+        grid, pool, fields, mgr = tree, res.pool, amr_fields, res.mgr
+        meta = Dict{String, Any}("amr" => true, "adapt_interval" => Int(adapt_interval))
+        return Simulation{FT, FTF, typeof(grid), typeof(basis), typeof(fields), typeof(pool), typeof(mgr), typeof(backend)}(
+            grid, basis, fields, pool, mgr, backend,
+            zero(FT), 0, zero(FT), FT(cfl), 1, stepper, meta
+        )
+    elseif actual_dim == 2
         actual_Ny = Ny === nothing ? Nx : Ny
         actual_yb = y_bounds === nothing ? x_bounds : y_bounds
         res = create_dense_grid_2d3v(backend;
@@ -185,6 +218,19 @@ function step!(sim::Simulation;
                apply_limiter = true,
                boundary_cond = nothing,
                kwargs...)
+    if sim.grid isa QuadtreeGrid2D
+        actual_dt = dt === nothing ? typeof(sim.t)(0.01) : typeof(sim.t)(dt)
+        sim.dt = actual_dt
+        adapt_interval = get(sim.metadata, "adapt_interval", 5)
+        if sim.step > 0 && sim.step % adapt_interval == 0
+            adapt_grid!(sim.grid, sim.fields; kwargs...)
+        end
+        step_amr_fields!(sim.grid, sim.fields, actual_dt; kwargs...)
+        sim.t += actual_dt
+        sim.step += 1
+        return actual_dt
+    end
+
     actual_dt = dt === nothing ? compute_vlasov_dt(sim.grid, sim.fields, sim.basis; c_cfl = cfl) : dt
     sim.dt = actual_dt
 
