@@ -42,6 +42,10 @@ using VlasovDG
         include("test_shock_tube.jl")
     end
 
+    @testset "Dynamic Block-Sparse Velocity Grid" begin
+        include("test_sparse.jl")
+    end
+
     @testset "Aqua QA" begin
         include("test_aqua.jl")
     end

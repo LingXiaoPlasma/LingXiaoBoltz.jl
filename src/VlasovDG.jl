@@ -48,4 +48,12 @@ using .Diagnostics
 export compute_total_energy, compute_total_mass,
        extract_vdf_slice_vx_vy, extract_vdf_slice_x_vx
 
+include("BlockSparse.jl")
+using .BlockSparse
+export create_sparse_grid_1d3v,
+       activate_halo_blocks!,
+       prune_empty_blocks!,
+       reorder_and_compact_blocks!,
+       get_active_block_ratio
+
 end # module VlasovDG
