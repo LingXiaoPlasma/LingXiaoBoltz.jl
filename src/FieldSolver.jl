@@ -1,0 +1,214 @@
+module FieldSolver
+
+using KernelAbstractions
+using StaticArrays
+using ..BasisGLL
+using ..Grids
+
+export solve_fields_subcycled!, compute_ohm_electric_field!,
+       spatial_derivative_gll!, faraday_rhs!
+
+"""
+    spatial_derivative_gll!(dU, U, basis, dx_inv; periodic=true)
+
+Compute the 1D DG-GLL spatial derivative dU/dx of an array `U` of size `(4, Nx)`.
+Uses strong DG-GLL form with central interface flux.
+"""
+function spatial_derivative_gll!(
+    dU::AbstractMatrix{FT},
+    U::AbstractMatrix{FT},
+    basis::GLLBasis4,
+    dx_inv::Real;
+    periodic::Bool = true
+) where {FT}
+    Nx = size(U, 2)
+    D = basis.D
+    w_inv = basis.w_inv
+    factor = FT(2 * dx_inv)
+
+    for ix in 1:Nx
+        # Neighbor cell indices
+        ix_p = ix < Nx ? ix + 1 : (periodic ? 1 : 0)
+        ix_m = ix > 1  ? ix - 1 : (periodic ? Nx : 0)
+
+        # Traces at right face (α = 4)
+        u_4 = U[4, ix]
+        u_R_ext = ix_p > 0 ? U[1, ix_p] : u_4
+        # Central flux jump
+        flux_jump_R = FT(0.5) * (u_R_ext - u_4)
+
+        # Traces at left face (α = 1)
+        u_1 = U[1, ix]
+        u_L_ext = ix_m > 0 ? U[4, ix_m] : u_1
+        # Central flux jump
+        flux_jump_L = FT(0.5) * (u_L_ext - u_1)
+
+        for α in 1:4
+            # Volume derivative
+            vol = D[α, 1] * U[1, ix] + D[α, 2] * U[2, ix] + D[α, 3] * U[3, ix] + D[α, 4] * U[4, ix]
+
+            # Boundary SAT penalties
+            sat = zero(FT)
+            if α == 4
+                sat += flux_jump_R * w_inv[4]
+            elseif α == 1
+                sat -= flux_jump_L * w_inv[1]
+            end
+
+            dU[α, ix] = factor * (vol + sat)
+        end
+    end
+    return nothing
+end
+
+"""
+    compute_ohm_electric_field!(fields, basis, dx_inv; Te=0.0, eta=0.0, n_floor=1e-4, periodic=true)
+
+Compute electric field E = (Ex, Ey, Ez) from Generalized Ohm's Law:
+E = -u_i × B + (J × B) / n - ∇Pe / n + η J
+"""
+function compute_ohm_electric_field!(
+    fields::HybridFields1D{FTF},
+    basis::GLLBasis4,
+    dx_inv::Real;
+    Te::Real = 0.0,
+    eta::Real = 0.0,
+    n_floor::Real = 1e-4,
+    periodic::Bool = true
+) where {FTF}
+    Nx = size(fields.By, 2)
+    dBy_dx = similar(fields.By)
+    dBz_dx = similar(fields.Bz)
+    dn_dx  = similar(fields.n)
+
+    # Current density: J = ∇ × B = (0, -∂Bz/∂x, ∂By/∂x)
+    spatial_derivative_gll!(dBy_dx, fields.By, basis, dx_inv; periodic=periodic)
+    spatial_derivative_gll!(dBz_dx, fields.Bz, basis, dx_inv; periodic=periodic)
+    if Te > 0.0
+        spatial_derivative_gll!(dn_dx, fields.n, basis, dx_inv; periodic=periodic)
+    end
+
+    floor_val = FTF(n_floor)
+    Te_val = FTF(Te)
+    eta_val = FTF(eta)
+    Bx = fields.Bx
+
+    for ix in 1:Nx, α in 1:4
+        n_safe = max(fields.n[α, ix], floor_val)
+        inv_n = inv(n_safe)
+
+        ux = fields.ux[α, ix]
+        uy = fields.uy[α, ix]
+        uz = fields.uz[α, ix]
+
+        by = fields.By[α, ix]
+        bz = fields.Bz[α, ix]
+
+        # J = (0, -dBz/dx, dBy/dx)
+        jy = -dBz_dx[α, ix]
+        jz =  dBy_dx[α, ix]
+
+        # -u_i × B
+        vxB_x = -(uy * bz - uz * by)
+        vxB_y = -(uz * Bx - ux * bz)
+        vxB_z = -(ux * by - uy * Bx)
+
+        # Hall term: (J × B) / n
+        # (J × B)_x = Jy Bz - Jz By = -dBz/dx * Bz - dBy/dx * By
+        # (J × B)_y = Jz Bx = dBy/dx * Bx
+        # (J × B)_z = -Jy Bx = dBz/dx * Bx
+        hall_x = (jy * bz - jz * by) * inv_n
+        hall_y = (jz * Bx) * inv_n
+        hall_z = (-jy * Bx) * inv_n
+
+        # Electron pressure: - ∇Pe / n = - Te (∇n / n)
+        pe_x = Te_val > 0.0 ? -Te_val * dn_dx[α, ix] * inv_n : zero(FTF)
+
+        # Resistivity: η J
+        res_y = eta_val * jy
+        res_z = eta_val * jz
+
+        fields.Ex[α, ix] = vxB_x + hall_x + pe_x
+        fields.Ey[α, ix] = vxB_y + hall_y + res_y
+        fields.Ez[α, ix] = vxB_z + hall_z + res_z
+    end
+
+    return nothing
+end
+
+"""
+    faraday_rhs!(dBy, dBz, Ez, Ey, basis, dx_inv; periodic=true)
+
+Evaluate Faraday's law RHS:
+∂By/∂t = ∂Ez/∂x
+∂Bz/∂t = -∂Ey/∂x
+"""
+function faraday_rhs!(
+    dBy::AbstractMatrix{FTF},
+    dBz::AbstractMatrix{FTF},
+    Ez::AbstractMatrix{FTF},
+    Ey::AbstractMatrix{FTF},
+    basis::GLLBasis4,
+    dx_inv::Real;
+    periodic::Bool = true
+) where {FTF}
+    spatial_derivative_gll!(dBy, Ez, basis, dx_inv; periodic=periodic)
+    spatial_derivative_gll!(dBz, Ey, basis, dx_inv; periodic=periodic)
+    dBz .= .-dBz
+    return nothing
+end
+
+"""
+    solve_fields_subcycled!(fields, basis, dx_inv, dt_macro; n_sub=5, Te=0.0, eta=0.0, n_floor=1e-4, periodic=true)
+
+Subcycle Faraday's and Generalized Ohm's laws over macro step `dt_macro` using SSP-RK3 with `n_sub` steps.
+Ion moments (n, u) remain frozen during the subcycling.
+"""
+function solve_fields_subcycled!(
+    fields::HybridFields1D{FTF},
+    basis::GLLBasis4,
+    dx_inv::Real,
+    dt_macro::Real;
+    n_sub::Int = 5,
+    Te::Real = 0.0,
+    eta::Real = 0.0,
+    n_floor::Real = 1e-4,
+    periodic::Bool = true
+) where {FTF}
+    dt_sub = FTF(dt_macro / n_sub)
+
+    By0 = similar(fields.By)
+    Bz0 = similar(fields.Bz)
+    dBy = similar(fields.By)
+    dBz = similar(fields.Bz)
+
+    for _ in 1:n_sub
+        copyto!(By0, fields.By)
+        copyto!(Bz0, fields.Bz)
+
+        # SSP-RK3 Stage 1
+        compute_ohm_electric_field!(fields, basis, dx_inv; Te=Te, eta=eta, n_floor=n_floor, periodic=periodic)
+        faraday_rhs!(dBy, dBz, fields.Ez, fields.Ey, basis, dx_inv; periodic=periodic)
+        fields.By .= By0 .+ dt_sub .* dBy
+        fields.Bz .= Bz0 .+ dt_sub .* dBz
+
+        # SSP-RK3 Stage 2
+        compute_ohm_electric_field!(fields, basis, dx_inv; Te=Te, eta=eta, n_floor=n_floor, periodic=periodic)
+        faraday_rhs!(dBy, dBz, fields.Ez, fields.Ey, basis, dx_inv; periodic=periodic)
+        fields.By .= FTF(0.75) .* By0 .+ FTF(0.25) .* (fields.By .+ dt_sub .* dBy)
+        fields.Bz .= FTF(0.75) .* Bz0 .+ FTF(0.25) .* (fields.Bz .+ dt_sub .* dBz)
+
+        # SSP-RK3 Stage 3
+        compute_ohm_electric_field!(fields, basis, dx_inv; Te=Te, eta=eta, n_floor=n_floor, periodic=periodic)
+        faraday_rhs!(dBy, dBz, fields.Ez, fields.Ey, basis, dx_inv; periodic=periodic)
+        fields.By .= FTF(1 / 3) .* By0 .+ FTF(2 / 3) .* (fields.By .+ dt_sub .* dBy)
+        fields.Bz .= FTF(1 / 3) .* Bz0 .+ FTF(2 / 3) .* (fields.Bz .+ dt_sub .* dBz)
+    end
+
+    # Update final electric fields after B is updated
+    compute_ohm_electric_field!(fields, basis, dx_inv; Te=Te, eta=eta, n_floor=n_floor, periodic=periodic)
+
+    return nothing
+end
+
+end # module FieldSolver

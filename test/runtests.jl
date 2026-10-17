@@ -26,6 +26,18 @@ using VlasovDG
         include("test_gyration.jl")
     end
 
+    @testset "Moment Reductions" begin
+        include("test_moments.jl")
+    end
+
+    @testset "Field Solver & Ohm's Law" begin
+        include("test_fields.jl")
+    end
+
+    @testset "Circularly Polarized Alfvén Wave" begin
+        include("test_alfven_wave.jl")
+    end
+
     @testset "Aqua QA" begin
         include("test_aqua.jl")
     end

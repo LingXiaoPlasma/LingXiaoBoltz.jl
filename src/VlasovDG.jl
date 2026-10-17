@@ -26,8 +26,17 @@ include("KernelsLimiter.jl")
 using .KernelsLimiter
 export zhang_shu_limiter!, zhang_shu_limiter_kernel!
 
+include("KernelsMoments.jl")
+using .KernelsMoments
+export compute_moments!, compute_moments_kernel!
+
+include("FieldSolver.jl")
+using .FieldSolver
+export solve_fields_subcycled!, compute_ohm_electric_field!,
+       spatial_derivative_gll!, faraday_rhs!
+
 include("TimeIntegration.jl")
 using .TimeIntegration
-export ssp_rk3_vlasov_step!, compute_vlasov_dt
+export ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, compute_vlasov_dt
 
 end # module VlasovDG
