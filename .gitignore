@@ -10,6 +10,11 @@ Manifest.toml
 # Documentation builds
 /docs/build/
 /docs/site/
+/docs/Manifest.toml
+node_modules/
+package-lock.json
+package.json
+
 
 # OS / Editor artifacts
 .DS_Store
