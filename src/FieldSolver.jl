@@ -211,4 +211,7 @@ function solve_fields_subcycled!(
     return nothing
 end
 
+solve_fields_subcycled!(fields::HybridFields1D, basis::GLLBasis4, grid::PhaseGrid1D3V, dt_macro::Real; kwargs...) =
+    solve_fields_subcycled!(fields, basis, grid.dx_inv, dt_macro; kwargs...)
+
 end # module FieldSolver

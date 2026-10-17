@@ -64,6 +64,13 @@ export ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, compute_vlasov_dt,
        ssp_rk2_lowstorage_vlasov_step!, ssp_rk2_lowstorage_hybrid_step!,
        ssp_rk3_hybrid_step_2d!, ssp_rk2_lowstorage_hybrid_step_2d!
 
+include("CFLAlleviation.jl")
+using .CFLAlleviation
+export VelocityShells, classify_velocity_shells,
+       lts_vlasov_step_1d!, lts_hybrid_step_1d!,
+       lts_vlasov_step_2d!, lts_hybrid_step_2d!,
+       boris_rotation_step_1d!, boris_strang_step_1d!
+
 include("Diagnostics.jl")
 using .Diagnostics
 export compute_total_energy, compute_total_mass,

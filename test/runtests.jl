@@ -70,6 +70,10 @@ using VlasovDG
         include("test_bow_shock.jl")
     end
 
+    @testset "CFL Alleviation (LTS & Boris)" begin
+        include("test_cfl_alleviation.jl")
+    end
+
     @testset "Aqua QA" begin
         include("test_aqua.jl")
     end
