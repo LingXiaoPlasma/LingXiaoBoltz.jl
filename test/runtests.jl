@@ -90,6 +90,14 @@ using VlasovDG
         include("test_mpi_distributed.jl")
     end
 
+    @testset "Magnetic Field Splitting (B0 + B1)" begin
+        include("test_field_splitting.jl")
+    end
+
+    @testset "Immersed Obstacles & Boundary Conditions" begin
+        include("test_obstacles.jl")
+    end
+
     @testset "Aqua QA" begin
         include("test_aqua.jl")
     end

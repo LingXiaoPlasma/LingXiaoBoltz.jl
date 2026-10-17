@@ -57,7 +57,23 @@ export spatial_derivative_gll_2d_x!, spatial_derivative_gll_2d_y!,
 
 include("Boundaries.jl")
 using .Boundaries
-export BoundaryCondition1D, apply_boundary_conditions!
+export BoundaryCondition1D, apply_boundary_conditions!,
+       AbstractBoundaryCondition, PeriodicBoundary, OutflowBoundary,
+       ConductingWallBoundary, InflowBoundary,
+       DomainBoundaries2D, DomainBoundaries3D,
+       apply_domain_boundaries_2d!, apply_domain_boundaries_3d!
+
+include("FieldSplitting.jl")
+using .FieldSplitting
+export AbstractBackgroundField, UniformBackgroundField, DipoleField,
+       evaluate_background_field,
+       fill_background_field_1d!, fill_background_field_2d!, fill_background_field_3d!
+
+include("Obstacles.jl")
+using .Obstacles
+export SphericalObstacle, is_inside_obstacle, obstacle_distance, obstacle_normal,
+       apply_obstacle_particles_2d!, apply_obstacle_fields_2d!,
+       apply_obstacle_particles_3d!, apply_obstacle_fields_3d!
 
 include("TimeIntegration.jl")
 using .TimeIntegration

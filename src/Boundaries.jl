@@ -3,8 +3,18 @@ module Boundaries
 using StaticArrays
 using ..BasisGLL
 using ..Grids
+using ..Grids2D: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V
 
-export BoundaryCondition1D, apply_boundary_conditions!
+export BoundaryCondition1D, apply_boundary_conditions!,
+       AbstractBoundaryCondition,
+       PeriodicBoundary,
+       OutflowBoundary,
+       ConductingWallBoundary,
+       InflowBoundary,
+       DomainBoundaries2D,
+       DomainBoundaries3D,
+       apply_domain_boundaries_2d!,
+       apply_domain_boundaries_3d!
 
 """
     BoundaryCondition1D
@@ -169,6 +179,334 @@ function apply_boundary_conditions!(
                     end
                 end
             end
+        end
+    end
+
+    return nothing
+end
+
+"""
+    AbstractBoundaryCondition
+
+Abstract supertype for directional boundary conditions in multi-dimensional domains.
+"""
+abstract type AbstractBoundaryCondition end
+
+"""
+    PeriodicBoundary <: AbstractBoundaryCondition
+
+Periodic wrapping across opposing domain faces.
+"""
+struct PeriodicBoundary <: AbstractBoundaryCondition end
+
+"""
+    OutflowBoundary <: AbstractBoundaryCondition
+
+Outflow / non-reflecting / zero-gradient boundary condition.
+"""
+struct OutflowBoundary <: AbstractBoundaryCondition end
+
+"""
+    ConductingWallBoundary <: AbstractBoundaryCondition
+
+Conducting wall boundary: normal magnetic field perturbation zeroed, tangential electric field zeroed,
+and specular reflection of charged particles.
+"""
+struct ConductingWallBoundary <: AbstractBoundaryCondition end
+
+"""
+    InflowBoundary{FT} <: AbstractBoundaryCondition
+
+Super-Alfvénic plasma inflow boundary condition injecting shifted Maxwellian distribution
+and external electromagnetic perturbation.
+"""
+struct InflowBoundary{FT} <: AbstractBoundaryCondition
+    n0::FT
+    u0::SVector{3, FT}
+    T0::FT
+    B1_ext::SVector{3, FT}
+end
+
+function InflowBoundary(;
+    n0::Real = 1.0,
+    u0 = (1.0, 0.0, 0.0),
+    T0::Real = 0.5,
+    B1_ext = (0.0, 0.0, 0.0),
+    FT::Type = Float64
+)
+    return InflowBoundary{FT}(
+        FT(n0),
+        SVector{3, FT}(FT(u0[1]), FT(u0[2]), FT(u0[3])),
+        FT(T0),
+        SVector{3, FT}(FT(B1_ext[1]), FT(B1_ext[2]), FT(B1_ext[3]))
+    )
+end
+
+"""
+    DomainBoundaries2D
+
+Specification of directional boundary conditions on 2D domain faces:
+- `x_min`, `x_max`: Boundary conditions on ``x = x_{\\min}`` and ``x = x_{\\max}``
+- `y_min`, `y_max`: Boundary conditions on ``y = y_{\\min}`` and ``y = y_{\\max}``
+"""
+struct DomainBoundaries2D{BxL, BxR, ByL, ByR}
+    x_min::BxL
+    x_max::BxR
+    y_min::ByL
+    y_max::ByR
+end
+
+DomainBoundaries2D(;
+    x_min::AbstractBoundaryCondition = PeriodicBoundary(),
+    x_max::AbstractBoundaryCondition = PeriodicBoundary(),
+    y_min::AbstractBoundaryCondition = PeriodicBoundary(),
+    y_max::AbstractBoundaryCondition = PeriodicBoundary()
+) = DomainBoundaries2D(x_min, x_max, y_min, y_max)
+
+"""
+    DomainBoundaries3D
+
+Specification of directional boundary conditions on 3D domain faces:
+- `x_min`, `x_max`: Faces at ``x = x_{\\min}`` and ``x = x_{\\max}``
+- `y_min`, `y_max`: Faces at ``y = y_{\\min}`` and ``y = y_{\\max}``
+- `z_min`, `z_max`: Faces at ``z = z_{\\min}`` and ``z = z_{\\max}``
+"""
+struct DomainBoundaries3D{BxL, BxR, ByL, ByR, BzL, BzR}
+    x_min::BxL
+    x_max::BxR
+    y_min::ByL
+    y_max::ByR
+    z_min::BzL
+    z_max::BzR
+end
+
+DomainBoundaries3D(;
+    x_min::AbstractBoundaryCondition = PeriodicBoundary(),
+    x_max::AbstractBoundaryCondition = PeriodicBoundary(),
+    y_min::AbstractBoundaryCondition = PeriodicBoundary(),
+    y_max::AbstractBoundaryCondition = PeriodicBoundary(),
+    z_min::AbstractBoundaryCondition = PeriodicBoundary(),
+    z_max::AbstractBoundaryCondition = PeriodicBoundary()
+) = DomainBoundaries3D(x_min, x_max, y_min, y_max, z_min, z_max)
+
+"""
+    apply_domain_boundaries_2d!(fields, pool, basis, grid, bcs, n_active)
+
+Apply directional domain boundary conditions to 2D hybrid fields and kinetic distribution function buffers.
+"""
+function apply_domain_boundaries_2d!(
+    fields::HybridFields2D{FTF},
+    pool::PhaseSpacePool2D3V,
+    basis::GLLBasis4{FT},
+    grid::PhaseGrid2D3V{FT},
+    bcs::DomainBoundaries2D,
+    n_active::Integer
+) where {FTF, FT}
+    Nx, Ny = size(fields.Bx, 3), size(fields.Bx, 4)
+    ξ = basis.ξ
+    coords = pool.block_coords
+
+    # 1. Update Electromagnetic Field Boundaries
+    # X-min boundary
+    if bcs.x_min isa InflowBoundary
+        b_ext = bcs.x_min.B1_ext
+        for iy in 1:Ny, ay in 1:4
+            fields.Bx[1, ay, 1, iy] = FTF(b_ext[1])
+            fields.By[1, ay, 1, iy] = FTF(b_ext[2])
+            fields.Bz[1, ay, 1, iy] = FTF(b_ext[3])
+        end
+    elseif bcs.x_min isa OutflowBoundary
+        for iy in 1:Ny, ay in 1:4
+            fields.Bx[1, ay, 1, iy] = fields.Bx[2, ay, 1, iy]
+            fields.By[1, ay, 1, iy] = fields.By[2, ay, 1, iy]
+            fields.Bz[1, ay, 1, iy] = fields.Bz[2, ay, 1, iy]
+        end
+    end
+
+    # X-max boundary
+    if bcs.x_max isa InflowBoundary
+        b_ext = bcs.x_max.B1_ext
+        for iy in 1:Ny, ay in 1:4
+            fields.Bx[4, ay, Nx, iy] = FTF(b_ext[1])
+            fields.By[4, ay, Nx, iy] = FTF(b_ext[2])
+            fields.Bz[4, ay, Nx, iy] = FTF(b_ext[3])
+        end
+    elseif bcs.x_max isa OutflowBoundary
+        for iy in 1:Ny, ay in 1:4
+            fields.Bx[4, ay, Nx, iy] = fields.Bx[3, ay, Nx, iy]
+            fields.By[4, ay, Nx, iy] = fields.By[3, ay, Nx, iy]
+            fields.Bz[4, ay, Nx, iy] = fields.Bz[3, ay, Nx, iy]
+        end
+    elseif bcs.x_max isa ConductingWallBoundary
+        for iy in 1:Ny, ay in 1:4
+            fields.Bx[4, ay, Nx, iy] = zero(FTF) # Normal B1 is zero
+            fields.By[4, ay, Nx, iy] = fields.By[3, ay, Nx, iy] # Zero normal gradient for tangential
+            fields.Bz[4, ay, Nx, iy] = fields.Bz[3, ay, Nx, iy]
+            fields.Ey[4, ay, Nx, iy] = zero(FTF) # Tangential E is zero
+            fields.Ez[4, ay, Nx, iy] = zero(FTF)
+        end
+    end
+
+    # Y-min boundary
+    if bcs.y_min isa InflowBoundary
+        b_ext = bcs.y_min.B1_ext
+        for ix in 1:Nx, ax in 1:4
+            fields.Bx[ax, 1, ix, 1] = FTF(b_ext[1])
+            fields.By[ax, 1, ix, 1] = FTF(b_ext[2])
+            fields.Bz[ax, 1, ix, 1] = FTF(b_ext[3])
+        end
+    elseif bcs.y_min isa OutflowBoundary
+        for ix in 1:Nx, ax in 1:4
+            fields.Bx[ax, 1, ix, 1] = fields.Bx[ax, 2, ix, 1]
+            fields.By[ax, 1, ix, 1] = fields.By[ax, 2, ix, 1]
+            fields.Bz[ax, 1, ix, 1] = fields.Bz[ax, 2, ix, 1]
+        end
+    end
+
+    # Y-max boundary
+    if bcs.y_max isa InflowBoundary
+        b_ext = bcs.y_max.B1_ext
+        for ix in 1:Nx, ax in 1:4
+            fields.Bx[ax, 4, ix, Ny] = FTF(b_ext[1])
+            fields.By[ax, 4, ix, Ny] = FTF(b_ext[2])
+            fields.Bz[ax, 4, ix, Ny] = FTF(b_ext[3])
+        end
+    elseif bcs.y_max isa OutflowBoundary
+        for ix in 1:Nx, ax in 1:4
+            fields.Bx[ax, 4, ix, Ny] = fields.Bx[ax, 3, ix, Ny]
+            fields.By[ax, 4, ix, Ny] = fields.By[ax, 3, ix, Ny]
+            fields.Bz[ax, 4, ix, Ny] = fields.Bz[ax, 3, ix, Ny]
+        end
+    end
+
+    # 2. Update Kinetic Distribution Function Buffers
+    for b in 1:n_active
+        ix  = Int(coords[1, b])
+        iy  = Int(coords[2, b])
+        ivx = Int(coords[3, b])
+        ivy = Int(coords[4, b])
+        ivz = Int(coords[5, b])
+
+        # Left X boundary face (ix == 1)
+        if ix == 1 && !(bcs.x_min isa PeriodicBoundary)
+            if bcs.x_min isa InflowBoundary
+                n0 = bcs.x_min.n0
+                u0 = bcs.x_min.u0
+                T0 = bcs.x_min.T0
+                vth2 = FT(2) * T0
+                norm_const = FT(n0 / ((2 * π * T0)^1.5))
+                for ay in 1:4, δ in 1:4, γ in 1:4, β in 1:4
+                    vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
+                    vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
+                    vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
+                    if vx > zero(FT)
+                        dist2 = (vx - u0[1])^2 + (vy - u0[2])^2 + (vz - u0[3])^2
+                        pool.f_bc_x_left[β, γ, δ, ay, b] = norm_const * exp(-dist2 / vth2)
+                    else
+                        pool.f_bc_x_left[β, γ, δ, ay, b] = zero(FT)
+                    end
+                end
+            elseif bcs.x_min isa OutflowBoundary
+                for ay in 1:4, δ in 1:4, γ in 1:4, β in 1:4
+                    pool.f_bc_x_left[β, γ, δ, ay, b] = pool.f[β, γ, δ, 1, ay, b]
+                end
+            end
+        end
+
+        # Right X boundary face (ix == Nx)
+        if ix == Nx && !(bcs.x_max isa PeriodicBoundary)
+            if bcs.x_max isa InflowBoundary
+                n0 = bcs.x_max.n0
+                u0 = bcs.x_max.u0
+                T0 = bcs.x_max.T0
+                vth2 = FT(2) * T0
+                norm_const = FT(n0 / ((2 * π * T0)^1.5))
+                for ay in 1:4, δ in 1:4, γ in 1:4, β in 1:4
+                    vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
+                    vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
+                    vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
+                    if vx < zero(FT)
+                        dist2 = (vx - u0[1])^2 + (vy - u0[2])^2 + (vz - u0[3])^2
+                        pool.f_bc_x_right[β, γ, δ, ay, b] = norm_const * exp(-dist2 / vth2)
+                    else
+                        pool.f_bc_x_right[β, γ, δ, ay, b] = zero(FT)
+                    end
+                end
+            elseif bcs.x_max isa OutflowBoundary
+                for ay in 1:4, δ in 1:4, γ in 1:4, β in 1:4
+                    pool.f_bc_x_right[β, γ, δ, ay, b] = pool.f[β, γ, δ, 4, ay, b]
+                end
+            end
+        end
+
+        # Bottom Y boundary face (iy == 1)
+        if iy == 1 && !(bcs.y_min isa PeriodicBoundary)
+            if bcs.y_min isa OutflowBoundary
+                for ax in 1:4, δ in 1:4, γ in 1:4, β in 1:4
+                    pool.f_bc_y_left[β, γ, δ, ax, b] = pool.f[β, γ, δ, ax, 1, b]
+                end
+            end
+        end
+
+        # Top Y boundary face (iy == Ny)
+        if iy == Ny && !(bcs.y_max isa PeriodicBoundary)
+            if bcs.y_max isa OutflowBoundary
+                for ax in 1:4, δ in 1:4, γ in 1:4, β in 1:4
+                    pool.f_bc_y_right[β, γ, δ, ax, b] = pool.f[β, γ, δ, ax, 4, b]
+                end
+            end
+        end
+    end
+
+    return nothing
+end
+
+"""
+    apply_domain_boundaries_3d!(Bx, By, Bz, psi, f, block_coords, basis, xmin, xmax, ymin, ymax, zmin, zmax, bcs, n_active)
+
+Apply directional domain boundary conditions to 3D fields and distribution function.
+"""
+function apply_domain_boundaries_3d!(
+    Bx::AbstractArray{FTF, 6},
+    By::AbstractArray{FTF, 6},
+    Bz::AbstractArray{FTF, 6},
+    psi::AbstractArray{FTF, 6},
+    f::AbstractArray{FT, 7},
+    block_coords::AbstractMatrix{<:Integer},
+    basis::GLLBasis4{FT},
+    bcs::DomainBoundaries3D,
+    n_active::Integer
+) where {FTF, FT}
+    Nx, Ny, Nz = size(Bx, 4), size(Bx, 5), size(Bx, 6)
+
+    # Inflow / Outflow on X faces
+    if bcs.x_min isa InflowBoundary
+        b_ext = bcs.x_min.B1_ext
+        for iz in 1:Nz, iy in 1:Ny, az in 1:4, ay in 1:4
+            Bx[1, ay, az, 1, iy, iz] = FTF(b_ext[1])
+            By[1, ay, az, 1, iy, iz] = FTF(b_ext[2])
+            Bz[1, ay, az, 1, iy, iz] = FTF(b_ext[3])
+        end
+    elseif bcs.x_min isa OutflowBoundary
+        for iz in 1:Nz, iy in 1:Ny, az in 1:4, ay in 1:4
+            Bx[1, ay, az, 1, iy, iz] = Bx[2, ay, az, 1, iy, iz]
+            By[1, ay, az, 1, iy, iz] = By[2, ay, az, 1, iy, iz]
+            Bz[1, ay, az, 1, iy, iz] = Bz[2, ay, az, 1, iy, iz]
+        end
+    end
+
+    if bcs.x_max isa InflowBoundary
+        b_ext = bcs.x_max.B1_ext
+        for iz in 1:Nz, iy in 1:Ny, az in 1:4, ay in 1:4
+            Bx[4, ay, az, Nx, iy, iz] = FTF(b_ext[1])
+            By[4, ay, az, Nx, iy, iz] = FTF(b_ext[2])
+            Bz[4, ay, az, Nx, iy, iz] = FTF(b_ext[3])
+        end
+    elseif bcs.x_max isa OutflowBoundary
+        for iz in 1:Nz, iy in 1:Ny, az in 1:4, ay in 1:4
+            Bx[4, ay, az, Nx, iy, iz] = Bx[3, ay, az, Nx, iy, iz]
+            By[4, ay, az, Nx, iy, iz] = By[3, ay, az, Nx, iy, iz]
+            Bz[4, ay, az, Nx, iy, iz] = Bz[3, ay, az, Nx, iy, iz]
         end
     end
 

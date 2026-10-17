@@ -120,7 +120,10 @@ function compute_ohm_electric_field_2d!(
     Te::Real = 0.0,
     eta::Real = 0.0,
     n_floor::Real = 1e-4,
-    periodic::Bool = true
+    periodic::Bool = true,
+    B0x::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+    B0y::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+    B0z::Union{Nothing, AbstractArray{<:Real, 4}} = nothing
 ) where {FTF}
     dBz_dy = similar(fields.Bz)
     dBz_dx = similar(fields.Bz)
@@ -152,21 +155,26 @@ function compute_ohm_electric_field_2d!(
         uy = fields.uy[ax, ay, ix, iy]
         uz = fields.uz[ax, ay, ix, iy]
 
-        bx = fields.Bx[ax, ay, ix, iy]
-        by = fields.By[ax, ay, ix, iy]
-        bz = fields.Bz[ax, ay, ix, iy]
+        # Total B = B0 + B1 (where fields.B contains B1)
+        b0x_val = B0x === nothing ? zero(FTF) : FTF(B0x[ax, ay, ix, iy])
+        b0y_val = B0y === nothing ? zero(FTF) : FTF(B0y[ax, ay, ix, iy])
+        b0z_val = B0z === nothing ? zero(FTF) : FTF(B0z[ax, ay, ix, iy])
 
-        # Current density: J = ∇ × B
+        bx = fields.Bx[ax, ay, ix, iy] + b0x_val
+        by = fields.By[ax, ay, ix, iy] + b0y_val
+        bz = fields.Bz[ax, ay, ix, iy] + b0z_val
+
+        # Current density: J = ∇ × B1 (since ∇ × B0 = 0)
         jx =  dBz_dy[ax, ay, ix, iy]
         jy = -dBz_dx[ax, ay, ix, iy]
         jz =  dBy_dx[ax, ay, ix, iy] - dBx_dy[ax, ay, ix, iy]
 
-        # 1. -u × B
+        # 1. -u × B_tot
         vxB_x = -(uy * bz - uz * by)
         vxB_y = -(uz * bx - ux * bz)
         vxB_z = -(ux * by - uy * bx)
 
-        # 2. Hall term: (J × B) / n
+        # 2. Hall term: (J × B_tot) / n
         hall_x = (jy * bz - jz * by) * inv_n
         hall_y = (jz * bx - jx * bz) * inv_n
         hall_z = (jx * by - jy * bx) * inv_n
@@ -252,7 +260,10 @@ function solve_fields_subcycled_2d!(
     Te::Real = 0.0,
     eta::Real = 0.0,
     n_floor::Real = 1e-4,
-    periodic::Bool = true
+    periodic::Bool = true,
+    B0x::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+    B0y::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+    B0z::Union{Nothing, AbstractArray{<:Real, 4}} = nothing
 ) where {FTF}
     dt_sub = FTF(dt_macro / n_sub)
 
@@ -274,7 +285,8 @@ function solve_fields_subcycled_2d!(
 
         # Stage 1
         compute_ohm_electric_field_2d!(fields, basis, grid.dx_inv, grid.dy_inv;
-                                      Te = Te, eta = eta, n_floor = n_floor, periodic = periodic)
+                                      Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
+                                      B0x = B0x, B0y = B0y, B0z = B0z)
         faraday_glm_rhs_2d!(dBx, dBy, dBz, dpsi, fields, basis, grid; periodic = periodic)
         @. fields.Bx  = Bx0  + dt_sub * dBx
         @. fields.By  = By0  + dt_sub * dBy
@@ -283,7 +295,8 @@ function solve_fields_subcycled_2d!(
 
         # Stage 2
         compute_ohm_electric_field_2d!(fields, basis, grid.dx_inv, grid.dy_inv;
-                                      Te = Te, eta = eta, n_floor = n_floor, periodic = periodic)
+                                      Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
+                                      B0x = B0x, B0y = B0y, B0z = B0z)
         faraday_glm_rhs_2d!(dBx, dBy, dBz, dpsi, fields, basis, grid; periodic = periodic)
         @. fields.Bx  = FTF(0.75) * Bx0  + FTF(0.25) * (fields.Bx  + dt_sub * dBx)
         @. fields.By  = FTF(0.75) * By0  + FTF(0.25) * (fields.By  + dt_sub * dBy)
@@ -292,7 +305,8 @@ function solve_fields_subcycled_2d!(
 
         # Stage 3
         compute_ohm_electric_field_2d!(fields, basis, grid.dx_inv, grid.dy_inv;
-                                      Te = Te, eta = eta, n_floor = n_floor, periodic = periodic)
+                                      Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
+                                      B0x = B0x, B0y = B0y, B0z = B0z)
         faraday_glm_rhs_2d!(dBx, dBy, dBz, dpsi, fields, basis, grid; periodic = periodic)
         @. fields.Bx  = FTF(1/3) * Bx0  + FTF(2/3) * (fields.Bx  + dt_sub * dBx)
         @. fields.By  = FTF(1/3) * By0  + FTF(2/3) * (fields.By  + dt_sub * dBy)
@@ -302,7 +316,8 @@ function solve_fields_subcycled_2d!(
 
     # Final update of electric fields
     compute_ohm_electric_field_2d!(fields, basis, grid.dx_inv, grid.dy_inv;
-                                  Te = Te, eta = eta, n_floor = n_floor, periodic = periodic)
+                                  Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
+                                  B0x = B0x, B0y = B0y, B0z = B0z)
     return nothing
 end
 
