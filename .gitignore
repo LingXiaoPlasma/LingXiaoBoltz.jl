@@ -1,0 +1,21 @@
+# Package manifest (do not commit for libraries)
+Manifest.toml
+
+# Test & coverage artifacts
+*.cov
+*.mem
+*.coverage
+/test/Manifest.toml
+
+# Documentation builds
+/docs/build/
+/docs/site/
+
+# OS / Editor artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.bak
+*~

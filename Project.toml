@@ -1,0 +1,52 @@
+name = "VlasovDG"
+uuid = "ad36db83-4690-44aa-b366-887931071af7"
+authors = ["Hongyang Zhou <hyzhou@umich.edu> and contributors"]
+version = "0.1.0-DEV"
+
+[deps]
+AcceleratedKernels = "6a4ca0a5-0e36-4168-a932-d9be78d558f1"
+Adapt = "79e6a3ab-5dfb-504d-930d-738a2a938a0e"
+Atomix = "a9b6321e-bd34-4604-b9c9-b65b8de01458"
+FastGaussQuadrature = "442a2c76-b920-505d-bb47-c5924d526838"
+GPUArraysCore = "46192b85-c4d5-4398-a991-12ede77f4527"
+KernelAbstractions = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
+PolynomialBases = "c74db56a-226d-5e98-8bb0-a6049094aeea"
+StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
+
+[weakdeps]
+AMDGPU = "21141c5a-9bdb-4563-92ae-f87d6854732e"
+CUDA = "052768ef-5323-5732-b1bb-66c8b64840ba"
+Metal = "dde4c033-4e86-420c-a63e-0dd931031962"
+oneAPI = "8f75cd03-7ff8-4ecb-9b8f-daf728133b1b"
+
+[extensions]
+VlasovDGCUDAExt = "CUDA"
+VlasovDGAMDGPUExt = "AMDGPU"
+VlasovDGMetalExt = "Metal"
+VlasovDGOneAPIExt = "oneAPI"
+
+[compat]
+AMDGPU = "2"
+AcceleratedKernels = "0.5"
+Adapt = "4"
+Atomix = "1"
+CUDA = "5, 6"
+FastGaussQuadrature = "1"
+GPUArraysCore = "0.2"
+KernelAbstractions = "0.9, 0.10"
+Metal = "1"
+PolynomialBases = "0.4"
+StaticArrays = "1"
+julia = "1.10"
+oneAPI = "2"
+
+[extras]
+Aqua = "4c88cf16-eb10-579e-8560-4a9242c79595"
+ExplicitImports = "7d51a73a-1435-4ff3-83d9-f097790105c7"
+JET = "c3a54625-cd67-489e-a8e7-0a5a0ff4e31b"
+LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
+SummationByPartsOperators = "9f78cca6-572e-554e-b819-917d2f1cf240"
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[targets]
+test = ["Test", "LinearAlgebra", "Aqua", "JET", "ExplicitImports", "SummationByPartsOperators"]
