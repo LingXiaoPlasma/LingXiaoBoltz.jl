@@ -65,5 +65,24 @@ include("Simulation.jl")
 using .SimulationModule
 export Simulation, step!
 
+include("Grids2D.jl")
+using .Grids2D
+export PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V,
+       create_dense_grid_2d3v, allocate_fields_2d
+
+include("FieldSolver2D.jl")
+using .FieldSolver2D
+export spatial_derivative_gll_2d_x!, spatial_derivative_gll_2d_y!,
+       compute_ohm_electric_field_2d!, faraday_glm_rhs_2d!, solve_fields_subcycled_2d!
+
+include("KernelsMoments2D.jl")
+using .KernelsMoments2D
+export compute_moments_2d!, compute_moments_2d_kernel!
+
+include("KernelsVlasov2D.jl")
+using .KernelsVlasov2D
+export vlasov_dg_rhs_2d!, vlasov_dg_rhs_2d_kernel!,
+       vlasov_dg_stage_update_2d!, vlasov_dg_stage_update_2d_kernel!
+
 end # module VlasovDG
 
