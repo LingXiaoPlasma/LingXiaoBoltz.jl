@@ -1,7 +1,7 @@
 # VlasovDG.jl: Comprehensive Progress Summary, Architectural Lessons, and Future Outlook
 
 **Date:** October 2026  
-**Status:** Milestones 1–16 Complete (Phases 1, 2, 3, 4, & 5 Fully Implemented) | 2,185 Unit & Verification Tests Passing (100% Green)  
+**Status:** Milestones 1–19 Complete (Phases 1–6 Fully Implemented) | 2,235 Unit & Verification Tests Passing (100% Green)  
 **Location:** [plans/PROGRESS_SUMMARY.md](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/plans/PROGRESS_SUMMARY.md)  
 **Related Documents:** [plans/PHASE1_PLAN.md](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/plans/PHASE1_PLAN.md) | [plans/PHASE2_PLAN.md](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/plans/PHASE2_PLAN.md) | [plans/PHASE3_PLAN.md](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/plans/PHASE3_PLAN.md) | [plans/PHASE4_PLAN.md](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/plans/PHASE4_PLAN.md) | [plans/PHASE5_PLAN.md](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/plans/PHASE5_PLAN.md) | [plans/PHASE6_PLAN.md](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/plans/PHASE6_PLAN.md)
 
@@ -166,6 +166,23 @@ mindmap
 * **Science Examples & Verification:** Created [examples/mini_magnetosphere_3d.jl](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/examples/mini_magnetosphere_3d.jl) and [examples/lunar_wake_3d.jl](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/examples/lunar_wake_3d.jl), fully verified in [test/test_mini_magnetosphere.jl](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/test/test_mini_magnetosphere.jl).
 * **Production Documentation:** Added [docs/src/space_physics_obstacles.md](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/docs/src/space_physics_obstacles.md) and updated API references.
 
+### Milestone 17: ReadVTK.jl Programmatic Ingestion & CairoMakie.jl Plotting Architecture
+* **Programmatic VTK Ingestion:** Implemented `load_vtk_fields` and `load_vtk_vdf` in [src/IO.jl](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/src/IO.jl) using [ReadVTK.jl](https://github.com/JuliaVTK/ReadVTK.jl). Created `VTKFieldData` and `VTKVDFData` containers supporting both dot property access (`d.x`, `d.n`, `d.coords`, `d.fields`) and dictionary indexing (`d[:x]`, `d["n"]`).
+* **Component Synthesis & Unpacking:** Automatically unpacks vector fields ($\mathbf{B}, \mathbf{E}, \mathbf{u}$) into directional components (`B_x`, `B_y`, `B_z`) and vice versa across 1D, 2D, and 3D datasets.
+* **Coordinate-Based VTK Exporters:** Added arbitrary gridded vector/matrix export overloads `write_vtk_fields(filepath, x, y, fields)` and `write_vtk_fields(filepath, x, y, z, fields)`.
+* **Multi-D Plotting Recipes:** Implemented [docs/plotting.jl](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/docs/plotting.jl) with `plot_bow_shock`, `plot_gem_reconnection`, `plot_mini_magnetosphere_3d`, and `plot_lunar_wake_3d` using `CairoMakie.jl`.
+
+### Milestone 18: In-Documentation Live Demonstration Generation & VitePress Integration
+* **Demonstration Runner Pipeline:** Implemented [docs/generate_figures.jl](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/docs/generate_figures.jl) which executes lightweight versions of all four canonical benchmarks (`bow_shock.jl`, `gem_reconnection.jl`, `mini_magnetosphere_3d.jl`, `lunar_wake_3d.jl`) in temporary workspaces and renders publication-grade figures into `docs/src/assets/figures/`.
+* **VitePress Figure Embeds:** Embedded dynamic simulation figures directly into [docs/src/benchmarks.md](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/docs/src/benchmarks.md) (GEM Reconnection & Bow Shock) and [docs/src/space_physics_obstacles.md](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/docs/src/space_physics_obstacles.md) (Mini-Magnetosphere & Lunar Wake).
+* **Pure-Julia Visualization Manual:** Expanded [docs/src/visualization.md](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/docs/src/visualization.md) with complete tutorials for headless `ReadVTK.jl` + `CairoMakie.jl` workflows.
+* **Make Hook:** Updated [docs/make.jl](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/docs/make.jl) to automatically verify and generate missing figures prior to Documenter build.
+
+### Milestone 19: Visual Validation Test Suite & Automated GitHub Actions CI Workflow
+* **Visual Validation Suite:** Implemented [test/test_visualization.jl](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/test/test_visualization.jl) verifying 1D, 2D, and 3D rectilinear field ingestion, 3D VDF volumes, vector component unpacking, and missing file error handling (50/50 tests passing).
+* **Continuous Integration:** Updated [.github/workflows/docs.yml](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/.github/workflows/docs.yml) with an explicit `Generate Demonstration Figures` step ensuring fresh figures are rendered and deployed to GitHub Pages on every push.
+* **100% Passing Test Suite:** Verified across all 26 test sets (2,235 tests passing, 0 failures, 0 Aqua QA warnings).
+
 ---
 
 ## 3. Key Architectural Insights & Lessons Learned
@@ -181,16 +198,17 @@ mindmap
 | **Hall Term Divergence in Obstacles/Cavities** | When ions are absorbed inside an obstacle or in deep lunar wake cavities, $n \to 0$. Standard $1/n$ division causes extreme noise amplification and unphysical electric fields. | **Smooth Regularized Hall Weighting:** Weight Hall and electron pressure terms via $w_{\text{hall}} = n / (n^2 + n_{\text{cutoff}}^2)$. For $n \gg n_{\text{cutoff}}$, $w_{\text{hall}} \approx 1/n$ (exact physics); for $n \to 0$, $w_{\text{hall}} \to 0$ smoothly without artificial density floors. |
 | **Subcycle Obstacle Masking** | High-frequency electromagnetic waves generated during Faraday subcycling can penetrate dielectric or conducting obstacle cores. | **Per-Stage Obstacle Masking Hook:** Enforce $\mathbf{E} = 0$ inside obstacle cores after each subcycle stage in `solve_fields_subcycled_3d!`. |
 | **Planetary Dipole Singularity** | Discretizing a $1/r^3$ dipole field on a grid causes massive artificial divergence and numerical diffusion. | **Background Field Splitting:** Analytically evaluate $\mathbf{B}_0(\mathbf{x})$ (where $\nabla \cdot \mathbf{B}_0 = 0$ and $\nabla \times \mathbf{B}_0 = 0$), and evolve only the dynamic plasma perturbation $\mathbf{B}_1(\mathbf{x}, t)$ with Dedner GLM cleaning. |
+| **Headless Documentation Visualizations** | Generating scientific figures on CI runners typically requires GUI packages or heavy system OpenGL/X11 libraries. | **Pure-Julia ReadVTK + CairoMakie Stack:** Ingest `.vtr` files via `ReadVTK.jl` and render via `CairoMakie.jl` software rendering. Fully headless, 0 external C/C++ graphics dependencies, and 100% automated in GitHub Actions. |
 
 ---
 
 ## 4. Current Test Suite Status
 
-The package contains **25 test sets** with **2,185 total tests**, all passing synchronously (100% green):
+The package contains **26 test sets** with **2,235 total tests**, all passing synchronously (100% green):
 
 ```text
 Test Summary:                                      | Pass  Total     Time
-VlasovDG.jl Test Suite                             | 2185   2185  2m36.8s
+VlasovDG.jl Test Suite                             | 2235   2235  2m35.7s
   Normalization                                    |   11     11    0.3s
   Basis & Quadrature                               |   26     26    8.5s
   Grids & Memory Pool                              |  394    394    1.5s
@@ -217,6 +235,7 @@ VlasovDG.jl Test Suite                             | 2185   2185  2m36.8s
   Immersed Obstacles & Boundary Conditions         |   16     16    0.8s
   Full 3D3V Phase-Space Architecture               | 1416   1416   17.1s
   3D Global Mini-Magnetosphere & Obstacle Benchmarks|   15     15   29.1s
+  Scientific Visualization & VTK Ingestion         |   50     50   12.0s
   Aqua QA                                          |   10     10   10.0s
 ```
 
