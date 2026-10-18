@@ -71,6 +71,20 @@ obs = SphericalObstacle(
 )
 ```
 
+### Global 3D Mini-Magnetosphere Benchmark
+When a magnetized solar wind encounters a planetary magnetic dipole, a mini-magnetosphere forms with a compressed dayside magnetopause cavity and an extended nightside magnetotail.
+
+![3D Global Mini-Magnetosphere](assets/figures/fig_mini_magnetosphere_3d.png)
+
+*Figure 3: 3D Mini-Magnetosphere benchmark showing midplane $(z=0)$ plasma density compression and obstacle dipole cavity (left), 1D density profile along the Sun-obstacle stagnation line showing the bow compression and magnetopause standoff (top right), and total magnetic field magnitude $|B_0 + B_1|$ showing dayside dipole field compression (bottom right).*
+
+### 3D Lunar Wake Cavity Benchmark
+When solar wind plasma impacts an unmagnetized absorbing body such as the Moon, a deep kinetic wake cavity forms downstream. The regularized Hall cutoff ensures smooth, uncorrupted field transitions even in extreme low-density cavity voids ($n \ll 10^{-2}$).
+
+![3D Lunar Wake Cavity](assets/figures/fig_lunar_wake_3d.png)
+
+*Figure 4: 3D Lunar Wake Cavity benchmark showing midplane $(z=0)$ plasma density depletion downstream of an absorbing spherical obstacle (left), 1D wake density profile along the central axis $(y=0, z=0)$ demonstrating smooth cavity refilling (top right), and cross-wake density profile across the cavity flanks $(x = 1.5, z=0)$ (bottom right).*
+
 ---
 
 ## 3D Open Domain Boundaries

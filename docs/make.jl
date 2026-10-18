@@ -2,6 +2,13 @@ using Documenter
 using DocumenterVitepress
 using VlasovDG
 
+# Ensure benchmark demonstration figures exist before building docs
+figures_dir = joinpath(@__DIR__, "src", "assets", "figures")
+if get(ENV, "GENERATE_DOCS_FIGURES", "false") == "true" || !isdir(figures_dir) || isempty(readdir(figures_dir))
+    @info "Generating live documentation figures with ReadVTK.jl and CairoMakie.jl..."
+    include(joinpath(@__DIR__, "generate_figures.jl"))
+end
+
 makedocs(;
     modules = [VlasovDG],
     authors = "Hongyang Zhou <hyzhou@umich.edu> and contributors",

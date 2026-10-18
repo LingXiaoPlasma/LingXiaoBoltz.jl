@@ -81,3 +81,74 @@ ParaView is an open-source, multi-platform data analysis and visualization appli
    - Select Representation -> "Volume" or apply "Contour" filter at f = 0.05.
    - Observe ion gyrophase bunches, crescents, and ring beams in velocity space (vx, vy, vz).
 ```
+
+---
+
+## 4. Pure-Julia Scientific Visualization (`ReadVTK.jl` & `CairoMakie.jl`)
+
+While ParaView is ideal for interactive GUI exploration, automated workflows, publications, and continuous integration (CI) benefit from a **100% headless pure-Julia visualization stack**.
+
+`VlasovDG.jl` provides built-in utilities to read rectilinear VTK datasets into standard Julia numerical arrays:
+
+```julia
+using VlasovDG
+using CairoMakie
+
+# Ingest exported VTK fields into native Julia dictionaries and coordinate ranges
+data = load_vtk_fields("fields_0050.vtr")
+
+x = data[:x]       # 1D coordinate array (Nx,)
+y = data[:y]       # 1D coordinate array (Ny,)
+n = data["n"]      # 2D density array (Nx, Ny)
+Bz = data["B_z"]   # 2D magnetic component (Nx, Ny)
+Bx = data["B"][:, :, 1]  # In-plane magnetic vector
+By = data["B"][:, :, 2]
+```
+
+### Loading 3D Velocity Distribution Functions
+
+Ingest 3D ion VDF volumes exported from any spatial cell:
+
+```julia
+vdf_data = load_vtk_vdf("vdf_xpoint.vtr")
+
+vx = vdf_data[:vx] # 1D velocity coordinate array (Nvx,)
+vy = vdf_data[:vy] # 1D velocity coordinate array (Nvy,)
+vz = vdf_data[:vz] # 1D velocity coordinate array (Nvz,)
+f  = vdf_data["f"] # 3D distribution function array (Nvx, Nvy, Nvz)
+```
+
+### Rendering Publication-Quality Figures with CairoMakie
+
+Using `CairoMakie.jl`, you can generate vector or high-DPI raster graphics without external dependencies or display servers:
+
+```julia
+# Create figure with dark or publication theme
+fig = Figure(size = (900, 600), fontsize = 14)
+ax = Axis(fig[1, 1],
+    title = "GEM Reconnection: Out-of-Plane Quadrupole Hall Field B_z",
+    xlabel = "x / d_i", ylabel = "y / d_i"
+)
+
+# Render 2D Hall field heatmap with diverging colormap
+hm = heatmap!(ax, x, y, Bz, colormap = :RdBu_r)
+Colorbar(fig[1, 2], hm, label = "B_z / B_0")
+
+# Overlay in-plane magnetic field streamlines
+streamplot!(ax, (x_val, y_val) -> begin
+    ix = clamp(searchsortedlast(x, x_val), 1, length(x))
+    iy = clamp(searchsortedlast(y, y_val), 1, length(y))
+    Point2f(Bx[ix, iy], By[ix, iy])
+end, x[1]..x[end], y[1]..y[end], arrow_size = 8, color = :black)
+
+save("gem_hall_field.png", fig, px_per_unit = 2)
+```
+
+### Automated In-Documentation Benchmark Pipeline
+
+The repository includes an automated pipeline in `docs/generate_figures.jl` that:
+1. Executes lightweight versions of canonical benchmarks (`bow_shock.jl`, `gem_reconnection.jl`, `mini_magnetosphere_3d.jl`, `lunar_wake_3d.jl`).
+2. Programmatically loads the resulting `.vtr` files via `load_vtk_fields`.
+3. Renders diagnostic figures directly into `docs/src/assets/figures/`.
+4. Automatically embeds the generated figures into VitePress during documentation deployment and CI builds.
+

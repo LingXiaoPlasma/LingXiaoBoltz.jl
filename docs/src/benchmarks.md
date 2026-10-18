@@ -38,6 +38,13 @@ Magnetic reconnection is a multi-scale kinetic process where magnetic topology r
 3. **Ion VDF Non-Gyrotropy:**
    Distribution functions extracted at the X-line and separatrices display counter-streaming ion beams and characteristic non-gyrotropic crescent structures.
 
+### Live Simulation Visualization
+The live benchmark simulation generates macroscopic rectilinear fields and ion distribution functions that are ingested directly with `ReadVTK.jl` and rendered with `CairoMakie.jl`:
+
+![GEM Magnetic Reconnection Simulation](assets/figures/fig_gem_reconnection.png)
+
+*Figure 1: High-resolution diagnostic fields of 2D GEM Reconnection showing the quadrupole Hall magnetic field $B_z$ overlaid with in-plane magnetic vector field lines (top), out-of-plane current sheet $J_z$ along the reconnecting current layer (middle), and the ion kinetic phase portrait $(x, v_x)$ along the midplane (bottom).*
+
 ---
 
 ## 2. 2D Collisionless Bow Shock Rippling
@@ -56,6 +63,13 @@ Super-Alfvénic solar wind impacting a planetary obstacle forms a collisionless 
    Reflected ions gyrate in the upstream magnetic field, forming ring and crescent distributions in $(v_x, v_y, v_z)$.
 3. **Shock Front Ripples:**
    Transverse ripples with wavelength $\lambda_y \sim d_i$ propagate along the shock front, driven by kinetic ion-ion cross-field instabilities.
+
+### Live Simulation Visualization
+The shock compression and ion phase space dynamics rendered directly by the `CairoMakie.jl` pipeline:
+
+![2D Collisionless Bow Shock Rippling Simulation](assets/figures/fig_bow_shock_2d.png)
+
+*Figure 2: 2D Collisionless Bow Shock Rippling showing ion density compression $n/n_0$ across the shock front (top left), transverse magnetic field compression $B_y/B_0$ (top right), 1D shock density profile across the ramp (bottom left), and upstream gyrating reflected ion beam in velocity space $(v_x, v_y)$ (bottom right).*
 
 ---
 
