@@ -119,7 +119,7 @@ function setup_lunar_wake_3d(;
     return (sim = sim, moon = moon, bcs = bcs)
 end
 
-function run_lunar_wake_3d(; n_steps::Int = 2, vtk_output::Bool = false)
+function run_lunar_wake_3d(; n_steps::Int = 2, vtk_output::Bool = false, outdir::String = ".")
     println("="^70)
     println("Setting up 3D Lunar Wake Benchmark...")
     setup = setup_lunar_wake_3d()
@@ -136,8 +136,9 @@ function run_lunar_wake_3d(; n_steps::Int = 2, vtk_output::Bool = false)
     end
 
     if vtk_output
-        println("Exporting VTK fields to 'lunar_wake_3d.vtr'...")
-        write_vtk_fields("lunar_wake_3d", sim)
+        mkpath(outdir)
+        println("Exporting VTK fields to '$(joinpath(outdir, "lunar_wake_3d.vtr"))'...")
+        write_vtk_fields(joinpath(outdir, "lunar_wake_3d"), sim)
     end
 
     println("Lunar wake benchmark completed successfully!")

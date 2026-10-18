@@ -14,6 +14,7 @@ KernelAbstractions = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
 PolynomialBases = "c74db56a-226d-5e98-8bb0-a6049094aeea"
 StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
 WriteVTK = "64499a7a-5c06-52f2-abe2-ccb03c286192"
+ReadVTK = "dc215faf-f008-4882-a9f7-a79a826fadc3"
 
 [weakdeps]
 AMDGPU = "21141c5a-9bdb-4563-92ae-f87d6854732e"
@@ -40,6 +41,7 @@ KernelAbstractions = "0.9, 0.10"
 Metal = "1"
 PlasmaBO = "0.2"
 PolynomialBases = "0.4"
+ReadVTK = "0.2"
 StaticArrays = "1"
 WriteVTK = "1"
 julia = "1.10"
@@ -51,9 +53,10 @@ ExplicitImports = "7d51a73a-1435-4ff3-83d9-f097790105c7"
 JET = "c3a54625-cd67-489e-a8e7-0a5a0ff4e31b"
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
 PlasmaBO = "89aa2b4b-ed13-41a6-8160-6e24b4388da4"
+ReadVTK = "dc215faf-f008-4882-a9f7-a79a826fadc3"
 SummationByPartsOperators = "9f78cca6-572e-554e-b819-917d2f1cf240"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]
-test = ["Test", "LinearAlgebra", "Aqua", "JET", "ExplicitImports", "SummationByPartsOperators", "PlasmaBO"]
+test = ["Test", "LinearAlgebra", "Aqua", "JET", "ExplicitImports", "SummationByPartsOperators", "PlasmaBO", "ReadVTK"]
 

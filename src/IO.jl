@@ -2,6 +2,7 @@ module IO
 
 using JLD2
 using WriteVTK
+using ReadVTK
 using KernelAbstractions
 using StaticArrays
 
@@ -11,7 +12,8 @@ using ..Grids: PhaseGrid1D3V, HybridFields1D, PhaseSpacePool1D3V, BlockManager,
 using ..Grids2D: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V, allocate_fields_2d
 using ..Grids3D: PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V, allocate_fields_3d
 
-export save_checkpoint, load_checkpoint, write_vtk_fields, write_vtk_vdf
+export save_checkpoint, load_checkpoint, write_vtk_fields, write_vtk_vdf,
+       load_vtk_fields, load_vtk_vdf
 
 """
     save_checkpoint(filepath::AbstractString, grid, basis, fields, pool, mgr;
@@ -915,6 +917,79 @@ function save_checkpoint(filepath::AbstractString,
 
     jldsave(filepath; grid, basis, fields_dict, pool_dict, scalars, metadata)
     return filepath
+end
+
+"""
+    load_vtk_fields(filepath::AbstractString)
+
+Load macroscopic simulation fields and spatial grid coordinates from a VTK XML Rectilinear Grid (`.vtr`) file.
+Returns a NamedTuple: `(coords = (x = ..., y = ..., z = ...), fields = Dict(name => Array))`
+where scalar and vector fields are automatically reshaped into spatial grid dimensions.
+"""
+function load_vtk_fields(filepath::AbstractString)
+    clean_path = endswith(filepath, ".vtr") ? filepath : filepath * ".vtr"
+    !isfile(clean_path) && error("VTK file not found: $clean_path")
+
+    vtk = VTKFile(clean_path)
+    raw_coords = get_coordinates(vtk)
+    x = Float64.(raw_coords[1])
+    y = Float64.(raw_coords[2])
+    z = Float64.(raw_coords[3])
+
+    dims = (length(x), length(y), length(z))
+
+    pd = get_point_data(vtk)
+    fields = Dict{String, Array{Float64}}()
+
+    for name in keys(pd)
+        raw_data = Float64.(get_data(pd[name]))
+        if ndims(raw_data) == 1
+            if dims[3] == 1 && dims[2] == 1
+                fields[name] = raw_data
+            elseif dims[3] == 1
+                fields[name] = reshape(raw_data, dims[1], dims[2])
+            else
+                fields[name] = reshape(raw_data, dims[1], dims[2], dims[3])
+            end
+        elseif ndims(raw_data) == 2 && size(raw_data, 1) == 3
+            if dims[3] == 1 && dims[2] == 1
+                fields[name] = raw_data
+            elseif dims[3] == 1
+                fields[name] = reshape(raw_data, 3, dims[1], dims[2])
+            else
+                fields[name] = reshape(raw_data, 3, dims[1], dims[2], dims[3])
+            end
+        else
+            fields[name] = raw_data
+        end
+    end
+
+    return (coords = (x = x, y = y, z = z), fields = fields)
+end
+
+"""
+    load_vtk_vdf(filepath::AbstractString)
+
+Load 3D velocity distribution function volume and velocity coordinates from a `.vtr` file.
+Returns a NamedTuple: `(vcoords = (vx = ..., vy = ..., vz = ...), f = Array{Float64, 3})`.
+"""
+function load_vtk_vdf(filepath::AbstractString)
+    clean_path = endswith(filepath, ".vtr") ? filepath : filepath * ".vtr"
+    !isfile(clean_path) && error("VDF VTK file not found: $clean_path")
+
+    vtk = VTKFile(clean_path)
+    raw_coords = get_coordinates(vtk)
+    vx = Float64.(raw_coords[1])
+    vy = Float64.(raw_coords[2])
+    vz = Float64.(raw_coords[3])
+
+    pd = get_point_data(vtk)
+    !("f" in keys(pd)) && error("VTK file does not contain 'f' distribution data")
+
+    raw_f = Float64.(get_data(pd["f"]))
+    f = reshape(raw_f, length(vx), length(vy), length(vz))
+
+    return (vcoords = (vx = vx, vy = vy, vz = vz), f = f)
 end
 
 end # module IO

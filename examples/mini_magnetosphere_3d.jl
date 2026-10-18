@@ -136,7 +136,7 @@ function setup_mini_magnetosphere_3d(;
     return (sim = sim, B0x = B0x, B0y = B0y, B0z = B0z, obstacle = obstacle, bcs = bcs)
 end
 
-function run_mini_magnetosphere_3d(; n_steps::Int = 2, vtk_output::Bool = false)
+function run_mini_magnetosphere_3d(; n_steps::Int = 2, vtk_output::Bool = false, outdir::String = ".")
     println("="^70)
     println("Setting up 3D Mini-Magnetosphere Benchmark...")
     setup = setup_mini_magnetosphere_3d()
@@ -159,8 +159,9 @@ function run_mini_magnetosphere_3d(; n_steps::Int = 2, vtk_output::Bool = false)
     end
 
     if vtk_output
-        println("Exporting VTK fields to 'mini_magnetosphere_3d.vtr'...")
-        write_vtk_fields("mini_magnetosphere_3d", sim)
+        mkpath(outdir)
+        println("Exporting VTK fields to '$(joinpath(outdir, "mini_magnetosphere_3d.vtr"))'...")
+        write_vtk_fields(joinpath(outdir, "mini_magnetosphere_3d"), sim)
     end
 
     println("Mini-magnetosphere benchmark completed successfully!")
