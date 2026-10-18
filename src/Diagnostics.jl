@@ -113,25 +113,30 @@ function extract_vdf_slice_vx_vy(
     basis::GLLBasis4,
     grid::PhaseGrid1D3V,
     ix::Int;
-    nvx::Int = 8,
-    nvy::Int = 8,
+    nvx::Union{Int, Nothing} = nothing,
+    nvy::Union{Int, Nothing} = nothing,
     ivz_probe::Union{Int, Nothing} = nothing
 ) where {A5}
     coords = Array(pool.block_coords)
     f_arr = Array(pool.f)
 
+    actual_nvx = nvx === nothing ? Int(maximum(@view coords[2, :])) : nvx
+    actual_nvy = nvy === nothing ? Int(maximum(@view coords[3, :])) : nvy
+    actual_nvz = Int(maximum(@view coords[4, :]))
+
     # If ivz_probe not specified, pick block nearest to vz = 0
     target_ivz = ivz_probe === nothing ? max(1, round(Int, -grid.vmin[3] / grid.dv[3])) : ivz_probe
+    target_ivz = clamp(target_ivz, 1, actual_nvz)
 
-    slice_2d = zeros(Float64, 4 * nvx, 4 * nvy)
-    vx_coords = zeros(Float64, 4 * nvx)
-    vy_coords = zeros(Float64, 4 * nvy)
+    slice_2d = zeros(Float64, 4 * actual_nvx, 4 * actual_nvy)
+    vx_coords = zeros(Float64, 4 * actual_nvx)
+    vy_coords = zeros(Float64, 4 * actual_nvy)
 
     ξ = basis.ξ
     for b in 1:size(coords, 2)
         if coords[1, b] == ix && coords[4, b] == target_ivz
             ivx, ivy = coords[2, b], coords[3, b]
-            if ivx <= nvx && ivy <= nvy
+            if ivx <= actual_nvx && ivy <= actual_nvy
                 for γ in 1:4, β in 1:4
                     # Average over the 4 spatial nodes and central vz node
                     val = 0.25 * sum(f_arr[β, γ, 2, α, b] for α in 1:4)

@@ -148,8 +148,8 @@ function compute_ohm_electric_field_2d!(
     eta_val = FTF(eta)
 
     for iy in 1:Ny, ix in 1:Nx, ay in 1:4, ax in 1:4
-        n_safe = max(fields.n[ax, ay, ix, iy], floor_val)
-        inv_n = inv(n_safe)
+        n_val = fields.n[ax, ay, ix, iy]
+        w_hall = n_val > zero(FTF) ? FTF(n_val / (n_val^2 + floor_val)) : zero(FTF)
 
         ux = fields.ux[ax, ay, ix, iy]
         uy = fields.uy[ax, ay, ix, iy]
@@ -174,14 +174,14 @@ function compute_ohm_electric_field_2d!(
         vxB_y = -(uz * bx - ux * bz)
         vxB_z = -(ux * by - uy * bx)
 
-        # 2. Hall term: (J × B_tot) / n
-        hall_x = (jy * bz - jz * by) * inv_n
-        hall_y = (jz * bx - jx * bz) * inv_n
-        hall_z = (jx * by - jy * bx) * inv_n
+        # 2. Hall term: (J × B_tot) * w_hall
+        hall_x = (jy * bz - jz * by) * w_hall
+        hall_y = (jz * bx - jx * bz) * w_hall
+        hall_z = (jx * by - jy * bx) * w_hall
 
-        # 3. Electron pressure gradient: - ∇Pe / n = - Te ∇n / n
-        pe_x = Te_val > 0.0 ? -Te_val * dn_dx[ax, ay, ix, iy] * inv_n : zero(FTF)
-        pe_y = Te_val > 0.0 ? -Te_val * dn_dy[ax, ay, ix, iy] * inv_n : zero(FTF)
+        # 3. Electron pressure gradient: - ∇Pe / n = - Te ∇n * w_hall
+        pe_x = Te_val > 0.0 ? -Te_val * dn_dx[ax, ay, ix, iy] * w_hall : zero(FTF)
+        pe_y = Te_val > 0.0 ? -Te_val * dn_dy[ax, ay, ix, iy] * w_hall : zero(FTF)
 
         # 4. Resistive term: η J
         res_x = eta_val * jx
@@ -263,7 +263,8 @@ function solve_fields_subcycled_2d!(
     periodic::Bool = true,
     B0x::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
     B0y::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
-    B0z::Union{Nothing, AbstractArray{<:Real, 4}} = nothing
+    B0z::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+    post_stage_callback! = nothing
 ) where {FTF}
     dt_sub = FTF(dt_macro / n_sub)
 
@@ -287,37 +288,58 @@ function solve_fields_subcycled_2d!(
         compute_ohm_electric_field_2d!(fields, basis, grid.dx_inv, grid.dy_inv;
                                       Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
                                       B0x = B0x, B0y = B0y, B0z = B0z)
+        if post_stage_callback! !== nothing
+            post_stage_callback!(fields)
+        end
         faraday_glm_rhs_2d!(dBx, dBy, dBz, dpsi, fields, basis, grid; periodic = periodic)
         @. fields.Bx  = Bx0  + dt_sub * dBx
         @. fields.By  = By0  + dt_sub * dBy
         @. fields.Bz  = Bz0  + dt_sub * dBz
         @. fields.psi = psi0 + dt_sub * dpsi
+        if post_stage_callback! !== nothing
+            post_stage_callback!(fields)
+        end
 
         # Stage 2
         compute_ohm_electric_field_2d!(fields, basis, grid.dx_inv, grid.dy_inv;
                                       Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
                                       B0x = B0x, B0y = B0y, B0z = B0z)
+        if post_stage_callback! !== nothing
+            post_stage_callback!(fields)
+        end
         faraday_glm_rhs_2d!(dBx, dBy, dBz, dpsi, fields, basis, grid; periodic = periodic)
         @. fields.Bx  = FTF(0.75) * Bx0  + FTF(0.25) * (fields.Bx  + dt_sub * dBx)
         @. fields.By  = FTF(0.75) * By0  + FTF(0.25) * (fields.By  + dt_sub * dBy)
         @. fields.Bz  = FTF(0.75) * Bz0  + FTF(0.25) * (fields.Bz  + dt_sub * dBz)
         @. fields.psi = FTF(0.75) * psi0 + FTF(0.25) * (fields.psi + dt_sub * dpsi)
+        if post_stage_callback! !== nothing
+            post_stage_callback!(fields)
+        end
 
         # Stage 3
         compute_ohm_electric_field_2d!(fields, basis, grid.dx_inv, grid.dy_inv;
                                       Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
                                       B0x = B0x, B0y = B0y, B0z = B0z)
+        if post_stage_callback! !== nothing
+            post_stage_callback!(fields)
+        end
         faraday_glm_rhs_2d!(dBx, dBy, dBz, dpsi, fields, basis, grid; periodic = periodic)
         @. fields.Bx  = FTF(1/3) * Bx0  + FTF(2/3) * (fields.Bx  + dt_sub * dBx)
         @. fields.By  = FTF(1/3) * By0  + FTF(2/3) * (fields.By  + dt_sub * dBy)
         @. fields.Bz  = FTF(1/3) * Bz0  + FTF(2/3) * (fields.Bz  + dt_sub * dBz)
         @. fields.psi = FTF(1/3) * psi0 + FTF(2/3) * (fields.psi + dt_sub * dpsi)
+        if post_stage_callback! !== nothing
+            post_stage_callback!(fields)
+        end
     end
 
     # Final update of electric fields
     compute_ohm_electric_field_2d!(fields, basis, grid.dx_inv, grid.dy_inv;
                                   Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
                                   B0x = B0x, B0y = B0y, B0z = B0z)
+    if post_stage_callback! !== nothing
+        post_stage_callback!(fields)
+    end
     return nothing
 end
 

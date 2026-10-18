@@ -5,7 +5,9 @@ using ReadVTK
 using VlasovDG
 
 export plot_bow_shock, plot_gem_reconnection,
-       plot_mini_magnetosphere_3d, plot_lunar_wake_3d
+       plot_mini_magnetosphere_3d, plot_lunar_wake_3d,
+       plot_demo_velocity_rotation, plot_demo_alfven_wave,
+       plot_demo_shock_tube, plot_demo_obstacle_2d
 
 """
     plot_bow_shock(fields_vtr::String, vdf_vtr::String, output_png::String)
@@ -180,6 +182,169 @@ function plot_lunar_wake_3d(fields_vtr::String, output_png::String)
                xlabel = "x / d_i", ylabel = "Density n / n_0")
     lines!(ax2, x, n_center, color = :teal, linewidth = 2.5, label = "Density n(x)")
     axislegend(ax2, position = :lt)
+
+    mkpath(dirname(output_png))
+    save(output_png, fig, px_per_unit = 2)
+    return output_png
+end
+
+"""
+    plot_demo_velocity_rotation(res, output_png::String)
+
+Generate publication-quality 4-panel figure for velocity-space gyration:
+(a) f(vx, vy) at t = 0
+(b) f(vx, vy) at t = 1/4 tau_ci
+(c) f(vx, vy) at t = 1/2 tau_ci
+(d) f(vx, vy) at t = tau_ci with overlaid circular gyro-orbit trajectory.
+"""
+function plot_demo_velocity_rotation(res, output_png::String)
+    fig = Figure(size = (1200, 340), fontsize = 14)
+    vx, vy = res.vx, res.vy
+
+    # Circle for analytical orbit
+    theta = range(0, 2π, length=100)
+    r_orbit = 1.2
+    xc = r_orbit .* cos.(theta)
+    yc = r_orbit .* sin.(theta)
+
+    f0_n = res.f0 ./ max(maximum(res.f0), 1e-12)
+    f1_n = res.f1 ./ max(maximum(res.f1), 1e-12)
+    f2_n = res.f2 ./ max(maximum(res.f2), 1e-12)
+    f3_n = res.f3 ./ max(maximum(res.f3), 1e-12)
+
+    # Panel (a): t = 0
+    ax1 = Axis(fig[1, 1], title = "(a) t = 0.00 τ_ci", xlabel = "v_x", ylabel = "v_y", aspect = DataAspect())
+    heatmap!(ax1, vx, vy, f0_n, colormap = :plasma, colorrange = (0.0, 1.0))
+    lines!(ax1, xc, yc, color = :cyan, linestyle = :dash, linewidth = 1.5)
+
+    # Panel (b): t = 1/4 tau
+    ax2 = Axis(fig[1, 2], title = "(b) t = 0.25 τ_ci", xlabel = "v_x", ylabel = "v_y", aspect = DataAspect())
+    heatmap!(ax2, vx, vy, f1_n, colormap = :plasma, colorrange = (0.0, 1.0))
+    lines!(ax2, xc, yc, color = :cyan, linestyle = :dash, linewidth = 1.5)
+
+    # Panel (c): t = 1/2 tau
+    ax3 = Axis(fig[1, 3], title = "(c) t = 0.50 τ_ci", xlabel = "v_x", ylabel = "v_y", aspect = DataAspect())
+    heatmap!(ax3, vx, vy, f2_n, colormap = :plasma, colorrange = (0.0, 1.0))
+    lines!(ax3, xc, yc, color = :cyan, linestyle = :dash, linewidth = 1.5)
+
+    # Panel (d): t = tau
+    ax4 = Axis(fig[1, 4], title = "(d) t = 1.00 τ_ci (Full Orbit)", xlabel = "v_x", ylabel = "v_y", aspect = DataAspect())
+    hm4 = heatmap!(ax4, vx, vy, f3_n, colormap = :plasma, colorrange = (0.0, 1.0))
+    lines!(ax4, xc, yc, color = :cyan, linestyle = :dash, linewidth = 1.5)
+    Colorbar(fig[1, 5], hm4, label = "Normalized f / f_max")
+
+    mkpath(dirname(output_png))
+    save(output_png, fig, px_per_unit = 2)
+    return output_png
+end
+
+"""
+    plot_demo_alfven_wave(res, output_png::String)
+
+Generate 3-panel figure for circularly polarized Alfvén wave propagation:
+(a) Transverse magnetic field By(x) at t=0 vs t=t_final
+(b) Transverse magnetic field Bz(x) at t=0 vs t=t_final
+(c) Transverse hodogram in (By, Bz) plane verifying circular polarization.
+"""
+function plot_demo_alfven_wave(res, output_png::String)
+    fig = Figure(size = (1100, 340), fontsize = 14)
+    x = res.x
+
+    # Panel (a): By(x)
+    ax1 = Axis(fig[1, 1], title = "(a) Transverse Field B_y(x)", xlabel = "x / d_i", ylabel = "B_y / B_0")
+    lines!(ax1, x, res.By0, color = :gray50, linestyle = :dash, linewidth = 2.0, label = "t = 0")
+    lines!(ax1, x, res.By, color = :firebrick, linewidth = 2.5, label = "t = $(round(res.t_final, digits=2))")
+    axislegend(ax1, position = :rt)
+
+    # Panel (b): Bz(x)
+    ax2 = Axis(fig[1, 2], title = "(b) Transverse Field B_z(x)", xlabel = "x / d_i", ylabel = "B_z / B_0")
+    lines!(ax2, x, res.Bz0, color = :gray50, linestyle = :dash, linewidth = 2.0, label = "t = 0")
+    lines!(ax2, x, res.Bz, color = :navy, linewidth = 2.5, label = "t = $(round(res.t_final, digits=2))")
+    axislegend(ax2, position = :rt)
+
+    # Panel (c): Transverse hodogram (By vs Bz)
+    ax3 = Axis(fig[1, 3], title = "(c) Transverse Hodogram (B_y, B_z)", xlabel = "B_y / B_0", ylabel = "B_z / B_0", aspect = DataAspect())
+    lines!(ax3, res.By0, res.Bz0, color = :gray50, linestyle = :dash, linewidth = 1.5, label = "t = 0")
+    lines!(ax3, res.By, res.Bz, color = :purple, linewidth = 2.5, label = "Final Helix")
+    axislegend(ax3, position = :lt)
+
+    mkpath(dirname(output_png))
+    save(output_png, fig, px_per_unit = 2)
+    return output_png
+end
+
+"""
+    plot_demo_shock_tube(res, output_png::String)
+
+Generate 3-panel figure for 1D hybrid shock tube:
+(a) Density n(x) comparing initial state and shock profile
+(b) Transverse magnetic field By(x) showing Rankine-Hugoniot jump
+(c) Ion bulk velocity ux(x) showing accelerated downstream flow.
+"""
+function plot_demo_shock_tube(res, output_png::String)
+    fig = Figure(size = (1100, 340), fontsize = 14)
+    x = res.x
+
+    # Panel (a): Density n(x)
+    ax1 = Axis(fig[1, 1], title = "(a) Plasma Density n(x)", xlabel = "x / d_i", ylabel = "n / n_0")
+    lines!(ax1, x, res.n0, color = :gray50, linestyle = :dash, linewidth = 2.0, label = "t = 0")
+    lines!(ax1, x, res.n, color = :firebrick, linewidth = 2.5, label = "t = $(round(res.t_final, digits=2))")
+    axislegend(ax1, position = :rt)
+
+    # Panel (b): By(x)
+    ax2 = Axis(fig[1, 2], title = "(b) Transverse Field B_y(x)", xlabel = "x / d_i", ylabel = "B_y / B_0")
+    lines!(ax2, x, res.By0, color = :gray50, linestyle = :dash, linewidth = 2.0, label = "t = 0")
+    lines!(ax2, x, res.By, color = :navy, linewidth = 2.5, label = "t = $(round(res.t_final, digits=2))")
+    axislegend(ax2, position = :rb)
+
+    # Panel (c): Bulk velocity ux(x)
+    ax3 = Axis(fig[1, 3], title = "(c) Ion Bulk Velocity u_x(x)", xlabel = "x / d_i", ylabel = "u_x / v_A")
+    lines!(ax3, x, res.ux, color = :teal, linewidth = 2.5, label = "Flow Velocity")
+    axislegend(ax3, position = :rt)
+
+    mkpath(dirname(output_png))
+    save(output_png, fig, px_per_unit = 2)
+    return output_png
+end
+
+"""
+    plot_demo_obstacle_2d(res, output_png::String)
+
+Generate 3-panel figure for 2D supersonic flow past an immersed cylindrical obstacle:
+(a) 2D density heatmap n(x, y) with overlaid circular obstacle body
+(b) 2D magnetic magnitude |B|(x, y) showing dayside pileup and draping
+(c) 1D axial cutline n(x, y=0) across the bow shock, obstacle standoff, and wake cavity.
+"""
+function plot_demo_obstacle_2d(res, output_png::String)
+    fig = Figure(size = (1200, 360), fontsize = 14)
+    x = res.x
+    y = res.y
+
+    # Circle representing obstacle
+    obs = res.obstacle
+    theta = range(0, 2π, length=100)
+    xc = obs.center[1] .+ obs.radius .* cos.(theta)
+    yc = obs.center[2] .+ obs.radius .* sin.(theta)
+
+    # Panel (a): 2D Density Heatmap
+    ax1 = Axis(fig[1, 1], title = "(a) Plasma Density n(x, y)", xlabel = "x / d_i", ylabel = "y / d_i", aspect = DataAspect())
+    hm1 = heatmap!(ax1, x, y, res.n, colormap = :inferno)
+    lines!(ax1, xc, yc, color = :white, linewidth = 2.0)
+    Colorbar(fig[1, 2], hm1, label = "n / n_0")
+
+    # Panel (b): 2D Magnetic Field Magnitude
+    ax2 = Axis(fig[1, 3], title = "(b) Magnetic Field |B|(x, y)", xlabel = "x / d_i", ylabel = "y / d_i", aspect = DataAspect())
+    hm2 = heatmap!(ax2, x, y, res.B_mag, colormap = :plasma)
+    lines!(ax2, xc, yc, color = :white, linewidth = 2.0)
+    Colorbar(fig[1, 4], hm2, label = "|B| / B_0")
+
+    # Panel (c): 1D Cutline along y = 0
+    y_mid = argmin(abs.(y .- obs.center[2]))
+    ax3 = Axis(fig[1, 5], title = "(c) Cutline Profile (y = 0)", xlabel = "x / d_i", ylabel = "Amplitude")
+    lines!(ax3, x, res.n[:, y_mid], color = :firebrick, linewidth = 2.5, label = "Density n/n_0")
+    lines!(ax3, x, res.B_mag[:, y_mid], color = :navy, linewidth = 2.5, label = "Magnetic |B|/B_0")
+    vlines!(ax3, [obs.center[1] - obs.radius, obs.center[1] + obs.radius], color = :gray60, linestyle = :dash, label = "Obstacle Core")
+    axislegend(ax3, position = :rt)
 
     mkpath(dirname(output_png))
     save(output_png, fig, px_per_unit = 2)

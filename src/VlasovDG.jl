@@ -144,7 +144,9 @@ export MortarProjection4, compute_mortar_projection,
 
 include("Simulation.jl")
 using .SimulationModule
-export Simulation, step!
+export Simulation, step!, run_simulation!,
+       AbstractCallback, VTKCallback, SummaryCallback,
+       reset_timer!, print_timer
 
 include("DistributedDomain.jl")
 using .DistributedDomain

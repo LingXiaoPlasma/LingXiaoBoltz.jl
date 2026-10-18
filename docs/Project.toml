@@ -5,6 +5,7 @@ DocumenterVitepress = "4710194d-e776-4893-9690-8d956a29c365"
 KernelAbstractions = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
 ReadVTK = "dc215faf-f008-4882-a9f7-a79a826fadc3"
 StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
+TimerOutputs = "a759f4b9-e2f1-59dc-863e-4aeb61b1ea8f"
 VlasovDG = "ad36db83-4690-44aa-b366-887931071af7"
 
 [sources]

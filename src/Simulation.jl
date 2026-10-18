@@ -2,6 +2,7 @@ module SimulationModule
 
 using KernelAbstractions
 using StaticArrays
+using TimerOutputs: TimerOutputs, TimerOutput, @timeit, reset_timer!, print_timer
 
 using ..BasisGLL: GLLBasis4, gll_basis4
 using ..Grids: PhaseGrid1D3V, HybridFields1D, PhaseSpacePool1D3V, BlockManager,
@@ -11,20 +12,34 @@ using ..Grids2D: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V,
 using ..Grids3D: PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V,
                  create_dense_grid_3d3v
 using ..BlockSparse: create_sparse_grid_1d3v
-using ..TimeIntegration: ssp_rk3_hybrid_step!, ssp_rk2_lowstorage_hybrid_step!, compute_vlasov_dt,
+using ..TimeIntegration: ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, ssp_rk2_lowstorage_hybrid_step!, compute_vlasov_dt,
                          ssp_rk3_hybrid_step_2d!, ssp_rk2_lowstorage_hybrid_step_2d!,
                          ssp_rk3_hybrid_step_3d!, ssp_rk2_lowstorage_hybrid_step_3d!
 using ..SpatialAMR: QuadtreeGrid2D, AMRFields2D, create_quadtree_2d, allocate_amr_fields_2d,
                     adapt_grid!, step_amr_fields!
 import ..IO: save_checkpoint, load_checkpoint, write_vtk_fields, write_vtk_vdf
 
-export Simulation, step!, save_checkpoint, write_vtk_fields, write_vtk_vdf
+export Simulation, step!, run_simulation!,
+       AbstractCallback, VTKCallback, SummaryCallback,
+       save_checkpoint, write_vtk_fields, write_vtk_vdf,
+       reset_timer!, print_timer
+
+macro optional_timeit(to, label, expr)
+    quote
+        local _to = $(esc(to))
+        if _to !== nothing
+            TimerOutputs.@timeit _to $(esc(label)) $(esc(expr))
+        else
+            $(esc(expr))
+        end
+    end
+end
 
 """
     Simulation
 
 High-level simulation state container bundling mathematical grid, basis, macroscopic fields,
-phase-space block pool, and active block manager.
+phase-space block pool, active block manager, and hierarchical performance timer.
 """
 mutable struct Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend}
     grid::Grid
@@ -40,16 +55,30 @@ mutable struct Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend}
     n_subcycles::Int
     stepper::Symbol
     metadata::Dict{String, Any}
+    timer::TimerOutput
 end
 
-# Outer constructor for backward compatibility with 12 arguments (defaults stepper to :ssprk3)
+
+# Outer constructor with 13 arguments (defaults timer to TimerOutput())
+function Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend}(
+    grid, basis, fields, pool, mgr, backend,
+    t, step, dt, cfl, n_subcycles, stepper::Symbol,
+    metadata::Dict{String, Any} = Dict{String, Any}()
+) where {FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend}
+    return Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend}(
+        grid, basis, fields, pool, mgr, backend,
+        t, step, dt, cfl, n_subcycles, stepper, metadata, TimerOutput()
+    )
+end
+
+# Outer constructor for backward compatibility with 12 arguments (defaults stepper to :ssprk3, timer to TimerOutput())
 function Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend}(
     grid, basis, fields, pool, mgr, backend,
     t, step, dt, cfl, n_subcycles, metadata::Dict{String, Any} = Dict{String, Any}()
 ) where {FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend}
     return Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend}(
         grid, basis, fields, pool, mgr, backend,
-        t, step, dt, cfl, n_subcycles, :ssprk3, metadata
+        t, step, dt, cfl, n_subcycles, :ssprk3, metadata, TimerOutput()
     )
 end
 
@@ -58,9 +87,10 @@ function Simulation(loaded::NamedTuple, backend = CPU())
     FT = eltype(loaded.grid.xmin)
     FTF = loaded.fields isa HybridFields2D ? eltype(loaded.fields.Bx) : eltype(loaded.fields.By)
     stepper = hasproperty(loaded, :stepper) ? loaded.stepper : :ssprk3
+    timer = hasproperty(loaded, :timer) ? loaded.timer : TimerOutput()
     return Simulation{FT, FTF, typeof(loaded.grid), typeof(loaded.basis), typeof(loaded.fields), typeof(loaded.pool), typeof(loaded.mgr), typeof(backend)}(
         loaded.grid, loaded.basis, loaded.fields, loaded.pool, loaded.mgr, backend,
-        loaded.t, loaded.step, loaded.dt, loaded.cfl, loaded.n_subcycles, stepper, loaded.metadata
+        loaded.t, loaded.step, loaded.dt, loaded.cfl, loaded.n_subcycles, stepper, loaded.metadata, timer
     )
 end
 
@@ -273,6 +303,8 @@ function step!(sim::Simulation;
                 dt = actual_dt,
                 n_sub = n_sub,
                 use_limiter = apply_limiter,
+                bcs = boundary_cond,
+                timer = sim.timer,
                 kwargs...
             )
         else
@@ -281,6 +313,8 @@ function step!(sim::Simulation;
                 dt = actual_dt,
                 n_sub = n_sub,
                 use_limiter = apply_limiter,
+                bcs = boundary_cond,
+                timer = sim.timer,
                 kwargs...
             )
         end
@@ -290,6 +324,9 @@ function step!(sim::Simulation;
                 sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
                 dt = actual_dt,
                 n_sub = n_sub,
+                bcs = boundary_cond,
+                use_limiter = apply_limiter,
+                timer = sim.timer,
                 kwargs...
             )
         else
@@ -297,17 +334,30 @@ function step!(sim::Simulation;
                 sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
                 dt = actual_dt,
                 n_sub = n_sub,
+                bcs = boundary_cond,
+                use_limiter = apply_limiter,
+                timer = sim.timer,
                 kwargs...
             )
         end
     else
-        if sim.stepper == :lowstorage_rk2
+        if sim.stepper == :vlasov_rk3
+            ssp_rk3_vlasov_step!(
+                sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
+                dt = actual_dt,
+                use_limiter = apply_limiter,
+                bc = boundary_cond,
+                timer = sim.timer,
+                kwargs...
+            )
+        elseif sim.stepper == :lowstorage_rk2
             ssp_rk2_lowstorage_hybrid_step!(
                 sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
                 dt = actual_dt,
                 n_sub = n_sub,
                 use_limiter = apply_limiter,
                 bc = boundary_cond,
+                timer = sim.timer,
                 kwargs...
             )
         else
@@ -317,6 +367,7 @@ function step!(sim::Simulation;
                 n_sub = n_sub,
                 use_limiter = apply_limiter,
                 bc = boundary_cond,
+                timer = sim.timer,
                 kwargs...
             )
         end
@@ -326,6 +377,116 @@ function step!(sim::Simulation;
     sim.step += 1
     sim.n_subcycles = n_sub
     return actual_dt
+end
+
+"""
+    AbstractCallback
+
+Abstract supertype for simulation event callbacks.
+"""
+abstract type AbstractCallback end
+
+"""
+    VTKCallback <: AbstractCallback
+
+Periodically export hybrid macroscopic fields and optionally ion velocity distribution functions (VDFs) to VTK format.
+"""
+mutable struct VTKCallback <: AbstractCallback
+    interval::Float64
+    prefix::String
+    outdir::String
+    save_vdf::Bool
+    vdf_spatial_idx::Tuple
+    last_output::Float64
+end
+
+function VTKCallback(; interval::Real = 1.0, prefix::AbstractString = "sim", outdir::AbstractString = "vtk_output",
+                      save_vdf::Bool = false, vdf_spatial_idx::Tuple = ())
+    mkpath(outdir)
+    return VTKCallback(Float64(interval), String(prefix), String(outdir), save_vdf, vdf_spatial_idx, -Inf)
+end
+
+function (cb::VTKCallback)(sim::Simulation, t::Real, step::Int; force::Bool = false)
+    if force || (t - cb.last_output >= cb.interval - 1e-12)
+        cb.last_output = Float64(t)
+        base_name = string(cb.prefix, "_", lpad(step, 6, '0'))
+        fpath = joinpath(cb.outdir, base_name)
+        write_vtk_fields(fpath, sim)
+        if cb.save_vdf && !isempty(cb.vdf_spatial_idx)
+            vdf_path = string(fpath, "_vdf")
+            write_vtk_vdf(vdf_path, sim, cb.vdf_spatial_idx...)
+        end
+    end
+end
+
+"""
+    SummaryCallback <: AbstractCallback
+
+Periodically print time step status to standard output.
+"""
+mutable struct SummaryCallback <: AbstractCallback
+    interval::Int
+end
+SummaryCallback(; interval::Int = 10) = SummaryCallback(interval)
+
+function (cb::SummaryCallback)(sim::Simulation, t::Real, step::Int; force::Bool = false)
+    if force || (step % cb.interval == 0)
+        println(stdout, "[Step $(lpad(step, 6))]  t = $(round(t, digits=4)), dt = $(round(sim.dt, digits=6)), subcycles = $(sim.n_subcycles)")
+    end
+end
+
+"""
+    run_simulation!(sim::Simulation; tspan=(0.0, 1.0), dt=nothing, callbacks=nothing, show_timer=true, verbose=true, kwargs...)
+
+Trixi-style simulation driver advancing `sim` from `tspan[1]` to `tspan[2]`.
+Profiles all sub-stages with `sim.timer`, invokes callbacks, and prints a formatted `TimerOutputs` table.
+"""
+function run_simulation!(sim::Simulation;
+                         tspan::Tuple{Real, Real} = (0.0, 1.0),
+                         dt = nothing,
+                         callbacks = nothing,
+                         show_timer::Bool = true,
+                         verbose::Bool = true,
+                         kwargs...)
+    t_start, t_end = typeof(sim.t)(tspan[1]), typeof(sim.t)(tspan[2])
+    sim.t = t_start
+    cblist = callbacks === nothing ? AbstractCallback[] : (callbacks isa AbstractVector ? callbacks : [callbacks])
+
+    # Initial callback call at t = t_start
+    for cb in cblist
+        @optional_timeit sim.timer "IO & Callbacks" cb(sim, sim.t, sim.step; force = true)
+    end
+
+    if verbose
+        println("Starting simulation: t = $t_start to $t_end (stepper: $(sim.stepper))")
+    end
+
+    while sim.t < t_end - eps(typeof(sim.t)) * 10
+        dt_cand = dt === nothing ? (sim.grid isa QuadtreeGrid2D ? typeof(sim.t)(0.01) : compute_vlasov_dt(sim.grid, sim.fields, sim.basis; c_cfl = sim.cfl)) : dt
+        dt_step = min(dt_cand, t_end - sim.t)
+
+        step!(sim; dt = dt_step, kwargs...)
+
+        for cb in cblist
+            @optional_timeit sim.timer "IO & Callbacks" cb(sim, sim.t, sim.step)
+        end
+    end
+
+    # Final callback call at t = t_end
+    for cb in cblist
+        @optional_timeit sim.timer "IO & Callbacks" cb(sim, sim.t, sim.step; force = true)
+    end
+
+    if verbose
+        println("Simulation completed: final t = $(sim.t), total steps = $(sim.step)")
+    end
+
+    if show_timer
+        print_timer(stdout, sim.timer)
+        println(stdout)
+    end
+
+    return sim
 end
 
 # IO wrappers for Simulation
