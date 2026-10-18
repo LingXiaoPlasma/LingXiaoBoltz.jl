@@ -144,11 +144,11 @@ end, x[1]..x[end], y[1]..y[end], arrow_size = 8, color = :black)
 save("gem_hall_field.png", fig, px_per_unit = 2)
 ```
 
-### Automated In-Documentation Benchmark Pipeline
+### Interactive Tutorials and Demonstrations
 
-The repository includes an automated pipeline in `docs/generate_figures.jl` that:
-1. Executes lightweight versions of canonical benchmarks (`bow_shock.jl`, `gem_reconnection.jl`, `mini_magnetosphere_3d.jl`, `lunar_wake_3d.jl`).
-2. Programmatically loads the resulting `.vtr` files via `load_vtk_fields`.
-3. Renders diagnostic figures directly into `docs/src/assets/figures/`.
-4. Automatically embeds the generated figures into VitePress during documentation deployment and CI builds.
+For complete, step-by-step runnable examples generating publication-quality figures with CairoMakie, see the [Interactive Tutorials & Demos](demos/velocity_rotation.md) section of this documentation:
+- [Velocity Space Gyration](demos/velocity_rotation.md)
+- [Circularly Polarized Alfvén Wave](demos/alfven_wave.md)
+- [1D Collisionless Hybrid Shock Tube](demos/shock_tube.md)
+- [2D Supersonic Plasma Flow Past Obstacle](demos/flow_past_obstacle_2d.md)
 

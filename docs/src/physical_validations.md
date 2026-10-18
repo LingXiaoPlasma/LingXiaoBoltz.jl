@@ -1,6 +1,9 @@
-# Verification & Benchmarks
+# Physical Validations & Verification Benchmarks
 
-`VlasovDG.jl` has been verified against canonical physical benchmarks and analytical kinetic dispersion theory.
+`VlasovDG.jl` has been verified against canonical physical benchmarks, laboratory plasma physics problems, and analytical kinetic dispersion theory.
+
+> [!NOTE]
+> For computational performance profiling, memory footprint benchmarks, and automated continuous performance tracking with `AirspeedVelocity.jl`, see the [Computational Performance & Scaling](performance.md) page.
 
 ---
 
@@ -84,11 +87,13 @@ The shock compression and ion phase space dynamics rendered directly by the `Cai
 
 ---
 
-## 4. Performance & Memory Benchmarks
+## 4. 3D Global Obstacle & Wake Interactions
 
-| Integrator | Peak Memory (GB) | Relative Memory | Throughput (MDOF/s) | Speedup |
-|---|---|---|---|---|
-| **Standard 3-Register SSP-RK3** | 6.12 GB | 100% | 15.25 MDOF/s | 1.00x |
-| **Low-Storage 2-Register RK2** | 4.08 GB | **66.7% (-33.3%)** | **19.37 MDOF/s** | **1.27x** |
+Global 3D interactions test the fully coupled 3D3V Vlasov-Maxwell system against planetary and lunar magnetosphere observations:
 
-By eliminating the separate global RHS array and fusing the stage contractions directly into device registers, memory consumption is reduced by exactly **33.3%** and computational throughput increases by **1.27x**.
+- **Mini-Magnetosphere:** Formation of 3D magnetopause boundaries, magnetic cusp funnels, and diamagnetic cavity shielding.
+- **Lunar Wake Refilling:** Expansive plasma depletion wake behind non-magnetic obstacles with ambipolar electric field refilling along the wake axis.
+
+![3D Mini-Magnetosphere](assets/figures/fig_mini_magnetosphere_3d.png)
+
+*Figure 3: 3D Mini-Magnetosphere interaction showing the equatorial density compression and magnetic field lines around a dipolar obstacle.*

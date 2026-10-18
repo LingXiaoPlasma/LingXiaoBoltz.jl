@@ -183,6 +183,30 @@ mindmap
 * **Continuous Integration:** Updated [.github/workflows/docs.yml](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/.github/workflows/docs.yml) with an explicit `Generate Demonstration Figures` step ensuring fresh figures are rendered and deployed to GitHub Pages on every push.
 * **100% Passing Test Suite:** Verified across all 26 test sets (2,235 tests passing, 0 failures, 0 Aqua QA warnings).
 
+### Milestone 20: Standardized Performance Benchmarking & Continuous CI Tracking
+* **BenchmarkTools SUITE:** Formalized [benchmark/benchmarks.jl](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/benchmark/benchmarks.jl) into a standard `SUITE = BenchmarkGroup()` hierarchy benchmarking 1D3V/2D3V DG RHS, moment reductions, field solvers, and block-sparse memory pool lookups across `:ssprk3` and `:lowstorage_rk2` integrators.
+* **AirspeedVelocity.jl CI Workflow:** Created [.github/workflows/benchmarks.yml](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/.github/workflows/benchmarks.yml) utilizing `AirspeedVelocity.jl` to automatically benchmark pull requests against `main` and track performance regressions.
+* **Computational Performance Documentation:** Authored [docs/src/performance.md](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/docs/src/performance.md) documenting memory footprint reductions (33.3% savings with 2-register RK2), computational throughput (MDOF/s), and multi-threading/GPU acceleration.
+
+### Milestone 21: Trixi-Style Simulation Architecture, TimerOutputs & Pristine Demonstrations
+* **Trixi.jl-Style Modular Execution:** Implemented `run_simulation!`, `AbstractCallback`, `VTKCallback`, and `SummaryCallback` in [src/Simulation.jl](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/src/Simulation.jl) cleanly decoupling problem definition from time integration.
+* **Fine-Grained Section Profiling:** Integrated `TimerOutputs.jl` with `@optional_timeit` across all 1D, 2D, and 3D solvers in [src/TimeIntegration.jl](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/src/TimeIntegration.jl) (`"Vlasov DG RHS"`, `"Positivity Limiter"`, `"Moment Reductions"`, `"Field Solver"`, `"Faraday Subcycling"`, `"Boundaries"`, `"Obstacle Masking"`).
+* **High-Fidelity 1D & 2D Demonstrations:** Created four textbook-quality physics demonstrations running in $< 5\text{--}10\text{s}$ on CPU:
+  - [examples/demo_velocity_rotation.jl](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/examples/demo_velocity_rotation.jl): Ion gyro-orbit in $(v_x, v_y)$ preserving energy and circular trajectory.
+  - [examples/demo_alfven_wave.jl](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/examples/demo_alfven_wave.jl): Circularly polarized Alfvén wave propagation preserving helical hodogram $(B_y, B_z)$.
+  - [examples/demo_shock_tube.jl](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/examples/demo_shock_tube.jl): 1D hybrid Riemann shock tube capturing sharp density jumps, magnetic rotations, and ion flow.
+  - [examples/demo_flow_past_obstacle_2d.jl](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/examples/demo_flow_past_obstacle_2d.jl): 2D supersonic flow past an absorbing cylinder with vacuum-regularized Hall electrodynamics ($w_{\text{hall}} = n / (n^2 + n_{\text{floor}})$).
+* **CairoMakie Plotting Pipeline:** Automated generation of all 4 demonstration figures via [docs/generate_figures.jl](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/docs/generate_figures.jl) and recipes in [docs/plotting.jl](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/docs/plotting.jl).
+
+### Milestone 22: Documentation Restructuring & Step-by-Step Runnable Tutorials
+* **Physical Validations Decoupling:** Renamed `benchmarks.md` $\to$ [docs/src/physical_validations.md](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/docs/src/physical_validations.md) establishing clear separation between computational benchmarks and physical validations (GEM reconnection, bow shock, PlasmaBO dispersion).
+* **Interactive In-Documentation Tutorials:** Created dedicated step-by-step runnable tutorials under `docs/src/demos/`:
+  - [docs/src/demos/velocity_rotation.md](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/docs/src/demos/velocity_rotation.md)
+  - [docs/src/demos/alfven_wave.md](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/docs/src/demos/alfven_wave.md)
+  - [docs/src/demos/shock_tube.md](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/docs/src/demos/shock_tube.md)
+  - [docs/src/demos/flow_past_obstacle_2d.md](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/docs/src/demos/flow_past_obstacle_2d.md)
+* **VitePress Sidebar & Zero-Warning Documentation Build:** Updated [docs/make.jl](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/docs/make.jl) and [docs/src/index.md](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/docs/src/index.md). Verified complete build with 0 Documenter warnings, 0 broken links, and 2,235/2,235 tests passing.
+
 ---
 
 ## 3. Key Architectural Insights & Lessons Learned

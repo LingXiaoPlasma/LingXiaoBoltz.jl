@@ -36,8 +36,10 @@ mindmap
 
 - **[Getting Started](getting_started.md):** Installation, basic configurations, and running your first simulation.
 - **[Mathematical Formulation](mathematical_formulation.md):** Deep dive into the nodal GLL basis, Summation-By-Parts operators, Ohm's law, and GLM divergence cleaning.
+- **[Interactive Tutorials & Demos](demos/velocity_rotation.md):** Step-by-step runnable tutorials covering velocity space gyration, Alfvén wave propagation, collisionless shock tubes, and supersonic flow past obstacles.
 - **[CFL Alleviation & Steppers](cfl_alleviation.md):** How Velocity Multi-Rate LTS and Boris rotational splitting conquer gyrofrequency constraints.
 - **[Spatial AMR & Scaling](spatial_amr_scaling.md):** Hierarchical quadtrees, machine-precision 2:1 mortar projections, and distributed domain decomposition.
-- **[Visualization & I/O](visualization.md):** Checkpoint restart pipelines with JLD2 and exporting 2D fields and 3D VDFs to ParaView via WriteVTK.
-- **[Benchmarks](benchmarks.md):** GEM magnetic reconnection, collisionless bow shock rippling, and analytical dispersion comparisons with PlasmaBO.jl.
+- **[Visualization & I/O](visualization.md):** Checkpoint restart pipelines with JLD2, ParaView export with WriteVTK, and pure-Julia plotting with ReadVTK and CairoMakie.
+- **[Physical Validations](physical_validations.md):** GEM magnetic reconnection, collisionless bow shock rippling, and analytical dispersion comparisons with PlasmaBO.jl.
+- **[Computational Performance](performance.md):** BenchmarkTools & AirspeedVelocity profiling suites, memory footprint reductions, and continuous integration tracking.
 - **[API Reference](api.md):** Complete exported types and functions index.
