@@ -37,8 +37,8 @@ using VlasovDG
 using KernelAbstractions
 
 # Problem parameters
-u0 = 1.2        # Initial drift speed along vx
-vth = 0.4       # Thermal velocity
+u0 = 1.5        # Initial drift speed along vx
+vth = 0.6       # Thermal velocity
 B0 = 1.0        # Background magnetic field Bz
 tau_ci = 2π / B0 # Cyclotron gyroperiod
 
@@ -46,15 +46,17 @@ tau_ci = 2π / B0 # Cyclotron gyroperiod
 sim = Simulation(CPU();
     dim = 1,
     Nx = 1,
-    Nv = (12, 12, 2),
+    Nv = (8, 8, 4),
     x_bounds = (0.0, 1.0),
-    v_bounds = ((-3.0, 3.0), (-3.0, 3.0), (-1.0, 1.0)),
+    v_bounds = ((-4.0, 4.0), (-4.0, 4.0), (-2.0, 2.0)),
     stepper = :vlasov_rk3,
-    cfl = 0.5,
+    cfl = 0.35,
     FT = Float64,
     FTF = Float64,
     qm = 1.0,
-    periodic_x = true
+    Bx = 0.0,
+    periodic_x = true,
+    periodic_v = false
 )
 
 # 2. Initialize off-center Maxwellian beam in velocity space
@@ -68,7 +70,7 @@ for b in 1:mgr.n_active
             vy = vmin[2] + (pool.block_coords[3, b] - 1) * dv[2] + 0.5 * (ξ[γ] + 1.0) * dv[2]
             for β in 1:4
                 vx = vmin[1] + (pool.block_coords[2, b] - 1) * dv[1] + 0.5 * (ξ[β] + 1.0) * dv[1]
-                f_val = exp(-((vx - u0)^2 + vy^2 + vz^2) / (2.0 * vth^2)) / ((2π * vth^2)^1.5)
+                f_val = exp(-((vx - u0)^2 + vy^2 + vz^2) / (2.0 * vth^2))
                 for α in 1:4
                     pool.f[β, γ, δ, α, b] = f_val
                 end
@@ -92,10 +94,10 @@ sim.fields.Ez .= 0.0
 Advance the simulation using `run_simulation!` over one complete gyroperiod $\tau_{ci}$. Notice that execution times and memory allocations are automatically profiled with `TimerOutputs.jl`:
 
 ```julia
-# Run quarter-orbit snapshots
-run_simulation!(sim; tspan = (0.0, 0.25 * tau_ci), dt = 0.015, verbose = false)
-run_simulation!(sim; tspan = (sim.t, 0.50 * tau_ci), dt = 0.015, verbose = false)
-run_simulation!(sim; tspan = (sim.t, 1.00 * tau_ci), dt = 0.015, verbose = false)
+# Run quarter-orbit snapshots with stable dt = 0.01
+run_simulation!(sim; tspan = (0.0, 0.25 * tau_ci), dt = 0.01, verbose = false)
+run_simulation!(sim; tspan = (sim.t, 0.50 * tau_ci), dt = 0.01, verbose = false)
+run_simulation!(sim; tspan = (sim.t, 1.00 * tau_ci), dt = 0.01, verbose = false)
 
 # Print fine-grained execution timer breakdown
 print_timer(stdout, sim.timer)
@@ -107,8 +109,8 @@ The resulting ASCII table highlights the efficiency and zero-copy performance of
  ──────────────────────────────────────────────────────────────────────────────────
  Section                   ncalls    time    %tot     avg     alloc    %tot     avg
  ──────────────────────────────────────────────────────────────────────────────────
- Positivity Limiter         1.26k   2.94s   62.0%  2.34ms    109MiB   38.8%  89.0KiB
- Vlasov DG RHS              1.26k   1.80s   38.0%  1.43ms    173MiB   61.2%   140KiB
+ Vlasov DG RHS              1.89k   2.10s   54.2%  1.11ms    172MiB   61.2%  93.1KiB
+ Positivity Limiter         1.89k   1.77s   45.8%   936μs    109MiB   38.8%  59.0KiB
  ──────────────────────────────────────────────────────────────────────────────────
 ```
 

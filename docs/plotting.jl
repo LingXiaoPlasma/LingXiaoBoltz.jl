@@ -202,36 +202,33 @@ function plot_demo_velocity_rotation(res, output_png::String)
     vx, vy = res.vx, res.vy
 
     # Circle for analytical orbit
+    r_orbit = Float64(get(res.sim.metadata, "u0", 1.5))
     theta = range(0, 2π, length=100)
-    r_orbit = 1.2
     xc = r_orbit .* cos.(theta)
     yc = r_orbit .* sin.(theta)
 
-    f0_n = res.f0 ./ max(maximum(res.f0), 1e-12)
-    f1_n = res.f1 ./ max(maximum(res.f1), 1e-12)
-    f2_n = res.f2 ./ max(maximum(res.f2), 1e-12)
-    f3_n = res.f3 ./ max(maximum(res.f3), 1e-12)
+    max_f = maximum(res.f0)
 
     # Panel (a): t = 0
     ax1 = Axis(fig[1, 1], title = "(a) t = 0.00 τ_ci", xlabel = "v_x", ylabel = "v_y", aspect = DataAspect())
-    heatmap!(ax1, vx, vy, f0_n, colormap = :plasma, colorrange = (0.0, 1.0))
+    heatmap!(ax1, vx, vy, res.f0, colormap = :plasma, colorrange = (0.0, max_f))
     lines!(ax1, xc, yc, color = :cyan, linestyle = :dash, linewidth = 1.5)
 
     # Panel (b): t = 1/4 tau
     ax2 = Axis(fig[1, 2], title = "(b) t = 0.25 τ_ci", xlabel = "v_x", ylabel = "v_y", aspect = DataAspect())
-    heatmap!(ax2, vx, vy, f1_n, colormap = :plasma, colorrange = (0.0, 1.0))
+    heatmap!(ax2, vx, vy, res.f1, colormap = :plasma, colorrange = (0.0, max_f))
     lines!(ax2, xc, yc, color = :cyan, linestyle = :dash, linewidth = 1.5)
 
     # Panel (c): t = 1/2 tau
     ax3 = Axis(fig[1, 3], title = "(c) t = 0.50 τ_ci", xlabel = "v_x", ylabel = "v_y", aspect = DataAspect())
-    heatmap!(ax3, vx, vy, f2_n, colormap = :plasma, colorrange = (0.0, 1.0))
+    heatmap!(ax3, vx, vy, res.f2, colormap = :plasma, colorrange = (0.0, max_f))
     lines!(ax3, xc, yc, color = :cyan, linestyle = :dash, linewidth = 1.5)
 
     # Panel (d): t = tau
     ax4 = Axis(fig[1, 4], title = "(d) t = 1.00 τ_ci (Full Orbit)", xlabel = "v_x", ylabel = "v_y", aspect = DataAspect())
-    hm4 = heatmap!(ax4, vx, vy, f3_n, colormap = :plasma, colorrange = (0.0, 1.0))
+    hm4 = heatmap!(ax4, vx, vy, res.f3, colormap = :plasma, colorrange = (0.0, max_f))
     lines!(ax4, xc, yc, color = :cyan, linestyle = :dash, linewidth = 1.5)
-    Colorbar(fig[1, 5], hm4, label = "Normalized f / f_max")
+    Colorbar(fig[1, 5], hm4, label = "f(v_x, v_y)")
 
     mkpath(dirname(output_png))
     save(output_png, fig, px_per_unit = 2)

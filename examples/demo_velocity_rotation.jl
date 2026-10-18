@@ -17,12 +17,12 @@ Configure and initialize a high-level `Simulation` for velocity-space ion gyrati
 """
 function setup_velocity_rotation(;
     Nx::Integer = 1,
-    Nv::NTuple{3, Integer} = (12, 12, 2),
-    u0::Real = 1.2,
-    vth::Real = 0.4,
+    Nv::NTuple{3, Integer} = (8, 8, 4),
+    u0::Real = 1.5,
+    vth::Real = 0.6,
     B0::Real = 1.0,
     stepper::Symbol = :vlasov_rk3,
-    cfl::Real = 0.5,
+    cfl::Real = 0.35,
     FT::Type = Float64
 )
     backend = CPU()
@@ -31,13 +31,15 @@ function setup_velocity_rotation(;
         Nx = Nx,
         Nv = Nv,
         x_bounds = (0.0, 1.0),
-        v_bounds = ((-3.0, 3.0), (-3.0, 3.0), (-1.0, 1.0)),
+        v_bounds = ((-4.0, 4.0), (-4.0, 4.0), (-2.0, 2.0)),
         stepper = stepper,
         cfl = cfl,
         FT = FT,
         FTF = FT,
         qm = 1.0,
-        periodic_x = true
+        Bx = 0.0,
+        periodic_x = true,
+        periodic_v = false
     )
 
     # Initialize off-center Maxwellian beam centered at (u0, 0, 0)
@@ -56,7 +58,7 @@ function setup_velocity_rotation(;
                 vy = vmin[2] + (pool.block_coords[3, b] - 1) * dv[2] + FT(0.5) * (ξ[γ] + one(FT)) * dv[2]
                 for β in 1:4
                     vx = vmin[1] + (pool.block_coords[2, b] - 1) * dv[1] + FT(0.5) * (ξ[β] + one(FT)) * dv[1]
-                    f_val = exp(-((vx - FT(u0))^2 + vy^2 + vz^2) / (FT(2) * FT(vth)^2)) / ((FT(2π) * FT(vth)^2)^1.5)
+                    f_val = exp(-((vx - FT(u0))^2 + vy^2 + vz^2) / (FT(2) * FT(vth)^2))
                     for α in 1:4
                         pool.f[β, γ, δ, α, b] = f_val
                     end
@@ -90,19 +92,22 @@ function run_demo_velocity_rotation(; t_end::Real = 2π, kwargs...)
     sim = setup_velocity_rotation(; kwargs...)
     snapshots = Dict{Float64, Any}()
 
+    # Stable time step for velocity advection
+    dt = 0.01
+
     # Capture initial state
     s0 = extract_vdf_slice_vx_vy(sim.pool, sim.basis, sim.grid, 1)
     snapshots[0.0] = s0
 
-    run_simulation!(sim; tspan=(sim.t, 0.25 * t_end), dt=0.015, show_timer=false, verbose=false)
+    run_simulation!(sim; tspan=(sim.t, 0.25 * t_end), dt=dt, show_timer=false, verbose=false)
     s1 = extract_vdf_slice_vx_vy(sim.pool, sim.basis, sim.grid, 1)
     snapshots[round(sim.t, digits=3)] = s1
 
-    run_simulation!(sim; tspan=(sim.t, 0.50 * t_end), dt=0.015, show_timer=false, verbose=false)
+    run_simulation!(sim; tspan=(sim.t, 0.50 * t_end), dt=dt, show_timer=false, verbose=false)
     s2 = extract_vdf_slice_vx_vy(sim.pool, sim.basis, sim.grid, 1)
     snapshots[round(sim.t, digits=3)] = s2
 
-    run_simulation!(sim; tspan=(sim.t, t_end), dt=0.015, show_timer=false, verbose=false)
+    run_simulation!(sim; tspan=(sim.t, t_end), dt=dt, show_timer=false, verbose=false)
     s3 = extract_vdf_slice_vx_vy(sim.pool, sim.basis, sim.grid, 1)
     snapshots[round(sim.t, digits=3)] = s3
 

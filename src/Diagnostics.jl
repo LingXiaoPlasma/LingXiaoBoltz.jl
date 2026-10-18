@@ -115,7 +115,8 @@ function extract_vdf_slice_vx_vy(
     ix::Int;
     nvx::Union{Int, Nothing} = nothing,
     nvy::Union{Int, Nothing} = nothing,
-    ivz_probe::Union{Int, Nothing} = nothing
+    ivz_probe::Union{Int, Nothing} = nothing,
+    integrate_vz::Bool = (ivz_probe === nothing)
 ) where {A5}
     coords = Array(pool.block_coords)
     f_arr = Array(pool.f)
@@ -124,27 +125,43 @@ function extract_vdf_slice_vx_vy(
     actual_nvy = nvy === nothing ? Int(maximum(@view coords[3, :])) : nvy
     actual_nvz = Int(maximum(@view coords[4, :]))
 
-    # If ivz_probe not specified, pick block nearest to vz = 0
-    target_ivz = ivz_probe === nothing ? max(1, round(Int, -grid.vmin[3] / grid.dv[3])) : ivz_probe
-    target_ivz = clamp(target_ivz, 1, actual_nvz)
-
     slice_2d = zeros(Float64, 4 * actual_nvx, 4 * actual_nvy)
     vx_coords = zeros(Float64, 4 * actual_nvx)
     vy_coords = zeros(Float64, 4 * actual_nvy)
 
-    ξ = basis.ξ
-    for b in 1:size(coords, 2)
-        if coords[1, b] == ix && coords[4, b] == target_ivz
-            ivx, ivy = coords[2, b], coords[3, b]
-            if ivx <= actual_nvx && ivy <= actual_nvy
-                for γ in 1:4, β in 1:4
-                    # Average over the 4 spatial nodes and central vz node
-                    val = 0.25 * sum(f_arr[β, γ, 2, α, b] for α in 1:4)
-                    i_x = (ivx - 1) * 4 + β
-                    i_y = (ivy - 1) * 4 + γ
-                    slice_2d[i_x, i_y] = val
-                    vx_coords[i_x] = grid.vmin[1] + grid.dv[1] * ((ivx - 1) + (ξ[β] + 1) * 0.5)
-                    vy_coords[i_y] = grid.vmin[2] + grid.dv[2] * ((ivy - 1) + (ξ[γ] + 1) * 0.5)
+    ξ, w = basis.ξ, basis.w
+    dvz_half = 0.5 * grid.dv[3]
+
+    if integrate_vz
+        for b in 1:size(coords, 2)
+            if coords[1, b] == ix
+                ivx, ivy = coords[2, b], coords[3, b]
+                if ivx <= actual_nvx && ivy <= actual_nvy
+                    for γ in 1:4, β in 1:4
+                        val = 0.25 * sum(w[δ] * dvz_half * f_arr[β, γ, δ, α, b] for δ in 1:4, α in 1:4)
+                        i_x = (ivx - 1) * 4 + β
+                        i_y = (ivy - 1) * 4 + γ
+                        slice_2d[i_x, i_y] += val
+                        vx_coords[i_x] = grid.vmin[1] + grid.dv[1] * ((ivx - 1) + (ξ[β] + 1) * 0.5)
+                        vy_coords[i_y] = grid.vmin[2] + grid.dv[2] * ((ivy - 1) + (ξ[γ] + 1) * 0.5)
+                    end
+                end
+            end
+        end
+    else
+        target_ivz = clamp(something(ivz_probe, 1), 1, actual_nvz)
+        for b in 1:size(coords, 2)
+            if coords[1, b] == ix && coords[4, b] == target_ivz
+                ivx, ivy = coords[2, b], coords[3, b]
+                if ivx <= actual_nvx && ivy <= actual_nvy
+                    for γ in 1:4, β in 1:4
+                        val = 0.25 * sum(f_arr[β, γ, 2, α, b] for α in 1:4)
+                        i_x = (ivx - 1) * 4 + β
+                        i_y = (ivy - 1) * 4 + γ
+                        slice_2d[i_x, i_y] = val
+                        vx_coords[i_x] = grid.vmin[1] + grid.dv[1] * ((ivx - 1) + (ξ[β] + 1) * 0.5)
+                        vy_coords[i_y] = grid.vmin[2] + grid.dv[2] * ((ivy - 1) + (ξ[γ] + 1) * 0.5)
+                    end
                 end
             end
         end

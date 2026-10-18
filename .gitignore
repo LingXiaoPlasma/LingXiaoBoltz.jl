@@ -63,3 +63,7 @@ Thumbs.db
 *.swp
 *.bak
 *~
+
+# Benchmark manifests & scratch exploration
+/benchmark/Manifest.toml
+/scratch/
