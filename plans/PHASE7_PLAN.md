@@ -39,6 +39,13 @@ Following the completion of Phase 6, three critical areas require architectural 
      - Corresponding high-resolution `CairoMakie` plot displayed right in the document.
      - Physical interpretation of features seen in the visualization.
 
+5. **Simulation Architecture & Formatted Timings with `TimerOutputs.jl` (Trixi.jl Style):**
+   - In modular scientific frameworks like `Trixi.jl`, problems are constructed by cleanly separating:
+     - **Problem & Boundary Definition:** Geometry, initial equilibria, physical parameters, boundary conditions, and immersed obstacles.
+     - **Solver Configuration:** Basis polynomial degree, spatial/velocity discretization, time stepper (`:ssprk3`, `:lowstorage_rk2`), limiter settings, and subcycling parameters.
+     - **Execution Driver (`run_simulation!`):** Advances the simulation, manages callbacks/monitoring, and profiles computational sub-stages.
+   - Using [`TimerOutputs.jl`](https://github.com/KristofferC/TimerOutputs.jl), we instrument all simulation stages (`"Vlasov DG RHS"`, `"Positivity Limiter"`, `"Moment Reductions"`, `"Field Solver"`, `"Faraday Subcycling"`, `"Boundaries"`, `"IO"`) to provide automated, hierarchical ASCII performance breakdowns at the end of every simulation run.
+
 ```mermaid
 mindmap
   root((Phase 7 Pillars))
@@ -47,12 +54,17 @@ mindmap
       AirspeedVelocity.jl CI Workflow (.github/workflows/benchmarks.yml)
       Throughput Metrics (MDOF/s, Memory Reduction, Speedup)
       docs/src/performance.md Documentation Page
-    Pillar 2: Pristine 1D/2D Physics
+    Pillar 2: Trixi-Style Architecture & Timings
+      TimerOutputs.jl Section Instrumentation
+      Separated Problem & Solver Setup
+      Unified run_simulation! Driver
+      Formatted ASCII Timing Breakdown Tables
+    Pillar 3: Pristine 1D/2D Physics
       Velocity Space Rotation f(vx, vy)
       Circularly Polarized Alfven Wave Helix
       1D Hybrid Shock Tube Formation
       2D Flow Past Cylindrical Obstacle (Shock + Wake)
-    Pillar 3: Documentation Restructuring
+    Pillar 4: Documentation Restructuring
       docs/src/benchmarks.md -> docs/src/physical_validations.md
       New docs/src/demos/ Tutorial Suite
       Step-by-Step Code + Live Figures
@@ -119,11 +131,67 @@ Create a dedicated page in VitePress documenting:
 
 ---
 
-## 3. Milestone 21: High-Fidelity 1D & 2D Scientific Demonstrations with Unambiguous Physics
+## 3. Milestone 21: Trixi-Style Simulation Architecture, `TimerOutputs.jl` Profiling, and Pristine 1D/2D Demonstrations
 
-Milestone 21 replaces under-resolved 3D demo attempts with fast, textbook-quality 1D and 2D demonstrations that execute reliably in $< 10\text{ seconds}$ and produce pristine physical visualizations.
+Milestone 21 integrates structured problem setup and execution workflows, instruments internal kernels with `TimerOutputs.jl`, and replaces under-resolved 3D demo attempts with fast, textbook-quality 1D and 2D demonstrations that execute reliably in $< 10\text{ seconds}$ and produce pristine physical visualizations.
 
-### 3.1 Target Demonstrations & Physical Observables
+### 3.1 Trixi-Style Simulation Architecture & `TimerOutputs.jl` Profiling
+Following the design principles of modern Julia differential equation and PDE frameworks (such as `Trixi.jl`), simulation scripts should clearly separate configuration from time execution:
+
+1. **Problem Definition:** Geometry, initial condition equations, domain boundaries, background fields ($\mathbf{B}_0$), and immersed obstacles are defined declaratively.
+2. **Solver Configuration:** GLL nodal basis, time stepper (`:ssprk3` or `:lowstorage_rk2`), limiter flags, and Faraday subcycle counts.
+3. **Execution Driver (`run_simulation!`):** Advances the simulation to target time $T$, manages step callbacks (console logging, VTK snapshots), instruments sub-stages with `TimerOutputs`, and prints formatted timing tables:
+
+```julia
+using VlasovDG
+using TimerOutputs
+
+# 1. Problem & Solver Configuration
+sim = setup_alfven_wave(
+    Nx = 32,
+    Nv = (8, 8, 8),
+    stepper = :lowstorage_rk2,
+    cfl = 0.3
+)
+
+# 2. Execution with fine-grained profiling
+sol = run_simulation!(sim;
+    tspan = (0.0, 1.0),
+    callbacks = [VTKCallback(interval = 0.2, outdir = "vtk_alfven")],
+    show_timer = true
+)
+```
+
+#### Hierarchical Timing Sections
+Using `@timeit sim.timer "Section"` inside `step!` and `run_simulation!`:
+- `"Vlasov DG RHS"`: Spatial and velocity DG derivative contractions and numerical fluxes.
+- `"Positivity Limiter"`: Zhang–Shu cell-average and nodal scaling.
+- `"Moment Reductions"`: Phase-space reduction for $(n, \mathbf{u}, \mathbb{P})$.
+- `"Field Solver (Ohm's Law)"`: Hyperbolic SAT jumps and electric field evaluation.
+- `"Faraday Subcycling"`: High-frequency whistler subcycle loop.
+- `"Boundary Conditions"`: Outer SAT boundary penalties and ghost cells.
+- `"Obstacle Masking"`: Dielectric/conducting core and particle absorption.
+- `"IO & Callbacks"`: VTK writing, checkpointing, and step logging.
+
+At the conclusion of `run_simulation!`, `print_timer(sim.timer)` prints a standard formatted table:
+```text
+ ──────────────────────────────────────────────────────────────────
+                                  Time                    Allocations      
+                         ───────────────────────   ────────────────────────
+    Tot / % measured:         1.24s / 98.4%             12.4MiB / 99.1%    
+
+ Section                 ncalls     time    %tot     alloc    %tot
+ ──────────────────────────────────────────────────────────────────
+ Vlasov DG RHS              200    850ms   68.5%   4.10MiB   33.1%
+ Faraday Subcycling        1000    180ms   14.5%   2.50MiB   20.2%
+ Moment Reductions          200    110ms    8.9%   1.80MiB   14.5%
+ Field Solver               200     50ms    4.0%   1.20MiB    9.7%
+ Positivity Limiter         200     30ms    2.4%   1.10MiB    8.9%
+ Boundary Conditions        200     15ms    1.2%    650KiB    5.2%
+ ──────────────────────────────────────────────────────────────────
+```
+
+### 3.2 Target Demonstrations & Physical Observables
 
 1. **Demonstration 1: Velocity-Space Gyration & Distribution Rotation (1D3V / 0D3V):**
    - **Physics:** An off-center Maxwellian beam in $(v_x, v_y)$ gyrates under a uniform perpendicular magnetic field $\mathbf{B} = B_0 \hat{\mathbf{z}}$.
@@ -237,7 +305,7 @@ graph TD
 | Milestone | Key Deliverables | Primary Verification Target | Success Criteria | Status |
 |---|---|---|---|---|
 | **Milestone 20**<br/>*Standardized Performance Benchmarking & CI* | 1. Standard `SUITE = BenchmarkGroup()` in `benchmark/benchmarks.jl`<br/>2. Parametric benchmarks: 1D3V/2D3V RHS, moments, field solver, sparse pool<br/>3. GitHub Actions CI workflow with `AirspeedVelocity.jl`<br/>4. Dedicated performance documentation page `docs/src/performance.md` | - `SUITE` runs cleanly with `@benchmark`<br/>- CI automated benchmark comparison workflow<br/>- Accurate MDOF/s throughput and memory metrics | Automated CI performance tracking | **Planned** |
-| **Milestone 21**<br/>*High-Fidelity 1D/2D Demonstrations* | 1. 1D3V Velocity-space gyration rotation demo<br/>2. 1D3V Circularly polarized Alfvén wave propagation demo<br/>3. 1D3V Hybrid shock tube / collisionless shock demo<br/>4. 2D3V Supersonic flow past cylindrical obstacle demo<br/>5. Unambiguous, high-DPI `CairoMakie` scientific figures | - Execution time $< 10\text{s}$ per demo on CPU<br/>- Unmistakable physical features (no transients/oscillations)<br/>- Clear analytical agreement (orbit, wave speed, jumps) | Pristine physical figures | **Planned** |
+| **Milestone 21**<br/>*Trixi-Style Architecture, TimerOutputs & 1D/2D Demos* | 1. Trixi-style separation of problem setup, solver configuration, and `run_simulation!` driver<br/>2. `TimerOutputs.jl` instrumentation of all DG, moment, field, limiter, and subcycle stages<br/>3. 1D3V Velocity-space gyration rotation demo<br/>4. 1D3V Circularly polarized Alfvén wave propagation demo<br/>5. 1D3V Hybrid shock tube / collisionless shock demo<br/>6. 2D3V Supersonic flow past cylindrical obstacle demo<br/>7. Unambiguous, high-DPI `CairoMakie` scientific figures | - Execution time $< 10\text{s}$ per demo on CPU<br/>- `TimerOutputs` formatted table printed automatically<br/>- Unmistakable physical features (no transients/oscillations)<br/>- Clear analytical agreement (orbit, wave speed, jumps) | Modular Trixi-style driver & pristine physical figures | **Planned** |
 | **Milestone 22**<br/>*Documentation Restructuring & Step-by-Step Tutorials* | 1. Rename `benchmarks.md` $\to$ `physical_validations.md`<br/>2. Create `docs/src/demos/` with 4 step-by-step runnable tutorials<br/>3. Clean up `docs/src/visualization.md`<br/>4. Update `docs/make.jl` and VitePress sidebar hierarchy<br/>5. Full documentation build verification | - 0 Documenter warnings or broken links<br/>- Users can copy-paste code and reproduce exact plots<br/>- Clean separation of physical validation and performance | Modern, intuitive documentation site | **Planned** |
 
 ---
@@ -248,13 +316,14 @@ graph TD
 graph TD
     S1["Step 1 (Milestone 20):<br/>Refactor benchmark/benchmarks.jl with BenchmarkTools SUITE<br/>Create .github/workflows/benchmarks.yml with AirspeedVelocity.jl"]
     S2["Step 2 (Milestone 20):<br/>Create docs/src/performance.md documenting throughput & scaling"]
-    S3["Step 3 (Milestone 21):<br/>Implement fast, pristine 1D & 2D physics demonstration scripts"]
-    S4["Step 4 (Milestone 21):<br/>Render high-fidelity demonstration figures with CairoMakie"]
-    S5["Step 5 (Milestone 22):<br/>Rename benchmarks.md -> physical_validations.md<br/>Create docs/src/demos/ step-by-step runnable tutorial pages"]
-    S6["Step 6 (Milestone 22):<br/>Clean up visualization.md & update docs/make.jl sidebar navigation"]
-    S7["Step 7 (Verification):<br/>Run full test suite (Pkg.test()), execute docs/make.jl, verify 0 warnings"]
+    S3["Step 3 (Milestone 21):<br/>Add TimerOutputs.jl & implement Trixi-style problem setup + run_simulation!"]
+    S4["Step 4 (Milestone 21):<br/>Implement fast, pristine 1D & 2D physics demonstration scripts"]
+    S5["Step 5 (Milestone 21):<br/>Render high-fidelity demonstration figures with CairoMakie"]
+    S6["Step 6 (Milestone 22):<br/>Rename benchmarks.md -> physical_validations.md<br/>Create docs/src/demos/ step-by-step runnable tutorial pages"]
+    S7["Step 7 (Milestone 22):<br/>Clean up visualization.md & update docs/make.jl sidebar navigation"]
+    S8["Step 8 (Verification):<br/>Run full test suite (Pkg.test()), execute docs/make.jl, verify 0 warnings"]
 
-    S1 --> S2 --> S3 --> S4 --> S5 --> S6 --> S7
+    S1 --> S2 --> S3 --> S4 --> S5 --> S6 --> S7 --> S8
 ```
 
 1. **Step 1 (Milestone 20 - Performance Benchmarking):**
@@ -262,22 +331,26 @@ graph TD
    - Add `.github/workflows/benchmarks.yml` configuring `AirspeedVelocity.jl` to run and compare benchmarks on pull requests and commits to `main`.
 2. **Step 2 (Milestone 20 - Performance Documentation):**
    - Author `docs/src/performance.md` covering throughput (MDOF/s), memory scaling (SSP-RK3 vs Low-Storage RK2), and multi-threading/GPU acceleration.
-3. **Step 3 (Milestone 21 - Pristine 1D/2D Demos):**
-   - Implement four calibrated, physical demonstration runners:
-     - `demo_velocity_rotation`: Ion gyration in $(v_x, v_y)$ with circular orbit overlay.
-     - `demo_alfven_wave`: Nonlinear circularly polarized Alfvén wave propagating across periodic boundaries.
-     - `demo_shock_tube`: 1D hybrid shock tube with steep density jump, magnetic jump, and phase space heating.
-     - `demo_obstacle_2d`: 2D supersonic flow past an obstacle showing clean bow shock standoff and wake cavity.
-4. **Step 4 (Milestone 21 - Figure Generation):**
+3. **Step 3 (Milestone 21 - Simulation Architecture & TimerOutputs.jl):**
+   - Add `TimerOutputs.jl` to `Project.toml` `[deps]`.
+   - Instrument `Simulation` and `step!` with `@timeit` for all solver phases (`vlasov_rhs`, `limiter`, `moments`, `field_solver`, `subcycling`, `boundaries`, `io`).
+   - Implement `run_simulation!(sim; tspan, dt, callbacks, show_timer = true)` adhering to Trixi's modular design.
+4. **Step 4 (Milestone 21 - Pristine 1D/2D Demos):**
+   - Implement four calibrated, physical demonstration runners adhering to the setup $\to$ run pattern:
+     - `setup_velocity_rotation`: Ion gyration in $(v_x, v_y)$ with circular orbit overlay.
+     - `setup_alfven_wave`: Nonlinear circularly polarized Alfvén wave propagating across periodic boundaries.
+     - `setup_shock_tube`: 1D hybrid shock tube with steep density jump, magnetic jump, and phase space heating.
+     - `setup_obstacle_2d`: 2D supersonic flow past an obstacle showing clean bow shock standoff and wake cavity.
+5. **Step 5 (Milestone 21 - Figure Generation):**
    - Update `docs/plotting.jl` and `docs/generate_figures.jl` to generate and save the high-resolution figures into `docs/src/assets/figures/`.
    - Verify visually that each figure displays unmistakable, physically meaningful plasma physics phenomena without grid noise or unformed transients.
-5. **Step 5 (Milestone 22 - Tutorials & Reorganization):**
+6. **Step 6 (Milestone 22 - Tutorials & Reorganization):**
    - Move `docs/src/benchmarks.md` to `docs/src/physical_validations.md`.
    - Create `docs/src/demos/velocity_rotation.md`, `docs/src/demos/alfven_wave.md`, `docs/src/demos/shock_tube.md`, and `docs/src/demos/flow_past_obstacle_2d.md`.
    - Embed the runnable code blocks and corresponding generated figures side-by-side.
-6. **Step 6 (Milestone 22 - Visualization Cleanup & Sidebar):**
+7. **Step 7 (Milestone 22 - Visualization Cleanup & Sidebar):**
    - Clean up `docs/src/visualization.md`, removing the awkward pipeline note and focusing on clean API usage.
    - Update `docs/make.jl` with the new hierarchical sidebar structure.
-7. **Step 7 (Quality Assurance & CI Gate):**
+8. **Step 8 (Quality Assurance & CI Gate):**
    - Run `julia --project=. -e "using Pkg; Pkg.test()"` to ensure 100% passing tests (including Aqua QA).
    - Run `julia --project=docs docs/make.jl` to confirm the entire VitePress site builds cleanly with zero warnings or broken references.
