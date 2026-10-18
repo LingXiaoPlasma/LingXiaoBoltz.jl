@@ -61,7 +61,41 @@ println("  Rendering fig_demo_obstacle_2d.png with CairoMakie...")
 plot_demo_obstacle_2d(res_obs, out_obs)
 println("  ✓ Successfully generated: ", out_obs)
 
+# ----------------------------------------------------------------------------
+# 5. Benchmark 1: GEM Magnetic Reconnection Challenge
+# ----------------------------------------------------------------------------
+println("\n[5/6] Running Benchmark 1: GEM Magnetic Reconnection Challenge...")
+include(joinpath(@__DIR__, "..", "examples", "gem_reconnection.jl"))
+gem_tmp = mktempdir()
+sim_gem = run_gem_reconnection(n_steps = 20, vtk_interval = 20, outdir = gem_tmp)
+out_gem = joinpath(FIGURES_DIR, "fig_gem_reconnection.png")
+println("  Rendering fig_gem_reconnection.png with CairoMakie...")
+plot_gem_reconnection(
+    joinpath(gem_tmp, "gem_fields_00020.vtr"),
+    joinpath(gem_tmp, "gem_vdf_xline_00020.vtr"),
+    out_gem
+)
+println("  ✓ Successfully generated: ", out_gem)
+rm(gem_tmp, recursive = true, force = true)
+
+# ----------------------------------------------------------------------------
+# 6. Benchmark 2: 2D Collisionless Bow Shock Rippling
+# ----------------------------------------------------------------------------
+println("\n[6/6] Running Benchmark 2: 2D Collisionless Bow Shock Rippling...")
+include(joinpath(@__DIR__, "..", "examples", "bow_shock.jl"))
+shock_tmp = mktempdir()
+sim_shock = run_bow_shock(n_steps = 10, vtk_interval = 10, outdir = shock_tmp)
+out_shock = joinpath(FIGURES_DIR, "fig_bow_shock_2d.png")
+println("  Rendering fig_bow_shock_2d.png with CairoMakie...")
+plot_bow_shock(
+    joinpath(shock_tmp, "shock_fields_00010.vtr"),
+    joinpath(shock_tmp, "shock_vdf_00010.vtr"),
+    out_shock
+)
+println("  ✓ Successfully generated: ", out_shock)
+rm(shock_tmp, recursive = true, force = true)
+
 println("\n" * "="^75)
 println("Figure generation pipeline completed successfully!")
-println("All 4 demonstration figures generated in $(FIGURES_DIR)")
+println("All 6 figures generated in $(FIGURES_DIR)")
 println("="^75)

@@ -10,6 +10,34 @@ export plot_bow_shock, plot_gem_reconnection,
        plot_demo_shock_tube, plot_demo_obstacle_2d
 
 """
+    compute_magnetic_flux(x, y, Bx, By)
+
+Reconstruct 2D in-plane magnetic flux function Psi(x, y) such that B = (∂Psi/∂y, -∂Psi/∂x, 0)
+via path integration of the divergence-free magnetic field.
+"""
+function compute_magnetic_flux(x::AbstractVector{FT}, y::AbstractVector{FT}, Bx::AbstractMatrix{FT}, By::AbstractMatrix{FT}) where {FT}
+    Nx, Ny = length(x), length(y)
+    Psi = zeros(FT, Nx, Ny)
+    iy_mid = argmin(abs.(y))
+    # 1. Integrate -By along x at y = y[iy_mid]
+    for ix in 2:Nx
+        Psi[ix, iy_mid] = Psi[ix-1, iy_mid] - 0.5 * (By[ix-1, iy_mid] + By[ix, iy_mid]) * (x[ix] - x[ix-1])
+    end
+    # 2. Integrate Bx along y for each x
+    for iy in (iy_mid + 1):Ny
+        for ix in 1:Nx
+            Psi[ix, iy] = Psi[ix, iy-1] + 0.5 * (Bx[ix, iy-1] + Bx[ix, iy]) * (y[iy] - y[iy-1])
+        end
+    end
+    for iy in (iy_mid - 1):-1:1
+        for ix in 1:Nx
+            Psi[ix, iy] = Psi[ix, iy+1] - 0.5 * (Bx[ix, iy+1] + Bx[ix, iy]) * (y[iy+1] - y[iy])
+        end
+    end
+    return Psi
+end
+
+"""
     plot_bow_shock(fields_vtr::String, vdf_vtr::String, output_png::String)
 
 Generate publication-quality 3-panel figure for the 2D collisionless bow shock benchmark:
@@ -36,7 +64,8 @@ function plot_bow_shock(fields_vtr::String, vdf_vtr::String, output_png::String)
 
     # Panel (b): 1D Cutline Profile across shock front
     y_mid_idx = length(y) ÷ 2
-    ax2 = Axis(fig[1, 3], title = "(b) Shock Profile (y = 0)",
+    y_val = round(y[y_mid_idx], digits=1)
+    ax2 = Axis(fig[1, 3], title = "(b) Shock Profile (y = $(y_val) d_i)",
                xlabel = "x / d_i", ylabel = "Normalized Amplitude")
     lines!(ax2, x, n[:, y_mid_idx], label = "Density n/n_0", color = :firebrick, linewidth = 2.5)
     lines!(ax2, x, B_mag[:, y_mid_idx], label = "Magnetic |B|/B_0", color = :navy, linewidth = 2.5)
@@ -78,12 +107,15 @@ function plot_gem_reconnection(fields_vtr::String, vdf_vtr::String, output_png::
     By = fields_data.fields["By"]
     n  = fields_data.fields["n"]
 
+    Psi = compute_magnetic_flux(x, y, Bx, By)
+
     fig = Figure(size = (1200, 380), fontsize = 14)
 
-    # Panel (a): Density n(x, y) with in-plane magnetic streamlines
+    # Panel (a): Density n(x, y) with overlaid in-plane magnetic flux surfaces
     ax1 = Axis(fig[1, 1], title = "(a) Magnetic Topology & Density",
                xlabel = "x / d_i", ylabel = "y / d_i", aspect = DataAspect())
     hm1 = heatmap!(ax1, x, y, n, colormap = :viridis)
+    contour!(ax1, x, y, Psi, levels = 16, color = :white, linewidth = 1.2)
     Colorbar(fig[1, 2], hm1, label = "n / n_0")
 
     # Panel (b): Hall Quadrupole Bz
