@@ -13,7 +13,7 @@ using ..Grids2D: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V, allocate_fie
 using ..Grids3D: PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V, allocate_fields_3d
 
 export save_checkpoint, load_checkpoint, write_vtk_fields, write_vtk_vdf,
-       load_vtk_fields, load_vtk_vdf
+       load_vtk_fields, load_vtk_vdf, VTKFieldData, VTKVDFData
 
 """
     save_checkpoint(filepath::AbstractString, grid, basis, fields, pool, mgr;
@@ -791,6 +791,43 @@ function write_vtk_fields(filepath::AbstractString,
 end
 
 """
+    write_vtk_fields(filepath::AbstractString, x::AbstractVector, y::AbstractVector,
+                     fields::AbstractDict{<:AbstractString, <:AbstractArray})
+
+Export arbitrary 2D gridded fields to a `.vtr` rectilinear VTK file.
+"""
+function write_vtk_fields(filepath::AbstractString,
+                          x::AbstractVector{<:Real},
+                          y::AbstractVector{<:Real},
+                          fields::AbstractDict{<:AbstractString, <:AbstractArray})
+    clean_path = endswith(filepath, ".vtr") ? filepath[1:end-4] : filepath
+    vtk = vtk_grid(clean_path, Float64.(x), Float64.(y))
+    for (name, val) in fields
+        vtk[name] = Float64.(val)
+    end
+    return vtk_save(vtk)
+end
+
+"""
+    write_vtk_fields(filepath::AbstractString, x::AbstractVector, y::AbstractVector, z::AbstractVector,
+                     fields::AbstractDict{<:AbstractString, <:AbstractArray})
+
+Export arbitrary 3D gridded fields to a `.vtr` rectilinear VTK file.
+"""
+function write_vtk_fields(filepath::AbstractString,
+                          x::AbstractVector{<:Real},
+                          y::AbstractVector{<:Real},
+                          z::AbstractVector{<:Real},
+                          fields::AbstractDict{<:AbstractString, <:AbstractArray})
+    clean_path = endswith(filepath, ".vtr") ? filepath[1:end-4] : filepath
+    vtk = vtk_grid(clean_path, Float64.(x), Float64.(y), Float64.(z))
+    for (name, val) in fields
+        vtk[name] = Float64.(val)
+    end
+    return vtk_save(vtk)
+end
+
+"""
     write_vtk_vdf(filepath::AbstractString, grid::PhaseGrid3D3V, basis::GLLBasis4,
                   pool::PhaseSpacePool3D3V, mgr::BlockManager, ix::Int, iy::Int, iz::Int)
 
@@ -920,15 +957,113 @@ function save_checkpoint(filepath::AbstractString,
 end
 
 """
+    VTKFieldData
+
+Container holding ingested VTK rectilinear grid coordinates and simulation fields.
+Supports both property access (`data.coords.x`, `data.fields["n"]`, `data.x`, `data.n`)
+and dictionary-style indexing (`data[:x]`, `data["n"]`).
+"""
+struct VTKFieldData
+    coords::NamedTuple{(:x, :y, :z), Tuple{Vector{Float64}, Vector{Float64}, Vector{Float64}}}
+    fields::Dict{String, Array{Float64}}
+end
+
+function Base.getproperty(d::VTKFieldData, s::Symbol)
+    if s === :coords
+        return getfield(d, :coords)
+    elseif s === :fields
+        return getfield(d, :fields)
+    elseif s in (:x, :y, :z)
+        return getproperty(getfield(d, :coords), s)
+    elseif string(s) in keys(getfield(d, :fields))
+        return getfield(d, :fields)[string(s)]
+    else
+        return getfield(d, s)
+    end
+end
+
+function Base.getindex(d::VTKFieldData, key::Symbol)
+    if key in (:x, :y, :z)
+        return getproperty(getfield(d, :coords), key)
+    elseif string(key) in keys(getfield(d, :fields))
+        return getfield(d, :fields)[string(key)]
+    else
+        throw(KeyError(key))
+    end
+end
+
+function Base.getindex(d::VTKFieldData, key::AbstractString)
+    skey = Symbol(key)
+    if skey in (:x, :y, :z)
+        return getproperty(getfield(d, :coords), skey)
+    elseif haskey(getfield(d, :fields), key)
+        return getfield(d, :fields)[key]
+    else
+        throw(KeyError(key))
+    end
+end
+
+Base.haskey(d::VTKFieldData, key::Symbol) = key in (:x, :y, :z) || string(key) in keys(getfield(d, :fields))
+Base.haskey(d::VTKFieldData, key::AbstractString) = key in ("x", "y", "z") || haskey(getfield(d, :fields), key)
+Base.keys(d::VTKFieldData) = [keys(getfield(d, :fields))...; "x"; "y"; "z"]
+
+"""
+    VTKVDFData
+
+Container holding ingested 3D velocity distribution function volume and velocity coordinates.
+Supports both property access (`vdf.vcoords.vx`, `vdf.vx`, `vdf.f`) and indexing (`vdf[:vx]`, `vdf["f"]`).
+"""
+struct VTKVDFData
+    vcoords::NamedTuple{(:vx, :vy, :vz), Tuple{Vector{Float64}, Vector{Float64}, Vector{Float64}}}
+    f::Array{Float64, 3}
+end
+
+function Base.getproperty(d::VTKVDFData, s::Symbol)
+    if s === :vcoords
+        return getfield(d, :vcoords)
+    elseif s === :f
+        return getfield(d, :f)
+    elseif s in (:vx, :vy, :vz)
+        return getproperty(getfield(d, :vcoords), s)
+    else
+        return getfield(d, s)
+    end
+end
+
+function Base.getindex(d::VTKVDFData, key::Symbol)
+    if key in (:vx, :vy, :vz)
+        return getproperty(getfield(d, :vcoords), key)
+    elseif key === :f
+        return getfield(d, :f)
+    else
+        throw(KeyError(key))
+    end
+end
+
+function Base.getindex(d::VTKVDFData, key::AbstractString)
+    if key in ("vx", "vy", "vz")
+        return getproperty(getfield(d, :vcoords), Symbol(key))
+    elseif key == "f"
+        return getfield(d, :f)
+    else
+        throw(KeyError(key))
+    end
+end
+
+Base.haskey(d::VTKVDFData, key::Symbol) = key in (:vx, :vy, :vz, :f)
+Base.haskey(d::VTKVDFData, key::AbstractString) = key in ("vx", "vy", "vz", "f")
+Base.keys(d::VTKVDFData) = ["vx", "vy", "vz", "f"]
+
+"""
     load_vtk_fields(filepath::AbstractString)
 
 Load macroscopic simulation fields and spatial grid coordinates from a VTK XML Rectilinear Grid (`.vtr`) file.
-Returns a NamedTuple: `(coords = (x = ..., y = ..., z = ...), fields = Dict(name => Array))`
-where scalar and vector fields are automatically reshaped into spatial grid dimensions.
+Returns a `VTKFieldData` container supporting property access (`data.x`, `data.n`, `data.coords`, `data.fields`)
+and indexing (`data[:x]`, `data["n"]`).
 """
 function load_vtk_fields(filepath::AbstractString)
     clean_path = endswith(filepath, ".vtr") ? filepath : filepath * ".vtr"
-    !isfile(clean_path) && error("VTK file not found: $clean_path")
+    !isfile(clean_path) && Base.systemerror(:open, true; extrainfo = "VTK file not found: $clean_path")
 
     vtk = VTKFile(clean_path)
     raw_coords = get_coordinates(vtk)
@@ -964,18 +1099,69 @@ function load_vtk_fields(filepath::AbstractString)
         end
     end
 
-    return (coords = (x = x, y = y, z = z), fields = fields)
+    # Also synthesize combined vector field 'B' if components exist but 'B' is not in pd
+    if !("B" in keys(fields)) && haskey(fields, "B_x") && haskey(fields, "B_y") && haskey(fields, "B_z")
+        Bx = fields["B_x"]
+        By = fields["B_y"]
+        Bz = fields["B_z"]
+        if ndims(Bx) == 1
+            fields["B"] = hcat(Bx, By, Bz)
+        elseif ndims(Bx) == 2
+            B_comb = zeros(Float64, size(Bx, 1), size(Bx, 2), 3)
+            B_comb[:, :, 1] = Bx
+            B_comb[:, :, 2] = By
+            B_comb[:, :, 3] = Bz
+            fields["B"] = B_comb
+        elseif ndims(Bx) == 3
+            B_comb = zeros(Float64, size(Bx, 1), size(Bx, 2), size(Bx, 3), 3)
+            B_comb[:, :, :, 1] = Bx
+            B_comb[:, :, :, 2] = By
+            B_comb[:, :, :, 3] = Bz
+            fields["B"] = B_comb
+        end
+    end
+
+    # Unpack vector components for B, E, u if present
+    for vec_name in ("B", "E", "u")
+        if haskey(fields, vec_name)
+            arr = fields[vec_name]
+            if ndims(arr) == 2 && size(arr, 1) == 3
+                !haskey(fields, "$(vec_name)_x") && (fields["$(vec_name)_x"] = arr[1, :])
+                !haskey(fields, "$(vec_name)_y") && (fields["$(vec_name)_y"] = arr[2, :])
+                !haskey(fields, "$(vec_name)_z") && (fields["$(vec_name)_z"] = arr[3, :])
+            elseif ndims(arr) == 3 && size(arr, 3) == 3
+                !haskey(fields, "$(vec_name)_x") && (fields["$(vec_name)_x"] = arr[:, :, 1])
+                !haskey(fields, "$(vec_name)_y") && (fields["$(vec_name)_y"] = arr[:, :, 2])
+                !haskey(fields, "$(vec_name)_z") && (fields["$(vec_name)_z"] = arr[:, :, 3])
+            elseif ndims(arr) == 3 && size(arr, 1) == 3
+                !haskey(fields, "$(vec_name)_x") && (fields["$(vec_name)_x"] = arr[1, :, :])
+                !haskey(fields, "$(vec_name)_y") && (fields["$(vec_name)_y"] = arr[2, :, :])
+                !haskey(fields, "$(vec_name)_z") && (fields["$(vec_name)_z"] = arr[3, :, :])
+            elseif ndims(arr) == 4 && size(arr, 4) == 3
+                !haskey(fields, "$(vec_name)_x") && (fields["$(vec_name)_x"] = arr[:, :, :, 1])
+                !haskey(fields, "$(vec_name)_y") && (fields["$(vec_name)_y"] = arr[:, :, :, 2])
+                !haskey(fields, "$(vec_name)_z") && (fields["$(vec_name)_z"] = arr[:, :, :, 3])
+            elseif ndims(arr) == 4 && size(arr, 1) == 3
+                !haskey(fields, "$(vec_name)_x") && (fields["$(vec_name)_x"] = arr[1, :, :, :])
+                !haskey(fields, "$(vec_name)_y") && (fields["$(vec_name)_y"] = arr[2, :, :, :])
+                !haskey(fields, "$(vec_name)_z") && (fields["$(vec_name)_z"] = arr[3, :, :, :])
+            end
+        end
+    end
+
+    return VTKFieldData((x = x, y = y, z = z), fields)
 end
 
 """
     load_vtk_vdf(filepath::AbstractString)
 
 Load 3D velocity distribution function volume and velocity coordinates from a `.vtr` file.
-Returns a NamedTuple: `(vcoords = (vx = ..., vy = ..., vz = ...), f = Array{Float64, 3})`.
+Returns a `VTKVDFData` container supporting property access (`vdf.vx`, `vdf.f`, `vdf.vcoords`)
+and indexing (`vdf[:vx]`, `vdf["f"]`).
 """
 function load_vtk_vdf(filepath::AbstractString)
     clean_path = endswith(filepath, ".vtr") ? filepath : filepath * ".vtr"
-    !isfile(clean_path) && error("VDF VTK file not found: $clean_path")
+    !isfile(clean_path) && Base.systemerror(:open, true; extrainfo = "VDF VTK file not found: $clean_path")
 
     vtk = VTKFile(clean_path)
     raw_coords = get_coordinates(vtk)
@@ -989,7 +1175,7 @@ function load_vtk_vdf(filepath::AbstractString)
     raw_f = Float64.(get_data(pd["f"]))
     f = reshape(raw_f, length(vx), length(vy), length(vz))
 
-    return (vcoords = (vx = vx, vy = vy, vz = vz), f = f)
+    return VTKVDFData((vx = vx, vy = vy, vz = vz), f)
 end
 
 end # module IO
