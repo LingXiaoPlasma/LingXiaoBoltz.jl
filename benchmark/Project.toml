@@ -1,0 +1,12 @@
+[deps]
+BenchmarkTools = "6e4b80f9-dd63-53aa-95a3-0cdb28fa8baf"
+KernelAbstractions = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
+VlasovDG = "ad36db83-4690-44aa-b366-887931071af7"
+
+[sources]
+VlasovDG = {path = "C:\\Users\\hyzhou\\Documents\\GitHub\\VlasovDG.jl"}
+
+[compat]
+BenchmarkTools = "1"
+KernelAbstractions = "0.9, 0.10"
+VlasovDG = "0.1"

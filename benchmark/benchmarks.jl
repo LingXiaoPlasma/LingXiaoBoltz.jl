@@ -1,87 +1,156 @@
-using VlasovDG
+using BenchmarkTools
 using KernelAbstractions
+using VlasovDG
 
-function run_microbenchmarks(; Nx = 16, Nv = (16, 16, 16), n_warmup = 2, n_benchmark = 5)
-    backend = CPU()
-    FT = Float64
-    basis = gll_basis4(FT)
+# Create top-level benchmark suite for AirspeedVelocity.jl and BenchmarkTools.jl
+const SUITE = BenchmarkGroup()
 
+backend = CPU()
+FT = Float64
+basis = gll_basis4(FT)
+
+# -----------------------------------------------------------------------------
+# 1. 1D3V Vlasov Kinetic Core (SSP-RK3 vs Low-Storage RK2)
+# -----------------------------------------------------------------------------
+SUITE["vlasov_1d"] = BenchmarkGroup()
+
+sim_1d_rk3 = Simulation(backend;
+    Nx = 16,
+    Nv = (8, 8, 8),
+    x_bounds = (0.0, 10.0),
+    v_bounds = ((-3.0, 3.0), (-3.0, 3.0), (-3.0, 3.0)),
+    stepper = :ssprk3,
+    low_storage = false
+)
+sim_1d_rk3.pool.f .= 1.0
+
+sim_1d_rk2 = Simulation(backend;
+    Nx = 16,
+    Nv = (8, 8, 8),
+    x_bounds = (0.0, 10.0),
+    v_bounds = ((-3.0, 3.0), (-3.0, 3.0), (-3.0, 3.0)),
+    stepper = :lowstorage_rk2,
+    low_storage = true
+)
+sim_1d_rk2.pool.f .= 1.0
+
+SUITE["vlasov_1d"]["ssprk3"] = @benchmarkable step!($sim_1d_rk3; dt = 0.005)
+SUITE["vlasov_1d"]["lowstorage_rk2"] = @benchmarkable step!($sim_1d_rk2; dt = 0.005)
+
+# -----------------------------------------------------------------------------
+# 2. 2D3V Multi-Dimensional Vlasov Core
+# -----------------------------------------------------------------------------
+SUITE["vlasov_2d"] = BenchmarkGroup()
+
+sim_2d_rk3 = Simulation(backend;
+    dim = 2,
+    Nx = 4,
+    Ny = 4,
+    Nv = (4, 4, 4),
+    x_bounds = (0.0, 5.0),
+    y_bounds = (0.0, 5.0),
+    v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0)),
+    stepper = :ssprk3,
+    low_storage = false
+)
+sim_2d_rk3.pool.f .= 1.0
+
+sim_2d_rk2 = Simulation(backend;
+    dim = 2,
+    Nx = 4,
+    Ny = 4,
+    Nv = (4, 4, 4),
+    x_bounds = (0.0, 5.0),
+    y_bounds = (0.0, 5.0),
+    v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0)),
+    stepper = :lowstorage_rk2,
+    low_storage = true
+)
+sim_2d_rk2.pool.f .= 1.0
+
+SUITE["vlasov_2d"]["ssprk3"] = @benchmarkable step!($sim_2d_rk3; dt = 0.005)
+SUITE["vlasov_2d"]["lowstorage_rk2"] = @benchmarkable step!($sim_2d_rk2; dt = 0.005)
+
+# -----------------------------------------------------------------------------
+# 3. Moment Reductions (Atomic Parallel Reductions)
+# -----------------------------------------------------------------------------
+SUITE["moments"] = BenchmarkGroup()
+
+SUITE["moments"]["1d"] = @benchmarkable compute_moments!(
+    $(sim_1d_rk3.fields), $(sim_1d_rk3.pool), $(sim_1d_rk3.basis),
+    $(sim_1d_rk3.grid), $(sim_1d_rk3.mgr.n_active)
+)
+
+SUITE["moments"]["2d"] = @benchmarkable compute_moments_2d!(
+    $(sim_2d_rk3.fields), $(sim_2d_rk3.pool), $(sim_2d_rk3.basis),
+    $(sim_2d_rk3.grid), $(sim_2d_rk3.mgr.n_active)
+)
+
+# -----------------------------------------------------------------------------
+# 4. Field Solvers & Faraday Subcycling
+# -----------------------------------------------------------------------------
+SUITE["field_solver"] = BenchmarkGroup()
+
+SUITE["field_solver"]["1d_subcycle"] = @benchmarkable solve_fields_subcycled!(
+    $(sim_1d_rk3.fields), $(sim_1d_rk3.basis), $(sim_1d_rk3.grid.dx_inv), 0.005;
+    n_sub = 5, Te = 0.5, periodic = true
+)
+
+SUITE["field_solver"]["2d_glm"] = @benchmarkable solve_fields_2d!(
+    $(sim_2d_rk3.fields), $(sim_2d_rk3.basis), $(sim_2d_rk3.grid.dx_inv),
+    $(sim_2d_rk3.grid.dy_inv), 0.005, $(sim_2d_rk3.grid);
+    n_sub = 5, Te = 0.5, periodic = true
+)
+
+# -----------------------------------------------------------------------------
+# 5. Dynamic Block-Sparse Pool Operations
+# -----------------------------------------------------------------------------
+SUITE["sparse_pool"] = BenchmarkGroup()
+
+sim_sp = Simulation(backend;
+    Nx = 16,
+    Nv = (8, 8, 8),
+    x_bounds = (0.0, 10.0),
+    v_bounds = ((-3.0, 3.0), (-3.0, 3.0), (-3.0, 3.0)),
+    sparse = true,
+    max_blocks_factor = 2
+)
+sim_sp.pool.f .= 0.05
+
+Nv_sp = (8, 8, 8)
+SUITE["sparse_pool"]["activate_halo"] = @benchmarkable activate_halo_blocks!(
+    $(sim_sp.pool), $(sim_sp.basis), $(sim_sp.grid), $(sim_sp.mgr), $Nv_sp;
+    f_spawn = 1e-4, periodic_x = true
+)
+
+SUITE["sparse_pool"]["prune_blocks"] = @benchmarkable prune_empty_blocks!(
+    $(sim_sp.pool), $(sim_sp.basis), $(sim_sp.grid), $(sim_sp.mgr), $Nv_sp;
+    f_prune = 1e-6, periodic_x = true
+)
+
+# -----------------------------------------------------------------------------
+# Standalone CLI Execution Runner
+# -----------------------------------------------------------------------------
+function run_benchmarks()
     println("="^70)
-    println(" VlasovDG.jl Microbenchmark Suite")
-    println(" Grid: Nx = $Nx, Nv = $Nv (4^4 = 256 GLL nodes per 4D element)")
-    total_blocks = Nx * Nv[1] * Nv[2] * Nv[3]
-    total_dofs = total_blocks * 256
-    println(" Total Elements: $total_blocks | Total DOFs: $total_dofs")
+    println(" Running VlasovDG.jl Benchmark Suite (BenchmarkTools)")
     println("="^70)
-
-    # 1. 3-Register SSP-RK3
-    sim_rk3 = Simulation(backend;
-        Nx = Nx, Nv = Nv,
-        x_bounds = (0.0, 10.0),
-        v_bounds = ((-4.0, 4.0), (-4.0, 4.0), (-4.0, 4.0)),
-        stepper = :ssprk3,
-        low_storage = false
-    )
-    sim_rk3.pool.f .= 1.0
-
-    # Warmup
-    for _ in 1:n_warmup
-        step!(sim_rk3; dt = 0.005)
-    end
-
-    t0 = time_ns()
-    for _ in 1:n_benchmark
-        step!(sim_rk3; dt = 0.005)
-    end
-    t_rk3 = (time_ns() - t0) * 1e-9 / n_benchmark
-    dofs_per_sec_rk3 = total_dofs / t_rk3
-
-    # 2. 2-Register Low-Storage SSP-RK2 (Zero RHS Allocation)
-    sim_rk2 = Simulation(backend;
-        Nx = Nx, Nv = Nv,
-        x_bounds = (0.0, 10.0),
-        v_bounds = ((-4.0, 4.0), (-4.0, 4.0), (-4.0, 4.0)),
-        stepper = :lowstorage_rk2,
-        low_storage = true
-    )
-    sim_rk2.pool.f .= 1.0
-
-    # Warmup
-    for _ in 1:n_warmup
-        step!(sim_rk2; dt = 0.005)
-    end
-
-    t0 = time_ns()
-    for _ in 1:n_benchmark
-        step!(sim_rk2; dt = 0.005)
-    end
-    t_rk2 = (time_ns() - t0) * 1e-9 / n_benchmark
-    dofs_per_sec_rk2 = total_dofs / t_rk2
-
-    # Memory foot-print comparison
-    mem_rk3_bytes = sizeof(sim_rk3.pool.f) + sizeof(sim_rk3.pool.f0) + sizeof(sim_rk3.pool.rhs)
-    mem_rk2_bytes = sizeof(sim_rk2.pool.f) + sizeof(sim_rk2.pool.f0) + sizeof(sim_rk2.pool.rhs)
-
-    mem_rk3_mb = mem_rk3_bytes / (1024^2)
-    mem_rk2_mb = mem_rk2_bytes / (1024^2)
-    mem_reduction = (1.0 - mem_rk2_bytes / mem_rk3_bytes) * 100
-
-    println("Results:")
-    println("  [SSP-RK3 (3-Register)]")
-    println("    Time per step: $(round(t_rk3 * 1000, digits=2)) ms")
-    println("    Throughput:    $(round(dofs_per_sec_rk3 * 1e-6, digits=2)) MDOF/s")
-    println("    Memory pool:   $(round(mem_rk3_mb, digits=2)) MB")
+    results = run(SUITE, verbose = true)
     println()
-    println("  [Low-Storage SSP-RK2 (2-Register Fused)]")
-    println("    Time per step: $(round(t_rk2 * 1000, digits=2)) ms")
-    println("    Throughput:    $(round(dofs_per_sec_rk2 * 1e-6, digits=2)) MDOF/s")
-    println("    Memory pool:   $(round(mem_rk2_mb, digits=2)) MB")
-    println("    Memory Saving: $(round(mem_reduction, digits=1))%")
-    println("    Speedup:       $(round(t_rk3 / t_rk2, digits=2))x")
+    println("Benchmark Summary:")
+    for (category, group) in results
+        println("  [$category]")
+        for (bench_name, trial) in group
+            med_time = median(trial).time * 1e-6 # ms
+            allocs = trial.allocs
+            bytes = trial.memory
+            println("    $(rpad(bench_name, 18)): $(round(med_time, digits=3)) ms | $(allocs) allocs ($(bytes) bytes)")
+        end
+    end
     println("="^70)
+    return results
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__
-    # Run a compact benchmark on current machine
-    run_microbenchmarks(Nx = 4, Nv = (4, 4, 4))
+    run_benchmarks()
 end
