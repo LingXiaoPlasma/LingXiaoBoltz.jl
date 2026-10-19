@@ -18,16 +18,7 @@ const baseTemp = {
 }
 
 const navTemp = {
-  nav: [{ text: 'Home', link: '/index' },
-{ text: 'Getting Started', link: '/getting_started' },
-{ text: 'Mathematical Formulation', link: '/mathematical_formulation' },
-{ text: 'CFL Alleviation & Steppers', link: '/cfl_alleviation' },
-{ text: 'Spatial AMR & Scaling', link: '/spatial_amr_scaling' },
-{ text: '3D Space Physics & Obstacles', link: '/space_physics_obstacles' },
-{ text: 'Visualization & I/O', link: '/visualization' },
-{ text: 'Benchmarks', link: '/benchmarks' },
-{ text: 'API Reference', link: '/api' }]
-,
+  nav: [],
 }
 
 const nav = [
@@ -107,11 +98,22 @@ export default defineConfig({
     sidebar: [{ text: 'Home', link: '/index' },
 { text: 'Getting Started', link: '/getting_started' },
 { text: 'Mathematical Formulation', link: '/mathematical_formulation' },
+{ text: 'Interactive Tutorials & Demos', collapsed: false, items: [
+{text: 'Velocity Space Gyration', link: '/demos/velocity_rotation'},
+{text: 'Circularly Polarized Alfvén Wave', link: '/demos/alfven_wave'},
+{text: '1D Hybrid Shock Tube', link: '/demos/shock_tube'},
+{text: '2D Lunar Wake & Waves', link: '/demos/flow_past_obstacle_2d'},
+{text: '2D Planetary Magnetosphere', link: '/demos/magnetosphere_2d'},
+{text: 'GEM Magnetic Reconnection', link: '/demos/gem_reconnection'},
+{text: 'Kinetic Landau Damping', link: '/demos/landau_damping'},
+{text: 'Two-Stream Instability', link: '/demos/two_stream'}
+] },
 { text: 'CFL Alleviation & Steppers', link: '/cfl_alleviation' },
 { text: 'Spatial AMR & Scaling', link: '/spatial_amr_scaling' },
 { text: '3D Space Physics & Obstacles', link: '/space_physics_obstacles' },
 { text: 'Visualization & I/O', link: '/visualization' },
-{ text: 'Benchmarks', link: '/benchmarks' },
+{ text: 'Physical Validations', link: '/physical_validations' },
+{ text: 'Computational Performance', link: '/performance' },
 { text: 'API Reference', link: '/api' }]
 ,
     sidebarDrawer: false,
