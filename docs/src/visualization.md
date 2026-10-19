@@ -118,12 +118,15 @@ vz = vdf_data[:vz] # 1D velocity coordinate array (Nvz,)
 f  = vdf_data["f"] # 3D distribution function array (Nvx, Nvy, Nvz)
 ```
 
-### Rendering Publication-Quality Figures with CairoMakie
+### Rendering Publication-Quality Figures with CairoMakie & UniformStreamlines
 
-Using `CairoMakie.jl`, you can generate vector or high-DPI raster graphics without external dependencies or display servers:
+Using `CairoMakie.jl` alongside [`UniformStreamlines.jl`](https://github.com/antoniosgeme/UniformStreamlines.jl), you can generate vector or high-DPI raster graphics with evenly-spaced magnetic field lines and flow streamlines. Unlike conventional Runge–Kutta streamplot routines that tend to over-cluster lines in high-field regions while leaving sparse voids elsewhere, `UniformStreamlines.jl` uses the **Jobard–Lefer algorithm** to guarantee uniform line spacing and supports directional arrowheads along streamlines:
 
 ```julia
-# Create figure with dark or publication theme
+using CairoMakie
+using UniformStreamlines
+
+# Create figure with publication theme
 fig = Figure(size = (900, 600), fontsize = 14)
 ax = Axis(fig[1, 1],
     title = "GEM Reconnection: Out-of-Plane Quadrupole Hall Field B_z",
@@ -134,15 +137,20 @@ ax = Axis(fig[1, 1],
 hm = heatmap!(ax, x, y, Bz, colormap = :RdBu_r)
 Colorbar(fig[1, 2], hm, label = "B_z / B_0")
 
-# Overlay in-plane magnetic field streamlines
-streamplot!(ax, (x_val, y_val) -> begin
-    ix = clamp(searchsortedlast(x, x_val), 1, length(x))
-    iy = clamp(searchsortedlast(y, y_val), 1, length(y))
-    Point2f(Bx[ix, iy], By[ix, iy])
-end, x[1]..x[end], y[1]..y[end], arrow_size = 8, color = :black)
+# Compute evenly-spaced streamlines from in-plane magnetic vector components
+str = evenstream(x, y, Bx, By; min_density = 3, max_density = 6)
+
+# Overlay streamlines with directional arrows indicating magnetic field polarity
+streamlines!(ax, str; color = :black, linewidth = 1.2, with_arrows = true)
 
 save("gem_hall_field.png", fig, px_per_unit = 2)
 ```
+
+#### Key Capabilities of Evenly-Spaced Streamlines
+- **Uniform Spacing:** Automatically adapts streamline density via `min_density` (seeding grid resolution) and `max_density` (collision distance threshold), avoiding visual clutter.
+- **Directional Polarity:** Pass `with_arrows = true` to render arrowheads with uniform arc-length spacing along field lines.
+- **Targeted Feature Seeding:** Supply explicit starting coordinates via `seeds = (xs_seed, ys_seed)` to trace critical physical structures such as reconnection separatrices, X-lines, or bow shock ramps.
+- **3D Vector Fields:** Natively extends to 3D simulation volumes via `evenstream(x, y, z, Bx, By, Bz)` for global 3D planetary and mini-magnetosphere simulations.
 
 ### Interactive Tutorials and Demonstrations
 
