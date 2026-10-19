@@ -1,6 +1,7 @@
 module PlottingRecipes
 
 using CairoMakie
+using FastInterpolations: linear_interp
 using ReadVTK
 using VlasovDG
 
@@ -606,15 +607,17 @@ function plot_magnetosphere_2d(data, output_png::String; R_obstacle::Real = 1.0)
     cx = [R_obstacle * cos(t) for t in theta]
     cy = [R_obstacle * sin(t) for t in theta]
 
-    # Vector magnetic field interpolation for streamline tracing
+    # Vector magnetic field interpolation for streamline tracing via FastInterpolations
+    itp_Bx = linear_interp((x, y), Bx)
+    itp_By = linear_interp((x, y), By)
     function B_field(pt)
         xv, yv = pt[1], pt[2]
         if sqrt(xv^2 + yv^2) <= R_obstacle
             return Point2f(0.0, 0.0)
         end
-        ix = clamp(searchsortedlast(x, xv), 1, Nx)
-        iy = clamp(searchsortedlast(y, yv), 1, Ny)
-        return Point2f(Bx[ix, iy], By[ix, iy])
+        xc = clamp(xv, x[1], x[end])
+        yc = clamp(yv, y[1], y[end])
+        return Point2f(itp_Bx(xc, yc), itp_By(xc, yc))
     end
 
     # Panel (a): Density n and Magnetic Streamlines
