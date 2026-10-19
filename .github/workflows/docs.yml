@@ -20,7 +20,7 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   actions: write
@@ -32,6 +32,8 @@ jobs:
   docs:
     name: Documentation
     runs-on: ubuntu-latest
+    env:
+      JULIA_NUM_THREADS: auto
     steps:
       - uses: actions/checkout@v4
 
@@ -50,14 +52,6 @@ jobs:
           version: '1'
 
       - uses: julia-actions/cache@v2
-
-      - name: Cache Node Modules
-        uses: actions/cache@v4
-        with:
-          path: docs/node_modules
-          key: ${{ runner.os }}-docs-node-modules-${{ hashFiles('docs/package.json') }}
-          restore-keys: |
-            ${{ runner.os }}-docs-node-modules-
 
       - name: Install dependencies
         run: |
