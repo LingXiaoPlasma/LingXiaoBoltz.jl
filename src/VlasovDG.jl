@@ -63,7 +63,8 @@ export compute_moments_3d!, compute_moments_3d_kernel!
 include("FieldSolver.jl")
 using .FieldSolver
 export solve_fields_subcycled!, compute_ohm_electric_field!,
-       spatial_derivative_gll!, faraday_rhs!
+       spatial_derivative_gll!, faraday_rhs!,
+       solve_poisson_1d!
 
 include("FieldSolver2D.jl")
 using .FieldSolver2D
@@ -81,11 +82,11 @@ export BoundaryCondition1D, apply_boundary_conditions!,
        AbstractBoundaryCondition, PeriodicBoundary, OutflowBoundary,
        ConductingWallBoundary, InflowBoundary,
        DomainBoundaries2D, DomainBoundaries3D,
-       apply_domain_boundaries_2d!, apply_domain_boundaries_3d!
+       apply_domain_boundaries_2d!, apply_domain_boundaries_2d_fields!, apply_domain_boundaries_3d!
 
 include("FieldSplitting.jl")
 using .FieldSplitting
-export AbstractBackgroundField, UniformBackgroundField, DipoleField,
+export AbstractBackgroundField, UniformBackgroundField, DipoleField, LineDipole2D,
        evaluate_background_field,
        fill_background_field_1d!, fill_background_field_2d!, fill_background_field_3d!
 
@@ -99,6 +100,7 @@ include("TimeIntegration.jl")
 using .TimeIntegration
 export ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, compute_vlasov_dt,
        ssp_rk2_lowstorage_vlasov_step!, ssp_rk2_lowstorage_hybrid_step!,
+       ssp_rk2_lowstorage_poisson_step!,
        ssp_rk3_hybrid_step_2d!, ssp_rk2_lowstorage_hybrid_step_2d!,
        ssp_rk3_hybrid_step_3d!, ssp_rk2_lowstorage_hybrid_step_3d!
 
@@ -110,11 +112,6 @@ export VelocityShells, classify_velocity_shells,
        boris_rotation_step_1d!, boris_strang_step_1d!,
        boris_rotation_step_2d!, boris_strang_step_2d!,
        boris_rotation_step_3d!
-
-include("Diagnostics.jl")
-using .Diagnostics
-export compute_total_energy, compute_total_mass,
-       extract_vdf_slice_vx_vy, extract_vdf_slice_x_vx
 
 include("BlockSparse.jl")
 using .BlockSparse
@@ -148,6 +145,33 @@ export Simulation, step!, run_simulation!,
        AbstractCallback, VTKCallback, SummaryCallback,
        reset_timer!, print_timer
 
+include("AdaptiveTimeStepping.jl")
+using .AdaptiveTimeStepping
+export PIDTimeStepController, compute_pid_dt, reset_controller!, step_adaptive!
+
+include("Diagnostics.jl")
+using .Diagnostics
+export compute_total_mass, compute_total_momentum,
+       compute_energy_partition, compute_total_energy,
+       compute_casimir_invariants,
+       ConservationCallback, CasimirCallback,
+       print_conservation_summary,
+       extract_vdf_slice_vx_vy, extract_vdf_slice_x_vx,
+       compute_magnetosphere_standoff,
+       compute_reconnection_rate,
+       compute_hall_quadrupole
+
+include("Collisions.jl")
+using .Collisions
+export DoughertyCollisionOperator,
+       compute_dougherty_collisions!,
+       dougherty_collision_step!,
+       strang_collision_step_1d!,
+       strang_collision_step_2d!,
+       strang_collision_step_3d!,
+       verify_h_theorem,
+       measure_temperature_relaxation
+
 include("DistributedDomain.jl")
 using .DistributedDomain
 export DomainPartition2D, HaloBuffer2D,
@@ -164,6 +188,53 @@ export IonSpecies, Proton, Alpha, Oxygen,
        MultiSpeciesState1D, MultiSpeciesState2D,
        compute_multispecies_moments_1d!, compute_multispecies_moments_2d!,
        step_multispecies_1d!, step_multispecies_2d!
+
+include("PoissonSolvers.jl")
+using .PoissonSolvers
+export PoissonSolver2D,
+       PoissonSolver3D,
+       solve_poisson_2d!,
+       solve_poisson_3d!,
+       ssp_rk2_lowstorage_poisson_step_2d!,
+       ssp_rk2_lowstorage_poisson_step_3d!
+
+include("Curvilinear.jl")
+using .Curvilinear
+export AbstractCurvilinearMapping2D,
+       AbstractCurvilinearMapping3D,
+       AnnularSectorMapping2D,
+       ConformalSheathMapping2D,
+       DipolarFluxTubeMapping2D,
+       WavyMapping3D,
+       SphericalShellMapping3D,
+       CurvilinearMetric2D,
+       CurvilinearMetric3D,
+       compute_curvilinear_metric_2d,
+       compute_curvilinear_metric_3d,
+       verify_gcl_metric_invariants_2d,
+       verify_gcl_metric_invariants_3d,
+       curvilinear_spatial_advection_rhs_2d!,
+       verify_freestream_curvilinear_2d
+
+include("IMEX.jl")
+using .IMEX
+export ARKTableau,
+       ars222,
+       ars443,
+       imex_spatial_advection_rhs_1d!,
+       imex_velocity_acceleration_rhs_1d!,
+       imex_spatial_advection_rhs_2d!,
+       imex_velocity_acceleration_rhs_2d!,
+       solve_implicit_velocity_stage_1d!,
+       solve_implicit_velocity_stage_2d!,
+       imex_ark2_vlasov_step_1d!,
+       imex_ark2_hybrid_step_1d!,
+       imex_ark3_vlasov_step_1d!,
+       imex_ark2_vlasov_step_2d!,
+       imex_ark2_hybrid_step_2d!,
+       verify_imex_super_cfl_stability_1d
+
+include("PrecompileWorkload.jl")
 
 end # module VlasovDG
 

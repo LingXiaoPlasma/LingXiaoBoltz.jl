@@ -51,37 +51,58 @@ plot_demo_shock_tube(res_st, out_st)
 println("  ✓ Successfully generated: ", out_st)
 
 # ----------------------------------------------------------------------------
-# 4. Demonstration 4: 2D Supersonic Plasma Flow Past Obstacle
+# 4. Demonstration 4: 2D Supersonic Solar Wind Flow Past the Moon
 # ----------------------------------------------------------------------------
-println("\n[4/4] Running Demonstration 4: 2D Supersonic Plasma Flow Past Obstacle...")
+println("\n[4/8] Running Demonstration 4: 2D Supersonic Solar Wind Flow Past the Moon...")
 include(joinpath(@__DIR__, "..", "examples", "demo_flow_past_obstacle_2d.jl"))
-res_obs = run_demo_flow_past_obstacle_2d(t_end = 0.015)
+res_obs = run_demo_flow_past_obstacle_2d(n_steps = 15, dt = 0.006, eta = 0.008, n_floor = 0.08, n_sub = 8)
 out_obs = joinpath(FIGURES_DIR, "fig_demo_obstacle_2d.png")
 println("  Rendering fig_demo_obstacle_2d.png with CairoMakie...")
 plot_demo_obstacle_2d(res_obs, out_obs)
 println("  ✓ Successfully generated: ", out_obs)
 
 # ----------------------------------------------------------------------------
-# 5. Benchmark 1: GEM Magnetic Reconnection Challenge
+# 5. Demonstration 5: Collisionless Kinetic Landau Damping
 # ----------------------------------------------------------------------------
-println("\n[5/6] Running Benchmark 1: GEM Magnetic Reconnection Challenge...")
+println("\n[5/8] Running Demonstration 5: Kinetic Landau Damping...")
+include(joinpath(@__DIR__, "..", "examples", "demo_landau_damping.jl"))
+res_ld = run_demo_landau_damping()
+out_ld = joinpath(FIGURES_DIR, "fig_demo_landau_damping.png")
+println("  Rendering fig_demo_landau_damping.png with CairoMakie...")
+plot_demo_landau_damping(res_ld, out_ld)
+println("  ✓ Successfully generated: ", out_ld)
+
+# ----------------------------------------------------------------------------
+# 6. Demonstration 6: Counter-Streaming Beam (Two-Stream) Instability
+# ----------------------------------------------------------------------------
+println("\n[6/8] Running Demonstration 6: Two-Stream Instability...")
+include(joinpath(@__DIR__, "..", "examples", "demo_two_stream.jl"))
+res_ts = run_demo_two_stream()
+out_ts = joinpath(FIGURES_DIR, "fig_demo_two_stream.png")
+println("  Rendering fig_demo_two_stream.png with CairoMakie...")
+plot_demo_two_stream(res_ts, out_ts)
+println("  ✓ Successfully generated: ", out_ts)
+
+# ----------------------------------------------------------------------------
+# 7. Benchmark 1: GEM Magnetic Reconnection Challenge
+# ----------------------------------------------------------------------------
+println("\n[7/8] Running Benchmark 1: GEM Magnetic Reconnection Challenge...")
 include(joinpath(@__DIR__, "..", "examples", "gem_reconnection.jl"))
 gem_tmp = mktempdir()
 sim_gem = run_gem_reconnection(n_steps = 20, vtk_interval = 20, outdir = gem_tmp)
 out_gem = joinpath(FIGURES_DIR, "fig_gem_reconnection.png")
-println("  Rendering fig_gem_reconnection.png with CairoMakie...")
+println("  Rendering 2-panel fig_gem_reconnection.png with CairoMakie...")
 plot_gem_reconnection(
     joinpath(gem_tmp, "gem_fields_00020.vtr"),
-    joinpath(gem_tmp, "gem_vdf_xline_00020.vtr"),
     out_gem
 )
 println("  ✓ Successfully generated: ", out_gem)
 rm(gem_tmp, recursive = true, force = true)
 
 # ----------------------------------------------------------------------------
-# 6. Benchmark 2: 2D Collisionless Bow Shock Rippling
+# 8. Benchmark 2: 2D Collisionless Bow Shock Rippling
 # ----------------------------------------------------------------------------
-println("\n[6/6] Running Benchmark 2: 2D Collisionless Bow Shock Rippling...")
+println("\n[8/8] Running Benchmark 2: 2D Collisionless Bow Shock Rippling...")
 include(joinpath(@__DIR__, "..", "examples", "bow_shock.jl"))
 shock_tmp = mktempdir()
 sim_shock = run_bow_shock(n_steps = 10, vtk_interval = 10, outdir = shock_tmp)
@@ -95,7 +116,19 @@ plot_bow_shock(
 println("  ✓ Successfully generated: ", out_shock)
 rm(shock_tmp, recursive = true, force = true)
 
+# ----------------------------------------------------------------------------
+# 9. Benchmark 3: 2D Planetary Magnetosphere & Day-Side Reconnection
+# ----------------------------------------------------------------------------
+println("\n[9/9] Running Benchmark 3: 2D Planetary Magnetosphere...")
+include(joinpath(@__DIR__, "..", "examples", "magnetosphere_2d.jl"))
+data_mag = run_magnetosphere_2d(n_steps = 30, Nx = 16, Ny = 12, Nv = (2, 2, 2), radius = 0.65, dipole_moment = 2.2, u_inflow = 1.4, B_imf = -0.4)
+out_mag = joinpath(FIGURES_DIR, "fig_magnetosphere_2d.png")
+println("  Rendering 4-panel fig_magnetosphere_2d.png with CairoMakie...")
+plot_magnetosphere_2d(data_mag, out_mag; R_obstacle = data_mag.radius)
+println("  ✓ Successfully generated: ", out_mag)
+
 println("\n" * "="^75)
 println("Figure generation pipeline completed successfully!")
-println("All 6 figures generated in $(FIGURES_DIR)")
+println("All 9 figures generated in $(FIGURES_DIR)")
 println("="^75)
+

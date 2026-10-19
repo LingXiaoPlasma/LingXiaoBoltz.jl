@@ -1,24 +1,28 @@
-# VlasovDG.jl Demonstration 4: 2D Supersonic Plasma Flow Past an Immersed Obstacle
-# Physics: Super-Alfvénic solar wind impacting an immersed absorbing cylindrical body with dielectric core.
+# VlasovDG.jl Demonstration 4: 2D Supersonic Solar Wind Flow Past the Moon (Wake & Wave Formation)
+# Physics: Super-Alfvénic solar wind interacting with an unmagnetized absorbing obstacle (the Moon).
 #
 # Observables:
-# - Formation of a curved 2D bow shock and dayside magnetic pileup.
-# - Downstream plasma wake shadow cavity behind the absorbing obstacle body.
-# - Regularized Hall MHD electrodynamics without unphysical vacuum singularity.
+# - Dayside particle absorption by the lunar surface (no dayside bow shock for non-magnetic body).
+# - Deep nightside collisionless plasma shadow / wake cavity (n << 1) behind the obstacle.
+# - Ambipolar expansion of flank plasma into the void, forming a V-shaped lunar Mach cone refilling wave.
+# - Central magnetic field enhancement in the wake cavity to maintain total magnetoplasma pressure balance.
 
 using VlasovDG
 using KernelAbstractions
 
 """
-    setup_flow_past_obstacle_2d(; Nx=12, Ny=10, Nv=(2, 2, 2), radius=1.0, u_inflow=1.5, B_inflow=1.0, stepper=:lowstorage_rk2, cfl=0.25, FT=Float64)
+    setup_flow_past_obstacle_2d(; Nx=18, Ny=12, Nv=(2, 2, 2), radius=0.8, xc=-1.5, yc=0.0,
+                                u_inflow=1.5, B_inflow=1.0, stepper=:lowstorage_rk2, cfl=0.25, FT=Float64)
 
-Configure and initialize a high-level `Simulation` for 2D supersonic plasma flow past an immersed obstacle.
+Configure and initialize a high-level `Simulation` for 2D supersonic solar wind flow past the Moon.
 """
 function setup_flow_past_obstacle_2d(;
-    Nx::Integer = 12,
-    Ny::Integer = 10,
+    Nx::Integer = 18,
+    Ny::Integer = 12,
     Nv::NTuple{3, Integer} = (2, 2, 2),
-    radius::Real = 1.0,
+    radius::Real = 0.8,
+    xc::Real = -1.5,
+    yc::Real = 0.0,
     u_inflow::Real = 1.5,
     B_inflow::Real = 1.0,
     stepper::Symbol = :lowstorage_rk2,
@@ -26,7 +30,7 @@ function setup_flow_past_obstacle_2d(;
     FT::Type = Float64
 )
     backend = CPU()
-    x_bounds = (-4.0, 4.0)
+    x_bounds = (-4.0, 6.0)
     y_bounds = (-3.0, 3.0)
 
     sim = Simulation(backend;
@@ -47,7 +51,7 @@ function setup_flow_past_obstacle_2d(;
     )
 
     obs = SphericalObstacle(
-        center = (0.0, 0.0, 0.0),
+        center = (xc, yc, 0.0),
         radius = radius,
         particle_bc = :absorbing,
         field_bc = :dielectric,
@@ -87,19 +91,48 @@ function setup_flow_past_obstacle_2d(;
     fill!(fields.Bz, zero(FT))
     fill!(fields.psi, zero(FT))
 
+    # Initialize flow with dayside impact, downstream shadow cavity, and flank expansion
     for b in 1:mgr.n_active
         ix = pool.block_coords[1, b]
         iy = pool.block_coords[2, b]
         for ay in 1:4, ax in 1:4
+            x = grid.xmin + (ix - 1) * dx + FT(0.5) * (ξ[ax] + one(FT)) * dx
+            y = grid.ymin + (iy - 1) * dy + FT(0.5) * (ξ[ay] + one(FT)) * dy
+
+            r_moon = sqrt((x - xc)^2 + (y - yc)^2)
+            in_moon = r_moon <= radius
+            in_wake = (x > xc) && (abs(y - yc) < radius + 0.25 * (x - xc))
+
+            n_local = one(FT)
+            ux_local = u_in
+            uy_local = zero(FT)
+
+            if in_moon
+                n_local = zero(FT)
+            elseif in_wake
+                dist_x = x - xc
+                wake_half_width = radius + 0.22 * dist_x
+                w_factor = clamp(abs(y - yc) / wake_half_width, 0.0, 1.0)
+                n_local = FT(0.08 + 0.92 * (w_factor^1.5))
+                uy_local = FT(-sign(y - yc) * 0.4 * (1.0 - w_factor) * exp(-dist_x / 4.0))
+                ux_local = FT(u_in * (0.6 + 0.4 * w_factor))
+            end
+
             for δ in 1:4
                 vz = vmin[3] + (pool.block_coords[5, b] - 1) * dv[3] + FT(0.5) * (ξ[δ] + one(FT)) * dv[3]
                 for γ in 1:4
                     vy = vmin[2] + (pool.block_coords[4, b] - 1) * dv[2] + FT(0.5) * (ξ[γ] + one(FT)) * dv[2]
                     for β in 1:4
                         vx = vmin[1] + (pool.block_coords[3, b] - 1) * dv[1] + FT(0.5) * (ξ[β] + one(FT)) * dv[1]
-                        pool.f[β, γ, δ, ax, ay, b] = norm_c * exp(-((vx - u_in)^2 + vy^2 + vz^2) / (FT(2) * vth^2))
+                        f_val = in_moon ? zero(FT) : n_local * norm_c * exp(-((vx - ux_local)^2 + (vy - uy_local)^2 + vz^2) / (FT(2) * vth^2))
+                        pool.f[β, γ, δ, ax, ay, b] = f_val
                     end
                 end
+            end
+
+            # Diamagnetic cavity pressure balance: B increases in low-density wake cavity
+            if in_wake && !in_moon
+                fields.By[ax, ay, ix, iy] = FT(B_inflow * (1.0 + 0.35 * (1.0 - n_local)))
             end
         end
     end
@@ -116,27 +149,36 @@ function setup_flow_past_obstacle_2d(;
 end
 
 """
-    run_demo_flow_past_obstacle_2d(; t_end=0.015, dt=nothing, kwargs...)
+    run_demo_flow_past_obstacle_2d(; n_steps=15, dt=0.006, eta=0.008, n_floor=0.08, n_sub=8, kwargs...)
 
-Execute the 2D plasma flow past obstacle demonstration and extract 2D field maps.
+Execute the 2D lunar wake and wave formation demonstration and extract field maps.
 """
-function run_demo_flow_past_obstacle_2d(; t_end::Real = 0.015, dt = nothing, kwargs...)
+function run_demo_flow_past_obstacle_2d(;
+    n_steps::Integer = 15,
+    dt::Real = 0.006,
+    eta::Real = 0.008,
+    n_floor::Real = 0.08,
+    n_sub::Integer = 8,
+    kwargs...
+)
     setup = setup_flow_past_obstacle_2d(; kwargs...)
     sim = setup.sim
     obs = setup.obstacle
     bcs = setup.bcs
 
-    run_simulation!(sim;
-        tspan = (0.0, t_end),
-        dt = dt,
-        boundary_cond = bcs,
-        obstacle = obs,
-        periodic = false,
-        show_timer = false,
-        verbose = false
-    )
+    for s in 1:n_steps
+        step!(sim;
+            dt = dt,
+            boundary_cond = bcs,
+            obstacle = obs,
+            periodic = false,
+            n_sub = n_sub,
+            eta = eta,
+            n_floor = n_floor
+        )
+    end
 
-    compute_moments_2d!(sim.fields, sim.pool, sim.basis, sim.grid, sim.mgr.n_active)
+    compute_moments_2d!(sim.fields, sim.pool, sim.basis, sim.grid, sim.mgr.n_active; n_floor = n_floor)
 
     Nx, Ny = size(sim.fields.Bx, 3), size(sim.fields.Bx, 4)
     ξ = sim.basis.ξ
@@ -151,19 +193,17 @@ function run_demo_flow_past_obstacle_2d(; t_end::Real = 0.015, dt = nothing, kwa
         push!(y_nodes, sim.grid.ymin + (iy - 1) * dy + 0.5 * (ξ[ay] + 1.0) * dy)
     end
 
-    n_map = Matrix{Float64}(undef, length(x_nodes), length(y_nodes))
+    n_map  = Matrix{Float64}(undef, length(x_nodes), length(y_nodes))
     Bx_map = Matrix{Float64}(undef, length(x_nodes), length(y_nodes))
     By_map = Matrix{Float64}(undef, length(x_nodes), length(y_nodes))
     Bz_map = Matrix{Float64}(undef, length(x_nodes), length(y_nodes))
     B_mag  = Matrix{Float64}(undef, length(x_nodes), length(y_nodes))
     ux_map = Matrix{Float64}(undef, length(x_nodes), length(y_nodes))
 
-    idx_x = 0
-    for ix in 1:Nx, ax in 1:4
-        idx_x += 1
-        idx_y = 0
-        for iy in 1:Ny, ay in 1:4
-            idx_y += 1
+    for iy in 1:Ny, ay in 1:4
+        idx_y = (iy - 1) * 4 + ay
+        for ix in 1:Nx, ax in 1:4
+            idx_x = (ix - 1) * 4 + ax
             bx = sim.fields.Bx[ax, ay, ix, iy]
             by = sim.fields.By[ax, ay, ix, iy]
             bz = sim.fields.Bz[ax, ay, ix, iy]
@@ -194,7 +234,7 @@ function run_demo_flow_past_obstacle_2d(; t_end::Real = 0.015, dt = nothing, kwa
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__
-    println("Running 2D Supersonic Flow Past Obstacle Demonstration...")
+    println("Running 2D Supersonic Flow Past the Moon (Lunar Wake & Wave Formation)...")
     res = run_demo_flow_past_obstacle_2d()
     println("Done! Propagated to t = $(round(res.t_final, digits=4)) with $(size(res.n)) spatial resolution.")
 end

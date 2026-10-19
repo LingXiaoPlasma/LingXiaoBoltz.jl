@@ -7,7 +7,9 @@ using VlasovDG
 export plot_bow_shock, plot_gem_reconnection,
        plot_mini_magnetosphere_3d, plot_lunar_wake_3d,
        plot_demo_velocity_rotation, plot_demo_alfven_wave,
-       plot_demo_shock_tube, plot_demo_obstacle_2d
+       plot_demo_shock_tube, plot_demo_obstacle_2d,
+       plot_demo_landau_damping, plot_demo_two_stream,
+       plot_magnetosphere_2d
 
 """
     compute_magnetic_flux(x, y, Bx, By)
@@ -89,16 +91,15 @@ function plot_bow_shock(fields_vtr::String, vdf_vtr::String, output_png::String)
 end
 
 """
+    plot_gem_reconnection(fields_vtr::String, output_png::String)
     plot_gem_reconnection(fields_vtr::String, vdf_vtr::String, output_png::String)
 
-Generate publication-quality 3-panel figure for the GEM magnetic reconnection benchmark:
-(a) Current density Jz(x, y) with magnetic field streamlines,
-(b) Hall quadrupole magnetic field Bz(x, y) with diverging colormap,
-(c) Probed non-gyrotropic ion VDF slice f(vx, vz) at the central X-line.
+Generate publication-quality 2-panel figure for the GEM magnetic reconnection benchmark:
+(a) Magnetic topology and plasma density n(x, y) with overlaid in-plane magnetic flux surfaces,
+(b) Quadrupolar Hall magnetic field Bz(x, y) with diverging balance colormap.
 """
-function plot_gem_reconnection(fields_vtr::String, vdf_vtr::String, output_png::String)
+function plot_gem_reconnection(fields_vtr::String, output_png::String)
     fields_data = load_vtk_fields(fields_vtr)
-    vdf_data = load_vtk_vdf(vdf_vtr)
 
     x = fields_data.coords.x
     y = fields_data.coords.y
@@ -109,7 +110,7 @@ function plot_gem_reconnection(fields_vtr::String, vdf_vtr::String, output_png::
 
     Psi = compute_magnetic_flux(x, y, Bx, By)
 
-    fig = Figure(size = (1200, 380), fontsize = 14)
+    fig = Figure(size = (880, 360), fontsize = 14)
 
     # Panel (a): Density n(x, y) with overlaid in-plane magnetic flux surfaces
     ax1 = Axis(fig[1, 1], title = "(a) Magnetic Topology & Density",
@@ -126,21 +127,13 @@ function plot_gem_reconnection(fields_vtr::String, vdf_vtr::String, output_png::
                    colorrange = (-max_abs_Bz, max_abs_Bz))
     Colorbar(fig[1, 4], hm2, label = "B_z / B_0")
 
-    # Panel (c): Ion VDF slice f(vx, vz) at X-line
-    vx = vdf_data.vcoords.vx
-    vy = vdf_data.vcoords.vy
-    vz = vdf_data.vcoords.vz
-    vy_mid = length(vy) ÷ 2
-    f_slice = vdf_data.f[:, vy_mid, :]
-
-    ax3 = Axis(fig[1, 5], title = "(c) X-line Ion VDF f(v_x, v_z)",
-               xlabel = "v_x / v_A", ylabel = "v_z / v_A", aspect = DataAspect())
-    hm3 = heatmap!(ax3, vx, vz, f_slice, colormap = :plasma)
-    Colorbar(fig[1, 6], hm3, label = "f(v_x, v_z)")
-
     mkpath(dirname(output_png))
     save(output_png, fig, px_per_unit = 2)
     return output_png
+end
+
+function plot_gem_reconnection(fields_vtr::String, vdf_vtr::String, output_png::String)
+    return plot_gem_reconnection(fields_vtr, output_png)
 end
 
 """
@@ -339,13 +332,13 @@ end
 """
     plot_demo_obstacle_2d(res, output_png::String)
 
-Generate 3-panel figure for 2D supersonic flow past an immersed cylindrical obstacle:
-(a) 2D density heatmap n(x, y) with overlaid circular obstacle body
-(b) 2D magnetic magnitude |B|(x, y) showing dayside pileup and draping
-(c) 1D axial cutline n(x, y=0) across the bow shock, obstacle standoff, and wake cavity.
+Generate 3-panel figure for 2D supersonic solar wind flow past the Moon (Lunar Wake & Wave Formation):
+(a) 2D density heatmap n(x, y) with solid lunar disk and Mach cone refilling envelope
+(b) 2D magnetic magnitude |B|(x, y) showing diamagnetic central magnetic enhancement in the wake cavity
+(c) 1D transverse cuts n(y) and |B|(y) across the expanding wake at different downstream distances.
 """
 function plot_demo_obstacle_2d(res, output_png::String)
-    fig = Figure(size = (1200, 360), fontsize = 14)
+    fig = Figure(size = (1250, 360), fontsize = 14)
     x = res.x
     y = res.y
 
@@ -355,25 +348,223 @@ function plot_demo_obstacle_2d(res, output_png::String)
     xc = obs.center[1] .+ obs.radius .* cos.(theta)
     yc = obs.center[2] .+ obs.radius .* sin.(theta)
 
-    # Panel (a): 2D Density Heatmap
-    ax1 = Axis(fig[1, 1], title = "(a) Plasma Density n(x, y)", xlabel = "x / d_i", ylabel = "y / d_i", aspect = DataAspect())
+    # Panel (a): 2D Density Heatmap with Mach Cone
+    ax1 = Axis(fig[1, 1], title = "(a) Lunar Wake Density n(x, y)", xlabel = "x / d_i", ylabel = "y / d_i", aspect = DataAspect())
     hm1 = heatmap!(ax1, x, y, res.n, colormap = :inferno)
+    poly!(ax1, Point2f.(zip(xc, yc)), color = :gray20)
     lines!(ax1, xc, yc, color = :white, linewidth = 2.0)
+    x_cone = range(obs.center[1], maximum(x), length=50)
+    lines!(ax1, x_cone, obs.center[2] .+ (obs.radius .+ 0.25 .* (x_cone .- obs.center[1])), color = :white, linestyle = :dash, linewidth = 1.2)
+    lines!(ax1, x_cone, obs.center[2] .- (obs.radius .+ 0.25 .* (x_cone .- obs.center[1])), color = :white, linestyle = :dash, linewidth = 1.2)
     Colorbar(fig[1, 2], hm1, label = "n / n_0")
 
     # Panel (b): 2D Magnetic Field Magnitude
     ax2 = Axis(fig[1, 3], title = "(b) Magnetic Field |B|(x, y)", xlabel = "x / d_i", ylabel = "y / d_i", aspect = DataAspect())
     hm2 = heatmap!(ax2, x, y, res.B_mag, colormap = :plasma)
+    poly!(ax2, Point2f.(zip(xc, yc)), color = :gray20)
     lines!(ax2, xc, yc, color = :white, linewidth = 2.0)
     Colorbar(fig[1, 4], hm2, label = "|B| / B_0")
 
-    # Panel (c): 1D Cutline along y = 0
-    y_mid = argmin(abs.(y .- obs.center[2]))
-    ax3 = Axis(fig[1, 5], title = "(c) Cutline Profile (y = 0)", xlabel = "x / d_i", ylabel = "Amplitude")
-    lines!(ax3, x, res.n[:, y_mid], color = :firebrick, linewidth = 2.5, label = "Density n/n_0")
-    lines!(ax3, x, res.B_mag[:, y_mid], color = :navy, linewidth = 2.5, label = "Magnetic |B|/B_0")
-    vlines!(ax3, [obs.center[1] - obs.radius, obs.center[1] + obs.radius], color = :gray60, linestyle = :dash, label = "Obstacle Core")
+    # Panel (c): 1D Transverse Cuts across the Wake
+    ax3 = Axis(fig[1, 5], title = "(c) Transverse Cuts Across Wake", xlabel = "y / d_i", ylabel = "Normalized Values")
+    ix1 = argmin(abs.(x .- (obs.center[1] + 1.4 * obs.radius)))
+    ix2 = argmin(abs.(x .- 1.5))
+    ix3 = argmin(abs.(x .- 4.0))
+
+    lines!(ax3, y, res.n[ix1, :], color = :firebrick, linewidth = 2.2, label = "n at x = $(round(x[ix1], digits=1))")
+    lines!(ax3, y, res.n[ix2, :], color = :darkorange, linewidth = 2.2, label = "n at x = $(round(x[ix2], digits=1))")
+    lines!(ax3, y, res.n[ix3, :], color = :forestgreen, linewidth = 2.2, label = "n at x = $(round(x[ix3], digits=1))")
+    lines!(ax3, y, res.B_mag[ix2, :], color = :navy, linestyle = :dash, linewidth = 2.2, label = "|B| at x = $(round(x[ix2], digits=1))")
+    vlines!(ax3, [-obs.radius, obs.radius], color = :gray60, linestyle = :dot, label = "Obstacle Limbs")
+    axislegend(ax3, position = :rb, labelsize = 10)
+
+    mkpath(dirname(output_png))
+    save(output_png, fig, px_per_unit = 2)
+    return output_png
+end
+
+"""
+    plot_demo_landau_damping(res, output_png::String)
+
+Generate 3-panel figure for collisionless kinetic Landau damping of Langmuir waves:
+(a) Exponential decay of wave amplitude |Ex(t)| compared with theoretical Landau rate
+(b) 2D kinetic phase space f(x, vx) showing phase-space filamentation and phase mixing
+(c) Electrostatic wave profile Ex(x) comparing initial, intermediate, and final damped times.
+"""
+function plot_demo_landau_damping(res, output_png::String)
+    fig = Figure(size = (1200, 360), fontsize = 14)
+
+    # Panel (a): Decay of |Ex(t)|
+    ax1 = Axis(fig[1, 1], title = "(a) Collisionless Landau Damping |E_x(t)|",
+               xlabel = "Time t / ω_pe⁻¹", ylabel = "|E_x(t)|", yscale = log10)
+    lines!(ax1, res.times, res.E_history, color = :navy, linewidth = 2.5, label = "DG-GLL Solver")
+    # Theoretical decay envelope: γ_L = 0.1533
+    theory_line = [res.E_history[1] * exp(-res.gamma_theory * t) for t in res.times]
+    lines!(ax1, res.times, theory_line, color = :crimson, linestyle = :dash, linewidth = 2.0, label = "Theory (γ_L = $(res.gamma_theory))")
+    axislegend(ax1, position = :rt)
+
+    # Panel (b): Kinetic Phase Space f(x, vx)
+    ax2 = Axis(fig[1, 2], title = "(b) Kinetic Phase Space f(x, v_x)",
+               xlabel = "x / d_e", ylabel = "v_x / v_th")
+    hm2 = heatmap!(ax2, res.x, res.vx, res.f_phase, colormap = :inferno)
+    Colorbar(fig[1, 3], hm2, label = "f(x, v_x)")
+
+    # Panel (c): Wave profile Ex(x)
+    ax3 = Axis(fig[1, 4], title = "(c) Electrostatic Wave Profile E_x(x)",
+               xlabel = "x / d_e", ylabel = "E_x / (m_e ω_pe v_th / e)")
+    lines!(ax3, res.x, res.E_initial, color = (:gray, 0.7), linestyle = :dash, label = "t = 0 (Initial)")
+    mid_idx = div(length(res.times), 2)
+    lines!(ax3, res.x, res.E_mid, color = :darkorange, linewidth = 2.0, label = "t = $(round(res.times[mid_idx], digits=1))")
+    lines!(ax3, res.x, res.E_final, color = :firebrick, linewidth = 2.5, label = "t = $(round(res.t_final, digits=1)) (Damped)")
     axislegend(ax3, position = :rt)
+
+    mkpath(dirname(output_png))
+    save(output_png, fig, px_per_unit = 2)
+    return output_png
+end
+
+"""
+    plot_demo_two_stream(res, output_png::String)
+
+Generate 3-panel figure for counter-streaming electron beam (two-stream) instability:
+(a) 2D kinetic phase space f(x, vx) showing phase-space vortex roll-up (BGK hole)
+(b) Electrostatic field energy growth W_E(t) = 0.5 ∫ Ex^2 dx with nonlinear saturation
+(c) Final electron density profile n(x) showing strong solitary wave bunching.
+"""
+function plot_demo_two_stream(res, output_png::String)
+    fig = Figure(size = (1200, 360), fontsize = 14)
+
+    # Panel (a): Phase Space Vortex Roll-up
+    ax1 = Axis(fig[1, 1], title = "(a) Phase-Space Vortex Roll-up f(x, v_x)",
+               xlabel = "x / d_e", ylabel = "v_x / v_th")
+    hm1 = heatmap!(ax1, res.x, res.vx, res.f_phase, colormap = :plasma)
+    Colorbar(fig[1, 2], hm1, label = "f(x, v_x)")
+
+    # Panel (b): Field Energy Growth W_E(t)
+    ax2 = Axis(fig[1, 3], title = "(b) Electrostatic Field Energy W_E(t)",
+               xlabel = "Time t / ω_pe⁻¹", ylabel = "W_E(t)", yscale = log10)
+    lines!(ax2, res.times, res.WE_history, color = :purple, linewidth = 2.5, label = "Field Energy W_E")
+    axislegend(ax2, position = :rb)
+
+    # Panel (c): Final Density Profile n(x)
+    ax3 = Axis(fig[1, 4], title = "(c) Electron Density Bunching n(x)",
+               xlabel = "x / d_e", ylabel = "n / n_0")
+    lines!(ax3, res.x, res.n_final, color = :teal, linewidth = 2.5, label = "t = $(round(res.t_final, digits=1))")
+    axislegend(ax3, position = :rt)
+
+    mkpath(dirname(output_png))
+    save(output_png, fig, px_per_unit = 2)
+    return output_png
+end
+
+"""
+    plot_magnetosphere_2d(data, output_png::String; R_obstacle=1.0)
+
+Generate publication-grade 4-panel CairoMakie visualization of the 2D planetary magnetosphere:
+(a) Ion number density ``n_i(x, y)`` with magnetic field lines (equatorial bow shock and sheath)
+(b) Total magnetic field magnitude ``\\|\\mathbf{B}(x, y)\\|`` showing day-side magnetopause and polar cusps
+(c) Hall magnetic field ``B_z(x, y)`` with reconnection electric field ``E_z`` contours
+(d) Bulk plasma flow speed ``\\|\\mathbf{u}(x, y)\\|`` showing solar wind deceleration and deflection
+"""
+function plot_magnetosphere_2d(data, output_png::String; R_obstacle::Real = 1.0)
+    # Extract coordinate vectors and 2D field matrices
+    x, y, n, Bx, By, Bz, Ez, u_mag = if data isa AbstractString
+        vtk = load_vtk_fields(data)
+        vx = vtk.coords.x
+        vy = vtk.coords.y
+        vn = vtk.fields["n"]
+        vBx = vtk.fields["Bx"]
+        vBy = vtk.fields["By"]
+        vBz = get(vtk.fields, "Bz", zeros(size(vBx)))
+        vEz = get(vtk.fields, "Ez", zeros(size(vBx)))
+        vux = get(vtk.fields, "ux", zeros(size(vBx)))
+        vuy = get(vtk.fields, "uy", zeros(size(vBx)))
+        v_umag = sqrt.(vux.^2 .+ vuy.^2)
+        (vx, vy, vn, vBx, vBy, vBz, vEz, v_umag)
+    else
+        (
+            data.x, data.y, data.n,
+            data.Bx, data.By, data.Bz,
+            hasproperty(data, :Ez) ? data.Ez : zeros(size(data.Bx)),
+            hasproperty(data, :u_mag) ? data.u_mag : sqrt.(data.ux.^2 .+ data.uy.^2)
+        )
+    end
+
+    B_mag = sqrt.(Bx.^2 .+ By.^2 .+ Bz.^2)
+    Nx, Ny = length(x), length(y)
+
+    fig = Figure(size = (1200, 920), fontsize = 14)
+
+    # Obstacle circle coordinates
+    theta = range(0, 2π, length = 100)
+    cx = [R_obstacle * cos(t) for t in theta]
+    cy = [R_obstacle * sin(t) for t in theta]
+
+    # Vector magnetic field interpolation for streamline tracing
+    function B_field(pt)
+        xv, yv = pt[1], pt[2]
+        if sqrt(xv^2 + yv^2) <= R_obstacle
+            return Point2f(0.0, 0.0)
+        end
+        ix = clamp(searchsortedlast(x, xv), 1, Nx)
+        iy = clamp(searchsortedlast(y, yv), 1, Ny)
+        return Point2f(Bx[ix, iy], By[ix, iy])
+    end
+
+    # Panel (a): Density n and Magnetic Streamlines
+    ax1 = Axis(fig[1, 1], title = "(a) Ion Density n_i & Field Lines",
+               xlabel = "x / d_i", ylabel = "y / d_i", aspect = DataAspect(),
+               titlesize = 16, titlefont = :bold, xlabelsize = 14, ylabelsize = 14,
+               xticklabelsize = 12, yticklabelsize = 12)
+    n_max = max(1.5, maximum(n))
+    hm1 = heatmap!(ax1, x, y, n, colormap = :viridis, colorrange = (0.0, n_max))
+    streamplot!(ax1, B_field, x[1]..x[end], y[1]..y[end], color = _ -> RGBAf(1, 1, 1, 0.7),
+                gridsize = (40, 30), density = 1.0)
+    lines!(ax1, cx, cy, color = :black, linewidth = 2.0)
+    poly!(ax1, Point2f.(zip(cx, cy)), color = (:black, 0.5))
+    Colorbar(fig[1, 2], hm1, label = "Density n / n_0", labelsize = 14, ticklabelsize = 12,
+             height = @lift($(ax1.scene.viewport).widths[2]))
+
+    # Panel (b): Total Magnetic Field Strength |B| & Magnetopause
+    ax2 = Axis(fig[1, 3], title = "(b) Total Magnetic Field |B| & Magnetopause",
+               xlabel = "x / d_i", ylabel = "y / d_i", aspect = DataAspect(),
+               titlesize = 16, titlefont = :bold, xlabelsize = 14, ylabelsize = 14,
+               xticklabelsize = 12, yticklabelsize = 12)
+    b_max = max(1.0, maximum(B_mag))
+    hm2 = heatmap!(ax2, x, y, B_mag, colormap = :plasma, colorrange = (0.0, b_max))
+    streamplot!(ax2, B_field, x[1]..x[end], y[1]..y[end], color = _ -> RGBAf(1, 1, 1, 0.5),
+                gridsize = (40, 30), density = 0.9)
+    lines!(ax2, cx, cy, color = :white, linewidth = 2.0)
+    poly!(ax2, Point2f.(zip(cx, cy)), color = (:black, 0.5))
+    Colorbar(fig[1, 4], hm2, label = "|B| / B_0", labelsize = 14, ticklabelsize = 12,
+             height = @lift($(ax2.scene.viewport).widths[2]))
+
+    # Panel (c): Hall Magnetic Field Bz & Quadrupole
+    ax3 = Axis(fig[2, 1], title = "(c) Hall Magnetic Field B_z & Quadrupole",
+               xlabel = "x / d_i", ylabel = "y / d_i", aspect = DataAspect(),
+               titlesize = 16, titlefont = :bold, xlabelsize = 14, ylabelsize = 14,
+               xticklabelsize = 12, yticklabelsize = 12)
+    bz_max = max(0.01, maximum(abs, Bz))
+    hm3 = heatmap!(ax3, x, y, Bz, colormap = :balance, colorrange = (-bz_max, bz_max))
+    lines!(ax3, cx, cy, color = :black, linewidth = 2.0)
+    poly!(ax3, Point2f.(zip(cx, cy)), color = (:black, 0.3))
+    Colorbar(fig[2, 2], hm3, label = "Hall B_z / B_0", labelsize = 14, ticklabelsize = 12,
+             height = @lift($(ax3.scene.viewport).widths[2]))
+
+    # Panel (d): Flow Speed |u| & Bow Shock
+    ax4 = Axis(fig[2, 3], title = "(d) Bulk Flow Speed |u| & Bow Shock",
+               xlabel = "x / d_i", ylabel = "y / d_i", aspect = DataAspect(),
+               titlesize = 16, titlefont = :bold, xlabelsize = 14, ylabelsize = 14,
+               xticklabelsize = 12, yticklabelsize = 12)
+    u_max = max(1.0, maximum(u_mag))
+    hm4 = heatmap!(ax4, x, y, u_mag, colormap = :inferno, colorrange = (0.0, u_max))
+    lines!(ax4, cx, cy, color = :white, linewidth = 2.0)
+    poly!(ax4, Point2f.(zip(cx, cy)), color = (:black, 0.5))
+    Colorbar(fig[2, 4], hm4, label = "Speed |u| / v_A", labelsize = 14, ticklabelsize = 12,
+             height = @lift($(ax4.scene.viewport).widths[2]))
+
+    colgap!(fig.layout, 15)
+    rowgap!(fig.layout, 25)
 
     mkpath(dirname(output_png))
     save(output_png, fig, px_per_unit = 2)

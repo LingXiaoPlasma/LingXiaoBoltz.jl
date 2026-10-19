@@ -15,6 +15,7 @@ export BoundaryCondition1D, apply_boundary_conditions!,
        DomainBoundaries2D,
        DomainBoundaries3D,
        apply_domain_boundaries_2d!,
+       apply_domain_boundaries_2d_fields!,
        apply_domain_boundaries_3d!
 
 """
@@ -291,6 +292,98 @@ DomainBoundaries3D(;
 ) = DomainBoundaries3D(x_min, x_max, y_min, y_max, z_min, z_max)
 
 """
+    apply_domain_boundaries_2d_fields!(fields, bcs)
+
+Apply directional domain boundary conditions to 2D electromagnetic fields:
+- `x_min`: Inflow pinning to `B1_ext` and `Ez = -u0 × B1`, or Outflow zero-gradient
+- `x_max`: Outflow zero-gradient or ConductingWall
+- `y_min`, `y_max`: Inflow pinning or Outflow zero-gradient allowing bent field lines to exit freely
+"""
+function apply_domain_boundaries_2d_fields!(
+    fields::HybridFields2D{FTF},
+    bcs::DomainBoundaries2D
+) where {FTF}
+    Nx, Ny = size(fields.Bx, 3), size(fields.Bx, 4)
+
+    # 1. X-min boundary
+    if bcs.x_min isa InflowBoundary
+        b_ext = bcs.x_min.B1_ext
+        u0 = bcs.x_min.u0
+        ez_inflow = -FTF(u0[1] * b_ext[2] - u0[2] * b_ext[1])
+        for iy in 1:Ny, ay in 1:4
+            fields.Bx[1, ay, 1, iy] = FTF(b_ext[1])
+            fields.By[1, ay, 1, iy] = FTF(b_ext[2])
+            fields.Bz[1, ay, 1, iy] = FTF(b_ext[3])
+            fields.Ez[1, ay, 1, iy] = ez_inflow
+        end
+    elseif bcs.x_min isa OutflowBoundary
+        for iy in 1:Ny, ay in 1:4
+            fields.Bx[1, ay, 1, iy] = fields.Bx[2, ay, 1, iy]
+            fields.By[1, ay, 1, iy] = fields.By[2, ay, 1, iy]
+            fields.Bz[1, ay, 1, iy] = fields.Bz[2, ay, 1, iy]
+        end
+    end
+
+    # 2. X-max boundary
+    if bcs.x_max isa InflowBoundary
+        b_ext = bcs.x_max.B1_ext
+        for iy in 1:Ny, ay in 1:4
+            fields.Bx[4, ay, Nx, iy] = FTF(b_ext[1])
+            fields.By[4, ay, Nx, iy] = FTF(b_ext[2])
+            fields.Bz[4, ay, Nx, iy] = FTF(b_ext[3])
+        end
+    elseif bcs.x_max isa OutflowBoundary
+        for iy in 1:Ny, ay in 1:4
+            fields.Bx[4, ay, Nx, iy] = fields.Bx[3, ay, Nx, iy]
+            fields.By[4, ay, Nx, iy] = fields.By[3, ay, Nx, iy]
+            fields.Bz[4, ay, Nx, iy] = fields.Bz[3, ay, Nx, iy]
+        end
+    elseif bcs.x_max isa ConductingWallBoundary
+        for iy in 1:Ny, ay in 1:4
+            fields.Bx[4, ay, Nx, iy] = zero(FTF)
+            fields.By[4, ay, Nx, iy] = fields.By[3, ay, Nx, iy]
+            fields.Bz[4, ay, Nx, iy] = fields.Bz[3, ay, Nx, iy]
+            fields.Ey[4, ay, Nx, iy] = zero(FTF)
+            fields.Ez[4, ay, Nx, iy] = zero(FTF)
+        end
+    end
+
+    # 3. Y-min boundary
+    if bcs.y_min isa InflowBoundary
+        b_ext = bcs.y_min.B1_ext
+        for ix in 1:Nx, ax in 1:4
+            fields.Bx[ax, 1, ix, 1] = FTF(b_ext[1])
+            fields.By[ax, 1, ix, 1] = FTF(b_ext[2])
+            fields.Bz[ax, 1, ix, 1] = FTF(b_ext[3])
+        end
+    elseif bcs.y_min isa OutflowBoundary
+        for ix in 1:Nx, ax in 1:4
+            fields.Bx[ax, 1, ix, 1] = fields.Bx[ax, 2, ix, 1]
+            fields.By[ax, 1, ix, 1] = fields.By[ax, 2, ix, 1]
+            fields.Bz[ax, 1, ix, 1] = fields.Bz[ax, 2, ix, 1]
+        end
+    end
+
+    # 4. Y-max boundary
+    if bcs.y_max isa InflowBoundary
+        b_ext = bcs.y_max.B1_ext
+        for ix in 1:Nx, ax in 1:4
+            fields.Bx[ax, 4, ix, Ny] = FTF(b_ext[1])
+            fields.By[ax, 4, ix, Ny] = FTF(b_ext[2])
+            fields.Bz[ax, 4, ix, Ny] = FTF(b_ext[3])
+        end
+    elseif bcs.y_max isa OutflowBoundary
+        for ix in 1:Nx, ax in 1:4
+            fields.Bx[ax, 4, ix, Ny] = fields.Bx[ax, 3, ix, Ny]
+            fields.By[ax, 4, ix, Ny] = fields.By[ax, 3, ix, Ny]
+            fields.Bz[ax, 4, ix, Ny] = fields.Bz[ax, 3, ix, Ny]
+        end
+    end
+
+    return nothing
+end
+
+"""
     apply_domain_boundaries_2d!(fields, pool, basis, grid, bcs, n_active)
 
 Apply directional domain boundary conditions to 2D hybrid fields and kinetic distribution function buffers.
@@ -308,79 +401,73 @@ function apply_domain_boundaries_2d!(
     coords = pool.block_coords
 
     # 1. Update Electromagnetic Field Boundaries
-    # X-min boundary
-    if bcs.x_min isa InflowBoundary
-        b_ext = bcs.x_min.B1_ext
-        for iy in 1:Ny, ay in 1:4
-            fields.Bx[1, ay, 1, iy] = FTF(b_ext[1])
-            fields.By[1, ay, 1, iy] = FTF(b_ext[2])
-            fields.Bz[1, ay, 1, iy] = FTF(b_ext[3])
-        end
-    elseif bcs.x_min isa OutflowBoundary
-        for iy in 1:Ny, ay in 1:4
-            fields.Bx[1, ay, 1, iy] = fields.Bx[2, ay, 1, iy]
-            fields.By[1, ay, 1, iy] = fields.By[2, ay, 1, iy]
-            fields.Bz[1, ay, 1, iy] = fields.Bz[2, ay, 1, iy]
-        end
-    end
-
-    # X-max boundary
-    if bcs.x_max isa InflowBoundary
-        b_ext = bcs.x_max.B1_ext
-        for iy in 1:Ny, ay in 1:4
-            fields.Bx[4, ay, Nx, iy] = FTF(b_ext[1])
-            fields.By[4, ay, Nx, iy] = FTF(b_ext[2])
-            fields.Bz[4, ay, Nx, iy] = FTF(b_ext[3])
-        end
-    elseif bcs.x_max isa OutflowBoundary
-        for iy in 1:Ny, ay in 1:4
-            fields.Bx[4, ay, Nx, iy] = fields.Bx[3, ay, Nx, iy]
-            fields.By[4, ay, Nx, iy] = fields.By[3, ay, Nx, iy]
-            fields.Bz[4, ay, Nx, iy] = fields.Bz[3, ay, Nx, iy]
-        end
-    elseif bcs.x_max isa ConductingWallBoundary
-        for iy in 1:Ny, ay in 1:4
-            fields.Bx[4, ay, Nx, iy] = zero(FTF) # Normal B1 is zero
-            fields.By[4, ay, Nx, iy] = fields.By[3, ay, Nx, iy] # Zero normal gradient for tangential
-            fields.Bz[4, ay, Nx, iy] = fields.Bz[3, ay, Nx, iy]
-            fields.Ey[4, ay, Nx, iy] = zero(FTF) # Tangential E is zero
-            fields.Ez[4, ay, Nx, iy] = zero(FTF)
-        end
-    end
-
-    # Y-min boundary
-    if bcs.y_min isa InflowBoundary
-        b_ext = bcs.y_min.B1_ext
-        for ix in 1:Nx, ax in 1:4
-            fields.Bx[ax, 1, ix, 1] = FTF(b_ext[1])
-            fields.By[ax, 1, ix, 1] = FTF(b_ext[2])
-            fields.Bz[ax, 1, ix, 1] = FTF(b_ext[3])
-        end
-    elseif bcs.y_min isa OutflowBoundary
-        for ix in 1:Nx, ax in 1:4
-            fields.Bx[ax, 1, ix, 1] = fields.Bx[ax, 2, ix, 1]
-            fields.By[ax, 1, ix, 1] = fields.By[ax, 2, ix, 1]
-            fields.Bz[ax, 1, ix, 1] = fields.Bz[ax, 2, ix, 1]
-        end
-    end
-
-    # Y-max boundary
-    if bcs.y_max isa InflowBoundary
-        b_ext = bcs.y_max.B1_ext
-        for ix in 1:Nx, ax in 1:4
-            fields.Bx[ax, 4, ix, Ny] = FTF(b_ext[1])
-            fields.By[ax, 4, ix, Ny] = FTF(b_ext[2])
-            fields.Bz[ax, 4, ix, Ny] = FTF(b_ext[3])
-        end
-    elseif bcs.y_max isa OutflowBoundary
-        for ix in 1:Nx, ax in 1:4
-            fields.Bx[ax, 4, ix, Ny] = fields.Bx[ax, 3, ix, Ny]
-            fields.By[ax, 4, ix, Ny] = fields.By[ax, 3, ix, Ny]
-            fields.Bz[ax, 4, ix, Ny] = fields.Bz[ax, 3, ix, Ny]
-        end
-    end
+    apply_domain_boundaries_2d_fields!(fields, bcs)
 
     # 2. Update Kinetic Distribution Function Buffers
+    norm_const_xmin = if bcs.x_min isa InflowBoundary
+        n0 = bcs.x_min.n0
+        u0 = bcs.x_min.u0
+        T0 = bcs.x_min.T0
+        vth2 = FT(2) * T0
+        Nvx = maximum(@view coords[3, 1:n_active])
+        Nvy = maximum(@view coords[4, 1:n_active])
+        Nvz = maximum(@view coords[5, 1:n_active])
+        qx = zero(FT)
+        for ivx in 1:Nvx, β in 1:4
+            vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
+            qx += basis.w[β] * exp(-(vx - u0[1])^2 / vth2)
+        end
+        qx *= FT(0.5) * grid.dv[1]
+        qy = zero(FT)
+        for ivy in 1:Nvy, γ in 1:4
+            vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
+            qy += basis.w[γ] * exp(-(vy - u0[2])^2 / vth2)
+        end
+        qy *= FT(0.5) * grid.dv[2]
+        qz = zero(FT)
+        for ivz in 1:Nvz, δ in 1:4
+            vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
+            qz += basis.w[δ] * exp(-(vz - u0[3])^2 / vth2)
+        end
+        qz *= FT(0.5) * grid.dv[3]
+        q_prod = qx * qy * qz
+        q_prod > 1e-12 ? FT(n0 / q_prod) : FT(n0 / ((2 * π * T0)^1.5))
+    else
+        zero(FT)
+    end
+
+    norm_const_xmax = if bcs.x_max isa InflowBoundary
+        n0 = bcs.x_max.n0
+        u0 = bcs.x_max.u0
+        T0 = bcs.x_max.T0
+        vth2 = FT(2) * T0
+        Nvx = maximum(@view coords[3, 1:n_active])
+        Nvy = maximum(@view coords[4, 1:n_active])
+        Nvz = maximum(@view coords[5, 1:n_active])
+        qx = zero(FT)
+        for ivx in 1:Nvx, β in 1:4
+            vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
+            qx += basis.w[β] * exp(-(vx - u0[1])^2 / vth2)
+        end
+        qx *= FT(0.5) * grid.dv[1]
+        qy = zero(FT)
+        for ivy in 1:Nvy, γ in 1:4
+            vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
+            qy += basis.w[γ] * exp(-(vy - u0[2])^2 / vth2)
+        end
+        qy *= FT(0.5) * grid.dv[2]
+        qz = zero(FT)
+        for ivz in 1:Nvz, δ in 1:4
+            vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
+            qz += basis.w[δ] * exp(-(vz - u0[3])^2 / vth2)
+        end
+        qz *= FT(0.5) * grid.dv[3]
+        q_prod = qx * qy * qz
+        q_prod > 1e-12 ? FT(n0 / q_prod) : FT(n0 / ((2 * π * T0)^1.5))
+    else
+        zero(FT)
+    end
+
     for b in 1:n_active
         ix  = Int(coords[1, b])
         iy  = Int(coords[2, b])
@@ -391,18 +478,16 @@ function apply_domain_boundaries_2d!(
         # Left X boundary face (ix == 1)
         if ix == 1 && !(bcs.x_min isa PeriodicBoundary)
             if bcs.x_min isa InflowBoundary
-                n0 = bcs.x_min.n0
                 u0 = bcs.x_min.u0
                 T0 = bcs.x_min.T0
                 vth2 = FT(2) * T0
-                norm_const = FT(n0 / ((2 * π * T0)^1.5))
                 for ay in 1:4, δ in 1:4, γ in 1:4, β in 1:4
                     vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
                     vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
                     vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
                     if vx > zero(FT)
                         dist2 = (vx - u0[1])^2 + (vy - u0[2])^2 + (vz - u0[3])^2
-                        pool.f_bc_x_left[β, γ, δ, ay, b] = norm_const * exp(-dist2 / vth2)
+                        pool.f_bc_x_left[β, γ, δ, ay, b] = norm_const_xmin * exp(-dist2 / vth2)
                     else
                         pool.f_bc_x_left[β, γ, δ, ay, b] = zero(FT)
                     end
@@ -417,18 +502,16 @@ function apply_domain_boundaries_2d!(
         # Right X boundary face (ix == Nx)
         if ix == Nx && !(bcs.x_max isa PeriodicBoundary)
             if bcs.x_max isa InflowBoundary
-                n0 = bcs.x_max.n0
                 u0 = bcs.x_max.u0
                 T0 = bcs.x_max.T0
                 vth2 = FT(2) * T0
-                norm_const = FT(n0 / ((2 * π * T0)^1.5))
                 for ay in 1:4, δ in 1:4, γ in 1:4, β in 1:4
                     vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
                     vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
                     vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
                     if vx < zero(FT)
                         dist2 = (vx - u0[1])^2 + (vy - u0[2])^2 + (vz - u0[3])^2
-                        pool.f_bc_x_right[β, γ, δ, ay, b] = norm_const * exp(-dist2 / vth2)
+                        pool.f_bc_x_right[β, γ, δ, ay, b] = norm_const_xmax * exp(-dist2 / vth2)
                     else
                         pool.f_bc_x_right[β, γ, δ, ay, b] = zero(FT)
                     end
@@ -552,7 +635,29 @@ function apply_domain_boundaries_3d!(
             u0 = bcs.x_min.u0
             T0 = bcs.x_min.T0
             vth2 = FT(2) * T0
-            norm_const = FT(n0 / ((2 * π * T0)^1.5))
+            Nvx = maximum(@view block_coords[4, 1:n_active])
+            Nvy = maximum(@view block_coords[5, 1:n_active])
+            Nvz = maximum(@view block_coords[6, 1:n_active])
+            qx = zero(FT)
+            for ivx in 1:Nvx, β in 1:4
+                vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
+                qx += basis.w[β] * exp(-(vx - u0[1])^2 / vth2)
+            end
+            qx *= FT(0.5) * grid.dv[1]
+            qy = zero(FT)
+            for ivy in 1:Nvy, γ in 1:4
+                vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
+                qy += basis.w[γ] * exp(-(vy - u0[2])^2 / vth2)
+            end
+            qy *= FT(0.5) * grid.dv[2]
+            qz = zero(FT)
+            for ivz in 1:Nvz, δ in 1:4
+                vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
+                qz += basis.w[δ] * exp(-(vz - u0[3])^2 / vth2)
+            end
+            qz *= FT(0.5) * grid.dv[3]
+            q_prod = qx * qy * qz
+            norm_const = q_prod > 1e-12 ? FT(n0 / q_prod) : FT(n0 / ((2 * π * T0)^1.5))
             for b in 1:n_active
                 if block_coords[1, b] == 1
                     ivx = block_coords[4, b]

@@ -11,11 +11,13 @@ FastGaussQuadrature = "442a2c76-b920-505d-bb47-c5924d526838"
 GPUArraysCore = "46192b85-c4d5-4398-a991-12ede77f4527"
 JLD2 = "033835bb-8acc-5ee8-8aae-3f567f8a3819"
 KernelAbstractions = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
+LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
 PolynomialBases = "c74db56a-226d-5e98-8bb0-a6049094aeea"
-StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
-WriteVTK = "64499a7a-5c06-52f2-abe2-ccb03c286192"
+PrecompileTools = "aea7be01-6a6a-4083-8856-8a6e6704d82a"
 ReadVTK = "dc215faf-f008-4882-a9f7-a79a826fadc3"
+StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
 TimerOutputs = "a759f4b9-e2f1-59dc-863e-4aeb61b1ea8f"
+WriteVTK = "64499a7a-5c06-52f2-abe2-ccb03c286192"
 
 [weakdeps]
 AMDGPU = "21141c5a-9bdb-4563-92ae-f87d6854732e"
@@ -42,6 +44,7 @@ KernelAbstractions = "0.9, 0.10"
 Metal = "1"
 PlasmaBO = "0.2"
 PolynomialBases = "0.4"
+PrecompileTools = "1"
 ReadVTK = "0.2"
 StaticArrays = "1"
 TimerOutputs = "0.5, 1"
@@ -61,4 +64,3 @@ Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]
 test = ["Test", "LinearAlgebra", "Aqua", "JET", "ExplicitImports", "SummationByPartsOperators", "PlasmaBO", "ReadVTK"]
-

@@ -30,6 +30,10 @@ Each workgroup processes one 5D element b, looping over the 4 nodes of y.
     @Const(Bz),
     @Const(block_coords),
     @Const(neighbors),
+    @Const(f_bc_x_left),
+    @Const(f_bc_x_right),
+    @Const(f_bc_y_left),
+    @Const(f_bc_y_right),
     basis::GLLBasis4{FT},
     grid::PhaseGrid2D3V{FT}
 ) where {FT}
@@ -132,22 +136,22 @@ Each workgroup processes one 5D element b, looping over the 4 nodes of y.
             # 4. Surface fluxes in x (faces 1 & 2)
             if ax == 4
                 nb = neighbors[1, b]
-                fp = nb == 0 ? zero(FT) : f[β, γ, δ, 1, ay, nb]
+                fp = nb == 0 ? f_bc_x_right[β, γ, δ, ay, b] : f[β, γ, δ, 1, ay, nb]
                 Lx += upwind_flux(vx, sh[β, γ, δ, 4], fp) * winv[4]
             elseif ax == 1
                 nb = neighbors[2, b]
-                fm = nb == 0 ? zero(FT) : f[β, γ, δ, 4, ay, nb]
+                fm = nb == 0 ? f_bc_x_left[β, γ, δ, ay, b] : f[β, γ, δ, 4, ay, nb]
                 Lx -= upwind_flux(vx, fm, sh[β, γ, δ, 1]) * winv[1]
             end
 
             # 5. Surface fluxes in y (faces 3 & 4)
             if ay == 4
                 nb = neighbors[3, b]
-                fp = nb == 0 ? zero(FT) : f[β, γ, δ, ax, 1, nb]
+                fp = nb == 0 ? f_bc_y_right[β, γ, δ, ax, b] : f[β, γ, δ, ax, 1, nb]
                 Ly += upwind_flux(vy, f[β, γ, δ, ax, 4, b], fp) * winv[4]
             elseif ay == 1
                 nb = neighbors[4, b]
-                fm = nb == 0 ? zero(FT) : f[β, γ, δ, ax, 4, nb]
+                fm = nb == 0 ? f_bc_y_left[β, γ, δ, ax, b] : f[β, γ, δ, ax, 4, nb]
                 Ly -= upwind_flux(vy, fm, f[β, γ, δ, ax, 1, b]) * winv[1]
             end
 
@@ -174,7 +178,10 @@ function vlasov_dg_rhs_2d!(
     fields::HybridFields2D,
     basis::GLLBasis4,
     grid::PhaseGrid2D3V,
-    n_active::Int
+    n_active::Int;
+    Bx = fields.Bx,
+    By = fields.By,
+    Bz = fields.Bz
 )
     backend = get_backend(pool.f)
     kernel! = vlasov_dg_rhs_2d_kernel!(backend, (4, 4, 4, 4))
@@ -184,11 +191,15 @@ function vlasov_dg_rhs_2d!(
         fields.Ex,
         fields.Ey,
         fields.Ez,
-        fields.Bx,
-        fields.By,
-        fields.Bz,
+        Bx,
+        By,
+        Bz,
         pool.block_coords,
         pool.neighbors,
+        pool.f_bc_x_left,
+        pool.f_bc_x_right,
+        pool.f_bc_y_left,
+        pool.f_bc_y_right,
         basis,
         grid;
         ndrange = (4, 4, 4, 4 * n_active)
@@ -216,6 +227,10 @@ Fused 5D DG-GLL Vlasov kernel evaluating dest = c_base * f_base + c_src * f_src 
     @Const(Bz),
     @Const(block_coords),
     @Const(neighbors),
+    @Const(f_bc_x_left),
+    @Const(f_bc_x_right),
+    @Const(f_bc_y_left),
+    @Const(f_bc_y_right),
     basis::GLLBasis4{FT},
     grid::PhaseGrid2D3V{FT}
 ) where {FT}
@@ -310,21 +325,21 @@ Fused 5D DG-GLL Vlasov kernel evaluating dest = c_base * f_base + c_src * f_src 
 
             if ax == 4
                 nb = neighbors[1, b]
-                fp = nb == 0 ? zero(FT) : f_src[β, γ, δ, 1, ay, nb]
+                fp = nb == 0 ? f_bc_x_right[β, γ, δ, ay, b] : f_src[β, γ, δ, 1, ay, nb]
                 Lx += upwind_flux(vx, sh[β, γ, δ, 4], fp) * winv[4]
             elseif ax == 1
                 nb = neighbors[2, b]
-                fm = nb == 0 ? zero(FT) : f_src[β, γ, δ, 4, ay, nb]
+                fm = nb == 0 ? f_bc_x_left[β, γ, δ, ay, b] : f_src[β, γ, δ, 4, ay, nb]
                 Lx -= upwind_flux(vx, fm, sh[β, γ, δ, 1]) * winv[1]
             end
 
             if ay == 4
                 nb = neighbors[3, b]
-                fp = nb == 0 ? zero(FT) : f_src[β, γ, δ, ax, 1, nb]
+                fp = nb == 0 ? f_bc_y_right[β, γ, δ, ax, b] : f_src[β, γ, δ, ax, 1, nb]
                 Ly += upwind_flux(vy, f_src[β, γ, δ, ax, 4, b], fp) * winv[4]
             elseif ay == 1
                 nb = neighbors[4, b]
-                fm = nb == 0 ? zero(FT) : f_src[β, γ, δ, ax, 4, nb]
+                fm = nb == 0 ? f_bc_y_left[β, γ, δ, ax, b] : f_src[β, γ, δ, ax, 4, nb]
                 Ly -= upwind_flux(vy, fm, f_src[β, γ, δ, ax, 1, b]) * winv[1]
             end
 
@@ -358,7 +373,10 @@ function vlasov_dg_stage_update_2d!(
     fields::HybridFields2D,
     basis::GLLBasis4{FT},
     grid::PhaseGrid2D3V{FT},
-    n_active::Int
+    n_active::Int;
+    Bx = fields.Bx,
+    By = fields.By,
+    Bz = fields.Bz
 ) where {FT}
     backend = get_backend(pool.f)
     kernel! = vlasov_dg_stage_update_2d_kernel!(backend, (4, 4, 4, 4))
@@ -372,11 +390,15 @@ function vlasov_dg_stage_update_2d!(
         fields.Ex,
         fields.Ey,
         fields.Ez,
-        fields.Bx,
-        fields.By,
-        fields.Bz,
+        Bx,
+        By,
+        Bz,
         pool.block_coords,
         pool.neighbors,
+        pool.f_bc_x_left,
+        pool.f_bc_x_right,
+        pool.f_bc_y_left,
+        pool.f_bc_y_right,
         basis,
         grid;
         ndrange = (4, 4, 4, 4 * n_active)

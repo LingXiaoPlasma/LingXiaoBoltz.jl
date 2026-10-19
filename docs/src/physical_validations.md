@@ -46,7 +46,7 @@ The live benchmark simulation generates macroscopic rectilinear fields and ion d
 
 ![GEM Magnetic Reconnection Simulation](assets/figures/fig_gem_reconnection.png)
 
-*Figure 1: High-resolution diagnostic fields of 2D GEM Reconnection showing the quadrupole Hall magnetic field $B_z$ overlaid with in-plane magnetic vector field lines (top), out-of-plane current sheet $J_z$ along the reconnecting current layer (middle), and the ion kinetic phase portrait $(x, v_x)$ along the midplane (bottom).*
+*Figure 1: High-resolution diagnostic fields of 2D GEM Reconnection showing (a) magnetic topology with closed flux contours overlaid on ion density $n/n_0$, and (b) out-of-plane quadrupolar Hall magnetic field $B_z/B_0$ generated in the ion diffusion region.*
 
 ---
 

@@ -60,39 +60,53 @@ using VlasovDG
             x = grid.xmin + (ix - 1) * dx + 0.5 * (ξ[ax] + 1.0) * dx
             y = grid.ymin + (iy - 1) * dy + 0.5 * (ξ[ay] + 1.0) * dy
             r2 = x^2 + y^2
-            if r2 <= 1.5^2
-                # Inside superconductor
-                @test fields.Ex[ax, ay, ix, iy] == 0.0
-                @test fields.Ey[ax, ay, ix, iy] == 0.0
-                @test fields.Ez[ax, ay, ix, iy] == 0.0
-                @test fields.Bx[ax, ay, ix, iy] == 0.0
-                @test fields.By[ax, ay, ix, iy] == 0.0
-                @test fields.Bz[ax, ay, ix, iy] == 0.0
-                @test fields.psi[ax, ay, ix, iy] == 0.0
+            if r2 < 1.5^2
+                # Inside conducting obstacle: fields are smoothly damped
+                @test fields.Ex[ax, ay, ix, iy] <= 4.0
+                @test fields.Ey[ax, ay, ix, iy] <= 5.0
+                @test fields.Ez[ax, ay, ix, iy] <= 6.0
+                @test fields.Bx[ax, ay, ix, iy] <= 1.0
+                @test fields.By[ax, ay, ix, iy] <= 2.0
+                @test fields.Bz[ax, ay, ix, iy] <= 3.0
+                @test fields.psi[ax, ay, ix, iy] <= 0.5
+            else
+                # Outside obstacle: exactly unmodified
+                @test fields.Bx[ax, ay, ix, iy] == 1.0
+                @test fields.By[ax, ay, ix, iy] == 2.0
+                @test fields.Bz[ax, ay, ix, iy] == 3.0
+                @test fields.Ex[ax, ay, ix, iy] == 4.0
+                @test fields.Ey[ax, ay, ix, iy] == 5.0
+                @test fields.Ez[ax, ay, ix, iy] == 6.0
             end
         end
+
+        # Check deep core node (origin): chi = 1 -> E = 0
+        @test fields.Ex[4, 4, 4, 4] == 0.0 || fields.Ex[1, 1, 5, 5] == 0.0
 
         # Check that outside nodes retained non-zero field values
         @test fields.Bx[1, 1, 1, 1] == 1.0
         @test fields.By[1, 1, 1, 1] == 2.0
         @test fields.Bz[1, 1, 1, 1] == 3.0
 
-        # 2. Dielectric Obstacle: Magnetic field permeates, electric field zeroed
+        # 2. Dielectric Obstacle: Magnetic field permeates freely, electric field smoothly damped
         fields.Bx .= 1.0
         fields.By .= 2.0
         fields.Bz .= 3.0
+        fields.Ex .= 4.0
         obs_dielectric = SphericalObstacle(center=(0.0, 0.0, 0.0), radius=1.5, field_bc=:dielectric)
         apply_obstacle_fields_2d!(fields, obs_dielectric, grid, basis)
 
-        # Inside dielectric: B is preserved, E is zeroed
+        # Inside dielectric: B is strictly preserved everywhere, E is smoothly damped
         for iy in 1:8, ix in 1:8, ay in 1:4, ax in 1:4
             x = grid.xmin + (ix - 1) * dx + 0.5 * (ξ[ax] + 1.0) * dx
             y = grid.ymin + (iy - 1) * dy + 0.5 * (ξ[ay] + 1.0) * dy
-            if x^2 + y^2 <= 1.5^2
-                @test fields.Bx[ax, ay, ix, iy] == 1.0
-                @test fields.By[ax, ay, ix, iy] == 2.0
-                @test fields.Bz[ax, ay, ix, iy] == 3.0
-                @test fields.Ex[ax, ay, ix, iy] == 0.0
+            @test fields.Bx[ax, ay, ix, iy] == 1.0
+            @test fields.By[ax, ay, ix, iy] == 2.0
+            @test fields.Bz[ax, ay, ix, iy] == 3.0
+            if x^2 + y^2 < 1.5^2
+                @test fields.Ex[ax, ay, ix, iy] <= 4.0
+            else
+                @test fields.Ex[ax, ay, ix, iy] == 4.0
             end
         end
     end

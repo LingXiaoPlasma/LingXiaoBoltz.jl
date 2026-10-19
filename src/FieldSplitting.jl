@@ -9,22 +9,23 @@ using ..Grids2D: PhaseGrid2D3V
 export AbstractBackgroundField,
        UniformBackgroundField,
        DipoleField,
+       LineDipole2D,
        evaluate_background_field,
        fill_background_field_1d!,
        fill_background_field_2d!,
        fill_background_field_3d!
 
-"""
+raw"""
     AbstractBackgroundField
 
-Abstract supertype for static, time-invariant background magnetic fields ``\\mathbf{B}_0(\\mathbf{x})``.
+Abstract supertype for static, time-invariant background magnetic fields ``\mathbf{B}_0(\mathbf{x})``.
 """
 abstract type AbstractBackgroundField end
 
-"""
+raw"""
     UniformBackgroundField{FT} <: AbstractBackgroundField
 
-Constant spatial background magnetic field ``\\mathbf{B}_0 = (B_{x0}, B_{y0}, B_{z0})``.
+Constant spatial background magnetic field ``\mathbf{B}_0 = (B_{x0}, B_{y0}, B_{z0})``.
 """
 struct UniformBackgroundField{FT} <: AbstractBackgroundField
     B0::SVector{3, FT}
@@ -33,14 +34,14 @@ end
 UniformBackgroundField(Bx::Real, By::Real, Bz::Real) =
     UniformBackgroundField{Float64}(SVector{3, Float64}(Bx, By, Bz))
 
-"""
+raw"""
     DipoleField{FT} <: AbstractBackgroundField
 
 Planetary magnetic dipole field centered at `center` with magnetic dipole moment vector `moment`:
 ```math
-\\mathbf{B}_0(\\mathbf{x}) = \\frac{3 (\\mathbf{M} \\cdot \\mathbf{r}) \\mathbf{r}}{r^5} - \\frac{\\mathbf{M}}{r^3}
+\mathbf{B}_0(\mathbf{x}) = \frac{3 (\mathbf{M} \cdot \mathbf{r}) \mathbf{r}}{r^5} - \frac{\mathbf{M}}{r^3}
 ```
-where ``\\mathbf{r} = \\mathbf{x} - \\mathbf{x}_D`` and ``r = \\max(\\|\\mathbf{r}\\|, R_c)`` with core regularization radius `core_radius`.
+where ``\mathbf{r} = \mathbf{x} - \mathbf{x}_D`` and ``r = \max(\|\mathbf{r}\|, R_c)`` with core regularization radius `core_radius`.
 """
 struct DipoleField{FT} <: AbstractBackgroundField
     center::SVector{3, FT}
@@ -57,6 +58,34 @@ function DipoleField(;
     return DipoleField{FT}(
         SVector{3, FT}(center[1], center[2], center[3]),
         SVector{3, FT}(moment[1], moment[2], moment[3]),
+        FT(core_radius)
+    )
+end
+
+raw"""
+    LineDipole2D{FT} <: AbstractBackgroundField
+
+2D in-plane line dipole with exact zero 2D divergence (∇_2D ⋅ B0 ≡ 0):
+```math
+B_x = - \frac{2 M (x - x_0)(y - y_0)}{r^4}, \quad B_y = \frac{M ((x - x_0)^2 - (y - y_0)^2)}{r^4}, \quad B_z = 0
+```
+where ``r = \max(\sqrt{(x - x_0)^2 + (y - y_0)^2}, R_c)`` with core regularization radius `core_radius`.
+"""
+struct LineDipole2D{FT} <: AbstractBackgroundField
+    center::SVector{2, FT}
+    moment::FT
+    core_radius::FT
+end
+
+function LineDipole2D(;
+    center::Union{Tuple{Real, Real}, AbstractVector{<:Real}} = (0.0, 0.0),
+    moment::Real = 1.0,
+    core_radius::Real = 0.5,
+    FT::Type = Float64
+)
+    return LineDipole2D{FT}(
+        SVector{2, FT}(center[1], center[2]),
+        FT(moment),
         FT(core_radius)
     )
 end
@@ -93,6 +122,24 @@ Evaluate regularized dipole magnetic field at coordinate `(x, y, z)`.
     Bz = (FT(3.0) * m_dot_r * rz) / r5 - m[3] / r3
 
     return SVector{3, FT}(Bx, By, Bz)
+end
+
+"""
+    evaluate_background_field(field::LineDipole2D{FT}, x, y, z=0.0) where FT
+
+Evaluate 2D line dipole magnetic field at coordinate `(x, y)`.
+"""
+@inline function evaluate_background_field(field::LineDipole2D{FT}, x::Real, y::Real, z::Real = zero(FT)) where {FT}
+    rx = FT(x) - field.center[1]
+    ry = FT(y) - field.center[2]
+
+    r = max(sqrt(rx^2 + ry^2), field.core_radius)
+    r4 = r^4
+
+    Bx = -FT(2.0) * field.moment * rx * ry / r4
+    By =  field.moment * (rx^2 - ry^2) / r4
+
+    return SVector{3, FT}(Bx, By, zero(FT))
 end
 
 """

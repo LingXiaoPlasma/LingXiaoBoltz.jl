@@ -12,7 +12,8 @@ using ..Grids2D: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V,
 using ..Grids3D: PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V,
                  create_dense_grid_3d3v
 using ..BlockSparse: create_sparse_grid_1d3v
-using ..TimeIntegration: ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, ssp_rk2_lowstorage_hybrid_step!, compute_vlasov_dt,
+using ..TimeIntegration: ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, ssp_rk2_lowstorage_hybrid_step!,
+                         ssp_rk2_lowstorage_poisson_step!, compute_vlasov_dt,
                          ssp_rk3_hybrid_step_2d!, ssp_rk2_lowstorage_hybrid_step_2d!,
                          ssp_rk3_hybrid_step_3d!, ssp_rk2_lowstorage_hybrid_step_3d!
 using ..SpatialAMR: QuadtreeGrid2D, AMRFields2D, create_quadtree_2d, allocate_amr_fields_2d,
@@ -131,7 +132,7 @@ function Simulation(backend;
                     FTF::Type = Float64,
                     sparse::Bool = false,
                     stepper::Symbol = :ssprk3,
-                    low_storage::Bool = (stepper == :lowstorage_rk2),
+                    low_storage::Bool = (stepper == :lowstorage_rk2 || stepper == :poisson_rk2),
                     max_blocks::Union{Nothing, Integer} = nothing,
                     max_blocks_factor::Integer = 4,
                     initial_blocks = nothing,
@@ -341,7 +342,15 @@ function step!(sim::Simulation;
             )
         end
     else
-        if sim.stepper == :vlasov_rk3
+        if sim.stepper == :poisson_rk2
+            ssp_rk2_lowstorage_poisson_step!(
+                sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
+                dt = actual_dt,
+                use_limiter = apply_limiter,
+                timer = sim.timer,
+                kwargs...
+            )
+        elseif sim.stepper == :vlasov_rk3
             ssp_rk3_vlasov_step!(
                 sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
                 dt = actual_dt,

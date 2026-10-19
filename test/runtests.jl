@@ -110,6 +110,38 @@ using VlasovDG
         include("test_visualization.jl")
     end
 
+    @testset "Exact Discrete Conservation Diagnostics" begin
+        include("test_diagnostics.jl")
+    end
+
+    @testset "Conservative Kinetic Collision Operators" begin
+        include("test_collisions.jl")
+    end
+
+    @testset "Multidimensional (2D & 3D) Poisson Solvers" begin
+        include("test_poisson_multidim.jl")
+    end
+
+    @testset "Curvilinear Coordinate Systems & Discrete GCL" begin
+        include("test_curvilinear.jl")
+    end
+
+    @testset "Implicit-Explicit (IMEX) Time Steppers" begin
+        include("test_imex.jl")
+    end
+
+    @testset "Precompilation Workflow & TTFX Optimization" begin
+        include("test_precompile.jl")
+    end
+
+    @testset "2D Planetary Magnetosphere & Adaptive Stepping" begin
+        include("test_magnetosphere_2d.jl")
+    end
+
+    @testset "Conducting Inner Boundary Conditions" begin
+        include("test_conducting_boundaries.jl")
+    end
+
     @testset "Aqua QA" begin
         include("test_aqua.jl")
     end
