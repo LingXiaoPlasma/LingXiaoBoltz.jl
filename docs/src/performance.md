@@ -74,7 +74,3 @@ The benchmark suite (`SUITE`) measures:
 2. **Moments:** Multi-threaded atomic parallel reductions over phase space.
 3. **Electrodynamics:** Hyperbolic GLM Faraday field solver and subcycled whistler propagation.
 4. **Block-Sparse Lifecycle:** Dynamic block halo activation and memory compaction throughput.
-
-### Automated CI Tracking
-
-On every pull request modifying core kernels, GitHub Actions runs `AirspeedVelocity.jl` (`.github/workflows/benchmarks.yml`) comparing the branch against `main`, generating comparative tables to prevent performance regressions.

@@ -55,8 +55,7 @@ function setup_lunar_wake_3d(;
         periodic_z = false
     )
 
-    grid, pool, fields, mgr = sim.grid, sim.pool, sim.fields, sim.mgr
-    basis = sim.basis
+    (; grid, basis, pool, mgr, fields) = sim
 
     # 2. Setup Immersed Moon Obstacle
     moon = SphericalObstacle(
@@ -91,7 +90,7 @@ function setup_lunar_wake_3d(;
 
     vth2 = 2.0 * T_sw
     norm_const = n_sw / ((2π * T_sw)^1.5)
-    ξ = basis.ξ
+    (; ξ) = basis
 
     for b in 1:mgr.n_active
         ivx = pool.block_coords[4, b]
@@ -161,12 +160,9 @@ function generate_relaxed_lunar_wake_3d(;
         periodic_z = false
     )
 
-    grid = sim.grid
-    basis = sim.basis
-    fields = sim.fields
-
-    ξ = basis.ξ
-    dx, dy, dz = grid.dx, grid.dy, grid.dz
+    (; grid, basis, fields) = sim
+    (; ξ) = basis
+    (; dx, dy, dz) = grid
     xmax = x_bounds[2]
 
     for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx
@@ -244,7 +240,7 @@ function run_lunar_wake_3d(; n_steps::Int = 2, relaxed::Bool = false, vtk_output
     println("="^70)
     println("Setting up 3D Lunar Wake Benchmark...")
     setup = setup_lunar_wake_3d()
-    sim, moon, bcs = setup.sim, setup.moon, setup.bcs
+    (; sim, moon, bcs) = setup
 
     println("Active blocks: ", sim.mgr.n_active)
     println("Advancing simulation for $n_steps steps...")

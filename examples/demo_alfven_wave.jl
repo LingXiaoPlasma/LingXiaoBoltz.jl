@@ -43,17 +43,11 @@ function setup_alfven_wave(;
         periodic_x = true
     )
 
-    grid = sim.grid
-    basis = sim.basis
-    pool = sim.pool
-    mgr = sim.mgr
-    fields = sim.fields
+    (; grid, basis, pool, mgr, fields) = sim
 
     k = FT(2π / Lx)
-    ξ = basis.ξ
-    dx = grid.dx
-    dv = grid.dv
-    vmin = grid.vmin
+    (; ξ) = basis
+    (; dx, dv, vmin) = grid
 
     # Set up fields: By = deltaB * cos(k*x), Bz = deltaB * sin(k*x)
     for ix in 1:Nx
@@ -105,19 +99,20 @@ Execute the circularly polarized Alfvén wave demonstration and return spatial f
 """
 function run_demo_alfven_wave(; t_end::Real = 0.2, dt::Real = 0.0035, kwargs...)
     sim = setup_alfven_wave(; kwargs...)
+    (; grid, basis, fields) = sim
+    (; ξ) = basis
+    (; dx, xmin) = grid
 
     # Save initial fields
     x_nodes = Float64[]
     By_init = Float64[]
     Bz_init = Float64[]
-    ξ = sim.basis.ξ
-    dx = sim.grid.dx
-    for ix in 1:size(sim.fields.By, 2)
-        x_cell = sim.grid.xmin + (ix - 1) * dx
+    for ix in 1:size(fields.By, 2)
+        x_cell = xmin + (ix - 1) * dx
         for ax in 1:4
             push!(x_nodes, x_cell + 0.5 * (ξ[ax] + 1.0) * dx)
-            push!(By_init, sim.fields.By[ax, ix])
-            push!(Bz_init, sim.fields.Bz[ax, ix])
+            push!(By_init, fields.By[ax, ix])
+            push!(Bz_init, fields.Bz[ax, ix])
         end
     end
 

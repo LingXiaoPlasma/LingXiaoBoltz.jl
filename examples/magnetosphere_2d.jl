@@ -59,11 +59,7 @@ function setup_magnetosphere_2d(;
         periodic_y = false
     )
 
-    grid = sim.grid
-    basis = sim.basis
-    pool = sim.pool
-    mgr = sim.mgr
-    fields = sim.fields
+    (; grid, basis, pool, mgr, fields) = sim
 
     # 1. In-plane divergence-free line dipole
     dipole = LineDipole2D(
@@ -128,10 +124,8 @@ function setup_magnetosphere_2d(;
     lambda_tail = 0.65
     x_xline = 2.8
 
-    ξ = basis.ξ
-    w = basis.w
-    dx, dy = grid.dx, grid.dy
-    dv, vmin = grid.dv, grid.vmin
+    (; ξ, w) = basis
+    (; dx, dy, dv, vmin) = grid
     u_sw = FT(u_inflow)
     T_sw = FT(T_inflow)
 
@@ -375,18 +369,8 @@ function run_magnetosphere_2d(;
         kwargs...
     )
     setup = setup_magnetosphere_2d(; kwargs...)
-    sim = setup.sim
-    grid = sim.grid
-    basis = sim.basis
-    pool = sim.pool
-    mgr = sim.mgr
-    fields = sim.fields
-    obstacle = setup.obstacle
-    bcs = setup.bcs
-    B0x = setup.B0x
-    B0y = setup.B0y
-    B0z = setup.B0z
-    controller = setup.controller
+    (; sim, obstacle, bcs, B0x, B0y, B0z, controller) = setup
+    (; grid, basis, pool, mgr, fields) = sim
 
     times = Float64[sim.t]
     dt_history = Float64[]
@@ -432,8 +416,8 @@ function run_magnetosphere_2d(;
     Ny_u = 1 + 3 * Ny
     x_2d = zeros(Float64, Nx_u)
     y_2d = zeros(Float64, Ny_u)
-    ξ = basis.ξ
-    dx, dy = grid.dx, grid.dy
+    (; ξ) = basis
+    (; dx, dy, xmin, ymin) = grid
 
     for ix in 1:Nx
         base_x = (ix - 1) * 3

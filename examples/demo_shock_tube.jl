@@ -41,16 +41,9 @@ function setup_shock_tube(;
         periodic_x = false
     )
 
-    grid = sim.grid
-    basis = sim.basis
-    pool = sim.pool
-    mgr = sim.mgr
-    fields = sim.fields
-
-    ξ = basis.ξ
-    dx = grid.dx
-    dv = grid.dv
-    vmin = grid.vmin
+    (; grid, basis, pool, mgr, fields) = sim
+    (; ξ) = basis
+    (; dx, dv, vmin) = grid
 
     # Left state: nL = 1.0, ByL = 1.0
     # Right state: nR = 0.2, ByR = -0.5
@@ -113,41 +106,42 @@ Execute the 1D hybrid shock tube demonstration and return spatial profiles of de
 function run_demo_shock_tube(; t_end::Real = 0.2, dt::Real = 0.005, kwargs...)
     sim = setup_shock_tube(; kwargs...)
     bc = BoundaryCondition1D(left = :outflow, right = :outflow)
+    (; grid, basis, pool, mgr, fields, timer) = sim
+    (; ξ) = basis
+    (; dx, xmin) = grid
 
     # Initial density and magnetic field
-    compute_moments!(sim.fields, sim.pool, sim.basis, sim.grid, sim.mgr)
+    compute_moments!(fields, pool, basis, grid, mgr)
 
     x_nodes = Float64[]
     n_init = Float64[]
     By_init = Float64[]
-    ξ = sim.basis.ξ
-    dx = sim.grid.dx
-    Nx = size(sim.fields.By, 2)
+    Nx = size(fields.By, 2)
     for ix in 1:Nx
-        x_cell = sim.grid.xmin + (ix - 1) * dx
+        x_cell = xmin + (ix - 1) * dx
         for ax in 1:4
             push!(x_nodes, x_cell + 0.5 * (ξ[ax] + 1.0) * dx)
-            push!(n_init, sim.fields.n[ax, ix])
-            push!(By_init, sim.fields.By[ax, ix])
+            push!(n_init, fields.n[ax, ix])
+            push!(By_init, fields.By[ax, ix])
         end
     end
 
     run_simulation!(sim; tspan = (0.0, t_end), dt = dt, boundary_cond = bc, show_timer = false, verbose = false)
 
     # Final moments
-    compute_moments!(sim.fields, sim.pool, sim.basis, sim.grid, sim.mgr)
+    compute_moments!(fields, pool, basis, grid, mgr)
     n_final = Float64[]
     ux_final = Float64[]
     By_final = Float64[]
     for ix in 1:Nx
         for ax in 1:4
-            push!(n_final, sim.fields.n[ax, ix])
-            push!(ux_final, sim.fields.ux[ax, ix])
-            push!(By_final, sim.fields.By[ax, ix])
+            push!(n_final, fields.n[ax, ix])
+            push!(ux_final, fields.ux[ax, ix])
+            push!(By_final, fields.By[ax, ix])
         end
     end
 
-    print_timer(stdout, sim.timer)
+    print_timer(stdout, timer)
     println()
     return (
         sim = sim,

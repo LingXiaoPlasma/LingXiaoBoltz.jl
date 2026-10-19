@@ -51,10 +51,9 @@ function setup_bow_shock(;
         periodic_y = true
     )
 
-    grid, pool, fields, mgr = sim.grid, sim.pool, sim.fields, sim.mgr
-    basis = sim.basis
-    dx, dy = grid.dx, grid.dy
-    ξ = basis.ξ
+    (; grid, basis, pool, mgr, fields) = sim
+    (; dx, dy) = grid
+    (; ξ) = basis
 
     if shock_profile
         # Rankine-Hugoniot 2D Shock Profile with Transverse Rippling
@@ -214,12 +213,13 @@ function run_bow_shock(; n_steps::Int = 20, vtk_interval::Int = 10, outdir::Stri
     mkpath(outdir)
     println("=== Initializing 2D Collisionless Bow Shock Rippling Benchmark ===")
     sim = setup_bow_shock(backend = backend, Nx = 16, Ny = 8, Nv = (4, 4, 4), shock_profile = true)
+    (; fields, pool, basis, grid, mgr) = sim
 
-    coords = Array(sim.pool.block_coords)
+    coords = Array(pool.block_coords)
     inflow_blocks = findall(coords[1, :] .== 1)
     outflow_blocks = findall(coords[1, :] .== 16)
-    f_inflow = copy(sim.pool.f[:, :, :, :, :, inflow_blocks])
-    f_outflow = copy(sim.pool.f[:, :, :, :, :, outflow_blocks])
+    f_inflow = copy(pool.f[:, :, :, :, :, inflow_blocks])
+    f_outflow = copy(pool.f[:, :, :, :, :, outflow_blocks])
 
     println("Initial step: dt = $(round(sim.dt, digits = 5)), CFL = $(round(sim.cfl, digits = 2))")
     write_vtk_fields(joinpath(outdir, "shock_fields_00000"), sim)
@@ -228,14 +228,14 @@ function run_bow_shock(; n_steps::Int = 20, vtk_interval::Int = 10, outdir::Stri
     for step_idx in 1:n_steps
         actual_dt = step!(sim; dt = 0.005, n_sub = 5, Te = 0.5, periodic = false)
         # Enforce upstream inflow and downstream outflow boundaries
-        sim.pool.f[:, :, :, :, :, inflow_blocks] .= f_inflow
-        sim.pool.f[:, :, :, :, :, outflow_blocks] .= f_outflow
-        compute_moments_2d!(sim.fields, sim.pool, sim.basis, sim.grid, sim.mgr.n_active)
+        pool.f[:, :, :, :, :, inflow_blocks] .= f_inflow
+        pool.f[:, :, :, :, :, outflow_blocks] .= f_outflow
+        compute_moments_2d!(fields, pool, basis, grid, mgr.n_active)
 
         if step_idx % vtk_interval == 0 || step_idx == n_steps
-            max_n = maximum(sim.fields.n)
-            min_n = minimum(sim.fields.n)
-            max_B = maximum(sim.fields.By)
+            max_n = maximum(fields.n)
+            min_n = minimum(fields.n)
+            max_B = maximum(fields.By)
             println("Step $(lpad(sim.step, 4)) | t = $(rpad(round(sim.t, digits = 4), 6)) | dt = $(round(actual_dt, digits = 5)) | n_max/n_min = $(round(max_n, digits = 3))/$(round(min_n, digits = 3)) | By_max = $(round(max_B, digits = 4))")
 
             step_str = lpad(step_idx, 5, '0')

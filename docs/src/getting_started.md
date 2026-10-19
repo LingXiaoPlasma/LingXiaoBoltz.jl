@@ -92,28 +92,39 @@ println("Active phase-space blocks: ", sim.pool.n_active)
 ```
 
 ### 3. Step Forward in Time
-Advance the coupled system in time using high-order SSP-RK or low-storage integrators:
+Advance the coupled system using automatic CFL calculation, adaptive PID control, or manual time stepping:
 
 ```julia
-# Advance with a specified time step dt
-dt = 0.05
+# Option A: Automatic CFL-constrained time stepping
 for step in 1:100
-    step!(sim, dt)
+    dt = step!(sim; cfl = 0.4)
     if step % 20 == 0
-        println("Completed step $step / 100")
+        println("Step $step: t = $(round(sim.t, digits=3)), dt = $(round(dt, digits=4))")
     end
 end
+
+# Option B: Adaptive PID time-step controller across shocks and reconnection transients
+controller = PIDTimeStepController(cfl = 0.35, safety = 0.9)
+for step in 1:100
+    dt = step_adaptive!(sim, controller)
+    if step % 20 == 0
+        println("Step $step: t = $(round(sim.t, digits=3)), dt = $(round(dt, digits=4))")
+    end
+end
+
+# Option C: Fixed manual time step
+step!(sim; dt = 0.05)
 ```
 
 ### 4. Diagnostics & Visualization Export
 Export macroscopic plasma moments and fields to ParaView rectilinear `.vtr` files, or write 3D velocity distribution slices:
 
 ```julia
-# Export macroscopic fields (B, E, n, u, J)
-write_vtk_fields(sim, "output_fields_step100")
+# Export macroscopic fields (B, E, n, u, Pe)
+write_vtk_fields("output_fields_step100", sim)
 
-# Export 3D ion velocity distribution function slice at a spatial element
-write_vtk_vdf(sim, "output_vdf_step100", 16)
+# Export 3D ion velocity distribution function slice at a spatial element (e.g. ix = 16)
+write_vtk_vdf("output_vdf_step100", sim, 16)
 ```
 
 ---

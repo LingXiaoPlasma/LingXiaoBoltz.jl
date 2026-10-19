@@ -74,15 +74,9 @@ function setup_flow_past_obstacle_2d(;
         y_max = outflow
     )
 
-    grid = sim.grid
-    basis = sim.basis
-    pool = sim.pool
-    mgr = sim.mgr
-    fields = sim.fields
-
-    ξ = basis.ξ
-    dx, dy = grid.dx, grid.dy
-    dv, vmin = grid.dv, grid.vmin
+    (; grid, basis, pool, mgr, fields) = sim
+    (; ξ, w) = basis
+    (; dx, dy, dv, vmin) = grid
     vth = FT(0.5)
     vth2 = FT(2) * vth^2
     u_in = FT(u_inflow)
@@ -205,19 +199,21 @@ function run_demo_flow_past_obstacle_2d(;
         )
     end
 
-    compute_moments_2d!(sim.fields, sim.pool, sim.basis, sim.grid, sim.mgr.n_active; n_floor = n_floor)
+    (; grid, basis, fields, pool, mgr) = sim
+    (; ξ) = basis
+    (; dx, dy, xmin, ymin) = grid
 
-    Nx, Ny = size(sim.fields.Bx, 3), size(sim.fields.Bx, 4)
-    ξ = sim.basis.ξ
-    dx, dy = sim.grid.dx, sim.grid.dy
+    compute_moments_2d!(fields, pool, basis, grid, mgr.n_active; n_floor = n_floor)
+
+    Nx, Ny = size(fields.Bx, 3), size(fields.Bx, 4)
 
     x_nodes = Float64[]
     y_nodes = Float64[]
     for ix in 1:Nx, ax in 1:4
-        push!(x_nodes, sim.grid.xmin + (ix - 1) * dx + 0.5 * (ξ[ax] + 1.0) * dx)
+        push!(x_nodes, xmin + (ix - 1) * dx + 0.5 * (ξ[ax] + 1.0) * dx)
     end
     for iy in 1:Ny, ay in 1:4
-        push!(y_nodes, sim.grid.ymin + (iy - 1) * dy + 0.5 * (ξ[ay] + 1.0) * dy)
+        push!(y_nodes, ymin + (iy - 1) * dy + 0.5 * (ξ[ay] + 1.0) * dy)
     end
 
     n_map = Matrix{Float64}(undef, length(x_nodes), length(y_nodes))
@@ -232,16 +228,16 @@ function run_demo_flow_past_obstacle_2d(;
         idx_y = (iy - 1) * 4 + ay
         for ix in 1:Nx, ax in 1:4
             idx_x = (ix - 1) * 4 + ax
-            bx = sim.fields.Bx[ax, ay, ix, iy]
-            by = sim.fields.By[ax, ay, ix, iy]
-            bz = sim.fields.Bz[ax, ay, ix, iy]
-            n_map[idx_x, idx_y] = sim.fields.n[ax, ay, ix, iy]
+            bx = fields.Bx[ax, ay, ix, iy]
+            by = fields.By[ax, ay, ix, iy]
+            bz = fields.Bz[ax, ay, ix, iy]
+            n_map[idx_x, idx_y] = fields.n[ax, ay, ix, iy]
             Bx_map[idx_x, idx_y] = bx
             By_map[idx_x, idx_y] = by
             Bz_map[idx_x, idx_y] = bz
             B_mag[idx_x, idx_y] = sqrt(bx^2 + by^2 + bz^2)
-            ux_map[idx_x, idx_y] = sim.fields.ux[ax, ay, ix, iy]
-            uy_map[idx_x, idx_y] = sim.fields.uy[ax, ay, ix, iy]
+            ux_map[idx_x, idx_y] = fields.ux[ax, ay, ix, iy]
+            uy_map[idx_x, idx_y] = fields.uy[ax, ay, ix, iy]
         end
     end
 

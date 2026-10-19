@@ -48,15 +48,9 @@ function setup_landau_damping(;
         periodic_x = true
     )
 
-    grid = sim.grid
-    basis = sim.basis
-    pool = sim.pool
-    mgr = sim.mgr
-    fields = sim.fields
-
-    ξ = basis.ξ
-    dx = grid.dx
-    dv, vmin = grid.dv, grid.vmin
+    (; grid, basis, pool, mgr, fields) = sim
+    (; ξ) = basis
+    (; dx, dv, vmin) = grid
     vth_val = FT(vth)
     norm_vx = FT(1.0 / (sqrt(2π) * vth_val))
     norm_vyz = FT(1.0 / (4.0)) # Normalization for 1D3V grid volume Δvy Δvz = 2 * 2 = 4
@@ -103,15 +97,9 @@ function run_demo_landau_damping(;
         kwargs...
     )
     sim = setup_landau_damping(; kwargs...)
-    grid = sim.grid
-    basis = sim.basis
-    fields = sim.fields
-    pool = sim.pool
-    mgr = sim.mgr
-
-    ξ = basis.ξ
-    dx = grid.dx
-    dv = grid.dv
+    (; grid, basis, fields, pool, mgr) = sim
+    (; ξ) = basis
+    (; dx, dv) = grid
     Nx = size(fields.n, 2)
     Nv_x = maximum(pool.block_coords[2, 1:mgr.n_active])
 

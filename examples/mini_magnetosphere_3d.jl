@@ -57,8 +57,7 @@ function setup_mini_magnetosphere_3d(;
         periodic_z = false
     )
 
-    grid, pool, fields, mgr = sim.grid, sim.pool, sim.fields, sim.mgr
-    basis = sim.basis
+    (; grid, basis, pool, mgr, fields) = sim
 
     # 2. Setup Background Dipole Magnetic Field (B0)
     dipole = DipoleField(
@@ -110,7 +109,7 @@ function setup_mini_magnetosphere_3d(;
 
     vth2 = 2.0 * T_sw
     norm_const = n_sw / ((2π * T_sw)^1.5)
-    ξ = basis.ξ
+    (; ξ) = basis
 
     for b in 1:mgr.n_active
         ivx = pool.block_coords[4, b]
@@ -186,12 +185,9 @@ function generate_relaxed_mini_magnetosphere_3d(;
         periodic_z = false
     )
 
-    grid = sim.grid
-    basis = sim.basis
-    fields = sim.fields
-
-    ξ = basis.ξ
-    dx, dy, dz = grid.dx, grid.dy, grid.dz
+    (; grid, basis, fields) = sim
+    (; ξ) = basis
+    (; dx, dy, dz) = grid
 
     for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx
         for az in 1:4, ay in 1:4, ax in 1:4
@@ -264,9 +260,7 @@ function run_mini_magnetosphere_3d(; n_steps::Int = 2, relaxed::Bool = false, vt
     println("="^70)
     println("Setting up 3D Mini-Magnetosphere Benchmark...")
     setup = setup_mini_magnetosphere_3d()
-    sim = setup.sim
-    B0x, B0y, B0z = setup.B0x, setup.B0y, setup.B0z
-    obstacle, bcs = setup.obstacle, setup.bcs
+    (; sim, B0x, B0y, B0z, obstacle, bcs) = setup
 
     println("Active blocks: ", sim.mgr.n_active)
     println("Grid size: $(size(sim.fields.Bx, 4)) x $(size(sim.fields.Bx, 5)) x $(size(sim.fields.Bx, 6))")
