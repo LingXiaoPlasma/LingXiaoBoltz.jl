@@ -3,6 +3,7 @@ module PlottingRecipes
 using CairoMakie
 using FastInterpolations: linear_interp
 using ReadVTK
+using UniformStreamlines
 using VlasovDG
 
 export plot_bow_shock, plot_gem_reconnection,
@@ -610,15 +611,17 @@ function plot_magnetosphere_2d(data, output_png::String; R_obstacle::Real = 1.0)
     # Vector magnetic field interpolation for streamline tracing via FastInterpolations
     itp_Bx = linear_interp((x, y), Bx)
     itp_By = linear_interp((x, y), By)
-    function B_field(pt)
-        xv, yv = pt[1], pt[2]
+    function B_field(xv, yv)
         if sqrt(xv^2 + yv^2) <= R_obstacle
-            return Point2f(0.0, 0.0)
+            return (0.0, 0.0)
         end
         xc = clamp(xv, x[1], x[end])
         yc = clamp(yv, y[1], y[end])
-        return Point2f(itp_Bx(xc, yc), itp_By(xc, yc))
+        return (itp_Bx(xc, yc), itp_By(xc, yc))
     end
+
+    # Tracing evenly-spaced streamlines via UniformStreamlines (Jobard–Lefer algorithm)
+    str = evenstream(x, y, B_field; min_density = 3, max_density = 6)
 
     # Panel (a): Density n and Magnetic Streamlines
     ax1 = Axis(
@@ -629,10 +632,7 @@ function plot_magnetosphere_2d(data, output_png::String; R_obstacle::Real = 1.0)
     )
     n_max = max(1.5, maximum(n))
     hm1 = heatmap!(ax1, x, y, n, colormap = :viridis, colorrange = (0.0, n_max))
-    streamplot!(
-        ax1, B_field, x[1] .. x[end], y[1] .. y[end], color = _ -> RGBAf(1, 1, 1, 0.7),
-        gridsize = (40, 30), density = 1.0
-    )
+    streamlines!(ax1, str; color = RGBAf(1, 1, 1, 0.75), linewidth = 1.2, with_arrows = true)
     lines!(ax1, cx, cy, color = :black, linewidth = 2.0)
     poly!(ax1, Point2f.(zip(cx, cy)), color = (:black, 0.5))
     Colorbar(
@@ -649,10 +649,7 @@ function plot_magnetosphere_2d(data, output_png::String; R_obstacle::Real = 1.0)
     )
     b_max = max(1.0, maximum(B_mag))
     hm2 = heatmap!(ax2, x, y, B_mag, colormap = :plasma, colorrange = (0.0, b_max))
-    streamplot!(
-        ax2, B_field, x[1] .. x[end], y[1] .. y[end], color = _ -> RGBAf(1, 1, 1, 0.5),
-        gridsize = (40, 30), density = 0.9
-    )
+    streamlines!(ax2, str; color = RGBAf(1, 1, 1, 0.55), linewidth = 1.0)
     lines!(ax2, cx, cy, color = :white, linewidth = 2.0)
     poly!(ax2, Point2f.(zip(cx, cy)), color = (:black, 0.5))
     Colorbar(
