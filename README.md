@@ -141,17 +141,8 @@ See [examples/](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/examples) f
 | **GEM Reconnection** | Ion diffusion region & Hall quadrupole | $E_R \approx 0.1$, $B_z$ quadrupolar symmetry | Passed |
 | **2D Bow Shock** | Collisionless shock reflection & rippling | Gyro-phase bunched crescent VDFs | Passed |
 | **2:1 Mortar Interfaces** | Non-conforming AMR flux projection | Machine-precision conservation ($< 10^{-14}$) | Passed |
-
 ---
 
-## Documentation
+## License
 
-Full interactive documentation built with **[DocumenterVitepress.jl](https://github.com/LuxDL/DocumenterVitepress.jl)** is available at:
-**[https://henry2004y.github.io/VlasovDG.jl/](https://henry2004y.github.io/VlasovDG.jl/)**
-
----
-
-## License & Authors
-
-`VlasovDG.jl` is licensed under the [MIT License](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/LICENSE).  
-Maintained by **Hongyang Zhou** (`hyzhou@umich.edu`) and contributors.
+`VlasovDG.jl` is licensed under the [MIT License](LICENSE).
