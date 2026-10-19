@@ -118,7 +118,7 @@ vz = vdf_data[:vz] # 1D velocity coordinate array (Nvz,)
 f  = vdf_data["f"] # 3D distribution function array (Nvx, Nvy, Nvz)
 ```
 
-### Rendering Publication-Quality Figures with CairoMakie & UniformStreamlines
+### Figures with CairoMakie & UniformStreamlines
 
 Using `CairoMakie.jl` alongside [`UniformStreamlines.jl`](https://github.com/antoniosgeme/UniformStreamlines.jl), you can generate vector or high-DPI raster graphics with evenly-spaced magnetic field lines and flow streamlines. Unlike conventional Runge–Kutta streamplot routines that tend to over-cluster lines in high-field regions while leaving sparse voids elsewhere, `UniformStreamlines.jl` uses the **Jobard–Lefer algorithm** to guarantee uniform line spacing and supports directional arrowheads along streamlines:
 
@@ -145,12 +145,6 @@ streamlines!(ax, str; color = :black, linewidth = 1.2, with_arrows = true)
 
 save("gem_hall_field.png", fig, px_per_unit = 2)
 ```
-
-#### Key Capabilities of Evenly-Spaced Streamlines
-- **Uniform Spacing:** Automatically adapts streamline density via `min_density` (seeding grid resolution) and `max_density` (collision distance threshold), avoiding visual clutter.
-- **Directional Polarity:** Pass `with_arrows = true` to render arrowheads with uniform arc-length spacing along field lines.
-- **Targeted Feature Seeding:** Supply explicit starting coordinates via `seeds = (xs_seed, ys_seed)` to trace critical physical structures such as reconnection separatrices, X-lines, or bow shock ramps.
-- **3D Vector Fields:** Natively extends to 3D simulation volumes via `evenstream(x, y, z, Bx, By, Bz)` for global 3D planetary and mini-magnetosphere simulations.
 
 ### Interactive Tutorials and Demonstrations
 
