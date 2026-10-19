@@ -137,13 +137,13 @@ function plot_gem_reconnection(fields_vtr::String, vdf_vtr::String, output_png::
 end
 
 """
-    plot_mini_magnetosphere_3d(fields_vtr::String, output_png::String)
+    plot_mini_magnetosphere_3d(fields_vtr::String, output_png::String; R_obstacle::Real = 1.0)
 
 Generate 2-panel figure for the 3D Global Mini-Magnetosphere benchmark:
 (a) Equatorial cut (z = 0) of total magnetic field |B_tot|,
 (b) Polar meridian cut (y = 0) showing dipole funnel and obstacle shielding.
 """
-function plot_mini_magnetosphere_3d(fields_vtr::String, output_png::String)
+function plot_mini_magnetosphere_3d(fields_vtr::String, output_png::String; R_obstacle::Real = 1.0)
     fields_data = load_vtk_fields(fields_vtr)
 
     x = fields_data.coords.x
@@ -152,23 +152,31 @@ function plot_mini_magnetosphere_3d(fields_vtr::String, output_png::String)
     B_mag = fields_data.fields["B_mag"]
     n = fields_data.fields["n"]
 
-    fig = Figure(size = (900, 400), fontsize = 14)
+    fig = Figure(size = (960, 420), fontsize = 14)
+
+    theta = range(0, 2π, length = 120)
+    xc = R_obstacle .* cos.(theta)
+    yc = R_obstacle .* sin.(theta)
 
     # Panel (a): Equatorial Cut (z = 0)
     z_mid = length(z) ÷ 2
     B_eq = B_mag[:, :, z_mid]
-    ax1 = Axis(fig[1, 1], title = "(a) Equatorial Cut (z = 0): |B_tot|",
+    ax1 = Axis(fig[1, 1], title = "(a) Equatorial Cut (z = 0): |B_tot| / B_0",
                xlabel = "x / d_i", ylabel = "y / d_i", aspect = DataAspect())
     hm1 = heatmap!(ax1, x, y, B_eq, colormap = :inferno)
-    Colorbar(fig[1, 2], hm1, label = "|B_tot| / B_0")
+    poly!(ax1, Point2f.(zip(xc, yc)), color = :black)
+    lines!(ax1, xc, yc, color = :white, linewidth = 1.5)
+    Colorbar(fig[1, 2], hm1, label = "|B_tot| / B_0", height = Relative(0.85))
 
     # Panel (b): Polar Meridian Cut (y = 0): Density n
     y_mid = length(y) ÷ 2
     n_polar = n[:, y_mid, :]
-    ax2 = Axis(fig[1, 3], title = "(b) Polar Cut (y = 0): Density n",
+    ax2 = Axis(fig[1, 3], title = "(b) Polar Cut (y = 0): Density n / n_0",
                xlabel = "x / d_i", ylabel = "z / d_i", aspect = DataAspect())
     hm2 = heatmap!(ax2, x, z, n_polar, colormap = :viridis)
-    Colorbar(fig[1, 4], hm2, label = "n / n_0")
+    poly!(ax2, Point2f.(zip(xc, yc)), color = :black)
+    lines!(ax2, xc, yc, color = :white, linewidth = 1.5)
+    Colorbar(fig[1, 4], hm2, label = "n / n_0", height = Relative(0.85))
 
     mkpath(dirname(output_png))
     save(output_png, fig, px_per_unit = 2)
@@ -176,13 +184,13 @@ function plot_mini_magnetosphere_3d(fields_vtr::String, output_png::String)
 end
 
 """
-    plot_lunar_wake_3d(fields_vtr::String, output_png::String)
+    plot_lunar_wake_3d(fields_vtr::String, output_png::String; R_moon::Real = 1.0)
 
 Generate 2-panel figure for the 3D Lunar Wake Cavity benchmark:
-(a) Equatorial cut (z = 0) of plasma density showing the shadow cavity,
-(b) 1D center-line profile n(x, 0, 0) across obstacle core and wake.
+(a) Equatorial cut (z = 0) of plasma density showing the shadow cavity and Mach envelope,
+(b) 1D center-line profile n(x, 0, 0) across obstacle core and wake refilling.
 """
-function plot_lunar_wake_3d(fields_vtr::String, output_png::String)
+function plot_lunar_wake_3d(fields_vtr::String, output_png::String; R_moon::Real = 1.0)
     fields_data = load_vtk_fields(fields_vtr)
 
     x = fields_data.coords.x
@@ -190,7 +198,11 @@ function plot_lunar_wake_3d(fields_vtr::String, output_png::String)
     z = fields_data.coords.z
     n = fields_data.fields["n"]
 
-    fig = Figure(size = (900, 380), fontsize = 14)
+    fig = Figure(size = (960, 400), fontsize = 14)
+
+    theta = range(0, 2π, length = 120)
+    xc = R_moon .* cos.(theta)
+    yc = R_moon .* sin.(theta)
 
     # Panel (a): Equatorial Density Cut (z = 0)
     z_mid = length(z) ÷ 2
@@ -198,14 +210,25 @@ function plot_lunar_wake_3d(fields_vtr::String, output_png::String)
     ax1 = Axis(fig[1, 1], title = "(a) Wake Cavity n(x, y, z=0)",
                xlabel = "x / d_i", ylabel = "y / d_i", aspect = DataAspect())
     hm1 = heatmap!(ax1, x, y, n_eq, colormap = :viridis)
-    Colorbar(fig[1, 2], hm1, label = "n / n_0")
+    poly!(ax1, Point2f.(zip(xc, yc)), color = :black)
+    lines!(ax1, xc, yc, color = :white, linewidth = 1.5)
+
+    # Mach cone refilling envelope
+    x_cone = range(0.0, maximum(x), length = 60)
+    mach_slope = 0.25
+    lines!(ax1, x_cone, R_moon .+ mach_slope .* x_cone, color = :white, linestyle = :dash, linewidth = 1.5)
+    lines!(ax1, x_cone, -R_moon .- mach_slope .* x_cone, color = :white, linestyle = :dash, linewidth = 1.5)
+
+    Colorbar(fig[1, 2], hm1, label = "n / n_0", height = Relative(0.85))
 
     # Panel (b): 1D Center-line Profile n(x, 0, 0)
     y_mid = length(y) ÷ 2
     n_center = n[:, y_mid, z_mid]
     ax2 = Axis(fig[1, 3], title = "(b) Center-line Profile n(x, 0, 0)",
                xlabel = "x / d_i", ylabel = "Density n / n_0")
+    vspan!(ax2, -R_moon, R_moon, color = (:gray70, 0.35))
     lines!(ax2, x, n_center, color = :teal, linewidth = 2.5, label = "Density n(x)")
+    text!(ax2, 0.0, 0.15, text = "Moon", align = (:center, :bottom), color = :gray30, fontsize = 12, font = :bold)
     axislegend(ax2, position = :lt)
 
     mkpath(dirname(output_png))

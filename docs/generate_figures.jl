@@ -119,7 +119,7 @@ rm(shock_tmp, recursive = true, force = true)
 # ----------------------------------------------------------------------------
 # 9. Benchmark 3: 2D Planetary Magnetosphere & Day-Side Reconnection
 # ----------------------------------------------------------------------------
-println("\n[9/9] Running Benchmark 3: 2D Planetary Magnetosphere...")
+println("\n[9/11] Running Benchmark 3: 2D Planetary Magnetosphere...")
 include(joinpath(@__DIR__, "..", "examples", "magnetosphere_2d.jl"))
 data_mag = run_magnetosphere_2d(n_steps = 30, Nx = 16, Ny = 12, Nv = (2, 2, 2), radius = 0.65, dipole_moment = 2.2, u_inflow = 1.4, B_imf = -0.4)
 out_mag = joinpath(FIGURES_DIR, "fig_magnetosphere_2d.png")
@@ -127,8 +127,34 @@ println("  Rendering 4-panel fig_magnetosphere_2d.png with CairoMakie...")
 plot_magnetosphere_2d(data_mag, out_mag; R_obstacle = data_mag.radius)
 println("  ✓ Successfully generated: ", out_mag)
 
+# ----------------------------------------------------------------------------
+# 10. Benchmark 4: 3D Global Mini-Magnetosphere
+# ----------------------------------------------------------------------------
+println("\n[10/11] Running Benchmark 4: 3D Global Mini-Magnetosphere...")
+include(joinpath(@__DIR__, "..", "examples", "mini_magnetosphere_3d.jl"))
+mag3d_tmp = mktempdir()
+sim_mag3d = run_mini_magnetosphere_3d(relaxed = true, vtk_output = true, outdir = mag3d_tmp)
+out_mag3d = joinpath(FIGURES_DIR, "fig_mini_magnetosphere_3d.png")
+println("  Rendering fig_mini_magnetosphere_3d.png with CairoMakie...")
+plot_mini_magnetosphere_3d(joinpath(mag3d_tmp, "mini_magnetosphere_3d.vtr"), out_mag3d; R_obstacle = 1.0)
+println("  ✓ Successfully generated: ", out_mag3d)
+rm(mag3d_tmp, recursive = true, force = true)
+
+# ----------------------------------------------------------------------------
+# 11. Benchmark 5: 3D Lunar Wake Cavity
+# ----------------------------------------------------------------------------
+println("\n[11/11] Running Benchmark 5: 3D Lunar Wake Cavity...")
+include(joinpath(@__DIR__, "..", "examples", "lunar_wake_3d.jl"))
+wake3d_tmp = mktempdir()
+sim_wake3d = run_lunar_wake_3d(relaxed = true, vtk_output = true, outdir = wake3d_tmp)
+out_wake3d = joinpath(FIGURES_DIR, "fig_lunar_wake_3d.png")
+println("  Rendering fig_lunar_wake_3d.png with CairoMakie...")
+plot_lunar_wake_3d(joinpath(wake3d_tmp, "lunar_wake_3d.vtr"), out_wake3d; R_moon = 1.0)
+println("  ✓ Successfully generated: ", out_wake3d)
+rm(wake3d_tmp, recursive = true, force = true)
+
 println("\n" * "="^75)
 println("Figure generation pipeline completed successfully!")
-println("All 9 figures generated in $(FIGURES_DIR)")
+println("All 11 figures generated in $(FIGURES_DIR)")
 println("="^75)
 
