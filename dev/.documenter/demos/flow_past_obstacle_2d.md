@@ -19,16 +19,14 @@ The Moon is modeled as an immersed spherical obstacle of radius $R_M = 0.8\,d_i$
 
 $$\Omega_{\text{Moon}} = \left\{ (x, y) \;\middle|\; \sqrt{(x - x_c)^2 + (y - y_c)^2} \le R_M \right\}$$
 
-### Inflow Conditions & Field Equations {#Inflow-Conditions-and-Field-Equations}
-- **Upstream Solar Wind:** Inflow speed $u_x = 1.5\,v_A$ (sonic Mach $M_s \approx 2.5$, Alfvén Mach $M_A \approx 1.5$), density $n_0 = 1.0$, thermal speed $v_{\text{th}} = 0.5$.
+### Physical Boundary Conditions {#Physical-Boundary-Conditions}
+- **Inflow Boundary ($x = x_{\min}$):** Fixed upstream solar wind conditions ($n_0 = 1.0$, $u_x = 1.5\,v_A$, $B_y = 1.0\,B_0$, $E_z = -u_x B_y = -1.5$). A shifted Maxwellian distribution is injected with exact discrete GLL quadrature normalization to prevent artificial boundary jumps.
     
-- **Interplanetary Magnetic Field (IMF):** $\mathbf{B}_0 = (0, B_0, 0)$ with $B_0 = 1.0$.
+- **Outflow Boundary ($x = x_{\max}$):** Zero-gradient open boundary allowing ambient solar wind and the downstream wake to exit without reflections.
     
-- **Absorbing Lunar Surface:** Incident ions are absorbed directly by the unmagnetized regolith (`particle_bc = :absorbing`, `field_bc = :dielectric`): $f(\mathbf{x} \in \Omega_{\text{Moon}}, \mathbf{v}, t) = 0$ Because the Moon has no global magnetic field and is insulating, there is **no dayside bow shock**.
+- **Transverse Lateral Boundaries ($y = y_{\min}, y = y_{\max}$):** Open outflow boundaries parallel to the flow. These match the uniform ambient solar wind while allowing oblique lunar Mach cone acoustic refilling waves to exit the domain freely without artificial cavity reflections.
     
-- **Nightside Shadow & Mach Cone:** Directly behind the Moon ($x > x_c$), a deep plasma vacuum cavity forms ($n \ll 1$). Hot ambient plasma expands inward with ambipolar acoustic velocity $\mp u_y$, forming the characteristic V-shaped lunar Mach cone: $y_{\text{cone}}(x) = y_c \pm \left[ R_M + \tan(\theta_{\text{Mach}}) (x - x_c) \right]$
-    
-- **Diamagnetic Central Magnetic Enhancement:** To maintain total pressure balance across the collisionless wake: $P_e + P_i + \frac{|\mathbf{B}|^2}{2\mu_0} \approx \text{const}$ As plasma density and thermal pressure plummet in the wake cavity, the magnetic field strength $|\mathbf{B}|$ compresses and rises above ambient IMF, matching Apollo 15/16 and Lunar Prospector spacecraft observations.
+- **Lunar Obstacle Surface:** Absorbing boundary condition ($f = 0$) modeling unmagnetized regolith ion absorption, combined with dielectric electromagnetic permeability.
     
 
 
@@ -107,13 +105,13 @@ The `TimerOutputs.jl` breakdown reveals the execution profile across the 2D3V hy
 
 ## 4. Visualizing Lunar Wake & Wave Formation with CairoMakie {#4.-Visualizing-Lunar-Wake-and-Wave-Formation-with-CairoMakie}
 
-We render the 2D plasma density $n(x, y)$, magnetic field magnitude $|\mathbf{B}|(x, y)$, and transverse cutline profiles $n(y)$ across the widening wake:
+We render the comprehensive 4-panel publication-quality figure combining 2D field maps and 1D quantitative science cuts:
 
 
 ![](../assets/figures/fig_demo_obstacle_2d.png)
 
 
-_Figure 4: 2D supersonic solar wind flow past the Moon. (a) 2D plasma density heatmap $n(x, y)/n_0$ showing the solid circular lunar body (gray disk), dayside absorption, deep shadow wake cavity ($n \ll 1$), and flank refilling along the dashed Mach cone wave envelope. (b) Magnetic field magnitude $|\mathbf{B}|(x, y)/B_0$ exhibiting the diamagnetic central magnetic field enhancement inside the wake cavity. (c) Transverse wake cuts across $y$ at downstream locations $x = -0.4, 1.5, 4.0\,d_i$, demonstrating wake cavity widening and central magnetic pressure compensation._
+_Figure 4: 2D supersonic solar wind flow past the Moon. (a) 2D plasma density heatmap $n(x, y)/n_0$ showing dayside absorption, deep shadow wake cavity ($n \ll 1$), and the dashed Mach cone refilling envelope. (b) Magnetic field magnitude $|\mathbf{B}|(x, y)/B_0$ exhibiting diamagnetic central field compression inside the wake. (c) Transverse wake density cuts across $y$ at near ($x = -0.3\,d_i$), mid ($x = 1.6\,d_i$), and far ($x = 3.9\,d_i$) downstream distances demonstrating wake widening. (d) Mid-wake diamagnetic structure at $x = 1.6\,d_i$ showing central field enhancement $|\mathbf{B}|$ and transverse ambipolar refilling flow $u_y/v_A$._
 
 
 ---
