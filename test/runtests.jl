@@ -146,4 +146,3 @@ using VlasovDG
         include("test_aqua.jl")
     end
 end
-

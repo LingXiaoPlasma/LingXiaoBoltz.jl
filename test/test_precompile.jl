@@ -7,7 +7,8 @@ using KernelAbstractions
     FT = Float64
 
     @testset "1D3V Precompiled Kernel Pathways" begin
-        grid, pool, fields, mgr = create_dense_grid_1d3v(backend;
+        grid, pool, fields, mgr = create_dense_grid_1d3v(
+            backend;
             Nx = 2,
             Nv = (1, 1, 1),
             x_bounds = (0.0, 1.0),
@@ -34,7 +35,8 @@ using KernelAbstractions
     end
 
     @testset "2D3V Precompiled Kernel Pathways" begin
-        grid2, pool2, fields2, mgr2 = create_dense_grid_2d3v(backend;
+        grid2, pool2, fields2, mgr2 = create_dense_grid_2d3v(
+            backend;
             Nx = 2,
             Ny = 2,
             Nv = (1, 1, 1),
@@ -60,7 +62,8 @@ using KernelAbstractions
     end
 
     @testset "3D3V Precompiled Moment Reductions" begin
-        grid3, pool3, fields3, mgr3 = create_dense_grid_3d3v(backend;
+        grid3, pool3, fields3, mgr3 = create_dense_grid_3d3v(
+            backend;
             Nx = 1,
             Ny = 1,
             Nz = 1,
@@ -80,7 +83,8 @@ using KernelAbstractions
     end
 
     @testset "Precompiled High-Level Simulation Step" begin
-        sim = Simulation(backend;
+        sim = Simulation(
+            backend;
             dim = 1,
             Nx = 2,
             Nv = (1, 1, 1),

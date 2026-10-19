@@ -5,15 +5,15 @@ using ..BasisGLL: GLLBasis4, gll_basis4
 using ..CFLAlleviation: lagrange4
 
 export MortarProjection4, compute_mortar_projection,
-       project_coarse_to_fine, restrict_fine_to_coarse,
-       project_2d_coarse_to_fine, restrict_2d_fine_to_coarse,
-       compute_mortar_face_flux,
-       QuadtreeElement, QuadtreeGrid2D,
-       create_quadtree_2d, refine_element!, coarsen_element!,
-       evaluate_refinement_criteria, balance_quadtree!,
-       AMRFields2D, allocate_amr_fields_2d,
-       refine_amr_element!, coarsen_amr_element!,
-       adapt_grid!, step_amr_fields!
+    project_coarse_to_fine, restrict_fine_to_coarse,
+    project_2d_coarse_to_fine, restrict_2d_fine_to_coarse,
+    compute_mortar_face_flux,
+    QuadtreeElement, QuadtreeGrid2D,
+    create_quadtree_2d, refine_element!, coarsen_element!,
+    evaluate_refinement_criteria, balance_quadtree!,
+    AMRFields2D, allocate_amr_fields_2d,
+    refine_amr_element!, coarsen_amr_element!,
+    adapt_grid!, step_amr_fields!
 
 """
     MortarProjection4{FT}
@@ -93,10 +93,10 @@ end
 Conservatively restrict child fluxes back onto the coarse parent face.
 """
 @inline function restrict_fine_to_coarse(
-    mortar::MortarProjection4{FT},
-    u_fine1::SVector{4, FT},
-    u_fine2::SVector{4, FT}
-) where {FT}
+        mortar::MortarProjection4{FT},
+        u_fine1::SVector{4, FT},
+        u_fine2::SVector{4, FT}
+    ) where {FT}
     return mortar.R1 * u_fine1 + mortar.R2 * u_fine2
 end
 
@@ -124,12 +124,12 @@ Conservatively restrict 4 child quadrant states (SW, SE, NW, NE) to the parent 4
 Satisfies machine-precision 2D integral conservation.
 """
 @inline function restrict_2d_fine_to_coarse(
-    mortar::MortarProjection4{FT},
-    u1::AbstractMatrix{FT},
-    u2::AbstractMatrix{FT},
-    u3::AbstractMatrix{FT},
-    u4::AbstractMatrix{FT}
-) where {FT}
+        mortar::MortarProjection4{FT},
+        u1::AbstractMatrix{FT},
+        u2::AbstractMatrix{FT},
+        u3::AbstractMatrix{FT},
+        u4::AbstractMatrix{FT}
+    ) where {FT}
     R1 = mortar.R1
     R2 = mortar.R2
     u_c = R1 * u1 * R1' + R2 * u2 * R1' + R1 * u3 * R2' + R2 * u4 * R2'
@@ -147,12 +147,12 @@ Returns `(F_coarse, F_fine1, F_fine2)` satisfying `∫ F_coarse dξ = 0.5 ∫ F_
 to machine precision (< 10⁻¹⁴).
 """
 @inline function compute_mortar_face_flux(
-    mortar::MortarProjection4{FT},
-    u_coarse::SVector{4, FT},
-    u_fine1::SVector{4, FT},
-    u_fine2::SVector{4, FT},
-    wavespeed::FT
-) where {FT}
+        mortar::MortarProjection4{FT},
+        u_coarse::SVector{4, FT},
+        u_fine1::SVector{4, FT},
+        u_fine2::SVector{4, FT},
+        wavespeed::FT
+    ) where {FT}
     u_c1, u_c2 = project_coarse_to_fine(mortar, u_coarse)
 
     # Numerical fluxes on fine subfaces
@@ -203,11 +203,11 @@ end
 Initialize a uniform base 2D quadtree grid of Nx × Ny root elements.
 """
 function create_quadtree_2d(
-    Nx::Int, Ny::Int;
-    x_bounds::Tuple{Real, Real} = (0.0, 1.0),
-    y_bounds::Tuple{Real, Real} = (0.0, 1.0),
-    max_level::Int = 4
-)
+        Nx::Int, Ny::Int;
+        x_bounds::Tuple{Real, Real} = (0.0, 1.0),
+        y_bounds::Tuple{Real, Real} = (0.0, 1.0),
+        max_level::Int = 4
+    )
     basis = gll_basis4(Float64)
     mortar = compute_mortar_projection(basis)
 
@@ -252,7 +252,7 @@ function refine_element!(tree::QuadtreeGrid2D, elem_id::Integer)
         (xmin, xmid, ymin, ymid),
         (xmid, xmax, ymin, ymid),
         (xmin, xmid, ymid, ymax),
-        (xmid, xmax, ymid, ymax)
+        (xmid, xmax, ymid, ymax),
     )
 
     child_ids = Int32[]
@@ -303,11 +303,11 @@ Physical criteria evaluation for quadtree AMR:
 Returns `+1` (refine), `-1` (coarsen), or `0` (keep).
 """
 function evaluate_refinement_criteria(
-    J_mag::Real,
-    gradB_mag::Real;
-    J_crit::Real = 1.0,
-    gradB_crit::Real = 0.5
-)
+        J_mag::Real,
+        gradB_mag::Real;
+        J_crit::Real = 1.0,
+        gradB_crit::Real = 0.5
+    )
     if J_mag > J_crit || gradB_mag > gradB_crit
         return 1
     elseif J_mag < 0.2 * J_crit && gradB_mag < 0.2 * gradB_crit
@@ -341,7 +341,7 @@ function balance_quadtree!(tree::QuadtreeGrid2D)
                     x_overlap = max(0.0, min(b1[2], b2[2]) - max(b1[1], b2[1]))
                     y_overlap = max(0.0, min(b1[4], b2[4]) - max(b1[3], b2[3]))
                     if (x_overlap > 0 && (b1[3] == b2[4] || b1[4] == b2[3])) ||
-                       (y_overlap > 0 && (b1[1] == b2[2] || b1[2] == b2[1]))
+                            (y_overlap > 0 && (b1[1] == b2[2] || b1[2] == b2[1]))
                         target = elem.level < other.level ? elem.id : other.id
                         if tree.elements[target].is_leaf
                             refine_element!(tree, target)
@@ -470,11 +470,11 @@ Dynamically adapt the quadtree mesh based on physical thresholds:
 - Balances the mesh to maintain 2:1 refinement ratios across element faces.
 """
 function adapt_grid!(
-    tree::QuadtreeGrid2D,
-    fields::AMRFields2D{FT};
-    J_crit::Real = 1.0,
-    gradB_crit::Real = 0.5
-) where {FT}
+        tree::QuadtreeGrid2D,
+        fields::AMRFields2D{FT};
+        J_crit::Real = 1.0,
+        gradB_crit::Real = 0.5
+    ) where {FT}
     leaves = copy(tree.leaf_ids)
     for lid in leaves
         !haskey(fields.Jx, lid) && continue
@@ -519,7 +519,7 @@ function adapt_grid!(
                     Jx = fields.Jx[cid]
                     Jy = fields.Jy[cid]
                     Jz = fields.Jz[cid]
-                    J_mag = maximum(sqrt.(Jx.^2 .+ Jy.^2 .+ Jz.^2))
+                    J_mag = maximum(sqrt.(Jx .^ 2 .+ Jy .^ 2 .+ Jz .^ 2))
                     if J_mag >= 0.2 * J_crit
                         all_low = false
                         break
@@ -573,11 +573,11 @@ Advance AMR electromagnetic fields across quadtree elements over time step `dt`,
 evaluating non-conforming 2:1 mortar face fluxes.
 """
 function step_amr_fields!(
-    tree::QuadtreeGrid2D,
-    fields::AMRFields2D{FT},
-    dt::Real;
-    c_speed::Real = 1.0
-) where {FT}
+        tree::QuadtreeGrid2D,
+        fields::AMRFields2D{FT},
+        dt::Real;
+        c_speed::Real = 1.0
+    ) where {FT}
     dt_ft = FT(dt)
 
     for lid in tree.leaf_ids

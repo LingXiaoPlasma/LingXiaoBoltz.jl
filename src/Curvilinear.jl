@@ -10,20 +10,20 @@ using ..Grids3D: PhaseGrid3D3V, PhaseSpacePool3D3V
 using ..Grids: BlockManager
 
 export AbstractCurvilinearMapping2D,
-       AbstractCurvilinearMapping3D,
-       AnnularSectorMapping2D,
-       ConformalSheathMapping2D,
-       DipolarFluxTubeMapping2D,
-       WavyMapping3D,
-       SphericalShellMapping3D,
-       CurvilinearMetric2D,
-       CurvilinearMetric3D,
-       compute_curvilinear_metric_2d,
-       compute_curvilinear_metric_3d,
-       verify_gcl_metric_invariants_2d,
-       verify_gcl_metric_invariants_3d,
-       curvilinear_spatial_advection_rhs_2d!,
-       verify_freestream_curvilinear_2d
+    AbstractCurvilinearMapping3D,
+    AnnularSectorMapping2D,
+    ConformalSheathMapping2D,
+    DipolarFluxTubeMapping2D,
+    WavyMapping3D,
+    SphericalShellMapping3D,
+    CurvilinearMetric2D,
+    CurvilinearMetric3D,
+    compute_curvilinear_metric_2d,
+    compute_curvilinear_metric_3d,
+    verify_gcl_metric_invariants_2d,
+    verify_gcl_metric_invariants_3d,
+    curvilinear_spatial_advection_rhs_2d!,
+    verify_freestream_curvilinear_2d
 
 # ==============================================================================
 # 1. Abstract Coordinate Mapping Interfaces
@@ -99,7 +99,7 @@ function (map::DipolarFluxTubeMapping2D)(xi::Real, eta::Real)
     # u = (L * Rp)² (1 - u²)² * chi
     # Monotonically increasing function u / (1 - u²)² = C solved via bracketed bisection + Newton
     C = (L * map.Rp)^2 * chi
-    if abs(C) < 1e-14
+    if abs(C) < 1.0e-14
         u = 0.0
     else
         u_low = C > 0 ? 0.0 : -0.9999
@@ -228,12 +228,12 @@ Uses exact SBP differentiation in conservative curl form, guaranteeing discrete
 satisfaction of the Geometric Conservation Law (GCL) to machine precision (< 1e-14).
 """
 function compute_curvilinear_metric_2d(
-    mapping::AbstractCurvilinearMapping2D,
-    Nx::Int,
-    Ny::Int,
-    basis::GLLBasis4;
-    FT::Type = Float64
-)
+        mapping::AbstractCurvilinearMapping2D,
+        Nx::Int,
+        Ny::Int,
+        basis::GLLBasis4;
+        FT::Type = Float64
+    )
     x = zeros(FT, 4, 4, Nx, Ny)
     y = zeros(FT, 4, 4, Nx, Ny)
     J = zeros(FT, 4, 4, Nx, Ny)
@@ -292,13 +292,13 @@ end
 Compute metric Jacobian and contravariant metric vectors on a 3D curvilinear mesh using Kopriva's invariant cross-product form.
 """
 function compute_curvilinear_metric_3d(
-    mapping::AbstractCurvilinearMapping3D,
-    Nx::Int,
-    Ny::Int,
-    Nz::Int,
-    basis::GLLBasis4;
-    FT::Type = Float64
-)
+        mapping::AbstractCurvilinearMapping3D,
+        Nx::Int,
+        Ny::Int,
+        Nz::Int,
+        basis::GLLBasis4;
+        FT::Type = Float64
+    )
     x = zeros(FT, 4, 4, 4, Nx, Ny, Nz)
     y = zeros(FT, 4, 4, 4, Nx, Ny, Nz)
     z = zeros(FT, 4, 4, 4, Nx, Ny, Nz)
@@ -421,8 +421,8 @@ function compute_curvilinear_metric_3d(
 
             # Standard Jacobian J = dX1 · (dX2 x dX3)
             det_J = dx1[ax, ay, az] * (dy2[ax, ay, az] * dz3[ax, ay, az] - dz2[ax, ay, az] * dy3[ax, ay, az]) -
-                    dy1[ax, ay, az] * (dx2[ax, ay, az] * dz3[ax, ay, az] - dz2[ax, ay, az] * dx3[ax, ay, az]) +
-                    dz1[ax, ay, az] * (dx2[ax, ay, az] * dy3[ax, ay, az] - dy2[ax, ay, az] * dx3[ax, ay, az])
+                dy1[ax, ay, az] * (dx2[ax, ay, az] * dz3[ax, ay, az] - dz2[ax, ay, az] * dx3[ax, ay, az]) +
+                dz1[ax, ay, az] * (dx2[ax, ay, az] * dy3[ax, ay, az] - dy2[ax, ay, az] * dx3[ax, ay, az])
 
             @assert det_J > 0 "Non-positive 3D Jacobian det(J) = $det_J at ($ax, $ay, $az, $ix, $iy, $iz)"
             J[ax, ay, az, ix, iy, iz] = FT(det_J)
@@ -486,18 +486,18 @@ function verify_gcl_metric_invariants_3d(metrics::CurvilinearMetric3D{FT}, basis
         for az in 1:4, ay in 1:4, ax in 1:4
             rx = abs(
                 sum(D[ax, m] * metrics.Ja1_x[m, ay, az, ix, iy, iz] for m in 1:4) +
-                sum(D[ay, m] * metrics.Ja2_x[ax, m, az, ix, iy, iz] for m in 1:4) +
-                sum(D[az, m] * metrics.Ja3_x[ax, ay, m, ix, iy, iz] for m in 1:4)
+                    sum(D[ay, m] * metrics.Ja2_x[ax, m, az, ix, iy, iz] for m in 1:4) +
+                    sum(D[az, m] * metrics.Ja3_x[ax, ay, m, ix, iy, iz] for m in 1:4)
             )
             ry = abs(
                 sum(D[ax, m] * metrics.Ja1_y[m, ay, az, ix, iy, iz] for m in 1:4) +
-                sum(D[ay, m] * metrics.Ja2_y[ax, m, az, ix, iy, iz] for m in 1:4) +
-                sum(D[az, m] * metrics.Ja3_y[ax, ay, m, ix, iy, iz] for m in 1:4)
+                    sum(D[ay, m] * metrics.Ja2_y[ax, m, az, ix, iy, iz] for m in 1:4) +
+                    sum(D[az, m] * metrics.Ja3_y[ax, ay, m, ix, iy, iz] for m in 1:4)
             )
             rz = abs(
                 sum(D[ax, m] * metrics.Ja1_z[m, ay, az, ix, iy, iz] for m in 1:4) +
-                sum(D[ay, m] * metrics.Ja2_z[ax, m, az, ix, iy, iz] for m in 1:4) +
-                sum(D[az, m] * metrics.Ja3_z[ax, ay, m, ix, iy, iz] for m in 1:4)
+                    sum(D[ay, m] * metrics.Ja2_z[ax, m, az, ix, iy, iz] for m in 1:4) +
+                    sum(D[az, m] * metrics.Ja3_z[ax, ay, m, ix, iy, iz] for m in 1:4)
             )
             max_res_x = max(max_res_x, rx)
             max_res_y = max(max_res_y, ry)
@@ -522,13 +522,13 @@ where contravariant streaming fluxes are:
 Exact SBP differentiation preserves discrete GCL and constant states f ≡ C to machine precision (< 1e-14).
 """
 function curvilinear_spatial_advection_rhs_2d!(
-    rhs::AbstractArray{FT, 4},
-    f_arr::AbstractArray{FT, 4},
-    vx::Real,
-    vy::Real,
-    metrics::CurvilinearMetric2D{FT},
-    basis::GLLBasis4
-) where {FT}
+        rhs::AbstractArray{FT, 4},
+        f_arr::AbstractArray{FT, 4},
+        vx::Real,
+        vy::Real,
+        metrics::CurvilinearMetric2D{FT},
+        basis::GLLBasis4
+    ) where {FT}
     Nx, Ny = metrics.Nx, metrics.Ny
     D = basis.D
     vx_ft = FT(vx)
@@ -563,14 +563,14 @@ Compute spatial streaming RHS on 5D/6D phase space arrays `rhs` and `f_arr` of s
 over active blocks `1:n_active`.
 """
 function curvilinear_spatial_advection_rhs_2d!(
-    rhs::AbstractArray{FT, 6},
-    f_arr::AbstractArray{FT, 6},
-    block_coords::AbstractMatrix{<:Integer},
-    metrics::CurvilinearMetric2D{FT},
-    basis::GLLBasis4,
-    grid::PhaseGrid2D3V{FT},
-    n_active::Integer
-) where {FT}
+        rhs::AbstractArray{FT, 6},
+        f_arr::AbstractArray{FT, 6},
+        block_coords::AbstractMatrix{<:Integer},
+        metrics::CurvilinearMetric2D{FT},
+        basis::GLLBasis4,
+        grid::PhaseGrid2D3V{FT},
+        n_active::Integer
+    ) where {FT}
     D = basis.D
     ξ = basis.ξ
 
@@ -580,8 +580,8 @@ function curvilinear_spatial_advection_rhs_2d!(
     F_eta = zeros(FT, 4, 4)
 
     for b in 1:n_active
-        ix  = Int(block_coords[1, b])
-        iy  = Int(block_coords[2, b])
+        ix = Int(block_coords[1, b])
+        iy = Int(block_coords[2, b])
         ivx = Int(block_coords[3, b])
         ivy = Int(block_coords[4, b])
         ivz = Int(block_coords[5, b])
@@ -615,22 +615,22 @@ end
 Compute spatial streaming RHS on `pool.rhs` from `pool.f` for active blocks.
 """
 function curvilinear_spatial_advection_rhs_2d!(
-    pool::PhaseSpacePool2D3V{<:AbstractArray{FT, 6}},
-    metrics::CurvilinearMetric2D{FT},
-    basis::GLLBasis4,
-    grid::PhaseGrid2D3V{FT},
-    n_active::Integer
-) where {FT}
+        pool::PhaseSpacePool2D3V{<:AbstractArray{FT, 6}},
+        metrics::CurvilinearMetric2D{FT},
+        basis::GLLBasis4,
+        grid::PhaseGrid2D3V{FT},
+        n_active::Integer
+    ) where {FT}
     return curvilinear_spatial_advection_rhs_2d!(pool.rhs, pool.f, pool.block_coords, metrics, basis, grid, n_active)
 end
 
 function curvilinear_spatial_advection_rhs_2d!(
-    pool::PhaseSpacePool2D3V{<:AbstractArray{FT, 6}},
-    metrics::CurvilinearMetric2D{FT},
-    basis::GLLBasis4,
-    grid::PhaseGrid2D3V{FT},
-    mgr::BlockManager
-) where {FT}
+        pool::PhaseSpacePool2D3V{<:AbstractArray{FT, 6}},
+        metrics::CurvilinearMetric2D{FT},
+        basis::GLLBasis4,
+        grid::PhaseGrid2D3V{FT},
+        mgr::BlockManager
+    ) where {FT}
     return curvilinear_spatial_advection_rhs_2d!(pool, metrics, basis, grid, mgr.n_active)
 end
 
@@ -641,11 +641,11 @@ Verify that spatial streaming on an arbitrary curvilinear mesh produces strictly
 for a uniform distribution f ≡ const, proving exact numerical free-stream preservation under GCL.
 """
 function verify_freestream_curvilinear_2d(
-    metrics::CurvilinearMetric2D{FT},
-    basis::GLLBasis4,
-    vx::Real,
-    vy::Real
-) where {FT}
+        metrics::CurvilinearMetric2D{FT},
+        basis::GLLBasis4,
+        vx::Real,
+        vy::Real
+    ) where {FT}
     Nx, Ny = metrics.Nx, metrics.Ny
     D = basis.D
     v_vec = (FT(vx), FT(vy))

@@ -8,7 +8,7 @@ using VlasovDG
     basis = gll_basis4(Float64)
 
     @testset "Spherical Obstacle Geometry & Distances" begin
-        obs = SphericalObstacle(center=(0.0, 0.0, 0.0), radius=2.0, particle_bc=:absorbing, field_bc=:superconducting)
+        obs = SphericalObstacle(center = (0.0, 0.0, 0.0), radius = 2.0, particle_bc = :absorbing, field_bc = :superconducting)
 
         @test is_inside_obstacle(obs, 0.0, 0.0, 0.0) == true
         @test is_inside_obstacle(obs, 1.0, 1.0, 0.0) == true   # r = sqrt(2) ≈ 1.414 < 2
@@ -28,7 +28,7 @@ using VlasovDG
     end
 
     @testset "Obstacle Particle Absorption & Field Conditions" begin
-        res2d = create_dense_grid_2d3v(backend; Nx=8, Ny=8, Nv=(4, 4, 4), x_bounds=(-4.0, 4.0), y_bounds=(-4.0, 4.0))
+        res2d = create_dense_grid_2d3v(backend; Nx = 8, Ny = 8, Nv = (4, 4, 4), x_bounds = (-4.0, 4.0), y_bounds = (-4.0, 4.0))
         pool = res2d.pool
         fields = res2d.fields
         grid = res2d.grid
@@ -45,7 +45,7 @@ using VlasovDG
         fields.psi .= 0.5
 
         # 1. Superconducting Obstacle with Absorbing Particles
-        obs_sc = SphericalObstacle(center=(0.0, 0.0, 0.0), radius=1.5, particle_bc=:absorbing, field_bc=:superconducting)
+        obs_sc = SphericalObstacle(center = (0.0, 0.0, 0.0), radius = 1.5, particle_bc = :absorbing, field_bc = :superconducting)
 
         apply_obstacle_particles_2d!(pool, obs_sc, grid, basis, n_active)
         apply_obstacle_fields_2d!(fields, obs_sc, grid, basis)
@@ -93,7 +93,7 @@ using VlasovDG
         fields.By .= 2.0
         fields.Bz .= 3.0
         fields.Ex .= 4.0
-        obs_dielectric = SphericalObstacle(center=(0.0, 0.0, 0.0), radius=1.5, field_bc=:dielectric)
+        obs_dielectric = SphericalObstacle(center = (0.0, 0.0, 0.0), radius = 1.5, field_bc = :dielectric)
         apply_obstacle_fields_2d!(fields, obs_dielectric, grid, basis)
 
         # Inside dielectric: B is strictly preserved everywhere, E is smoothly damped
@@ -112,7 +112,7 @@ using VlasovDG
     end
 
     @testset "Directional Outer Domain Boundaries (2D)" begin
-        res2d = create_dense_grid_2d3v(backend; Nx=6, Ny=6, Nv=(4, 4, 4), x_bounds=(-3.0, 3.0), y_bounds=(-3.0, 3.0))
+        res2d = create_dense_grid_2d3v(backend; Nx = 6, Ny = 6, Nv = (4, 4, 4), x_bounds = (-3.0, 3.0), y_bounds = (-3.0, 3.0))
         pool = res2d.pool
         fields = res2d.fields
         grid = res2d.grid
@@ -120,7 +120,7 @@ using VlasovDG
 
         # Setup boundary condition:
         # Inflow at x_min, Outflow at x_max, Periodic in y
-        inflow = InflowBoundary(n0=1.5, u0=(1.2, 0.0, 0.0), T0=0.4, B1_ext=(0.0, 0.5, 0.1))
+        inflow = InflowBoundary(n0 = 1.5, u0 = (1.2, 0.0, 0.0), T0 = 0.4, B1_ext = (0.0, 0.5, 0.1))
         outflow = OutflowBoundary()
         bcs = DomainBoundaries2D(
             x_min = inflow,

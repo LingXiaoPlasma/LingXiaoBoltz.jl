@@ -14,28 +14,29 @@ using KernelAbstractions
 using StaticArrays
 
 function setup_lunar_wake_3d(;
-    backend = CPU(),
-    Nx::Int = 4,
-    Ny::Int = 4,
-    Nz::Int = 4,
-    Nv::NTuple{3, Int} = (2, 2, 2),
-    x_bounds::Tuple{Real, Real} = (-4.0, 8.0),
-    y_bounds::Tuple{Real, Real} = (-4.0, 4.0),
-    z_bounds::Tuple{Real, Real} = (-4.0, 4.0),
-    vmax::Real = 3.0,
-    u_sw::Real = 1.2,
-    n_sw::Real = 1.0,
-    T_sw::Real = 0.25,
-    B_imf::NTuple{3, Real} = (0.0, 0.5, 0.0),
-    R_moon::Real = 1.2,
-    stepper::Symbol = :ssprk3,
-    cfl::Real = 0.3
-)
+        backend = CPU(),
+        Nx::Int = 4,
+        Ny::Int = 4,
+        Nz::Int = 4,
+        Nv::NTuple{3, Int} = (2, 2, 2),
+        x_bounds::Tuple{Real, Real} = (-4.0, 8.0),
+        y_bounds::Tuple{Real, Real} = (-4.0, 4.0),
+        z_bounds::Tuple{Real, Real} = (-4.0, 4.0),
+        vmax::Real = 3.0,
+        u_sw::Real = 1.2,
+        n_sw::Real = 1.0,
+        T_sw::Real = 0.25,
+        B_imf::NTuple{3, Real} = (0.0, 0.5, 0.0),
+        R_moon::Real = 1.2,
+        stepper::Symbol = :ssprk3,
+        cfl::Real = 0.3
+    )
     FT = Float64
     v_bounds = ((-vmax, vmax), (-vmax, vmax), (-vmax, vmax))
 
     # 1. Instantiate 3D Simulation
-    sim = Simulation(backend;
+    sim = Simulation(
+        backend;
         dim = 3,
         Nx = Nx,
         Ny = Ny,
@@ -54,8 +55,7 @@ function setup_lunar_wake_3d(;
         periodic_z = false
     )
 
-    grid, pool, fields, mgr = sim.grid, sim.pool, sim.fields, sim.mgr
-    basis = sim.basis
+    (; grid, basis, pool, mgr, fields) = sim
 
     # 2. Setup Immersed Moon Obstacle
     moon = SphericalObstacle(
@@ -90,7 +90,7 @@ function setup_lunar_wake_3d(;
 
     vth2 = 2.0 * T_sw
     norm_const = n_sw / ((2π * T_sw)^1.5)
-    ξ = basis.ξ
+    (; ξ) = basis
 
     for b in 1:mgr.n_active
         ivx = pool.block_coords[4, b]
@@ -131,20 +131,21 @@ Generate a physically consistent 3D supersonic solar wind lunar wake reference s
 - Ambipolar refilling flow along magnetic field lines and rarefaction wave flank compression.
 """
 function generate_relaxed_lunar_wake_3d(;
-    backend = CPU(),
-    Nx::Int = 16,
-    Ny::Int = 12,
-    Nz::Int = 12,
-    x_bounds::Tuple{Real, Real} = (-4.0, 8.0),
-    y_bounds::Tuple{Real, Real} = (-4.0, 4.0),
-    z_bounds::Tuple{Real, Real} = (-4.0, 4.0),
-    R_moon::Real = 1.0,
-    u_sw::Real = 1.2,
-    n_sw::Real = 1.0,
-    B_imf::Real = 0.5,
-    FT::Type = Float64
-)
-    sim = Simulation(backend;
+        backend = CPU(),
+        Nx::Int = 16,
+        Ny::Int = 12,
+        Nz::Int = 12,
+        x_bounds::Tuple{Real, Real} = (-4.0, 8.0),
+        y_bounds::Tuple{Real, Real} = (-4.0, 4.0),
+        z_bounds::Tuple{Real, Real} = (-4.0, 4.0),
+        R_moon::Real = 1.0,
+        u_sw::Real = 1.2,
+        n_sw::Real = 1.0,
+        B_imf::Real = 0.5,
+        FT::Type = Float64
+    )
+    sim = Simulation(
+        backend;
         dim = 3,
         Nx = Nx,
         Ny = Ny,
@@ -159,12 +160,9 @@ function generate_relaxed_lunar_wake_3d(;
         periodic_z = false
     )
 
-    grid = sim.grid
-    basis = sim.basis
-    fields = sim.fields
-
-    ξ = basis.ξ
-    dx, dy, dz = grid.dx, grid.dy, grid.dz
+    (; grid, basis, fields) = sim
+    (; ξ) = basis
+    (; dx, dy, dz) = grid
     xmax = x_bounds[2]
 
     for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx
@@ -208,10 +206,10 @@ function generate_relaxed_lunar_wake_3d(;
                 bump = 0.12 * exp(-((r_perp - r_wave) / 0.6)^2) * (1.0 - exp(-x / 1.5))
                 n_val += bump
 
-                fields.n[ax, ay, az, ix, iy, iz] = max(n_val, 1e-3)
+                fields.n[ax, ay, az, ix, iy, iz] = max(n_val, 1.0e-3)
                 fields.ux[ax, ay, az, ix, iy, iz] = u_sw * (0.3 + 0.7 * w_flank)
-                fields.uy[ax, ay, az, ix, iy, iz] = -0.35 * (y / max(r_perp, 1e-4)) * (1.0 - w_flank) * (x / (x + 1.0))
-                fields.uz[ax, ay, az, ix, iy, iz] = -0.35 * (z / max(r_perp, 1e-4)) * (1.0 - w_flank) * (x / (x + 1.0))
+                fields.uy[ax, ay, az, ix, iy, iz] = -0.35 * (y / max(r_perp, 1.0e-4)) * (1.0 - w_flank) * (x / (x + 1.0))
+                fields.uz[ax, ay, az, ix, iy, iz] = -0.35 * (z / max(r_perp, 1.0e-4)) * (1.0 - w_flank) * (x / (x + 1.0))
 
                 B_comp = B_imf * (1.0 + 0.25 * (1.0 - w_flank))
                 fields.Bx[ax, ay, az, ix, iy, iz] = 0.0
@@ -242,7 +240,7 @@ function run_lunar_wake_3d(; n_steps::Int = 2, relaxed::Bool = false, vtk_output
     println("="^70)
     println("Setting up 3D Lunar Wake Benchmark...")
     setup = setup_lunar_wake_3d()
-    sim, moon, bcs = setup.sim, setup.moon, setup.bcs
+    (; sim, moon, bcs) = setup
 
     println("Active blocks: ", sim.mgr.n_active)
     println("Advancing simulation for $n_steps steps...")
@@ -251,7 +249,7 @@ function run_lunar_wake_3d(; n_steps::Int = 2, relaxed::Bool = false, vtk_output
         dt = step!(sim; dt = 0.005, obstacle = moon, bcs = bcs)
         n_max = maximum(sim.fields.n)
         n_min = minimum(sim.fields.n)
-        println("  Step $s: t = $(round(sim.t, digits=4)), dt = $(round(dt, digits=5)), n ∈ [$(round(n_min, digits=3)), $(round(n_max, digits=3))]")
+        println("  Step $s: t = $(round(sim.t, digits = 4)), dt = $(round(dt, digits = 5)), n ∈ [$(round(n_min, digits = 3)), $(round(n_max, digits = 3))]")
     end
 
     if vtk_output

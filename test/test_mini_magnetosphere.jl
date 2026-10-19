@@ -15,7 +15,8 @@ using VlasovDG
         z_bounds = (-3.0, 3.0)
         v_bounds = ((-2.5, 2.5), (-2.5, 2.5), (-2.5, 2.5))
 
-        sim = Simulation(backend;
+        sim = Simulation(
+            backend;
             dim = 3,
             Nx = Nx, Ny = Ny, Nz = Nz, Nv = Nv,
             x_bounds = x_bounds, y_bounds = y_bounds, z_bounds = z_bounds,
@@ -35,11 +36,13 @@ using VlasovDG
         B0x = zeros(Float64, 4, 4, 4, Nx, Ny, Nz)
         B0y = zeros(Float64, 4, 4, 4, Nx, Ny, Nz)
         B0z = zeros(Float64, 4, 4, 4, Nx, Ny, Nz)
-        fill_background_field_3d!(B0x, B0y, B0z, dipole,
-                                  grid.xmin, grid.xmin + Nx * grid.dx, Nx,
-                                  grid.ymin, grid.ymin + Ny * grid.dy, Ny,
-                                  grid.zmin, grid.zmin + Nz * grid.dz, Nz,
-                                  basis)
+        fill_background_field_3d!(
+            B0x, B0y, B0z, dipole,
+            grid.xmin, grid.xmin + Nx * grid.dx, Nx,
+            grid.ymin, grid.ymin + Ny * grid.dy, Ny,
+            grid.zmin, grid.zmin + Nz * grid.dz, Nz,
+            basis
+        )
 
         # 2. Immersed Obstacle Body
         obs = SphericalObstacle(
@@ -93,7 +96,8 @@ using VlasovDG
     @testset "3D Lunar Wake Cavity & Low-Storage Stepper" begin
         Nx, Ny, Nz = 4, 4, 4
         Nv = (2, 2, 2)
-        sim = Simulation(backend;
+        sim = Simulation(
+            backend;
             dim = 3,
             Nx = Nx, Ny = Ny, Nz = Nz, Nv = Nv,
             x_bounds = (-4.0, 4.0), y_bounds = (-3.0, 3.0), z_bounds = (-3.0, 3.0),
@@ -137,7 +141,8 @@ using VlasovDG
     end
 
     @testset "3D Checkpointing & VTK Export" begin
-        sim = Simulation(backend;
+        sim = Simulation(
+            backend;
             dim = 3,
             Nx = 2, Ny = 2, Nz = 2, Nv = (2, 2, 2),
             x_bounds = (0.0, 2.0), y_bounds = (0.0, 2.0), z_bounds = (0.0, 2.0),

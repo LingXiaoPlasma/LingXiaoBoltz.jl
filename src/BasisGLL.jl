@@ -27,7 +27,7 @@ end
 Construct a 4-node (`p=3`) GLL basis in type `FT`.
 Calculations are carried out in Float64 for high accuracy before converting to `FT`.
 """
-function gll_basis4(::Type{FT}=Float32) where {FT<:AbstractFloat}
+function gll_basis4(::Type{FT} = Float32) where {FT <: AbstractFloat}
     nodes_f64, weights_f64 = gausslobatto(4)
     # Ensure boundary nodes are exactly ±1
     nodes_f64[1] = -1.0

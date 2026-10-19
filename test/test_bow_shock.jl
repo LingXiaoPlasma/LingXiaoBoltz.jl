@@ -31,9 +31,9 @@ include(joinpath(@__DIR__, "..", "examples", "bow_shock.jl"))
         fields = sim.fields
 
         # 1. Verify magnetic field orientation
-        @test all(isapprox.(fields.Bx, B0 * cos(theta_Bn); atol = 1e-12))
-        @test all(isapprox.(fields.By, B0 * sin(theta_Bn); atol = 1e-12))
-        @test all(isapprox.(fields.Bz, 0.0; atol = 1e-12))
+        @test all(isapprox.(fields.Bx, B0 * cos(theta_Bn); atol = 1.0e-12))
+        @test all(isapprox.(fields.By, B0 * sin(theta_Bn); atol = 1.0e-12))
+        @test all(isapprox.(fields.Bz, 0.0; atol = 1.0e-12))
 
         # 2. Verify transverse density ripple
         n_max = maximum(fields.n)

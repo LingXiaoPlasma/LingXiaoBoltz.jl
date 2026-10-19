@@ -10,7 +10,8 @@ using VlasovDG
     # Grid: 1 spatial cell (homogeneous in x), 8x8x4 velocity blocks in [-4, 4]³
     Nx = 1
     Nv = (8, 8, 4)
-    grid, pool, fields, mgr = create_dense_grid_1d3v(backend;
+    grid, pool, fields, mgr = create_dense_grid_1d3v(
+        backend;
         Nx = Nx,
         Nv = Nv,
         x_bounds = (0.0, 1.0),
@@ -52,7 +53,7 @@ using VlasovDG
     f_init = copy(pool.f)
     initial_peak = maximum(pool.f)
     # The continuous Gaussian peak is 1.0; discrete nodal sampling on GLL points gives ~0.93
-    @test initial_peak > 0.90
+    @test initial_peak > 0.9
 
     # Gyroperiod T = 2π / Ω_ci = 2π ≈ 6.2831853
     Ω = 1.0
@@ -63,7 +64,7 @@ using VlasovDG
     actual_dt = T_gyro / n_steps
 
     for step in 1:n_steps
-        ssp_rk3_vlasov_step!(pool, fields, basis, grid, mgr; dt=actual_dt, use_limiter=true)
+        ssp_rk3_vlasov_step!(pool, fields, basis, grid, mgr; dt = actual_dt, use_limiter = true)
     end
 
     final_peak = maximum(pool.f)
@@ -72,6 +73,6 @@ using VlasovDG
     @test amplitude_retention > 0.95
 
     # 2. Relative L2 error against exact analytic solution (which returns to initial state at t = 2π)
-    l2_error = sqrt(sum((pool.f .- f_init).^2) / sum(f_init.^2))
-    @test l2_error < 0.10 # Less than 10% error on this coarse 8x8 grid after a full 3D rotation
+    l2_error = sqrt(sum((pool.f .- f_init) .^ 2) / sum(f_init .^ 2))
+    @test l2_error < 0.1 # Less than 10% error on this coarse 8x8 grid after a full 3D rotation
 end

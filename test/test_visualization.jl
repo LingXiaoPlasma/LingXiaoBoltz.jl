@@ -10,7 +10,8 @@ using VlasovDG
     # 1. 1D Field Ingestion & Round-Trip Fidelity
     # -------------------------------------------------------------------------
     @testset "1D Field Ingestion" begin
-        sim = Simulation(backend;
+        sim = Simulation(
+            backend;
             Nx = 8,
             Nv = (4, 4, 4),
             x_bounds = (0.0, 8.0),
@@ -24,9 +25,9 @@ using VlasovDG
 
         sim.fields.By .= 0.25
         sim.fields.Bz .= -0.15
-        sim.fields.Ey .= 0.10
-        sim.fields.n .= 1.20
-        sim.fields.ux .= 0.50
+        sim.fields.Ey .= 0.1
+        sim.fields.n .= 1.2
+        sim.fields.ux .= 0.5
 
         vtk_file = tempname()
         out_paths = write_vtk_fields(vtk_file, sim)
@@ -36,19 +37,19 @@ using VlasovDG
         data = load_vtk_fields(out_paths[1])
         @test haskey(data, :x)
         @test length(data[:x]) == 1 + 3 * 8
-        @test data[:x][1] ≈ 0.0 atol=1e-5
-        @test data[:x][end] ≈ 8.0 atol=1e-5
+        @test data[:x][1] ≈ 0.0 atol = 1.0e-5
+        @test data[:x][end] ≈ 8.0 atol = 1.0e-5
 
         @test haskey(data, "n")
-        @test all(data["n"] .≈ 1.20)
+        @test all(data["n"] .≈ 1.2)
         @test haskey(data, "B_y")
         @test all(data["B_y"] .≈ 0.25)
         @test haskey(data, "B_z")
         @test all(data["B_z"] .≈ -0.15)
         @test haskey(data, "E_y")
-        @test all(data["E_y"] .≈ 0.10)
+        @test all(data["E_y"] .≈ 0.1)
         @test haskey(data, "u_x")
-        @test all(data["u_x"] .≈ 0.50)
+        @test all(data["u_x"] .≈ 0.5)
 
         rm(out_paths[1], force = true)
     end
@@ -70,7 +71,8 @@ using VlasovDG
 
         # Use write_vtk_fields on 2D arrays
         vtk_file = tempname()
-        out_paths = write_vtk_fields(vtk_file, x_coords, y_coords,
+        out_paths = write_vtk_fields(
+            vtk_file, x_coords, y_coords,
             Dict("n" => n_2d, "B_x" => Bx_2d, "B_y" => By_2d, "B_z" => Bz_2d, "J_z" => Jz_2d)
         )
         @test isfile(out_paths[1])
@@ -118,7 +120,8 @@ using VlasovDG
         end
 
         vtk_file = tempname()
-        out_paths = write_vtk_fields(vtk_file, x, y, z,
+        out_paths = write_vtk_fields(
+            vtk_file, x, y, z,
             Dict("n" => n_3d, "B_mag" => Bmag_3d)
         )
         @test isfile(out_paths[1])
@@ -139,7 +142,8 @@ using VlasovDG
     # 4. 3D Velocity Distribution Function (VDF) Ingestion
     # -------------------------------------------------------------------------
     @testset "3D VDF Ingestion" begin
-        sim = Simulation(backend;
+        sim = Simulation(
+            backend;
             Nx = 4,
             Nv = (4, 4, 4),
             x_bounds = (0.0, 4.0),

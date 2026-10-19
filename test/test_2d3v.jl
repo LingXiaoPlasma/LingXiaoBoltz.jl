@@ -11,7 +11,8 @@ using VlasovDG
     @testset "2D Grid & Neighbor Table Topology" begin
         Nx, Ny = 3, 3
         nvx, nvy, nvz = 2, 2, 2
-        res = create_dense_grid_2d3v(backend;
+        res = create_dense_grid_2d3v(
+            backend;
             Nx = Nx, Ny = Ny, Nv = (nvx, nvy, nvz),
             x_bounds = (0.0, 3.0),
             y_bounds = (0.0, 3.0),
@@ -67,13 +68,14 @@ using VlasovDG
         err_x = maximum(abs.(num_du_dx .- exact_du_dx))
         err_y = maximum(abs.(num_du_dy .- exact_du_dy))
 
-        @test err_x < 5e-3
-        @test err_y < 5e-3
+        @test err_x < 5.0e-3
+        @test err_y < 5.0e-3
     end
 
     @testset "2D Faraday + GLM Hyperbolic Divergence Cleaning" begin
         Nx, Ny = 8, 8
-        res = create_dense_grid_2d3v(backend;
+        res = create_dense_grid_2d3v(
+            backend;
             Nx = Nx, Ny = Ny, Nv = (2, 2, 2),
             x_bounds = (0.0, 1.0),
             y_bounds = (0.0, 1.0),
@@ -119,7 +121,8 @@ using VlasovDG
     @testset "2D3V Moment Reductions" begin
         Nx, Ny = 2, 2
         nvx, nvy, nvz = 4, 4, 4
-        res = create_dense_grid_2d3v(backend;
+        res = create_dense_grid_2d3v(
+            backend;
             Nx = Nx, Ny = Ny, Nv = (nvx, nvy, nvz),
             x_bounds = (0.0, 1.0),
             y_bounds = (0.0, 1.0),
@@ -136,16 +139,17 @@ using VlasovDG
 
         # Total velocity volume = 4 * 4 * 4 = 64
         # Analytical density = 64.0
-        @test all(isapprox.(fields.n, 64.0; atol = 1e-12))
-        @test all(isapprox.(fields.ux, 0.0; atol = 1e-12))
-        @test all(isapprox.(fields.uy, 0.0; atol = 1e-12))
-        @test all(isapprox.(fields.uz, 0.0; atol = 1e-12))
+        @test all(isapprox.(fields.n, 64.0; atol = 1.0e-12))
+        @test all(isapprox.(fields.ux, 0.0; atol = 1.0e-12))
+        @test all(isapprox.(fields.uy, 0.0; atol = 1.0e-12))
+        @test all(isapprox.(fields.uz, 0.0; atol = 1.0e-12))
     end
 
     @testset "2D3V Free-Stream Preservation (f = const)" begin
         Nx, Ny = 2, 2
         nvx, nvy, nvz = 2, 2, 2
-        res = create_dense_grid_2d3v(backend;
+        res = create_dense_grid_2d3v(
+            backend;
             Nx = Nx, Ny = Ny, Nv = (nvx, nvy, nvz),
             x_bounds = (0.0, 1.0),
             y_bounds = (0.0, 1.0),
@@ -169,6 +173,6 @@ using VlasovDG
 
         # Exact free-stream preservation requires RHS = 0 to machine precision
         max_rhs = maximum(abs.(pool.rhs))
-        @test max_rhs < 1e-12
+        @test max_rhs < 1.0e-12
     end
 end

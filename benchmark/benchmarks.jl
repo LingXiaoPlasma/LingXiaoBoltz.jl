@@ -14,7 +14,8 @@ basis = gll_basis4(FT)
 # -----------------------------------------------------------------------------
 SUITE["vlasov_1d"] = BenchmarkGroup()
 
-sim_1d_rk3 = Simulation(backend;
+sim_1d_rk3 = Simulation(
+    backend;
     Nx = 16,
     Nv = (8, 8, 8),
     x_bounds = (0.0, 10.0),
@@ -24,7 +25,8 @@ sim_1d_rk3 = Simulation(backend;
 )
 sim_1d_rk3.pool.f .= 1.0
 
-sim_1d_rk2 = Simulation(backend;
+sim_1d_rk2 = Simulation(
+    backend;
     Nx = 16,
     Nv = (8, 8, 8),
     x_bounds = (0.0, 10.0),
@@ -42,7 +44,8 @@ SUITE["vlasov_1d"]["lowstorage_rk2"] = @benchmarkable step!($sim_1d_rk2; dt = 0.
 # -----------------------------------------------------------------------------
 SUITE["vlasov_2d"] = BenchmarkGroup()
 
-sim_2d_rk3 = Simulation(backend;
+sim_2d_rk3 = Simulation(
+    backend;
     dim = 2,
     Nx = 4,
     Ny = 4,
@@ -55,7 +58,8 @@ sim_2d_rk3 = Simulation(backend;
 )
 sim_2d_rk3.pool.f .= 1.0
 
-sim_2d_rk2 = Simulation(backend;
+sim_2d_rk2 = Simulation(
+    backend;
     dim = 2,
     Nx = 4,
     Ny = 4,
@@ -107,7 +111,8 @@ SUITE["field_solver"]["2d_glm"] = @benchmarkable solve_fields_2d!(
 # -----------------------------------------------------------------------------
 SUITE["sparse_pool"] = BenchmarkGroup()
 
-sim_sp = Simulation(backend;
+sim_sp = Simulation(
+    backend;
     Nx = 16,
     Nv = (8, 8, 8),
     x_bounds = (0.0, 10.0),
@@ -120,12 +125,12 @@ sim_sp.pool.f .= 0.05
 Nv_sp = (8, 8, 8)
 SUITE["sparse_pool"]["activate_halo"] = @benchmarkable activate_halo_blocks!(
     $(sim_sp.pool), $(sim_sp.basis), $(sim_sp.grid), $(sim_sp.mgr), $Nv_sp;
-    f_spawn = 1e-4, periodic_x = true
+    f_spawn = 1.0e-4, periodic_x = true
 )
 
 SUITE["sparse_pool"]["prune_blocks"] = @benchmarkable prune_empty_blocks!(
     $(sim_sp.pool), $(sim_sp.basis), $(sim_sp.grid), $(sim_sp.mgr), $Nv_sp;
-    f_prune = 1e-6, periodic_x = true
+    f_prune = 1.0e-6, periodic_x = true
 )
 
 # -----------------------------------------------------------------------------
@@ -141,10 +146,10 @@ function run_benchmarks()
     for (category, group) in results
         println("  [$category]")
         for (bench_name, trial) in group
-            med_time = median(trial).time * 1e-6 # ms
+            med_time = median(trial).time * 1.0e-6 # ms
             allocs = trial.allocs
             bytes = trial.memory
-            println("    $(rpad(bench_name, 18)): $(round(med_time, digits=3)) ms | $(allocs) allocs ($(bytes) bytes)")
+            println("    $(rpad(bench_name, 18)): $(round(med_time, digits = 3)) ms | $(allocs) allocs ($(bytes) bytes)")
         end
     end
     println("="^70)

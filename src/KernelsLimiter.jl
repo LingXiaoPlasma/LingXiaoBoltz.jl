@@ -8,15 +8,15 @@ using ..Grids2D
 using ..Grids3D
 
 export zhang_shu_limiter!, zhang_shu_limiter_kernel!,
-       zhang_shu_limiter_2d!, zhang_shu_limiter_2d_kernel!,
-       zhang_shu_limiter_3d!, zhang_shu_limiter_3d_kernel!
+    zhang_shu_limiter_2d!, zhang_shu_limiter_2d_kernel!,
+    zhang_shu_limiter_3d!, zhang_shu_limiter_3d_kernel!
 
 @kernel unsafe_indices = true function zhang_shu_limiter_kernel!(
-    f,
-    @Const(basis::GLLBasis4{FT}),
-    n_active::Int,
-    eps_tiny::FT
-) where {FT}
+        f,
+        @Const(basis::GLLBasis4{FT}),
+        n_active::Int,
+        eps_tiny::FT
+    ) where {FT}
     # One workgroup per 4D element b (256 threads)
     β, γ, δ, α = @index(Local, NTuple)
     b = @index(Group, NTuple)[4]
@@ -71,10 +71,10 @@ end
 
 Apply the branchless Zhang-Shu positivity limiter to all active 4D elements in 1D3V.
 """
-function zhang_shu_limiter!(f_array::AbstractArray{FT, 5}, basis::GLLBasis4{FT}, n_active::Int; eps_tiny::Real=1e-10) where {FT}
+function zhang_shu_limiter!(f_array::AbstractArray{FT, 5}, basis::GLLBasis4{FT}, n_active::Int; eps_tiny::Real = 1.0e-10) where {FT}
     backend = get_backend(f_array)
     kernel! = zhang_shu_limiter_kernel!(backend, (4, 4, 4, 4))
-    kernel!(f_array, basis, n_active, FT(eps_tiny); ndrange=(4, 4, 4, 4 * n_active))
+    kernel!(f_array, basis, n_active, FT(eps_tiny); ndrange = (4, 4, 4, 4 * n_active))
     return nothing
 end
 
@@ -82,11 +82,11 @@ zhang_shu_limiter!(pool::PhaseSpacePool1D3V, basis::GLLBasis4, n_active::Int; kw
     zhang_shu_limiter!(pool.f, basis, n_active; kwargs...)
 
 @kernel unsafe_indices = true function zhang_shu_limiter_2d_kernel!(
-    f,
-    @Const(basis::GLLBasis4{FT}),
-    n_active::Int,
-    eps_tiny::FT
-) where {FT}
+        f,
+        @Const(basis::GLLBasis4{FT}),
+        n_active::Int,
+        eps_tiny::FT
+    ) where {FT}
     # One workgroup per 5D element b: 256 threads along (β, γ, δ, α_x)
     β, γ, δ, α_x = @index(Local, NTuple)
     b = @index(Group, NTuple)[4]
@@ -150,10 +150,10 @@ end
 Apply the branchless Zhang-Shu positivity limiter to all active 5D elements in 2D3V.
 Conserves cell-integrated ion mass to machine precision while enforcing f >= 0.
 """
-function zhang_shu_limiter_2d!(f_array::AbstractArray{FT, 6}, basis::GLLBasis4{FT}, n_active::Int; eps_tiny::Real=1e-10) where {FT}
+function zhang_shu_limiter_2d!(f_array::AbstractArray{FT, 6}, basis::GLLBasis4{FT}, n_active::Int; eps_tiny::Real = 1.0e-10) where {FT}
     backend = get_backend(f_array)
     kernel! = zhang_shu_limiter_2d_kernel!(backend, (4, 4, 4, 4))
-    kernel!(f_array, basis, n_active, FT(eps_tiny); ndrange=(4, 4, 4, 4 * n_active))
+    kernel!(f_array, basis, n_active, FT(eps_tiny); ndrange = (4, 4, 4, 4 * n_active))
     return nothing
 end
 
@@ -161,11 +161,11 @@ zhang_shu_limiter_2d!(pool::PhaseSpacePool2D3V, basis::GLLBasis4, n_active::Int;
     zhang_shu_limiter_2d!(pool.f, basis, n_active; kwargs...)
 
 @kernel unsafe_indices = true function zhang_shu_limiter_3d_kernel!(
-    f,
-    @Const(basis::GLLBasis4{FT}),
-    n_active::Int,
-    eps_tiny::FT
-) where {FT}
+        f,
+        @Const(basis::GLLBasis4{FT}),
+        n_active::Int,
+        eps_tiny::FT
+    ) where {FT}
     # One workgroup per 6D element b: 256 threads along (β, γ, δ, α_x)
     β, γ, δ, α_x = @index(Local, NTuple)
     b = @index(Group, NTuple)[4]
@@ -227,10 +227,10 @@ end
 Apply the branchless Zhang-Shu positivity limiter to all active 6D elements in 3D3V.
 Preserves total ion mass while strictly ensuring f >= 0.
 """
-function zhang_shu_limiter_3d!(f_array::AbstractArray{FT, 7}, basis::GLLBasis4{FT}, n_active::Int; eps_tiny::Real=1e-10) where {FT}
+function zhang_shu_limiter_3d!(f_array::AbstractArray{FT, 7}, basis::GLLBasis4{FT}, n_active::Int; eps_tiny::Real = 1.0e-10) where {FT}
     backend = get_backend(f_array)
     kernel! = zhang_shu_limiter_3d_kernel!(backend, (4, 4, 4, 4))
-    kernel!(f_array, basis, n_active, FT(eps_tiny); ndrange=(4, 4, 4, 4 * n_active))
+    kernel!(f_array, basis, n_active, FT(eps_tiny); ndrange = (4, 4, 4, 4 * n_active))
     return nothing
 end
 

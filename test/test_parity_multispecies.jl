@@ -9,7 +9,8 @@ using VlasovDG
     basis = gll_basis4(FT)
 
     @testset "2D3V Zhang-Shu Positivity Limiter" begin
-        grid, pool = create_dense_grid_2d3v(backend;
+        grid, pool = create_dense_grid_2d3v(
+            backend;
             Nx = 2, Ny = 2, Nv = (4, 4, 4),
             x_bounds = (-1.0, 1.0), y_bounds = (-1.0, 1.0),
             v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0))
@@ -33,7 +34,7 @@ using VlasovDG
         @test minimum(pool.f) < 0.0
 
         # Apply 2D3V Zhang-Shu Limiter
-        zhang_shu_limiter_2d!(pool, basis, n_active; eps_tiny = 1e-12)
+        zhang_shu_limiter_2d!(pool, basis, n_active; eps_tiny = 1.0e-12)
 
         # 1. Strictly non-negative
         @test minimum(pool.f) >= 0.0
@@ -45,11 +46,12 @@ using VlasovDG
             mass_final += pool.f[b, g, d, ax, ay, 1] * weight
         end
 
-        @test isapprox(mass_final, mass_initial; atol = 1e-13)
+        @test isapprox(mass_final, mass_initial; atol = 1.0e-13)
     end
 
     @testset "2D3V Boris Rotational Splitting" begin
-        grid, pool = create_dense_grid_2d3v(backend;
+        grid, pool = create_dense_grid_2d3v(
+            backend;
             Nx = 2, Ny = 2, Nv = (4, 4, 4),
             x_bounds = (-1.0, 1.0), y_bounds = (-1.0, 1.0),
             v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0))
@@ -73,7 +75,7 @@ using VlasovDG
         dt_quarter = π / 2
 
         # Step 1 quarter gyration
-        boris_rotation_step_2d!(pool.f, pool.f0, pool, fields, basis, grid, dt_quarter; n_active=n_active)
+        boris_rotation_step_2d!(pool.f, pool.f0, pool, fields, basis, grid, dt_quarter; n_active = n_active)
 
         @test !all(pool.f .== pool.f0)
         @test maximum(pool.f) > 0.5
@@ -91,10 +93,12 @@ using VlasovDG
         v_bounds = ((-3.0, 3.0), (-3.0, 3.0), (-3.0, 3.0))
         Nv = (4, 4, 4)
 
-        grid1, pool_p, fields_p, mgr_p = create_dense_grid_1d3v(backend;
+        grid1, pool_p, fields_p, mgr_p = create_dense_grid_1d3v(
+            backend;
             FT = FT, Nx = Nx, Nv = Nv, x_bounds = x_bounds, v_bounds = v_bounds
         )
-        grid2, pool_a, fields_a, mgr_a = create_dense_grid_1d3v(backend;
+        grid2, pool_a, fields_a, mgr_a = create_dense_grid_1d3v(
+            backend;
             FT = FT, Nx = Nx, Nv = Nv, x_bounds = x_bounds, v_bounds = v_bounds
         )
 
@@ -109,10 +113,10 @@ using VlasovDG
         p_species = Proton(FT)
         a_species = Alpha(FT)
 
-        n_s = [allocate_fields_1d(backend, Nx; FTF=FT).n, allocate_fields_1d(backend, Nx; FTF=FT).n]
-        ux_s = [allocate_fields_1d(backend, Nx; FTF=FT).ux, allocate_fields_1d(backend, Nx; FTF=FT).ux]
-        uy_s = [allocate_fields_1d(backend, Nx; FTF=FT).uy, allocate_fields_1d(backend, Nx; FTF=FT).uy]
-        uz_s = [allocate_fields_1d(backend, Nx; FTF=FT).uz, allocate_fields_1d(backend, Nx; FTF=FT).uz]
+        n_s = [allocate_fields_1d(backend, Nx; FTF = FT).n, allocate_fields_1d(backend, Nx; FTF = FT).n]
+        ux_s = [allocate_fields_1d(backend, Nx; FTF = FT).ux, allocate_fields_1d(backend, Nx; FTF = FT).ux]
+        uy_s = [allocate_fields_1d(backend, Nx; FTF = FT).uy, allocate_fields_1d(backend, Nx; FTF = FT).uy]
+        uz_s = [allocate_fields_1d(backend, Nx; FTF = FT).uz, allocate_fields_1d(backend, Nx; FTF = FT).uz]
 
         state = MultiSpeciesState1D(
             [p_species, a_species],
@@ -128,7 +132,7 @@ using VlasovDG
         na_avg = sum(n_s[2]) / length(n_s[2])
         ne_avg = sum(fields.n) / length(fields.n)
 
-        @test isapprox(ne_avg, np_avg + 2.0 * na_avg; rtol = 1e-4)
+        @test isapprox(ne_avg, np_avg + 2.0 * na_avg; rtol = 1.0e-4)
 
         # Advance multi-species system
         step_multispecies_1d!(state, fields, basis, grid1, 0.01)
@@ -145,10 +149,12 @@ using VlasovDG
         v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0))
         Nv = (4, 4, 4)
 
-        grid1, pool_p = create_dense_grid_2d3v(backend;
+        grid1, pool_p = create_dense_grid_2d3v(
+            backend;
             Nx = Nx, Ny = Ny, Nv = Nv, x_bounds = x_bounds, y_bounds = y_bounds, v_bounds = v_bounds
         )
-        grid2, pool_a = create_dense_grid_2d3v(backend;
+        grid2, pool_a = create_dense_grid_2d3v(
+            backend;
             Nx = Nx, Ny = Ny, Nv = Nv, x_bounds = x_bounds, y_bounds = y_bounds, v_bounds = v_bounds
         )
 
@@ -178,7 +184,7 @@ using VlasovDG
         na_avg = sum(f_dummy2.n) / length(f_dummy2.n)
         ne_avg = sum(fields.n) / length(fields.n)
 
-        @test isapprox(ne_avg, np_avg + 2.0 * na_avg; rtol = 1e-4)
+        @test isapprox(ne_avg, np_avg + 2.0 * na_avg; rtol = 1.0e-4)
 
         # Advance 2D multi-species system
         step_multispecies_2d!(state2d, fields, basis, grid1, 0.01)

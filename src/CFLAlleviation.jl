@@ -14,13 +14,13 @@ using ..FieldSolver2D: solve_fields_subcycled_2d!, compute_ohm_electric_field_2d
 using ..TimeIntegration: ssp_rk2_lowstorage_hybrid_step_2d!
 
 export VelocityShells, classify_velocity_shells,
-       lagrange4, rodrigues_rotate,
-       vlasov_dg_stage_update_subset!, vlasov_dg_stage_update_subset_2d!,
-       lts_vlasov_step_1d!, lts_hybrid_step_1d!,
-       lts_vlasov_step_2d!, lts_hybrid_step_2d!,
-       boris_rotation_step_1d!, boris_strang_step_1d!,
-       boris_rotation_step_2d!, boris_strang_step_2d!,
-       boris_rotation_step_3d!
+    lagrange4, rodrigues_rotate,
+    vlasov_dg_stage_update_subset!, vlasov_dg_stage_update_subset_2d!,
+    lts_vlasov_step_1d!, lts_hybrid_step_1d!,
+    lts_vlasov_step_2d!, lts_hybrid_step_2d!,
+    boris_rotation_step_1d!, boris_strang_step_1d!,
+    boris_rotation_step_2d!, boris_strang_step_2d!,
+    boris_rotation_step_3d!
 
 """
     VelocityShells{AI <: AbstractVector{Int32}}
@@ -116,25 +116,25 @@ end
 # --- Subsection: 1D3V Multi-Rate Subset Stage Update Kernels ---
 
 @kernel unsafe_indices = true function vlasov_dg_stage_subset_kernel!(
-    dest,
-    @Const(f_src),
-    @Const(f_base),
-    c_base::FT,
-    c_src::FT,
-    c_dt::FT,
-    @Const(subset_indices),
-    @Const(Ex),
-    @Const(Ey),
-    @Const(Ez),
-    @Const(By),
-    @Const(Bz),
-    @Const(block_coords),
-    @Const(neighbors),
-    @Const(f_bc_left),
-    @Const(f_bc_right),
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid1D3V{FT}
-) where {FT}
+        dest,
+        @Const(f_src),
+        @Const(f_base),
+        c_base::FT,
+        c_src::FT,
+        c_dt::FT,
+        @Const(subset_indices),
+        @Const(Ex),
+        @Const(Ey),
+        @Const(Ez),
+        @Const(By),
+        @Const(Bz),
+        @Const(block_coords),
+        @Const(neighbors),
+        @Const(f_bc_left),
+        @Const(f_bc_right),
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid1D3V{FT}
+    ) where {FT}
     β, γ, δ, α = @index(Local, NTuple)
     subset_idx = @index(Group, NTuple)[4]
     b = subset_indices[subset_idx]
@@ -144,13 +144,13 @@ end
     @synchronize
 
     @inbounds begin
-        ix  = block_coords[1, b]
+        ix = block_coords[1, b]
         ivx = block_coords[2, b]
         ivy = block_coords[3, b]
         ivz = block_coords[4, b]
 
-        ξ    = basis.ξ
-        Dw   = basis.D_weak
+        ξ = basis.ξ
+        Dw = basis.D_weak
         winv = basis.w_inv
 
         vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
@@ -165,24 +165,24 @@ end
         az = grid.qm * (ez + vx * by - vy * bx)
 
         Lvx = Dw[β, 1] * ax * sh[1, γ, δ, α] +
-              Dw[β, 2] * ax * sh[2, γ, δ, α] +
-              Dw[β, 3] * ax * sh[3, γ, δ, α] +
-              Dw[β, 4] * ax * sh[4, γ, δ, α]
+            Dw[β, 2] * ax * sh[2, γ, δ, α] +
+            Dw[β, 3] * ax * sh[3, γ, δ, α] +
+            Dw[β, 4] * ax * sh[4, γ, δ, α]
 
         Lvy = Dw[γ, 1] * ay * sh[β, 1, δ, α] +
-              Dw[γ, 2] * ay * sh[β, 2, δ, α] +
-              Dw[γ, 3] * ay * sh[β, 3, δ, α] +
-              Dw[γ, 4] * ay * sh[β, 4, δ, α]
+            Dw[γ, 2] * ay * sh[β, 2, δ, α] +
+            Dw[γ, 3] * ay * sh[β, 3, δ, α] +
+            Dw[γ, 4] * ay * sh[β, 4, δ, α]
 
         Lvz = Dw[δ, 1] * az * sh[β, γ, 1, α] +
-              Dw[δ, 2] * az * sh[β, γ, 2, α] +
-              Dw[δ, 3] * az * sh[β, γ, 3, α] +
-              Dw[δ, 4] * az * sh[β, γ, 4, α]
+            Dw[δ, 2] * az * sh[β, γ, 2, α] +
+            Dw[δ, 3] * az * sh[β, γ, 3, α] +
+            Dw[δ, 4] * az * sh[β, γ, 4, α]
 
         Lx = Dw[α, 1] * vx * sh[β, γ, δ, 1] +
-             Dw[α, 2] * vx * sh[β, γ, δ, 2] +
-             Dw[α, 3] * vx * sh[β, γ, δ, 3] +
-             Dw[α, 4] * vx * sh[β, γ, δ, 4]
+            Dw[α, 2] * vx * sh[β, γ, δ, 2] +
+            Dw[α, 3] * vx * sh[β, γ, δ, 3] +
+            Dw[α, 4] * vx * sh[β, γ, δ, 4]
 
         if β == 4
             nb = neighbors[3, b]
@@ -234,9 +234,9 @@ end
 
         val_rhs = -(
             FT(2) * grid.dx_inv * Lx +
-            FT(2) * grid.dv_inv[1] * Lvx +
-            FT(2) * grid.dv_inv[2] * Lvy +
-            FT(2) * grid.dv_inv[3] * Lvz
+                FT(2) * grid.dv_inv[1] * Lvx +
+                FT(2) * grid.dv_inv[2] * Lvy +
+                FT(2) * grid.dv_inv[3] * Lvz
         )
 
         dest[β, γ, δ, α, b] = c_base * f_base[β, γ, δ, α, b] + c_src * f_src[β, γ, δ, α, b] + c_dt * val_rhs
@@ -244,10 +244,10 @@ end
 end
 
 function vlasov_dg_stage_update_subset!(
-    dest, f_src, f_base, c_base::Real, c_src::Real, c_dt::Real,
-    subset_indices::AbstractVector{Int32}, pool::PhaseSpacePool1D3V,
-    fields::HybridFields1D, basis::GLLBasis4{FT}, grid::PhaseGrid1D3V{FT}
-) where {FT}
+        dest, f_src, f_base, c_base::Real, c_src::Real, c_dt::Real,
+        subset_indices::AbstractVector{Int32}, pool::PhaseSpacePool1D3V,
+        fields::HybridFields1D, basis::GLLBasis4{FT}, grid::PhaseGrid1D3V{FT}
+    ) where {FT}
     n_sub = length(subset_indices)
     n_sub == 0 && return nothing
     backend = get_backend(pool.f)
@@ -267,13 +267,13 @@ end
 Advance 1D3V Vlasov distribution function using Velocity Multi-Rate LTS.
 """
 function lts_vlasov_step_1d!(
-    pool::PhaseSpacePool1D3V,
-    fields::HybridFields1D,
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid1D3V{FT},
-    shells::VelocityShells;
-    dt::Real
-) where {FT}
+        pool::PhaseSpacePool1D3V,
+        fields::HybridFields1D,
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid1D3V{FT},
+        shells::VelocityShells;
+        dt::Real
+    ) where {FT}
     Δt = FT(dt)
     copyto!(pool.f0, pool.f)
 
@@ -305,17 +305,17 @@ end
 Coupled 1D3V Hybrid step with Multi-Rate LTS in velocity space.
 """
 function lts_hybrid_step_1d!(
-    pool::PhaseSpacePool1D3V,
-    fields::HybridFields1D,
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid1D3V{FT},
-    mgr::BlockManager,
-    shells::VelocityShells;
-    dt::Real,
-    n_sub::Int = 5,
-    Te::Real = 0.0,
-    eta::Real = 0.0
-) where {FT}
+        pool::PhaseSpacePool1D3V,
+        fields::HybridFields1D,
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid1D3V{FT},
+        mgr::BlockManager,
+        shells::VelocityShells;
+        dt::Real,
+        n_sub::Int = 5,
+        Te::Real = 0.0,
+        eta::Real = 0.0
+    ) where {FT}
     compute_moments!(fields, pool, basis, grid, mgr.n_active)
     compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te = Te, eta = eta)
 
@@ -332,36 +332,36 @@ end
 # --- Subsection: 2D3V Multi-Rate Subset Stage Update Kernels ---
 
 @kernel unsafe_indices = true function vlasov_dg_stage_subset_2d_kernel!(
-    dest,
-    @Const(f_src),
-    @Const(f_base),
-    c_base::FT,
-    c_src::FT,
-    c_dt::FT,
-    @Const(subset_indices),
-    @Const(Ex),
-    @Const(Ey),
-    @Const(Ez),
-    @Const(Bx),
-    @Const(By),
-    @Const(Bz),
-    @Const(block_coords),
-    @Const(neighbors),
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid2D3V{FT}
-) where {FT}
+        dest,
+        @Const(f_src),
+        @Const(f_base),
+        c_base::FT,
+        c_src::FT,
+        c_dt::FT,
+        @Const(subset_indices),
+        @Const(Ex),
+        @Const(Ey),
+        @Const(Ez),
+        @Const(Bx),
+        @Const(By),
+        @Const(Bz),
+        @Const(block_coords),
+        @Const(neighbors),
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid2D3V{FT}
+    ) where {FT}
     β, γ, δ, ax = @index(Local, NTuple)
     subset_idx = @index(Group, NTuple)[4]
     b = subset_indices[subset_idx]
 
-    ix  = block_coords[1, b]
-    iy  = block_coords[2, b]
+    ix = block_coords[1, b]
+    iy = block_coords[2, b]
     ivx = block_coords[3, b]
     ivy = block_coords[4, b]
     ivz = block_coords[5, b]
 
-    ξ    = basis.ξ
-    Dw   = basis.D_weak
+    ξ = basis.ξ
+    Dw = basis.D_weak
     winv = basis.w_inv
 
     vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
@@ -386,19 +386,19 @@ end
             ay_acc = grid.qm * (ey + vz * bx - vx * bz)
             az_acc = grid.qm * (ez + vx * by - vy * bx)
 
-            Lx  = zero(FT)
+            Lx = zero(FT)
             Lvx = zero(FT)
             Lvy = zero(FT)
             Lvz = zero(FT)
 
             for m in 1:4
-                Lx  += Dw[ax, m] * sh[β, γ, δ, m]
-                Lvx += Dw[β, m]  * sh[m, γ, δ, ax]
-                Lvy += Dw[γ, m]  * sh[β, m, δ, ax]
-                Lvz += Dw[δ, m]  * sh[β, γ, m, ax]
+                Lx += Dw[ax, m] * sh[β, γ, δ, m]
+                Lvx += Dw[β, m] * sh[m, γ, δ, ax]
+                Lvy += Dw[γ, m] * sh[β, m, δ, ax]
+                Lvz += Dw[δ, m] * sh[β, γ, m, ax]
             end
 
-            Lx  *= vx
+            Lx *= vx
             Lvx *= ax_acc
             Lvy *= ay_acc
             Lvz *= az_acc
@@ -461,25 +461,25 @@ end
 
             val_rhs = -(
                 FT(2) * grid.dx_inv * Lx +
-                FT(2) * grid.dy_inv * Ly +
-                FT(2) * grid.dv_inv[1] * Lvx +
-                FT(2) * grid.dv_inv[2] * Lvy +
-                FT(2) * grid.dv_inv[3] * Lvz
+                    FT(2) * grid.dy_inv * Ly +
+                    FT(2) * grid.dv_inv[1] * Lvx +
+                    FT(2) * grid.dv_inv[2] * Lvy +
+                    FT(2) * grid.dv_inv[3] * Lvz
             )
 
             dest[β, γ, δ, ax, ay, b] = c_base * f_base[β, γ, δ, ax, ay, b] +
-                                      c_src  * f_src[β, γ, δ, ax, ay, b] +
-                                      c_dt   * val_rhs
+                c_src * f_src[β, γ, δ, ax, ay, b] +
+                c_dt * val_rhs
         end
         @synchronize
     end
 end
 
 function vlasov_dg_stage_update_subset_2d!(
-    dest, f_src, f_base, c_base::Real, c_src::Real, c_dt::Real,
-    subset_indices::AbstractVector{Int32}, pool::PhaseSpacePool2D3V,
-    fields::HybridFields2D, basis::GLLBasis4{FT}, grid::PhaseGrid2D3V{FT}
-) where {FT}
+        dest, f_src, f_base, c_base::Real, c_src::Real, c_dt::Real,
+        subset_indices::AbstractVector{Int32}, pool::PhaseSpacePool2D3V,
+        fields::HybridFields2D, basis::GLLBasis4{FT}, grid::PhaseGrid2D3V{FT}
+    ) where {FT}
     n_sub = length(subset_indices)
     n_sub == 0 && return nothing
     backend = get_backend(pool.f)
@@ -498,13 +498,13 @@ end
 Advance 2D3V Vlasov distribution function using Velocity Multi-Rate LTS.
 """
 function lts_vlasov_step_2d!(
-    pool::PhaseSpacePool2D3V,
-    fields::HybridFields2D,
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid2D3V{FT},
-    shells::VelocityShells;
-    dt::Real
-) where {FT}
+        pool::PhaseSpacePool2D3V,
+        fields::HybridFields2D,
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid2D3V{FT},
+        shells::VelocityShells;
+        dt::Real
+    ) where {FT}
     Δt = FT(dt)
     copyto!(pool.f0, pool.f)
 
@@ -536,18 +536,18 @@ end
 Coupled 2D3V Hybrid step with Multi-Rate LTS in velocity space.
 """
 function lts_hybrid_step_2d!(
-    pool::PhaseSpacePool2D3V,
-    fields::HybridFields2D,
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid2D3V{FT},
-    mgr::BlockManager,
-    shells::VelocityShells;
-    dt::Real,
-    n_sub::Int = 5,
-    Te::Real = 0.0,
-    eta::Real = 0.0,
-    periodic::Bool = true
-) where {FT}
+        pool::PhaseSpacePool2D3V,
+        fields::HybridFields2D,
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid2D3V{FT},
+        mgr::BlockManager,
+        shells::VelocityShells;
+        dt::Real,
+        n_sub::Int = 5,
+        Te::Real = 0.0,
+        eta::Real = 0.0,
+        periodic::Bool = true
+    ) where {FT}
     compute_moments_2d!(fields, pool, basis, grid, mgr.n_active)
     compute_ohm_electric_field_2d!(fields, basis, grid.dx_inv, grid.dy_inv; Te = Te, eta = eta, periodic = periodic)
 
@@ -595,24 +595,24 @@ Rotate 3D velocity vector `v` around unit axis `b_hat` by angle `θ` using Rodri
 end
 
 @kernel unsafe_indices = true function boris_rotation_kernel_1d!(
-    dest,
-    @Const(src),
-    @Const(By),
-    @Const(Bz),
-    @Const(block_coords),
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid1D3V{FT},
-    dt::FT,
-    Nx::Int,
-    nvx::Int,
-    nvy::Int,
-    nvz::Int
-) where {FT}
+        dest,
+        @Const(src),
+        @Const(By),
+        @Const(Bz),
+        @Const(block_coords),
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid1D3V{FT},
+        dt::FT,
+        Nx::Int,
+        nvx::Int,
+        nvy::Int,
+        nvz::Int
+    ) where {FT}
     β, γ, δ, α = @index(Local, NTuple)
     b = @index(Group, NTuple)[4]
 
     @inbounds begin
-        ix  = block_coords[1, b]
+        ix = block_coords[1, b]
         ivx = block_coords[2, b]
         ivy = block_coords[3, b]
         ivz = block_coords[4, b]
@@ -680,9 +680,9 @@ end
 Execute exact rigid-body analytical rotation of the 3D velocity coordinates under magnetic field B in 1D3V.
 """
 function boris_rotation_step_1d!(
-    dest, src, pool::PhaseSpacePool1D3V, fields::HybridFields1D, basis::GLLBasis4{FT},
-    grid::PhaseGrid1D3V{FT}, mgr::BlockManager, dt::Real
-) where {FT}
+        dest, src, pool::PhaseSpacePool1D3V, fields::HybridFields1D, basis::GLLBasis4{FT},
+        grid::PhaseGrid1D3V{FT}, mgr::BlockManager, dt::Real
+    ) where {FT}
     backend = get_backend(dest)
     Nx = size(fields.By, 2)
     nvx = round(Int, (abs(grid.vmin[1]) * 2) * grid.dv_inv[1])
@@ -700,22 +700,22 @@ function boris_rotation_step_1d!(
 end
 
 @kernel unsafe_indices = true function vlasov_dg_advection_es_kernel!(
-    dest,
-    @Const(f_src),
-    @Const(f_base),
-    c_base::FT,
-    c_src::FT,
-    c_dt::FT,
-    @Const(Ex),
-    @Const(Ey),
-    @Const(Ez),
-    @Const(block_coords),
-    @Const(neighbors),
-    @Const(f_bc_left),
-    @Const(f_bc_right),
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid1D3V{FT}
-) where {FT}
+        dest,
+        @Const(f_src),
+        @Const(f_base),
+        c_base::FT,
+        c_src::FT,
+        c_dt::FT,
+        @Const(Ex),
+        @Const(Ey),
+        @Const(Ez),
+        @Const(block_coords),
+        @Const(neighbors),
+        @Const(f_bc_left),
+        @Const(f_bc_right),
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid1D3V{FT}
+    ) where {FT}
     β, γ, δ, α = @index(Local, NTuple)
     b = @index(Group, NTuple)[4]
 
@@ -724,13 +724,13 @@ end
     @synchronize
 
     @inbounds begin
-        ix  = block_coords[1, b]
+        ix = block_coords[1, b]
         ivx = block_coords[2, b]
         ivy = block_coords[3, b]
         ivz = block_coords[4, b]
 
-        ξ    = basis.ξ
-        Dw   = basis.D_weak
+        ξ = basis.ξ
+        Dw = basis.D_weak
         winv = basis.w_inv
 
         vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
@@ -740,24 +740,24 @@ end
         az = grid.qm * FT(Ez[α, ix])
 
         Lvx = Dw[β, 1] * ax * sh[1, γ, δ, α] +
-              Dw[β, 2] * ax * sh[2, γ, δ, α] +
-              Dw[β, 3] * ax * sh[3, γ, δ, α] +
-              Dw[β, 4] * ax * sh[4, γ, δ, α]
+            Dw[β, 2] * ax * sh[2, γ, δ, α] +
+            Dw[β, 3] * ax * sh[3, γ, δ, α] +
+            Dw[β, 4] * ax * sh[4, γ, δ, α]
 
         Lvy = Dw[γ, 1] * ay * sh[β, 1, δ, α] +
-              Dw[γ, 2] * ay * sh[β, 2, δ, α] +
-              Dw[γ, 3] * ay * sh[β, 3, δ, α] +
-              Dw[γ, 4] * ay * sh[β, 4, δ, α]
+            Dw[γ, 2] * ay * sh[β, 2, δ, α] +
+            Dw[γ, 3] * ay * sh[β, 3, δ, α] +
+            Dw[γ, 4] * ay * sh[β, 4, δ, α]
 
         Lvz = Dw[δ, 1] * az * sh[β, γ, 1, α] +
-              Dw[δ, 2] * az * sh[β, γ, 2, α] +
-              Dw[δ, 3] * az * sh[β, γ, 3, α] +
-              Dw[δ, 4] * az * sh[β, γ, 4, α]
+            Dw[δ, 2] * az * sh[β, γ, 2, α] +
+            Dw[δ, 3] * az * sh[β, γ, 3, α] +
+            Dw[δ, 4] * az * sh[β, γ, 4, α]
 
         Lx = Dw[α, 1] * vx * sh[β, γ, δ, 1] +
-             Dw[α, 2] * vx * sh[β, γ, δ, 2] +
-             Dw[α, 3] * vx * sh[β, γ, δ, 3] +
-             Dw[α, 4] * vx * sh[β, γ, δ, 4]
+            Dw[α, 2] * vx * sh[β, γ, δ, 2] +
+            Dw[α, 3] * vx * sh[β, γ, δ, 3] +
+            Dw[α, 4] * vx * sh[β, γ, δ, 4]
 
         if β == 4
             nb = neighbors[3, b]
@@ -809,9 +809,9 @@ end
 
         val_rhs = -(
             FT(2) * grid.dx_inv * Lx +
-            FT(2) * grid.dv_inv[1] * Lvx +
-            FT(2) * grid.dv_inv[2] * Lvy +
-            FT(2) * grid.dv_inv[3] * Lvz
+                FT(2) * grid.dv_inv[1] * Lvx +
+                FT(2) * grid.dv_inv[2] * Lvy +
+                FT(2) * grid.dv_inv[3] * Lvz
         )
 
         dest[β, γ, δ, α, b] = c_base * f_base[β, γ, δ, α, b] + c_src * f_src[β, γ, δ, α, b] + c_dt * val_rhs
@@ -819,10 +819,10 @@ end
 end
 
 function vlasov_dg_advection_es_stage_update!(
-    dest, f_src, f_base, c_base::Real, c_src::Real, c_dt::Real,
-    pool::PhaseSpacePool1D3V, fields::HybridFields1D,
-    basis::GLLBasis4{FT}, grid::PhaseGrid1D3V{FT}, n_active::Int
-) where {FT}
+        dest, f_src, f_base, c_base::Real, c_src::Real, c_dt::Real,
+        pool::PhaseSpacePool1D3V, fields::HybridFields1D,
+        basis::GLLBasis4{FT}, grid::PhaseGrid1D3V{FT}, n_active::Int
+    ) where {FT}
     backend = get_backend(pool.f)
     kernel! = vlasov_dg_advection_es_kernel!(backend, (4, 4, 4, 4))
     kernel!(
@@ -843,20 +843,22 @@ Strang operator-split Boris step in 1D3V:
 3. Advection + Electrostatic acceleration: dt / 2
 """
 function boris_strang_step_1d!(
-    pool::PhaseSpacePool1D3V,
-    fields::HybridFields1D,
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid1D3V{FT},
-    mgr::BlockManager;
-    dt::Real
-) where {FT}
+        pool::PhaseSpacePool1D3V,
+        fields::HybridFields1D,
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid1D3V{FT},
+        mgr::BlockManager;
+        dt::Real
+    ) where {FT}
     Δt = FT(dt)
     n_act = mgr.n_active
 
     # 1. Half-step Advection + ES
     copyto!(pool.f0, pool.f)
-    vlasov_dg_advection_es_stage_update!(pool.f, pool.f0, pool.f0, one(FT), zero(FT), FT(0.5) * Δt,
-                                        pool, fields, basis, grid, n_act)
+    vlasov_dg_advection_es_stage_update!(
+        pool.f, pool.f0, pool.f0, one(FT), zero(FT), FT(0.5) * Δt,
+        pool, fields, basis, grid, n_act
+    )
 
     # 2. Full-step Exact Boris Velocity Rotation
     copyto!(pool.f0, pool.f)
@@ -864,34 +866,36 @@ function boris_strang_step_1d!(
 
     # 3. Half-step Advection + ES
     copyto!(pool.f0, pool.f)
-    vlasov_dg_advection_es_stage_update!(pool.f, pool.f0, pool.f0, one(FT), zero(FT), FT(0.5) * Δt,
-                                        pool, fields, basis, grid, n_act)
+    vlasov_dg_advection_es_stage_update!(
+        pool.f, pool.f0, pool.f0, one(FT), zero(FT), FT(0.5) * Δt,
+        pool, fields, basis, grid, n_act
+    )
 
     return nothing
 end
 
 @kernel unsafe_indices = true function boris_rotation_kernel_2d!(
-    dest,
-    @Const(src),
-    @Const(Bx),
-    @Const(By),
-    @Const(Bz),
-    @Const(block_coords),
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid2D3V{FT},
-    dt::FT,
-    Nx::Int,
-    Ny::Int,
-    nvx::Int,
-    nvy::Int,
-    nvz::Int
-) where {FT}
+        dest,
+        @Const(src),
+        @Const(Bx),
+        @Const(By),
+        @Const(Bz),
+        @Const(block_coords),
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid2D3V{FT},
+        dt::FT,
+        Nx::Int,
+        Ny::Int,
+        nvx::Int,
+        nvy::Int,
+        nvz::Int
+    ) where {FT}
     β, γ, δ, α_x = @index(Local, NTuple)
     b = @index(Group, NTuple)[4]
 
     @inbounds begin
-        ix  = block_coords[1, b]
-        iy  = block_coords[2, b]
+        ix = block_coords[1, b]
+        iy = block_coords[2, b]
         ivx = block_coords[3, b]
         ivy = block_coords[4, b]
         ivz = block_coords[5, b]
@@ -961,9 +965,9 @@ end
 Execute exact rigid-body analytical rotation of 3D velocity coordinates under magnetic field B in 2D3V.
 """
 function boris_rotation_step_2d!(
-    dest, src, pool::PhaseSpacePool2D3V, fields::HybridFields2D, basis::GLLBasis4{FT},
-    grid::PhaseGrid2D3V{FT}, dt::Real; n_active::Integer = size(pool.f, 6)
-) where {FT}
+        dest, src, pool::PhaseSpacePool2D3V, fields::HybridFields2D, basis::GLLBasis4{FT},
+        grid::PhaseGrid2D3V{FT}, dt::Real; n_active::Integer = size(pool.f, 6)
+    ) where {FT}
     backend = get_backend(dest)
     Nx = size(fields.By, 3)
     Ny = size(fields.By, 4)
@@ -991,22 +995,22 @@ Second-order Strang-split Boris operator in 2D3V:
 4. Exact Boris velocity rotation: dt / 2
 """
 function boris_strang_step_2d!(
-    pool::PhaseSpacePool2D3V,
-    fields::HybridFields2D,
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid2D3V{FT};
-    dt::Real,
-    N_sub_fields::Int = 4,
-    gamma_e::Real = 5/3,
-    T_e::Real = 0.5,
-    eta::Real = 0.0
-) where {FT}
+        pool::PhaseSpacePool2D3V,
+        fields::HybridFields2D,
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid2D3V{FT};
+        dt::Real,
+        N_sub_fields::Int = 4,
+        gamma_e::Real = 5 / 3,
+        T_e::Real = 0.5,
+        eta::Real = 0.0
+    ) where {FT}
     Δt = FT(dt)
     dt_half = Δt * FT(0.5)
     n_act = size(pool.f, 6)
 
     # 1. R(dt/2)
-    boris_rotation_step_2d!(pool.f0, pool.f, pool, fields, basis, grid, dt_half; n_active=n_act)
+    boris_rotation_step_2d!(pool.f0, pool.f, pool, fields, basis, grid, dt_half; n_active = n_act)
     copyto!(pool.f, pool.f0)
 
     # 2. Advection + Field step: A(dt)
@@ -1018,36 +1022,36 @@ function boris_strang_step_2d!(
     )
 
     # 3. R(dt/2)
-    boris_rotation_step_2d!(pool.f0, pool.f, pool, fields, basis, grid, dt_half; n_active=n_act)
+    boris_rotation_step_2d!(pool.f0, pool.f, pool, fields, basis, grid, dt_half; n_active = n_act)
     copyto!(pool.f, pool.f0)
 
     return nothing
 end
 
 @kernel unsafe_indices = true function boris_rotation_kernel_3d!(
-    dest,
-    @Const(src),
-    @Const(Bx),
-    @Const(By),
-    @Const(Bz),
-    @Const(block_coords),
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid3D3V{FT},
-    dt::FT,
-    Nx::Int,
-    Ny::Int,
-    Nz::Int,
-    nvx::Int,
-    nvy::Int,
-    nvz::Int
-) where {FT}
+        dest,
+        @Const(src),
+        @Const(Bx),
+        @Const(By),
+        @Const(Bz),
+        @Const(block_coords),
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid3D3V{FT},
+        dt::FT,
+        Nx::Int,
+        Ny::Int,
+        Nz::Int,
+        nvx::Int,
+        nvy::Int,
+        nvz::Int
+    ) where {FT}
     β, γ, δ, α_x = @index(Local, NTuple)
     b = @index(Group, NTuple)[4]
 
     @inbounds begin
-        ix  = block_coords[1, b]
-        iy  = block_coords[2, b]
-        iz  = block_coords[3, b]
+        ix = block_coords[1, b]
+        iy = block_coords[2, b]
+        iz = block_coords[3, b]
         ivx = block_coords[4, b]
         ivy = block_coords[5, b]
         ivz = block_coords[6, b]
@@ -1079,7 +1083,7 @@ end
                 ivz_p = clamp(floor(Int, (vz_orig - grid.vmin[3]) * grid.dv_inv[3]) + 1, 1, nvz)
 
                 b_orig = ix + Nx * (iy - 1) + Nx * Ny * (iz - 1) +
-                         Nx * Ny * Nz * (ivx_p - 1) + Nx * Ny * Nz * nvx * (ivy_p - 1) + Nx * Ny * Nz * nvx * nvy * (ivz_p - 1)
+                    Nx * Ny * Nz * (ivx_p - 1) + Nx * Ny * Nz * nvx * (ivy_p - 1) + Nx * Ny * Nz * nvx * nvy * (ivz_p - 1)
 
                 xi_x = FT(2) * (vx_orig - (grid.vmin[1] + grid.dv[1] * FT(ivx_p - 1))) * grid.dv_inv[1] - one(FT)
                 xi_y = FT(2) * (vy_orig - (grid.vmin[2] + grid.dv[2] * FT(ivy_p - 1))) * grid.dv_inv[2] - one(FT)
@@ -1117,9 +1121,9 @@ end
 Execute exact rigid-body analytical rotation of 3D velocity coordinates under magnetic field B in 3D3V.
 """
 function boris_rotation_step_3d!(
-    dest, src, pool::PhaseSpacePool3D3V, fields::HybridFields3D, basis::GLLBasis4{FT},
-    grid::PhaseGrid3D3V{FT}, dt::Real; n_active::Integer = size(pool.f, 7)
-) where {FT}
+        dest, src, pool::PhaseSpacePool3D3V, fields::HybridFields3D, basis::GLLBasis4{FT},
+        grid::PhaseGrid3D3V{FT}, dt::Real; n_active::Integer = size(pool.f, 7)
+    ) where {FT}
     backend = get_backend(dest)
     Nx = size(fields.By, 4)
     Ny = size(fields.By, 5)

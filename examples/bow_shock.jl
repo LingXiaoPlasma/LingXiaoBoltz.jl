@@ -11,30 +11,31 @@ using KernelAbstractions
 using StaticArrays
 
 function setup_bow_shock(;
-    backend = CPU(),
-    Nx::Int = 16,
-    Ny::Int = 8,
-    Nv::NTuple{3, Int} = (4, 4, 4),
-    Lx::Float64 = 16.0,
-    Ly::Float64 = 8.0,
-    vmax::Float64 = 4.0,
-    M_A::Float64 = 3.0,
-    B0::Float64 = 1.0,
-    theta_Bn::Float64 = π / 4,
-    n0::Float64 = 1.0,
-    Ti::Float64 = 0.5,
-    Te::Float64 = 0.5,
-    ripple_amp::Float64 = 0.05,
-    shock_profile::Bool = false,
-    stepper::Symbol = :ssprk3,
-    cfl::Float64 = 0.3
-)
+        backend = CPU(),
+        Nx::Int = 16,
+        Ny::Int = 8,
+        Nv::NTuple{3, Int} = (4, 4, 4),
+        Lx::Float64 = 16.0,
+        Ly::Float64 = 8.0,
+        vmax::Float64 = 4.0,
+        M_A::Float64 = 3.0,
+        B0::Float64 = 1.0,
+        theta_Bn::Float64 = π / 4,
+        n0::Float64 = 1.0,
+        Ti::Float64 = 0.5,
+        Te::Float64 = 0.5,
+        ripple_amp::Float64 = 0.05,
+        shock_profile::Bool = false,
+        stepper::Symbol = :ssprk3,
+        cfl::Float64 = 0.3
+    )
     FT = Float64
     x_bounds = (0.0, Lx)
     y_bounds = (0.0, Ly)
     v_bounds = ((-vmax, vmax), (-vmax, vmax), (-vmax, vmax))
 
-    sim = Simulation(backend;
+    sim = Simulation(
+        backend;
         dim = 2,
         Nx = Nx,
         Ny = Ny,
@@ -50,10 +51,9 @@ function setup_bow_shock(;
         periodic_y = true
     )
 
-    grid, pool, fields, mgr = sim.grid, sim.pool, sim.fields, sim.mgr
-    basis = sim.basis
-    dx, dy = grid.dx, grid.dy
-    ξ = basis.ξ
+    (; grid, basis, pool, mgr, fields) = sim
+    (; dx, dy) = grid
+    (; ξ) = basis
 
     if shock_profile
         # Rankine-Hugoniot 2D Shock Profile with Transverse Rippling
@@ -63,12 +63,12 @@ function setup_bow_shock(;
         Bx0 = B0 * cos(theta_Bn)
         By1 = B0 * sin(theta_Bn)
         By2 = r * By1
-        
+
         u1 = 1.8 # Inflow velocity
         u2 = u1 / r
         T1 = Ti
         T2 = 1.8
-        
+
         x0 = 8.0
         A_ripple = 0.8
         delta_s = 0.6 # Ramp thickness
@@ -143,8 +143,10 @@ function setup_bow_shock(;
         copyto!(pool.f0, f_h)
 
         compute_moments_2d!(fields, pool, basis, grid, mgr.n_active)
-        compute_ohm_electric_field_2d!(fields, basis, grid.dx_inv, grid.dy_inv;
-                                      Te = Te, eta = 0.005, periodic = false)
+        compute_ohm_electric_field_2d!(
+            fields, basis, grid.dx_inv, grid.dy_inv;
+            Te = Te, eta = 0.005, periodic = false
+        )
     else
         # 1. Initialize Upstream Oblique Magnetic Field
         Bx0 = B0 * cos(theta_Bn)
@@ -197,8 +199,10 @@ function setup_bow_shock(;
         copyto!(pool.f0, f_h)
 
         compute_moments_2d!(fields, pool, basis, grid, mgr.n_active)
-        compute_ohm_electric_field_2d!(fields, basis, grid.dx_inv, grid.dy_inv;
-                                      Te = Te, eta = 0.0, periodic = true)
+        compute_ohm_electric_field_2d!(
+            fields, basis, grid.dx_inv, grid.dy_inv;
+            Te = Te, eta = 0.0, periodic = true
+        )
     end
 
     return sim
@@ -209,29 +213,30 @@ function run_bow_shock(; n_steps::Int = 20, vtk_interval::Int = 10, outdir::Stri
     mkpath(outdir)
     println("=== Initializing 2D Collisionless Bow Shock Rippling Benchmark ===")
     sim = setup_bow_shock(backend = backend, Nx = 16, Ny = 8, Nv = (4, 4, 4), shock_profile = true)
+    (; fields, pool, basis, grid, mgr) = sim
 
-    coords = Array(sim.pool.block_coords)
+    coords = Array(pool.block_coords)
     inflow_blocks = findall(coords[1, :] .== 1)
     outflow_blocks = findall(coords[1, :] .== 16)
-    f_inflow = copy(sim.pool.f[:, :, :, :, :, inflow_blocks])
-    f_outflow = copy(sim.pool.f[:, :, :, :, :, outflow_blocks])
+    f_inflow = copy(pool.f[:, :, :, :, :, inflow_blocks])
+    f_outflow = copy(pool.f[:, :, :, :, :, outflow_blocks])
 
-    println("Initial step: dt = $(round(sim.dt, digits=5)), CFL = $(round(sim.cfl, digits=2))")
+    println("Initial step: dt = $(round(sim.dt, digits = 5)), CFL = $(round(sim.cfl, digits = 2))")
     write_vtk_fields(joinpath(outdir, "shock_fields_00000"), sim)
     write_vtk_vdf(joinpath(outdir, "shock_vdf_00000"), sim, 8, 4)
 
     for step_idx in 1:n_steps
         actual_dt = step!(sim; dt = 0.005, n_sub = 5, Te = 0.5, periodic = false)
         # Enforce upstream inflow and downstream outflow boundaries
-        sim.pool.f[:, :, :, :, :, inflow_blocks] .= f_inflow
-        sim.pool.f[:, :, :, :, :, outflow_blocks] .= f_outflow
-        compute_moments_2d!(sim.fields, sim.pool, sim.basis, sim.grid, sim.mgr.n_active)
+        pool.f[:, :, :, :, :, inflow_blocks] .= f_inflow
+        pool.f[:, :, :, :, :, outflow_blocks] .= f_outflow
+        compute_moments_2d!(fields, pool, basis, grid, mgr.n_active)
 
         if step_idx % vtk_interval == 0 || step_idx == n_steps
-            max_n = maximum(sim.fields.n)
-            min_n = minimum(sim.fields.n)
-            max_B = maximum(sim.fields.By)
-            println("Step $(lpad(sim.step, 4)) | t = $(rpad(round(sim.t, digits=4), 6)) | dt = $(round(actual_dt, digits=5)) | n_max/n_min = $(round(max_n, digits=3))/$(round(min_n, digits=3)) | By_max = $(round(max_B, digits=4))")
+            max_n = maximum(fields.n)
+            min_n = minimum(fields.n)
+            max_B = maximum(fields.By)
+            println("Step $(lpad(sim.step, 4)) | t = $(rpad(round(sim.t, digits = 4), 6)) | dt = $(round(actual_dt, digits = 5)) | n_max/n_min = $(round(max_n, digits = 3))/$(round(min_n, digits = 3)) | By_max = $(round(max_B, digits = 4))")
 
             step_str = lpad(step_idx, 5, '0')
             write_vtk_fields(joinpath(outdir, "shock_fields_$step_str"), sim)

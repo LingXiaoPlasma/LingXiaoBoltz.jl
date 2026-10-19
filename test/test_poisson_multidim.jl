@@ -47,7 +47,7 @@ using VlasovDG
         err_Ex1 = maximum(abs.(Ex1 .- Ex_exact1))
         err_Ey1 = maximum(abs.(Ey1 .- Ey_exact1))
 
-        @test err_Phi1 < 1e-4
+        @test err_Phi1 < 1.0e-4
         @test err_Ex1 < 1.5e-2
         @test err_Ey1 < 1.5e-2
 
@@ -75,7 +75,7 @@ using VlasovDG
         solve_poisson_2d!(Ex2, Ey2, Phi2, rho2, solver2, basis, Lx / Nx2, Ly / Ny2)
 
         err_Phi2 = maximum(abs.(Phi2 .- Phi_exact2))
-        @test err_Phi2 < 5e-6
+        @test err_Phi2 < 5.0e-6
         # At least 16x error reduction (O(h^4) convergence rate for p=3)
         @test err_Phi1 / err_Phi2 > 16.0
     end
@@ -93,9 +93,9 @@ using VlasovDG
 
         solve_poisson_2d!(Ex, Ey, Phi, rho_uniform, solver, basis, Lx / Nx, Ly / Ny; subtract_mean = true)
 
-        @test maximum(abs, Ex) < 1e-14
-        @test maximum(abs, Ey) < 1e-14
-        @test maximum(abs, Phi) < 1e-14
+        @test maximum(abs, Ex) < 1.0e-14
+        @test maximum(abs, Ey) < 1.0e-14
+        @test maximum(abs, Phi) < 1.0e-14
     end
 
     @testset "2D Poisson Homogeneous Dirichlet Walls" begin
@@ -129,14 +129,14 @@ using VlasovDG
         solve_poisson_2d!(Ex, Ey, Phi, rho, solver_dirichlet, basis, Lx / Nx, Ly / Ny; subtract_mean = false)
 
         # Verify boundary Dirichlet conditions Phi = 0
-        @test maximum(abs, Phi[1, :, 1, :]) < 1e-15      # x = 0 wall
-        @test maximum(abs, Phi[4, :, Nx, :]) < 1e-15     # x = Lx wall
-        @test maximum(abs, Phi[:, 1, :, 1]) < 1e-15      # y = 0 wall
-        @test maximum(abs, Phi[:, 4, :, Ny]) < 1e-15     # y = Ly wall
+        @test maximum(abs, Phi[1, :, 1, :]) < 1.0e-15      # x = 0 wall
+        @test maximum(abs, Phi[4, :, Nx, :]) < 1.0e-15     # x = Lx wall
+        @test maximum(abs, Phi[:, 1, :, 1]) < 1.0e-15      # y = 0 wall
+        @test maximum(abs, Phi[:, 4, :, Ny]) < 1.0e-15     # y = Ly wall
 
         # Verify interior potential accuracy
         err_Phi = maximum(abs.(Phi .- Phi_exact))
-        @test err_Phi < 2e-4
+        @test err_Phi < 2.0e-4
     end
 
     @testset "3D Poisson Spectral Accuracy (Periodic)" begin
@@ -179,7 +179,7 @@ using VlasovDG
         err_Ey = maximum(abs.(Ey .- Ey_exact))
         err_Ez = maximum(abs.(Ez .- Ez_exact))
 
-        @test err_Phi < 5e-4
+        @test err_Phi < 5.0e-4
         @test err_Ex < 0.05
         @test err_Ey < 0.05
         @test err_Ez < 0.05
@@ -187,7 +187,8 @@ using VlasovDG
 
     @testset "Coupled 2D3V Electrostatic Vlasov-Poisson Stepper" begin
         # Test coupled kinetic particle + 2D Poisson time-integration
-        grid, pool, fields, mgr = create_dense_grid_2d3v(backend;
+        grid, pool, fields, mgr = create_dense_grid_2d3v(
+            backend;
             Nx = 4,
             Ny = 4,
             Nv = (4, 4, 4),
@@ -220,7 +221,7 @@ using VlasovDG
                 vz = grid.vmin[3] + grid.dv[3] * ((ivz - 1) + (ξ[δ] + 1) * 0.5)
 
                 n_xy = 1.0 + 0.05 * cos(x) * sin(y)
-                f_M = (n_xy / (2π * vth2)^1.5) * exp(-(vx^2 + vy^2 + vz^2)/(2 * vth2))
+                f_M = (n_xy / (2π * vth2)^1.5) * exp(-(vx^2 + vy^2 + vz^2) / (2 * vth2))
                 pool.f[β, γ, δ, ax, ay, b] = f_M
             end
         end
@@ -251,8 +252,8 @@ using VlasovDG
         @test minimum(pool.f) >= 0.0
 
         # Verify electric field structure was generated from Poisson
-        @test maximum(abs, fields.Ex) > 1e-4
-        @test maximum(abs, fields.Ey) > 1e-4
+        @test maximum(abs, fields.Ex) > 1.0e-4
+        @test maximum(abs, fields.Ey) > 1.0e-4
 
         # Verify machine-precision mass conservation
         final_mass = 0.0
@@ -263,12 +264,13 @@ using VlasovDG
             end
         end
         rel_mass_drift = abs(final_mass - init_mass) / init_mass
-        @test rel_mass_drift < 1e-4
+        @test rel_mass_drift < 1.0e-4
     end
 
     @testset "Coupled 3D3V Electrostatic Vlasov-Poisson Stepper" begin
         # Test 3D3V electrostatic Vlasov-Poisson coupling on compact grid
-        grid, pool, fields, mgr = create_dense_grid_3d3v(backend;
+        grid, pool, fields, mgr = create_dense_grid_3d3v(
+            backend;
             Nx = 2,
             Ny = 2,
             Nz = 2,
@@ -303,7 +305,7 @@ using VlasovDG
                 vz = grid.vmin[3] + grid.dv[3] * ((ivz - 1) + (ξ[δ] + 1) * 0.5)
 
                 n_xyz = 1.0 + 0.02 * cos(x) * sin(y) * cos(z)
-                f_M = (n_xyz / (2π * vth2)^1.5) * exp(-(vx^2 + vy^2 + vz^2)/(2 * vth2))
+                f_M = (n_xyz / (2π * vth2)^1.5) * exp(-(vx^2 + vy^2 + vz^2) / (2 * vth2))
                 pool.f[β, γ, δ, ax, ay, az, b] = f_M
             end
         end

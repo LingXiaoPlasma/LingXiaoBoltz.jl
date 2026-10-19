@@ -23,14 +23,14 @@ using StaticArrays
         # 2. Check 2D divergence free condition: ∂Bx/∂x + ∂By/∂y ≡ 0
         # Finite difference divergence test on arbitrary point (x, y) outside core
         x0, y0 = -2.0, 1.5
-        eps = 1e-6
+        eps = 1.0e-6
         Bx_px = evaluate_background_field(dipole, x0 + eps, y0)[1]
         Bx_mx = evaluate_background_field(dipole, x0 - eps, y0)[1]
         By_py = evaluate_background_field(dipole, x0, y0 + eps)[2]
         By_my = evaluate_background_field(dipole, x0, y0 - eps)[2]
 
         div_B = (Bx_px - Bx_mx) / (2 * eps) + (By_py - By_my) / (2 * eps)
-        @test abs(div_B) < 1e-10
+        @test abs(div_B) < 1.0e-10
 
         # 3. Check regularized core radius: no singularity at origin
         B_origin = evaluate_background_field(dipole, 0.0, 0.0)
@@ -48,7 +48,7 @@ using StaticArrays
             kP = 0.15,
             kI = 0.35,
             kD = 0.05,
-            dt_min = 1e-5,
+            dt_min = 1.0e-5,
             dt_max = 0.1
         )
         @test controller.cfl == 0.3
@@ -60,7 +60,7 @@ using StaticArrays
 
         # First step: e_n = 1.0 -> factor = safety * 1.0^kI = 0.9 -> dt_next = 0.009
         dt_next1 = compute_pid_dt(controller, dt_cfl, dt_current)
-        @test dt_next1 ≈ 0.009 atol = 1e-5
+        @test dt_next1 ≈ 0.009 atol = 1.0e-5
         @test controller.e_prev ≈ 1.0
 
         # If CFL drops (e.g. shock forms and dt_cfl drops to 0.005)
@@ -120,7 +120,7 @@ using StaticArrays
 
         @test length(res.times) == 4
         @test length(res.dt_history) == 3
-        @test all(dt -> 1e-5 <= dt <= 0.05, res.dt_history)
+        @test all(dt -> 1.0e-5 <= dt <= 0.05, res.dt_history)
         @test issorted(res.times)
 
         # Verify monotonic grid and non-negativity of density
@@ -134,7 +134,8 @@ using StaticArrays
     end
 
     @testset "Specialized Magnetospheric Diagnostics" begin
-        grid2, pool2, fields2, mgr2 = create_dense_grid_2d3v(backend;
+        grid2, pool2, fields2, mgr2 = create_dense_grid_2d3v(
+            backend;
             Nx = 4,
             Ny = 4,
             Nv = (1, 1, 1),
@@ -186,7 +187,7 @@ using StaticArrays
                 ux = fill(1.5, Nx, Ny),
                 uy = zeros(Nx, Ny),
                 u_mag = fill(1.5, Nx, Ny),
-                B_mag = fill(0.3, Nx, Ny)
+                B_mag = fill(0.3, Nx, Ny),
             )
 
             tmp_png = tempname() * ".png"

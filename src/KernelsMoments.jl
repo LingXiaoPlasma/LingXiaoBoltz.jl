@@ -9,18 +9,18 @@ using ..Grids
 export compute_moments!, compute_moments_kernel!
 
 @kernel unsafe_indices = true function compute_moments_kernel!(
-    n, nux, nuy, nuz,
-    @Const(f),
-    @Const(block_coords),
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid1D3V{FT},
-    vol_factor::FT
-) where {FT}
+        n, nux, nuy, nuz,
+        @Const(f),
+        @Const(block_coords),
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid1D3V{FT},
+        vol_factor::FT
+    ) where {FT}
     β, γ, δ, α = @index(Local, NTuple)
     b = @index(Group, NTuple)[4]
     FTF = eltype(n)
 
-    sh_m0  = @localmem FT (4, 4, 4, 4)
+    sh_m0 = @localmem FT (4, 4, 4, 4)
     sh_m1x = @localmem FT (4, 4, 4, 4)
     sh_m1y = @localmem FT (4, 4, 4, 4)
     sh_m1z = @localmem FT (4, 4, 4, 4)
@@ -41,7 +41,7 @@ export compute_moments!, compute_moments_kernel!
         weight = w[β] * w[γ] * w[δ]
         m0 = val * weight
 
-        sh_m0[β, γ, δ, α]  = m0
+        sh_m0[β, γ, δ, α] = m0
         sh_m1x[β, γ, δ, α] = vx * m0
         sh_m1y[β, γ, δ, α] = vy * m0
         sh_m1z[β, γ, δ, α] = vz * m0
@@ -52,19 +52,19 @@ export compute_moments!, compute_moments_kernel!
     if β == 1 && γ == 1 && δ == 1
         @inbounds begin
             ix = block_coords[1, b]
-            sum0  = zero(FT)
+            sum0 = zero(FT)
             sum1x = zero(FT)
             sum1y = zero(FT)
             sum1z = zero(FT)
 
             for k in 1:4, j in 1:4, i in 1:4
-                sum0  += sh_m0[i, j, k, α]
+                sum0 += sh_m0[i, j, k, α]
                 sum1x += sh_m1x[i, j, k, α]
                 sum1y += sh_m1y[i, j, k, α]
                 sum1z += sh_m1z[i, j, k, α]
             end
 
-            Atomix.@atomic n[α, ix]   += FTF(sum0 * vol_factor)
+            Atomix.@atomic n[α, ix] += FTF(sum0 * vol_factor)
             Atomix.@atomic nux[α, ix] += FTF(sum1x * vol_factor)
             Atomix.@atomic nuy[α, ix] += FTF(sum1y * vol_factor)
             Atomix.@atomic nuz[α, ix] += FTF(sum1z * vol_factor)
@@ -79,13 +79,13 @@ Reduce macroscopic density `n` and bulk flow velocity `u_i = (ux, uy, uz)` from 
 Zeroes out moment buffers, accumulates block contributions in type `FTF`, and divides by `max(n, n_floor)`.
 """
 function compute_moments!(
-    fields::HybridFields1D{FTF},
-    pool::PhaseSpacePool1D3V,
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid1D3V{FT},
-    n_active::Int;
-    n_floor::Real = 1e-4
-) where {FTF, FT}
+        fields::HybridFields1D{FTF},
+        pool::PhaseSpacePool1D3V,
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid1D3V{FT},
+        n_active::Int;
+        n_floor::Real = 1.0e-4
+    ) where {FTF, FT}
     backend = get_backend(pool.f)
 
     # Reset moment arrays

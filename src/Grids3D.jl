@@ -7,7 +7,7 @@ using ..BasisGLL
 using ..Grids: BlockManager
 
 export PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V,
-       create_dense_grid_3d3v, allocate_fields_3d
+    create_dense_grid_3d3v, allocate_fields_3d
 
 """
     PhaseGrid3D3V{FT}
@@ -65,10 +65,10 @@ Memory layout for `f`: `(4, 4, 4, 4, 4, 4, max_blocks)`:
 `(vx, vy, vz, x, y, z)` GLL nodes inside the block, and the 7th index is the active block ID.
 """
 struct PhaseSpacePool3D3V{
-    A7 <: AbstractArray{<:AbstractFloat, 7},
-    AI <: AbstractMatrix{Int32},
-    A6 <: AbstractArray{<:AbstractFloat, 6}
-}
+        A7 <: AbstractArray{<:AbstractFloat, 7},
+        AI <: AbstractMatrix{Int32},
+        A6 <: AbstractArray{<:AbstractFloat, 6},
+    }
     f::A7
     f0::A7
     rhs::A7
@@ -89,18 +89,18 @@ Adapt.@adapt_structure PhaseSpacePool3D3V
 Allocate all macroscopic 3D electromagnetic fields and moments on target backend.
 """
 function allocate_fields_3d(backend, Nx::Integer, Ny::Integer, Nz::Integer; FTF::Type = Float64)
-    Bx  = KernelAbstractions.zeros(backend, FTF, 4, 4, 4, Nx, Ny, Nz)
-    By  = KernelAbstractions.zeros(backend, FTF, 4, 4, 4, Nx, Ny, Nz)
-    Bz  = KernelAbstractions.zeros(backend, FTF, 4, 4, 4, Nx, Ny, Nz)
+    Bx = KernelAbstractions.zeros(backend, FTF, 4, 4, 4, Nx, Ny, Nz)
+    By = KernelAbstractions.zeros(backend, FTF, 4, 4, 4, Nx, Ny, Nz)
+    Bz = KernelAbstractions.zeros(backend, FTF, 4, 4, 4, Nx, Ny, Nz)
     psi = KernelAbstractions.zeros(backend, FTF, 4, 4, 4, Nx, Ny, Nz)
-    Ex  = KernelAbstractions.zeros(backend, FTF, 4, 4, 4, Nx, Ny, Nz)
-    Ey  = KernelAbstractions.zeros(backend, FTF, 4, 4, 4, Nx, Ny, Nz)
-    Ez  = KernelAbstractions.zeros(backend, FTF, 4, 4, 4, Nx, Ny, Nz)
-    n   = KernelAbstractions.ones(backend, FTF, 4, 4, 4, Nx, Ny, Nz)
-    ux  = KernelAbstractions.zeros(backend, FTF, 4, 4, 4, Nx, Ny, Nz)
-    uy  = KernelAbstractions.zeros(backend, FTF, 4, 4, 4, Nx, Ny, Nz)
-    uz  = KernelAbstractions.zeros(backend, FTF, 4, 4, 4, Nx, Ny, Nz)
-    Pe  = KernelAbstractions.zeros(backend, FTF, 4, 4, 4, Nx, Ny, Nz)
+    Ex = KernelAbstractions.zeros(backend, FTF, 4, 4, 4, Nx, Ny, Nz)
+    Ey = KernelAbstractions.zeros(backend, FTF, 4, 4, 4, Nx, Ny, Nz)
+    Ez = KernelAbstractions.zeros(backend, FTF, 4, 4, 4, Nx, Ny, Nz)
+    n = KernelAbstractions.ones(backend, FTF, 4, 4, 4, Nx, Ny, Nz)
+    ux = KernelAbstractions.zeros(backend, FTF, 4, 4, 4, Nx, Ny, Nz)
+    uy = KernelAbstractions.zeros(backend, FTF, 4, 4, 4, Nx, Ny, Nz)
+    uz = KernelAbstractions.zeros(backend, FTF, 4, 4, 4, Nx, Ny, Nz)
+    Pe = KernelAbstractions.zeros(backend, FTF, 4, 4, 4, Nx, Ny, Nz)
 
     return HybridFields3D(Bx, By, Bz, psi, Ex, Ey, Ez, n, ux, uy, uz, Pe)
 end
@@ -110,26 +110,27 @@ end
 
 Create a dense 3D3V phase-space grid and allocate contiguous device memory.
 """
-function create_dense_grid_3d3v(backend;
-    Nx::Integer = 4,
-    Ny::Integer = 4,
-    Nz::Integer = 4,
-    Nv::Union{Integer, NTuple{3, Integer}} = (4, 4, 4),
-    x_bounds::NTuple{2, Real} = (0.0, 1.0),
-    y_bounds::NTuple{2, Real} = (0.0, 1.0),
-    z_bounds::NTuple{2, Real} = (0.0, 1.0),
-    v_bounds::Union{NTuple{2, Real}, NTuple{3, NTuple{2, Real}}} = ((-4.0, 4.0), (-4.0, 4.0), (-4.0, 4.0)),
-    FT::Type{<:AbstractFloat} = Float64,
-    FTF::Type{<:AbstractFloat} = Float64,
-    qm::Real = 1.0,
-    ch::Real = 1.0,
-    cp::Real = 0.1,
-    periodic_x::Bool = true,
-    periodic_y::Bool = true,
-    periodic_z::Bool = true,
-    periodic_v::Bool = false,
-    low_storage::Bool = false
-)
+function create_dense_grid_3d3v(
+        backend;
+        Nx::Integer = 4,
+        Ny::Integer = 4,
+        Nz::Integer = 4,
+        Nv::Union{Integer, NTuple{3, Integer}} = (4, 4, 4),
+        x_bounds::NTuple{2, Real} = (0.0, 1.0),
+        y_bounds::NTuple{2, Real} = (0.0, 1.0),
+        z_bounds::NTuple{2, Real} = (0.0, 1.0),
+        v_bounds::Union{NTuple{2, Real}, NTuple{3, NTuple{2, Real}}} = ((-4.0, 4.0), (-4.0, 4.0), (-4.0, 4.0)),
+        FT::Type{<:AbstractFloat} = Float64,
+        FTF::Type{<:AbstractFloat} = Float64,
+        qm::Real = 1.0,
+        ch::Real = 1.0,
+        cp::Real = 0.1,
+        periodic_x::Bool = true,
+        periodic_y::Bool = true,
+        periodic_z::Bool = true,
+        periodic_v::Bool = false,
+        low_storage::Bool = false
+    )
     nvx, nvy, nvz = Nv isa Integer ? (Nv, Nv, Nv) : Nv
     vb = v_bounds isa NTuple{2, Real} ? (v_bounds, v_bounds, v_bounds) : v_bounds
 
@@ -157,13 +158,13 @@ function create_dense_grid_3d3v(backend;
     f = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, 4, total_blocks)
     f0 = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, 4, total_blocks)
     rhs = low_storage ? KernelAbstractions.zeros(backend, FT, 0, 0, 0, 0, 0, 0, 0) :
-                        KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, 4, total_blocks)
+        KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, 4, total_blocks)
 
-    f_bc_x_left  = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, total_blocks)
+    f_bc_x_left = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, total_blocks)
     f_bc_x_right = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, total_blocks)
-    f_bc_y_left  = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, total_blocks)
+    f_bc_y_left = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, total_blocks)
     f_bc_y_right = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, total_blocks)
-    f_bc_z_left  = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, total_blocks)
+    f_bc_z_left = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, total_blocks)
     f_bc_z_right = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, total_blocks)
 
     block_coords_h = Matrix{Int32}(undef, 6, total_blocks)
@@ -185,37 +186,37 @@ function create_dense_grid_3d3v(backend;
 
         # 1. ±x neighbors (faces 1 & 2)
         ix_p = ix == Nx ? (periodic_x ? 1 : 0) : ix + 1
-        ix_m = ix == 1  ? (periodic_x ? Nx : 0) : ix - 1
+        ix_m = ix == 1 ? (periodic_x ? Nx : 0) : ix - 1
         neighbors_h[1, b] = ix_p == 0 ? 0 : linear_idx(ix_p, iy, iz, ivx, ivy, ivz)
         neighbors_h[2, b] = ix_m == 0 ? 0 : linear_idx(ix_m, iy, iz, ivx, ivy, ivz)
 
         # 2. ±y neighbors (faces 3 & 4)
         iy_p = iy == Ny ? (periodic_y ? 1 : 0) : iy + 1
-        iy_m = iy == 1  ? (periodic_y ? Ny : 0) : iy - 1
+        iy_m = iy == 1 ? (periodic_y ? Ny : 0) : iy - 1
         neighbors_h[3, b] = iy_p == 0 ? 0 : linear_idx(ix, iy_p, iz, ivx, ivy, ivz)
         neighbors_h[4, b] = iy_m == 0 ? 0 : linear_idx(ix, iy_m, iz, ivx, ivy, ivz)
 
         # 3. ±z neighbors (faces 5 & 6)
         iz_p = iz == Nz ? (periodic_z ? 1 : 0) : iz + 1
-        iz_m = iz == 1  ? (periodic_z ? Nz : 0) : iz - 1
+        iz_m = iz == 1 ? (periodic_z ? Nz : 0) : iz - 1
         neighbors_h[5, b] = iz_p == 0 ? 0 : linear_idx(ix, iy, iz_p, ivx, ivy, ivz)
         neighbors_h[6, b] = iz_m == 0 ? 0 : linear_idx(ix, iy, iz_m, ivx, ivy, ivz)
 
         # 4. ±vx neighbors (faces 7 & 8)
         ivx_p = ivx == nvx ? (periodic_v ? 1 : 0) : ivx + 1
-        ivx_m = ivx == 1   ? (periodic_v ? nvx : 0) : ivx - 1
+        ivx_m = ivx == 1 ? (periodic_v ? nvx : 0) : ivx - 1
         neighbors_h[7, b] = ivx_p == 0 ? 0 : linear_idx(ix, iy, iz, ivx_p, ivy, ivz)
         neighbors_h[8, b] = ivx_m == 0 ? 0 : linear_idx(ix, iy, iz, ivx_m, ivy, ivz)
 
         # 5. ±vy neighbors (faces 9 & 10)
         ivy_p = ivy == nvy ? (periodic_v ? 1 : 0) : ivy + 1
-        ivy_m = ivy == 1   ? (periodic_v ? nvy : 0) : ivy - 1
-        neighbors_h[9, b]  = ivy_p == 0 ? 0 : linear_idx(ix, iy, iz, ivx, ivy_p, ivz)
+        ivy_m = ivy == 1 ? (periodic_v ? nvy : 0) : ivy - 1
+        neighbors_h[9, b] = ivy_p == 0 ? 0 : linear_idx(ix, iy, iz, ivx, ivy_p, ivz)
         neighbors_h[10, b] = ivy_m == 0 ? 0 : linear_idx(ix, iy, iz, ivx, ivy_m, ivz)
 
         # 6. ±vz neighbors (faces 11 & 12)
         ivz_p = ivz == nvz ? (periodic_v ? 1 : 0) : ivz + 1
-        ivz_m = ivz == 1   ? (periodic_v ? nvz : 0) : ivz - 1
+        ivz_m = ivz == 1 ? (periodic_v ? nvz : 0) : ivz - 1
         neighbors_h[11, b] = ivz_p == 0 ? 0 : linear_idx(ix, iy, iz, ivx, ivy, ivz_p)
         neighbors_h[12, b] = ivz_m == 0 ? 0 : linear_idx(ix, iy, iz, ivx, ivy, ivz_m)
 
@@ -227,8 +228,10 @@ function create_dense_grid_3d3v(backend;
     copyto!(block_coords, block_coords_h)
     copyto!(neighbors, neighbors_h)
 
-    pool = PhaseSpacePool3D3V(f, f0, rhs, block_coords, neighbors,
-                             f_bc_x_left, f_bc_x_right, f_bc_y_left, f_bc_y_right, f_bc_z_left, f_bc_z_right)
+    pool = PhaseSpacePool3D3V(
+        f, f0, rhs, block_coords, neighbors,
+        f_bc_x_left, f_bc_x_right, f_bc_y_left, f_bc_y_right, f_bc_z_left, f_bc_z_right
+    )
     fields = allocate_fields_3d(backend, Nx, Ny, Nz; FTF = FTF)
     free_list = KernelAbstractions.zeros(backend, Int32, 0)
     mgr = BlockManager(total_blocks, total_blocks, free_list)

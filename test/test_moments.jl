@@ -10,7 +10,8 @@ using VlasovDG
     # 2 spatial cells, 8x8x8 velocity blocks covering [-4, 4]³
     Nx = 2
     Nv = (8, 8, 8)
-    grid, pool, fields, mgr = create_dense_grid_1d3v(backend;
+    grid, pool, fields, mgr = create_dense_grid_1d3v(
+        backend;
         Nx = Nx,
         Nv = Nv,
         x_bounds = (0.0, 2.0),
@@ -43,9 +44,9 @@ using VlasovDG
     compute_moments!(fields, pool, basis, grid, mgr.n_active)
 
     # Verify density n ≈ 1.0 across all spatial nodes (truncation error ~ 4e-4)
-    @test all(isapprox.(fields.n, n_exact, atol=1e-3))
+    @test all(isapprox.(fields.n, n_exact, atol = 1.0e-3))
     # Verify bulk velocity u ≈ (0.5, -0.3, 0.2)
-    @test all(isapprox.(fields.ux, u_exact[1], atol=1e-3))
-    @test all(isapprox.(fields.uy, u_exact[2], atol=1e-3))
-    @test all(isapprox.(fields.uz, u_exact[3], atol=1e-3))
+    @test all(isapprox.(fields.ux, u_exact[1], atol = 1.0e-3))
+    @test all(isapprox.(fields.uy, u_exact[2], atol = 1.0e-3))
+    @test all(isapprox.(fields.uz, u_exact[3], atol = 1.0e-3))
 end

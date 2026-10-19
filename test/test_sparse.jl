@@ -16,7 +16,8 @@ using VlasovDG
     init_blocks = [(1, 4, 4, 4), (2, 4, 4, 4)]
     max_blocks = 32
 
-    grid, pool, fields, mgr = create_sparse_grid_1d3v(backend;
+    grid, pool, fields, mgr = create_sparse_grid_1d3v(
+        backend;
         Nx = Nx,
         Nv = Nv,
         x_bounds = (0.0, 2.0),
@@ -51,8 +52,8 @@ using VlasovDG
 
     # 2. Halo Activation Test
     # Set distribution tail on the +vx face of block 1 that exceeds f_spawn
-    pool.f[4, 2, 2, 2, 1] = 1e-4 # +vx boundary face (β = 4)
-    n_spawned = activate_halo_blocks!(pool, basis, grid, mgr, Nv; f_spawn=1e-5, periodic_x=true)
+    pool.f[4, 2, 2, 2, 1] = 1.0e-4 # +vx boundary face (β = 4)
+    n_spawned = activate_halo_blocks!(pool, basis, grid, mgr, Nv; f_spawn = 1.0e-5, periodic_x = true)
     @test n_spawned == 1
     @test mgr.n_active == 3
 
@@ -83,7 +84,8 @@ using VlasovDG
     ξ = basis.ξ
 
     # Dense comparison grid (216 blocks)
-    grid_d, pool_d, fields_d, mgr_d = create_dense_grid_1d3v(backend;
+    grid_d, pool_d, fields_d, mgr_d = create_dense_grid_1d3v(
+        backend;
         Nx = Nx3,
         Nv = Nv3,
         x_bounds = (0.0, 1.0),
@@ -116,7 +118,8 @@ using VlasovDG
     end
     @test length(init_sparse3) == 8
 
-    grid_s, pool_s, fields_s, mgr_s = create_sparse_grid_1d3v(backend;
+    grid_s, pool_s, fields_s, mgr_s = create_sparse_grid_1d3v(
+        backend;
         Nx = Nx3,
         Nv = Nv3,
         x_bounds = (0.0, 1.0),
@@ -147,8 +150,8 @@ using VlasovDG
     compute_moments!(fields_s, pool_s, basis, grid_s, mgr_s.n_active)
 
     # Initial moments match to within tail truncation error < 5e-4
-    @test maximum(abs.(fields_s.n .- fields_d.n)) < 5e-4
-    @test maximum(abs.(fields_s.ux .- fields_d.ux)) < 5e-4
+    @test maximum(abs.(fields_s.n .- fields_d.n)) < 5.0e-4
+    @test maximum(abs.(fields_s.ux .- fields_d.ux)) < 5.0e-4
 
     # Apply acceleration Ex = 0.5 for 4 steps to drift particles toward +vx
     fields_d.Ex .= 0.5
@@ -157,19 +160,19 @@ using VlasovDG
 
     for step in 1:4
         # Dynamic halo activation on sparse grid
-        activate_halo_blocks!(pool_s, basis, grid_s, mgr_s, Nv3; f_spawn=1e-4, periodic_x=true)
+        activate_halo_blocks!(pool_s, basis, grid_s, mgr_s, Nv3; f_spawn = 1.0e-4, periodic_x = true)
 
         # RK3 Vlasov step on both
-        ssp_rk3_vlasov_step!(pool_d, fields_d, basis, grid_d, mgr_d; dt=dt, use_limiter=true)
-        ssp_rk3_vlasov_step!(pool_s, fields_s, basis, grid_s, mgr_s; dt=dt, use_limiter=true)
+        ssp_rk3_vlasov_step!(pool_d, fields_d, basis, grid_d, mgr_d; dt = dt, use_limiter = true)
+        ssp_rk3_vlasov_step!(pool_s, fields_s, basis, grid_s, mgr_s; dt = dt, use_limiter = true)
     end
 
     compute_moments!(fields_d, pool_d, basis, grid_d, mgr_d.n_active)
     compute_moments!(fields_s, pool_s, basis, grid_s, mgr_s.n_active)
 
     # Macroscopic moments after acceleration agree closely with dense reference
-    @test maximum(abs.(fields_s.n .- fields_d.n)) < 1e-3
-    @test maximum(abs.(fields_s.ux .- fields_d.ux)) < 1e-3
+    @test maximum(abs.(fields_s.n .- fields_d.n)) < 1.0e-3
+    @test maximum(abs.(fields_s.ux .- fields_d.ux)) < 1.0e-3
 
     # Dynamic activation expanded the active blocks beyond the initial 8
     @test mgr_s.n_active >= 8
@@ -180,7 +183,7 @@ using VlasovDG
     # Clear block 1 content to simulate a vacated velocity region
     pool_s.f[:, :, :, :, 1] .= 0.0
     initial_active = mgr_s.n_active
-    res = prune_empty_blocks!(pool_s, basis, grid_s, mgr_s, Nv3; f_prune=1e-7, periodic_x=true)
+    res = prune_empty_blocks!(pool_s, basis, grid_s, mgr_s, Nv3; f_prune = 1.0e-7, periodic_x = true)
     @test res.n_pruned >= 0
     @test mgr_s.n_active <= initial_active
 end

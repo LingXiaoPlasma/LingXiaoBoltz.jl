@@ -6,26 +6,26 @@ using ..BasisGLL
 using ..Grids
 
 export vlasov_dg_rhs!, vlasov_dg_rhs_kernel!,
-       vlasov_dg_stage_update!, vlasov_dg_stage_update_kernel!
+    vlasov_dg_stage_update!, vlasov_dg_stage_update_kernel!
 
 
 @inline upwind_flux(a::FT, fm::FT, fp::FT) where {FT} = ifelse(a > zero(FT), a * fm, a * fp)
 
 @kernel unsafe_indices = true function vlasov_dg_rhs_kernel!(
-    rhs,
-    @Const(f),
-    @Const(Ex),
-    @Const(Ey),
-    @Const(Ez),
-    @Const(By),
-    @Const(Bz),
-    @Const(block_coords),
-    @Const(neighbors),
-    @Const(f_bc_left),
-    @Const(f_bc_right),
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid1D3V{FT}
-) where {FT}
+        rhs,
+        @Const(f),
+        @Const(Ex),
+        @Const(Ey),
+        @Const(Ez),
+        @Const(By),
+        @Const(Bz),
+        @Const(block_coords),
+        @Const(neighbors),
+        @Const(f_bc_left),
+        @Const(f_bc_right),
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid1D3V{FT}
+    ) where {FT}
     # Local coordinates inside the 4D spectral element
     β, γ, δ, α = @index(Local, NTuple)
     # 4D element (block) index
@@ -37,13 +37,13 @@ export vlasov_dg_rhs!, vlasov_dg_rhs_kernel!,
     @synchronize
 
     @inbounds begin
-        ix  = block_coords[1, b]
+        ix = block_coords[1, b]
         ivx = block_coords[2, b]
         ivy = block_coords[3, b]
         ivz = block_coords[4, b]
 
-        ξ    = basis.ξ
-        Dw   = basis.D_weak
+        ξ = basis.ξ
+        Dw = basis.D_weak
         winv = basis.w_inv
 
         # Physical velocity coordinates at GLL nodes (β, γ, δ)
@@ -61,19 +61,19 @@ export vlasov_dg_rhs!, vlasov_dg_rhs_kernel!,
         az = grid.qm * (ez + vx * by - vy * bx)
 
         # 1. Volume terms: sum-factorized contractions from shared memory
-        Lx  = zero(FT)
+        Lx = zero(FT)
         Lvx = zero(FT)
         Lvy = zero(FT)
         Lvz = zero(FT)
 
         for m in 1:4
-            Lx  += Dw[α, m] * sh[β, γ, δ, m]
+            Lx += Dw[α, m] * sh[β, γ, δ, m]
             Lvx += Dw[β, m] * sh[m, γ, δ, α]
             Lvy += Dw[γ, m] * sh[β, m, δ, α]
             Lvz += Dw[δ, m] * sh[β, γ, m, α]
         end
 
-        Lx  *= vx
+        Lx *= vx
         Lvx *= ax
         Lvy *= ay
         Lvz *= az
@@ -135,9 +135,9 @@ export vlasov_dg_rhs!, vlasov_dg_rhs_kernel!,
         # Assemble full semi-discrete RHS: -2 [ (1/Δx) Lx + ∑ (1/Δvd) Lvd ]
         rhs[β, γ, δ, α, b] = -(
             FT(2) * grid.dx_inv * Lx +
-            FT(2) * grid.dv_inv[1] * Lvx +
-            FT(2) * grid.dv_inv[2] * Lvy +
-            FT(2) * grid.dv_inv[3] * Lvz
+                FT(2) * grid.dv_inv[1] * Lvx +
+                FT(2) * grid.dv_inv[2] * Lvy +
+                FT(2) * grid.dv_inv[3] * Lvz
         )
     end
 end
@@ -177,24 +177,24 @@ Fused 4D DG-GLL Vlasov kernel that computes the RHS and updates the destination 
 Eliminates DRAM round-trip memory traffic and allows 2-register low-storage time integration.
 """
 @kernel unsafe_indices = true function vlasov_dg_stage_update_kernel!(
-    dest,
-    @Const(f_src),
-    @Const(f_base),
-    c_base::FT,
-    c_src::FT,
-    c_dt::FT,
-    @Const(Ex),
-    @Const(Ey),
-    @Const(Ez),
-    @Const(By),
-    @Const(Bz),
-    @Const(block_coords),
-    @Const(neighbors),
-    @Const(f_bc_left),
-    @Const(f_bc_right),
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid1D3V{FT}
-) where {FT}
+        dest,
+        @Const(f_src),
+        @Const(f_base),
+        c_base::FT,
+        c_src::FT,
+        c_dt::FT,
+        @Const(Ex),
+        @Const(Ey),
+        @Const(Ez),
+        @Const(By),
+        @Const(Bz),
+        @Const(block_coords),
+        @Const(neighbors),
+        @Const(f_bc_left),
+        @Const(f_bc_right),
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid1D3V{FT}
+    ) where {FT}
     β, γ, δ, α = @index(Local, NTuple)
     b = @index(Group, NTuple)[4]
 
@@ -204,13 +204,13 @@ Eliminates DRAM round-trip memory traffic and allows 2-register low-storage time
     @synchronize
 
     @inbounds begin
-        ix  = block_coords[1, b]
+        ix = block_coords[1, b]
         ivx = block_coords[2, b]
         ivy = block_coords[3, b]
         ivz = block_coords[4, b]
 
-        ξ    = basis.ξ
-        Dw   = basis.D_weak
+        ξ = basis.ξ
+        Dw = basis.D_weak
         winv = basis.w_inv
 
         # Physical velocity coordinates
@@ -228,19 +228,19 @@ Eliminates DRAM round-trip memory traffic and allows 2-register low-storage time
         az = grid.qm * (ez + vx * by - vy * bx)
 
         # 1. Volume contractions
-        Lx  = zero(FT)
+        Lx = zero(FT)
         Lvx = zero(FT)
         Lvy = zero(FT)
         Lvz = zero(FT)
 
         for m in 1:4
-            Lx  += Dw[α, m] * sh[β, γ, δ, m]
+            Lx += Dw[α, m] * sh[β, γ, δ, m]
             Lvx += Dw[β, m] * sh[m, γ, δ, α]
             Lvy += Dw[γ, m] * sh[β, m, δ, α]
             Lvz += Dw[δ, m] * sh[β, γ, m, α]
         end
 
-        Lx  *= vx
+        Lx *= vx
         Lvx *= ax
         Lvy *= ay
         Lvz *= az
@@ -296,9 +296,9 @@ Eliminates DRAM round-trip memory traffic and allows 2-register low-storage time
 
         val_rhs = -(
             FT(2) * grid.dx_inv * Lx +
-            FT(2) * grid.dv_inv[1] * Lvx +
-            FT(2) * grid.dv_inv[2] * Lvy +
-            FT(2) * grid.dv_inv[3] * Lvz
+                FT(2) * grid.dv_inv[1] * Lvx +
+                FT(2) * grid.dv_inv[2] * Lvy +
+                FT(2) * grid.dv_inv[3] * Lvz
         )
 
         dest[β, γ, δ, α, b] = c_base * f_base[β, γ, δ, α, b] + c_src * f_src[β, γ, δ, α, b] + c_dt * val_rhs
@@ -312,18 +312,18 @@ Execute the fused 4D DG-GLL stage update directly into `dest`:
 dest = c_base * f_base + c_src * f_src + c_dt * RHS(f_src).
 """
 function vlasov_dg_stage_update!(
-    dest,
-    f_src,
-    f_base,
-    c_base::Real,
-    c_src::Real,
-    c_dt::Real,
-    pool::PhaseSpacePool1D3V,
-    fields::HybridFields1D,
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid1D3V{FT},
-    n_active::Int
-) where {FT}
+        dest,
+        f_src,
+        f_base,
+        c_base::Real,
+        c_src::Real,
+        c_dt::Real,
+        pool::PhaseSpacePool1D3V,
+        fields::HybridFields1D,
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid1D3V{FT},
+        n_active::Int
+    ) where {FT}
     backend = get_backend(pool.f)
     kernel! = vlasov_dg_stage_update_kernel!(backend, (4, 4, 4, 4))
     kernel!(
@@ -350,4 +350,3 @@ function vlasov_dg_stage_update!(
 end
 
 end # module KernelsVlasov
-

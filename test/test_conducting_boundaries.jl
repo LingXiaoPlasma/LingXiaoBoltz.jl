@@ -39,17 +39,17 @@ using VlasovDG
         @test mollifier(R + 0.1) == 0.0
 
         # Derivative continuity across boundary r = R
-        eps_dr = 1e-6
+        eps_dr = 1.0e-6
         dchi_dr_surface = (mollifier(R) - mollifier(R - eps_dr)) / eps_dr
-        @test abs(dchi_dr_surface) < 1e-4 # Derivative vanishes at physical surface
+        @test abs(dchi_dr_surface) < 1.0e-4 # Derivative vanishes at physical surface
 
         # Derivative continuity across core transition r = R - delta
         dchi_dr_core = (mollifier(R - delta + eps_dr) - mollifier(R - delta)) / eps_dr
-        @test abs(dchi_dr_core) < 1e-4 # Derivative vanishes at core transition
+        @test abs(dchi_dr_core) < 1.0e-4 # Derivative vanishes at core transition
     end
 
     @testset "2. 2D Conducting Boundary & Volume Penalization" begin
-        res2d = create_dense_grid_2d3v(backend; Nx=8, Ny=8, Nv=(4, 4, 4), x_bounds=(-4.0, 4.0), y_bounds=(-4.0, 4.0))
+        res2d = create_dense_grid_2d3v(backend; Nx = 8, Ny = 8, Nv = (4, 4, 4), x_bounds = (-4.0, 4.0), y_bounds = (-4.0, 4.0))
         fields = res2d.fields
         grid = res2d.grid
 
@@ -62,7 +62,7 @@ using VlasovDG
         fields.Ez .= 6.0
         fields.psi .= 0.5
 
-        obs = SphericalObstacle(center=(0.0, 0.0, 0.0), radius=1.5, field_bc=:conducting, penalization_rate=0.1)
+        obs = SphericalObstacle(center = (0.0, 0.0, 0.0), radius = 1.5, field_bc = :conducting, penalization_rate = 0.1)
         apply_obstacle_fields_2d!(fields, obs, grid, basis)
 
         dx, dy = grid.dx, grid.dy
@@ -108,7 +108,7 @@ using VlasovDG
     end
 
     @testset "3. Dielectric vs Conducting Core Magnetic Field Penetration" begin
-        res2d = create_dense_grid_2d3v(backend; Nx=8, Ny=8, Nv=(4, 4, 4), x_bounds=(-4.0, 4.0), y_bounds=(-4.0, 4.0))
+        res2d = create_dense_grid_2d3v(backend; Nx = 8, Ny = 8, Nv = (4, 4, 4), x_bounds = (-4.0, 4.0), y_bounds = (-4.0, 4.0))
         fields = res2d.fields
         grid = res2d.grid
 
@@ -117,7 +117,7 @@ using VlasovDG
         fields.Bz .= 0.4
         fields.Ex .= 2.0
 
-        obs_dielectric = SphericalObstacle(center=(0.0, 0.0, 0.0), radius=1.5, field_bc=:dielectric)
+        obs_dielectric = SphericalObstacle(center = (0.0, 0.0, 0.0), radius = 1.5, field_bc = :dielectric)
         for _ in 1:20
             apply_obstacle_fields_2d!(fields, obs_dielectric, grid, basis)
         end
@@ -131,7 +131,7 @@ using VlasovDG
     end
 
     @testset "4. Gibbs Ringing Suppression (Smooth vs Boolean Clamp)" begin
-        res2d = create_dense_grid_2d3v(backend; Nx=12, Ny=12, Nv=(1, 1, 1), x_bounds=(-3.0, 3.0), y_bounds=(-3.0, 3.0))
+        res2d = create_dense_grid_2d3v(backend; Nx = 12, Ny = 12, Nv = (1, 1, 1), x_bounds = (-3.0, 3.0), y_bounds = (-3.0, 3.0))
         fields_smooth = res2d.fields
         fields_raw = deepcopy(fields_smooth)
         grid = res2d.grid
@@ -140,7 +140,7 @@ using VlasovDG
         fields_smooth.Ey .= 1.0
         fields_raw.Ey .= 1.0
 
-        obs_smooth = SphericalObstacle(center=(0.0, 0.0, 0.0), radius=1.0, field_bc=:conducting)
+        obs_smooth = SphericalObstacle(center = (0.0, 0.0, 0.0), radius = 1.0, field_bc = :conducting)
         apply_obstacle_fields_2d!(fields_smooth, obs_smooth, grid, basis)
 
         # Raw boolean knife-edge clamp
@@ -157,8 +157,8 @@ using VlasovDG
         # Compute spatial derivative dEy/dx for both
         dEy_dx_smooth = similar(fields_smooth.Ey)
         dEy_dx_raw = similar(fields_raw.Ey)
-        VlasovDG.FieldSolver2D.spatial_derivative_gll_2d_x!(dEy_dx_smooth, fields_smooth.Ey, basis, grid.dx_inv; periodic=false)
-        VlasovDG.FieldSolver2D.spatial_derivative_gll_2d_x!(dEy_dx_raw, fields_raw.Ey, basis, grid.dx_inv; periodic=false)
+        VlasovDG.FieldSolver2D.spatial_derivative_gll_2d_x!(dEy_dx_smooth, fields_smooth.Ey, basis, grid.dx_inv; periodic = false)
+        VlasovDG.FieldSolver2D.spatial_derivative_gll_2d_x!(dEy_dx_raw, fields_raw.Ey, basis, grid.dx_inv; periodic = false)
 
         max_grad_smooth = maximum(abs.(dEy_dx_smooth))
         max_grad_raw = maximum(abs.(dEy_dx_raw))
@@ -179,7 +179,7 @@ using VlasovDG
         Ez = fill(6.0, 4, 4, 4, Nx, Ny, Nz)
         psi = fill(0.5, 4, 4, 4, Nx, Ny, Nz)
 
-        obs3d = SphericalObstacle(center=(0.0, 0.0, 0.0), radius=1.2, field_bc=:conducting, penalization_rate=0.2)
+        obs3d = SphericalObstacle(center = (0.0, 0.0, 0.0), radius = 1.2, field_bc = :conducting, penalization_rate = 0.2)
         apply_obstacle_fields_3d!(Bx, By, Bz, Ex, Ey, Ez, psi, obs3d, xmin, ymin, zmin, dx, dy, dz, basis)
 
         # Outside obstacle: unmodified
@@ -197,10 +197,10 @@ using VlasovDG
     end
 
     @testset "6. Zero Runtime Heap Allocations" begin
-        res2d = create_dense_grid_2d3v(backend; Nx=6, Ny=6, Nv=(4, 4, 4), x_bounds=(-3.0, 3.0), y_bounds=(-3.0, 3.0))
+        res2d = create_dense_grid_2d3v(backend; Nx = 6, Ny = 6, Nv = (4, 4, 4), x_bounds = (-3.0, 3.0), y_bounds = (-3.0, 3.0))
         fields = res2d.fields
         grid = res2d.grid
-        obs = SphericalObstacle(center=(0.0, 0.0, 0.0), radius=1.0, field_bc=:conducting)
+        obs = SphericalObstacle(center = (0.0, 0.0, 0.0), radius = 1.0, field_bc = :conducting)
 
         # Warm up
         apply_obstacle_fields_2d!(fields, obs, grid, basis)
