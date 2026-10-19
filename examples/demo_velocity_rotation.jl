@@ -43,13 +43,9 @@ function setup_velocity_rotation(;
     )
 
     # Initialize off-center Maxwellian beam centered at (u0, 0, 0)
-    grid = sim.grid
-    basis = sim.basis
-    pool = sim.pool
-    mgr = sim.mgr
-    ξ = basis.ξ
-    dv = grid.dv
-    vmin = grid.vmin
+    (; grid, basis, pool, mgr, fields) = sim
+    (; ξ) = basis
+    (; dv, vmin) = grid
 
     for b in 1:mgr.n_active
         for δ in 1:4
@@ -68,11 +64,11 @@ function setup_velocity_rotation(;
     end
 
     # Set background perpendicular magnetic field Bz = B0, Ex = Ey = Ez = By = 0
-    sim.fields.Bz .= FT(B0)
-    sim.fields.By .= zero(FT)
-    sim.fields.Ex .= zero(FT)
-    sim.fields.Ey .= zero(FT)
-    sim.fields.Ez .= zero(FT)
+    fields.Bz .= FT(B0)
+    fields.By .= zero(FT)
+    fields.Ex .= zero(FT)
+    fields.Ey .= zero(FT)
+    fields.Ez .= zero(FT)
 
     sim.metadata["u0"] = FT(u0)
     sim.metadata["vth"] = FT(vth)
@@ -90,28 +86,29 @@ Execute the velocity-space rotation demonstration and return snapshots of the VD
 """
 function run_demo_velocity_rotation(; t_end::Real = 2π, kwargs...)
     sim = setup_velocity_rotation(; kwargs...)
+    (; pool, basis, grid, timer) = sim
     snapshots = Dict{Float64, Any}()
 
     # Stable time step for velocity advection
     dt = 0.01
 
     # Capture initial state
-    s0 = extract_vdf_slice_vx_vy(sim.pool, sim.basis, sim.grid, 1)
+    s0 = extract_vdf_slice_vx_vy(pool, basis, grid, 1)
     snapshots[0.0] = s0
 
     run_simulation!(sim; tspan=(sim.t, 0.25 * t_end), dt=dt, show_timer=false, verbose=false)
-    s1 = extract_vdf_slice_vx_vy(sim.pool, sim.basis, sim.grid, 1)
+    s1 = extract_vdf_slice_vx_vy(pool, basis, grid, 1)
     snapshots[round(sim.t, digits=3)] = s1
 
     run_simulation!(sim; tspan=(sim.t, 0.50 * t_end), dt=dt, show_timer=false, verbose=false)
-    s2 = extract_vdf_slice_vx_vy(sim.pool, sim.basis, sim.grid, 1)
+    s2 = extract_vdf_slice_vx_vy(pool, basis, grid, 1)
     snapshots[round(sim.t, digits=3)] = s2
 
     run_simulation!(sim; tspan=(sim.t, t_end), dt=dt, show_timer=false, verbose=false)
-    s3 = extract_vdf_slice_vx_vy(sim.pool, sim.basis, sim.grid, 1)
+    s3 = extract_vdf_slice_vx_vy(pool, basis, grid, 1)
     snapshots[round(sim.t, digits=3)] = s3
 
-    print_timer(stdout, sim.timer)
+    print_timer(stdout, timer)
     println()
     return (
         sim = sim,

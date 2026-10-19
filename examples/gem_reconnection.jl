@@ -50,10 +50,9 @@ function setup_gem_reconnection(;
         periodic_y = false
     )
 
-    grid, pool, fields, mgr = sim.grid, sim.pool, sim.fields, sim.mgr
-    basis = sim.basis
-    dx, dy = grid.dx, grid.dy
-    ξ = basis.ξ
+    (; grid, basis, pool, mgr, fields) = sim
+    (; dx, dy) = grid
+    (; ξ) = basis
 
     # 1. Initialize Magnetic Field (Harris Sheet + Flux Perturbation)
     for iy in 1:Ny, ix in 1:Nx, ay in 1:4, ax in 1:4
@@ -165,6 +164,8 @@ function run_gem_reconnection(; n_steps::Int = 20, vtk_interval::Int = 10, outdi
     println("=== Initializing GEM Magnetic Reconnection Benchmark ===")
     sim = setup_gem_reconnection(backend = backend, Nx = 16, Ny = 8, Nv = (4, 4, 4),
                                  lambda = 1.0, psi0 = 0.25, delta_n = 0.35)
+    (; fields, pool, basis, grid, mgr) = sim
+    (; dx_inv, dy_inv) = grid
 
     println("Initial step: dt = $(round(sim.dt, digits=5)), CFL = $(round(sim.cfl, digits=2))")
     write_vtk_fields(joinpath(outdir, "gem_fields_00000"), sim)
@@ -175,21 +176,21 @@ function run_gem_reconnection(; n_steps::Int = 20, vtk_interval::Int = 10, outdi
     dt = 0.005
 
     for step_idx in 1:n_steps
-        compute_moments_2d!(sim.fields, sim.pool, sim.basis, sim.grid, sim.mgr.n_active)
-        compute_ohm_electric_field_2d!(sim.fields, sim.basis, sim.grid.dx_inv, sim.grid.dy_inv;
+        compute_moments_2d!(fields, pool, basis, grid, mgr.n_active)
+        compute_ohm_electric_field_2d!(fields, basis, dx_inv, dy_inv;
                                       Te = Te, eta = eta, periodic = false)
-        smooth_gem_interfaces!(sim.fields)
-        solve_fields_subcycled_2d!(sim.fields, sim.basis, sim.grid, dt;
+        smooth_gem_interfaces!(fields)
+        solve_fields_subcycled_2d!(fields, basis, grid, dt;
                                   n_sub = 5, Te = Te, eta = eta, periodic = false)
-        smooth_gem_interfaces!(sim.fields)
+        smooth_gem_interfaces!(fields)
         sim.t += dt
         sim.step += 1
 
         if step_idx % vtk_interval == 0 || step_idx == n_steps
-            max_Bz = maximum(abs, sim.fields.Bz)
+            max_Bz = maximum(abs, fields.Bz)
             x_mid = 8
             y_mid = 4
-            Ez_xline = sim.fields.Ez[2, 2, x_mid, y_mid]
+            Ez_xline = fields.Ez[2, 2, x_mid, y_mid]
             println("Step $(lpad(sim.step, 4)) | t = $(rpad(round(sim.t, digits=4), 6)) | dt = $(round(dt, digits=5)) | max|Bz| (Hall) = $(round(max_Bz, digits=5)) | Ez(X) = $(round(Ez_xline, digits=5))")
 
             step_str = lpad(step_idx, 5, '0')

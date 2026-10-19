@@ -48,15 +48,9 @@ function setup_two_stream(;
         periodic_x = true
     )
 
-    grid = sim.grid
-    basis = sim.basis
-    pool = sim.pool
-    mgr = sim.mgr
-    fields = sim.fields
-
-    ξ = basis.ξ
-    dx = grid.dx
-    dv, vmin = grid.dv, grid.vmin
+    (; grid, basis, pool, mgr, fields) = sim
+    (; ξ) = basis
+    (; dx, dv, vmin) = grid
     v0_val = FT(v0)
     vth_val = FT(vth)
     norm_vx = FT(0.5 / (sqrt(2π) * vth_val))
@@ -105,15 +99,9 @@ function run_demo_two_stream(;
     kwargs...
 )
     sim = setup_two_stream(; kwargs...)
-    grid = sim.grid
-    basis = sim.basis
-    fields = sim.fields
-    pool = sim.pool
-    mgr = sim.mgr
-
-    ξ = basis.ξ
-    dx = grid.dx
-    dv = grid.dv
+    (; grid, basis, fields, pool, mgr) = sim
+    (; ξ) = basis
+    (; dx, dv) = grid
     Nx = size(fields.n, 2)
     Nv_x = maximum(pool.block_coords[2, 1:mgr.n_active])
 
