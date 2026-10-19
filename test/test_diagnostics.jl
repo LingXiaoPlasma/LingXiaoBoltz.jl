@@ -274,4 +274,66 @@ using VlasovDG
         @test occursin("Mass Drift", summary_str)
         @test occursin("Energy Drift", summary_str)
     end
+
+    @testset "FastInterpolations Diagnostic Utilities" begin
+        Nx, Ny = 4, 4
+        grid2, pool2, fields2, mgr2 = create_dense_grid_2d3v(backend;
+            Nx = Nx,
+            Ny = Ny,
+            Nv = (1, 1, 1),
+            x_bounds = (-4.0, 4.0),
+            y_bounds = (-3.0, 3.0),
+            FT = FT,
+            FTF = FT
+        )
+        basis = gll_basis4(FT)
+
+        # Set up linear variation in density n(x, y) = 1.0 + 0.1 * x - 0.05 * y
+        ξ = basis.ξ
+        dx, dy = grid2.dx, grid2.dy
+        for iy in 1:Ny, ix in 1:Nx, ay in 1:4, ax in 1:4
+            xv = grid2.xmin + (ix - 1) * dx + 0.5 * (ξ[ax] + 1.0) * dx
+            yv = grid2.ymin + (iy - 1) * dy + 0.5 * (ξ[ay] + 1.0) * dy
+            fields2.n[ax, ay, ix, iy] = 1.0 + 0.1 * xv - 0.05 * yv
+            fields2.By[ax, ay, ix, iy] = -0.3 + 0.1 * xv
+        end
+
+        # 1. Test standoff calculation with FastInterpolations
+        diag = compute_magnetosphere_standoff(fields2, basis, grid2; x_planet = 0.0)
+        @test isfinite(diag.jump_ratio)
+        @test hasproperty(diag, :itp_n)
+        @test hasproperty(diag, :itp_by)
+        @test isfinite(diag.itp_n(-2.0))
+        @test isfinite(diag.itp_by(-2.0))
+
+        # 2. Test extract_field_interpolator_2d (linear & cubic)
+        itp_lin = extract_field_interpolator_2d(fields2, basis, grid2, :n; method = :linear)
+        itp_cub = extract_field_interpolator_2d(fields2, basis, grid2, :n; method = :cubic)
+
+        val_lin = itp_lin(0.0, 0.0)
+        val_cub = itp_cub(0.0, 0.0)
+        @test isapprox(val_lin, 1.0, atol = 1e-4)
+        @test isapprox(val_cub, 1.0, atol = 1e-4)
+
+        # Off-center query
+        xq, yq = 1.5, -0.8
+        expected = 1.0 + 0.1 * xq - 0.05 * yq
+        @test isapprox(itp_lin(xq, yq), expected, atol = 1e-3)
+        @test isapprox(itp_cub(xq, yq), expected, atol = 1e-3)
+
+        # 3. Test resample_to_uniform_grid_2d
+        resampled = resample_to_uniform_grid_2d(itp_lin, (-3.0, 3.0), (-2.0, 2.0); nx = 25, ny = 20)
+        @test length(resampled.x) == 25
+        @test length(resampled.y) == 20
+        @test size(resampled.data) == (25, 20)
+        @test all(isfinite, resampled.data)
+
+        # 4. Test sample_trajectory_2d (virtual satellite trajectory)
+        orbit = [(-3.0 + 0.25 * i, -1.0 + 0.1 * i) for i in 0:20]
+        sampled_vals = sample_trajectory_2d(itp_lin, orbit)
+        @test length(sampled_vals) == 21
+        @test all(isfinite, sampled_vals)
+        @test isapprox(sampled_vals[1], itp_lin(orbit[1]...), atol = 1e-12)
+        @test isapprox(sampled_vals[end], itp_lin(orbit[end]...), atol = 1e-12)
+    end
 end

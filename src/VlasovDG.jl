@@ -159,7 +159,10 @@ export compute_total_mass, compute_total_momentum,
        extract_vdf_slice_vx_vy, extract_vdf_slice_x_vx,
        compute_magnetosphere_standoff,
        compute_reconnection_rate,
-       compute_hall_quadrupole
+       compute_hall_quadrupole,
+       extract_field_interpolator_2d,
+       resample_to_uniform_grid_2d,
+       sample_trajectory_2d
 
 include("Collisions.jl")
 using .Collisions

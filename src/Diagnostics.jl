@@ -1,6 +1,7 @@
 module Diagnostics
 
 using StaticArrays
+using FastInterpolations: linear_interp, cubic_interp, pchip_interp
 using ..BasisGLL
 using ..Grids
 using ..Grids2D
@@ -15,7 +16,10 @@ export compute_total_mass, compute_total_momentum,
        extract_vdf_slice_vx_vy, extract_vdf_slice_x_vx,
        compute_magnetosphere_standoff,
        compute_reconnection_rate,
-       compute_hall_quadrupole
+       compute_hall_quadrupole,
+       extract_field_interpolator_2d,
+       resample_to_uniform_grid_2d,
+       sample_trajectory_2d
 
 # ==============================================================================
 # 1. Total Mass Computation (∫∫ f d³v d^d x = ∫ n d^d x)
@@ -874,33 +878,63 @@ function compute_magnetosphere_standoff(
         end
     end
 
-    n_pts = length(x_coords)
+    if length(x_coords) < 3
+        return (x_bs = NaN, x_mp = NaN, standoff_distance = NaN, jump_ratio = NaN)
+    end
+
+    # De-duplicate element interface nodes to establish a strictly monotonic 1D coordinate array
+    perm = sortperm(x_coords)
+    x_sorted = x_coords[perm]
+    n_sorted = n_profile[perm]
+    by_sorted = by_tot_profile[perm]
+
+    x_uniq = Float64[]
+    n_uniq = Float64[]
+    by_uniq = Float64[]
+
+    for i in 1:length(x_sorted)
+        if isempty(x_uniq) || abs(x_sorted[i] - x_uniq[end]) > 1e-10
+            push!(x_uniq, x_sorted[i])
+            push!(n_uniq, n_sorted[i])
+            push!(by_uniq, by_sorted[i])
+        else
+            # Average duplicate values across element boundary interfaces
+            n_uniq[end] = 0.5 * (n_uniq[end] + n_sorted[i])
+            by_uniq[end] = 0.5 * (by_uniq[end] + by_sorted[i])
+        end
+    end
+
+    n_pts = length(x_uniq)
     if n_pts < 3
         return (x_bs = NaN, x_mp = NaN, standoff_distance = NaN, jump_ratio = NaN)
     end
 
+    # FastInterpolations high-performance interpolants
+    itp_n = pchip_interp(x_uniq, n_uniq)
+    itp_by = linear_interp(x_uniq, by_uniq)
+
     # 1. Bow Shock: peak of -dn/dx (sharp compression)
     dn_dx = zeros(Float64, n_pts - 1)
     for i in 1:(n_pts - 1)
-        dx_loc = x_coords[i+1] - x_coords[i]
-        dn_dx[i] = dx_loc > 1e-12 ? (n_profile[i+1] - n_profile[i]) / dx_loc : 0.0
+        dx_loc = x_uniq[i+1] - x_uniq[i]
+        dn_dx[i] = dx_loc > 1e-12 ? (n_uniq[i+1] - n_uniq[i]) / dx_loc : 0.0
     end
     idx_bs = argmax(dn_dx)
-    x_bs = 0.5 * (x_coords[idx_bs] + x_coords[idx_bs + 1])
+    x_bs = 0.5 * (x_uniq[idx_bs] + x_uniq[idx_bs + 1])
 
     # Upstream and sheath densities
-    n_upstream = maximum(n_profile[1:max(1, idx_bs - 1)])
-    n_sheath = maximum(n_profile[min(n_pts, idx_bs + 1):end])
+    n_upstream = maximum(n_uniq[1:max(1, idx_bs - 1)])
+    n_sheath = maximum(n_uniq[min(n_pts, idx_bs + 1):end])
     jump_ratio = n_upstream > 1e-8 ? n_sheath / n_upstream : 1.0
 
     # 2. Magnetopause: zero crossing of total tangential magnetic field By_tot = 0
     x_mp = NaN
     for i in 1:(n_pts - 1)
-        if by_tot_profile[i] * by_tot_profile[i+1] <= 0.0
+        if by_uniq[i] * by_uniq[i+1] <= 0.0
             # Linear interpolation for zero crossing
-            denom = by_tot_profile[i+1] - by_tot_profile[i]
-            frac = abs(denom) > 1e-12 ? -by_tot_profile[i] / denom : 0.5
-            x_mp = x_coords[i] + frac * (x_coords[i+1] - x_coords[i])
+            denom = by_uniq[i+1] - by_uniq[i]
+            frac = abs(denom) > 1e-12 ? -by_uniq[i] / denom : 0.5
+            x_mp = x_uniq[i] + frac * (x_uniq[i+1] - x_uniq[i])
             break
         end
     end
@@ -912,9 +946,11 @@ function compute_magnetosphere_standoff(
         x_mp = x_mp,
         standoff_distance = standoff_dist,
         jump_ratio = jump_ratio,
-        x_profile = x_coords,
-        n_profile = n_profile,
-        by_profile = by_tot_profile
+        x_profile = x_uniq,
+        n_profile = n_uniq,
+        by_profile = by_uniq,
+        itp_n = itp_n,
+        itp_by = itp_by
     )
 end
 
@@ -978,6 +1014,128 @@ function compute_hall_quadrupole(
         Bz_min = Float64(Bz_min),
         Bz_max = Float64(Bz_max)
     )
+end
+
+# ==============================================================================
+# 8. FastInterpolations Diagnostic Utilities
+# ==============================================================================
+
+"""
+    extract_field_interpolator_2d(fields::HybridFields2D, basis::GLLBasis4, grid::PhaseGrid2D3V, field_name::Symbol; B0=nothing, method=:linear)
+
+Construct a high-performance 2D interpolant for macroscopic field variable `field_name` (`:n`, `:Bx`, `:By`, `:Bz`, `:Ex`, `:Ey`, `:Ez`, `:ux`, `:uy`, `:uz`, `:p`)
+over physical domain `(x, y)` using `FastInterpolations.jl`.
+`method` can be `:linear` or `:cubic`.
+"""
+function extract_field_interpolator_2d(
+    fields::HybridFields2D{FTF},
+    basis::GLLBasis4{FT},
+    grid::PhaseGrid2D3V{FT},
+    field_name::Symbol;
+    B0::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+    method::Symbol = :linear
+) where {FTF, FT}
+    Nx, Ny = size(fields.n, 3), size(fields.n, 4)
+    ξ = basis.ξ
+    dx, dy = grid.dx, grid.dy
+
+    # Unique 1D coordinates collapsing GLL interfaces (Nx elements * 3 + 1 boundary node)
+    Nx_u = 1 + 3 * Nx
+    Ny_u = 1 + 3 * Ny
+    x_2d = zeros(Float64, Nx_u)
+    y_2d = zeros(Float64, Ny_u)
+
+    for ix in 1:Nx
+        base_x = (ix - 1) * 3
+        for ax in 1:(ix == Nx ? 4 : 3)
+            x_2d[base_x + ax] = grid.xmin + (ix - 1) * dx + 0.5 * (ξ[ax] + 1.0) * dx
+        end
+    end
+    for iy in 1:Ny
+        base_y = (iy - 1) * 3
+        for ay in 1:(iy == Ny ? 4 : 3)
+            y_2d[base_y + ay] = grid.ymin + (iy - 1) * dy + 0.5 * (ξ[ay] + 1.0) * dy
+        end
+    end
+
+    raw_field = getproperty(fields, field_name)
+    field_2d = zeros(Float64, Nx_u, Ny_u)
+    count_map = zeros(Float64, Nx_u, Ny_u)
+
+    for iy in 1:Ny, ix in 1:Nx, ay in 1:4, ax in 1:4
+        gx = (ix - 1) * 3 + ax
+        gy = (iy - 1) * 3 + ay
+        val = Float64(raw_field[ax, ay, ix, iy])
+        if B0 !== nothing
+            val += Float64(B0[ax, ay, ix, iy])
+        end
+        field_2d[gx, gy] += val
+        count_map[gx, gy] += 1.0
+    end
+    field_2d ./= count_map
+
+    if method === :cubic
+        return cubic_interp((x_2d, y_2d), field_2d)
+    else
+        return linear_interp((x_2d, y_2d), field_2d)
+    end
+end
+
+"""
+    resample_to_uniform_grid_2d(itp, x_bounds::Tuple{Real, Real}, y_bounds::Tuple{Real, Real}; nx::Int=100, ny::Int=100)
+
+Resample any 2D interpolant `itp(x, y)` onto a uniform Cartesian grid of size `(nx, ny)`.
+Returns `(x = x_unif, y = y_unif, data = grid_data)`.
+"""
+function resample_to_uniform_grid_2d(
+    itp,
+    x_bounds::Tuple{Real, Real},
+    y_bounds::Tuple{Real, Real};
+    nx::Int = 100,
+    ny::Int = 100
+)
+    x_unif = collect(range(Float64(x_bounds[1]), Float64(x_bounds[2]), length = nx))
+    y_unif = collect(range(Float64(y_bounds[1]), Float64(y_bounds[2]), length = ny))
+    grid_data = zeros(Float64, nx, ny)
+
+    for iy in 1:ny
+        y_val = y_unif[iy]
+        for ix in 1:nx
+            x_val = x_unif[ix]
+            grid_data[ix, iy] = itp(x_val, y_val)
+        end
+    end
+    return (x = x_unif, y = y_unif, data = grid_data)
+end
+
+"""
+    sample_trajectory_2d(itp, trajectory::AbstractVector{<:Union{Tuple{Real, Real}, AbstractVector{<:Real}}}; x_clamp=nothing, y_clamp=nothing)
+
+Sample a 2D interpolant along a discrete flight trajectory / orbit `[(x1, y1), (x2, y2), ...]`.
+Returns a vector of sampled values.
+"""
+function sample_trajectory_2d(
+    itp,
+    trajectory::AbstractVector{<:Union{Tuple{Real, Real}, AbstractVector{<:Real}}};
+    x_clamp::Union{Nothing, Tuple{Real, Real}} = nothing,
+    y_clamp::Union{Nothing, Tuple{Real, Real}} = nothing
+)
+    n_pts = length(trajectory)
+    sampled = zeros(Float64, n_pts)
+
+    for i in 1:n_pts
+        pt = trajectory[i]
+        x_val = Float64(pt[1])
+        y_val = Float64(pt[2])
+        if x_clamp !== nothing
+            x_val = clamp(x_val, Float64(x_clamp[1]), Float64(x_clamp[2]))
+        end
+        if y_clamp !== nothing
+            y_val = clamp(y_val, Float64(y_clamp[1]), Float64(y_clamp[2]))
+        end
+        sampled[i] = itp(x_val, y_val)
+    end
+    return sampled
 end
 
 end # module Diagnostics
