@@ -8,38 +8,11 @@ Welcome to the documentation for **`VlasovDG.jl`**, a high-order Discontinuous G
 
 By solving the **Eulerian Vlasov equation** directly on a nodal grid in phase space, `VlasovDG.jl` eliminates the statistical sampling noise inherent in PIC methods, providing clean phase-space representations of velocity distribution functions (VDFs), non-thermal beams, and gyrophase-bunched rings.
 
-```mermaid
-mindmap
-  root((VlasovDG.jl Architecture))
-    Mathematical Engine
-      Degree p=3 Nodal GLL Tensor Product
-      Strict SBP-SAT Energy Stability
-      Diagonal Mass Matrices
-      Free-Stream Preservation to Machine Precision
-    Kinetic Hybrid Physics
-      1D3V and 2D3V Multi-Dimensional Solvers
-      Generalized Ohm's Law (Hall, Pe, eta)
-      Dedner Hyperbolic GLM Divergence Cleaning
-      Subcycled Dispersive Whistler Stepping
-    High Performance
-      Dynamic Block-Sparse Phase Space (>500x memory saving)
-      2-Register Low-Storage Integrator (33.3% memory reduction)
-      Zero-Allocation GPU Kernels (CUDA, ROCm, Metal, oneAPI)
-    Advanced Algorithms
-      Velocity-Space Multi-Rate LTS (3x-5x acceleration)
-      Boris Rotational Operator Splitting (5x-10x super-CFL)
-      Quadtree Spatial AMR with 2:1 Mortar Projections
-      Distributed Halo Packing for GPU-Direct RDMA
-```
+## Core Capabilities
 
-## Documentation Roadmap
-
-- **[Getting Started](getting_started.md):** Installation, basic configurations, and running your first simulation.
-- **[Mathematical Formulation](mathematical_formulation.md):** Deep dive into the nodal GLL basis, Summation-By-Parts operators, Ohm's law, and GLM divergence cleaning.
-- **[Interactive Tutorials & Demos](demos/velocity_rotation.md):** Step-by-step runnable tutorials covering velocity space gyration, Alfvén wave propagation, collisionless shock tubes, and supersonic flow past obstacles.
-- **[CFL Alleviation & Steppers](cfl_alleviation.md):** How Velocity Multi-Rate LTS and Boris rotational splitting conquer gyrofrequency constraints.
-- **[Spatial AMR & Scaling](spatial_amr_scaling.md):** Hierarchical quadtrees, machine-precision 2:1 mortar projections, and distributed domain decomposition.
-- **[Visualization & I/O](visualization.md):** Checkpoint restart pipelines with JLD2, ParaView export with WriteVTK, and pure-Julia plotting with ReadVTK and CairoMakie.
-- **[Physical Validations](physical_validations.md):** GEM magnetic reconnection, collisionless bow shock rippling, and analytical dispersion comparisons with PlasmaBO.jl.
-- **[Computational Performance](performance.md):** BenchmarkTools & AirspeedVelocity profiling suites, memory footprint reductions, and continuous integration tracking.
-- **[API Reference](api.md):** Complete exported types and functions index.
+- **Mathematical Engine:** Arbitrary-degree nodal Gauss-Lobatto-Legendre (GLL) tensor product elements with Summation-By-Parts (SBP) Simultaneous Approximation Term (SAT) energy stability and diagonal mass matrices.
+- **Kinetic Hybrid Physics:** Multi-dimensional 1D3V and 2D3V solvers with Generalized Ohm's law (Hall effect, electron pressure, resistivity) and Dedner hyperbolic GLM divergence cleaning.
+- **Adaptive Memory Management:** Dynamic block-sparse phase-space pooling reducing memory requirements by up to 500× for localized distribution functions.
+- **Advanced Time Integration:** Velocity-space multi-rate local time-stepping (LTS) and Boris rotational splitting to alleviate strict gyrofrequency CFL constraints.
+- **Spatial AMR:** Quadtree-based non-conforming mesh refinement with machine-precision conservative 2:1 mortar interface projections.
+- **Accelerated Computing:** High-performance multi-threaded CPU execution and GPU acceleration via `KernelAbstractions.jl`.

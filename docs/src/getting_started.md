@@ -1,6 +1,6 @@
 # Getting Started with VlasovDG.jl
 
-This guide walks you through installing `VlasovDG.jl`, selecting compute backends (CPU/GPU), configuring your first simulation, stepping phase space, and exporting results for visualization in ParaView.
+This guide walks you through installing `VlasovDG.jl`, selecting compute backends (CPU/GPU), the basic simulation workflow, and exporting results for visualization.
 
 ---
 
@@ -30,7 +30,7 @@ using VlasovDG
 backend = CPU()
 ```
 
-To run on GPU accelerators, simply import your vendor package. `VlasovDG.jl` uses Julia package extensions to initialize optimized hardware device kernels with zero overhead:
+To run on GPU accelerators, import your vendor package. `VlasovDG.jl` uses Julia package extensions to initialize optimized hardware device kernels with zero overhead:
 
 ### NVIDIA CUDA
 ```julia
@@ -56,80 +56,77 @@ using oneAPI, VlasovDG
 backend = oneAPI.oneAPIBackend()
 ```
 
+> [!NOTE]
+> GPU kernels are written portably with `KernelAbstractions.jl`. Multi-threaded CPU (`CPU()`) and NVIDIA GPUs (`CUDA.CUDABackend()`) are the primary verified targets. Support for AMDGPU, Metal, and oneAPI follows the KernelAbstractions ecosystem and is experimental.
+
 ---
 
-## 1D3V Example: Nonlinear Alfvén Wave
+## Basic Simulation Workflow
 
-A circularly polarized Alfvén wave is a canonical nonlinear test problem where magnetic perturbations propagate without change of waveform:
+Running a simulation in `VlasovDG.jl` follows a four-step pipeline:
+
+### 1. Configure the Simulation
+Choose your compute backend and define spatial and velocity domain bounds, element counts, polynomial degree, and CFL limit:
 
 ```julia
 using VlasovDG
 
-# Configure 1D3V simulation
+# Create a simulation instance (e.g., 1D3V hybrid system)
 sim = Simulation(
     CPU();
-    dim = 1,
-    Nx = 16,
-    x_bounds = (0.0, 10.0),
-    Nv = (8, 8, 8),
+    dim = 1,                                        # 1D spatial domain (x)
+    Nx = 32,                                        # Number of spatial elements
+    x_bounds = (0.0, 10.0),                         # Spatial domain extent [0, 10]
+    Nv = (8, 8, 8),                                 # Velocity elements (vx, vy, vz)
     v_bounds = ((-4.0, 4.0), (-4.0, 4.0), (-4.0, 4.0)),
     cfl = 0.4
 )
-
-# Initialize physical state: B0 = 1.0 along x, transverse rotation in By, Bz
-# Distribution function initialized as Maxwellian drifting with Alfvén velocity
-println("Number of active phase-space blocks: ", sim.pool.n_active)
-
-# Step simulation forward in time
-dt = 0.05
-for step in 1:20
-    step!(sim, dt)
-    if step % 5 == 0
-        println("Completed step $step / 20")
-    end
-end
-
-# Export state to ParaView Rectilinear Grid (.vtr)
-write_vtk_fields(sim, "alfven_wave_step20")
 ```
 
----
-
-## 2D3V Example: GEM Magnetic Reconnection
-
-For 2D space plasma physics (such as planetary magnetotails or solar coronal loops), initialize a 2D3V simulation with a Harris current sheet:
+### 2. Initialize Fields & Distribution Functions
+The hybrid solver couples macroscopic electromagnetic fields $(\mathbf{B}, \mathbf{E})$ with kinetic ion distribution functions $f(\mathbf{x}, \mathbf{v}, t)$ stored in a dynamic block-sparse phase-space pool:
 
 ```julia
-using VlasovDG
+# Inspect the active velocity blocks allocated in phase space
+println("Active phase-space blocks: ", sim.pool.n_active)
+```
 
-# Create 2D3V Simulation with Dedner GLM divergence cleaning
-sim = Simulation(
-    CPU();
-    dim = 2,
-    Nx = 32, Ny = 16,
-    x_bounds = (-12.8, 12.8),
-    y_bounds = (-6.4, 6.4),
-    Nv = (8, 8, 8),
-    v_bounds = ((-3.0, 3.0), (-3.0, 3.0), (-3.0, 3.0)),
-    cfl = 0.3
-)
+### 3. Step Forward in Time
+Advance the coupled system in time using high-order SSP-RK or low-storage integrators:
 
-# Step the 2D hybrid system
-for step in 1:10
-    step!(sim)
+```julia
+# Advance with a specified time step dt
+dt = 0.05
+for step in 1:100
+    step!(sim, dt)
+    if step % 20 == 0
+        println("Completed step $step / 100")
+    end
 end
+```
 
-# Write 2D fields (Bx, By, Bz, psi, Ex, Ey, Ez, n, ux, uy, uz, Jz)
-write_vtk_fields(sim, "gem_reconnection_step10")
+### 4. Diagnostics & Visualization Export
+Export macroscopic plasma moments and fields to ParaView rectilinear `.vtr` files, or write 3D velocity distribution slices:
 
-# Write 3D ion velocity distribution slice at the central X-point
-write_vtk_vdf(sim, "gem_xpoint_vdf", 16, 8)
+```julia
+# Export macroscopic fields (B, E, n, u, J)
+write_vtk_fields(sim, "output_fields_step100")
+
+# Export 3D ion velocity distribution function slice at a spatial element
+write_vtk_vdf(sim, "output_vdf_step100", 16)
 ```
 
 ---
 
-## Next Steps
+## Runnable Tutorials & Demos
 
-- Explore the theoretical foundations in [Mathematical Formulation](mathematical_formulation.md).
-- Learn how to lift time-step constraints in [CFL Alleviation & Steppers](cfl_alleviation.md).
-- Understand adaptive mesh refinement in [Spatial AMR & Scaling](spatial_amr_scaling.md).
+For complete, physics-verified simulation setups, explore the dedicated tutorial demos:
+
+- **[Velocity Space Gyration](demos/velocity_rotation.md):** Single-particle Lorentz acceleration and Boris rotational splitting.
+- **[Circularly Polarized Alfvén Wave](demos/alfven_wave.md):** Non-linear wave propagation in 1D3V hybrid plasma.
+- **[1D Hybrid Shock Tube](demos/shock_tube.md):** Collisionless Riemann problem, shock formation, and open boundary buffers.
+- **[2D Lunar Wake & Waves](demos/flow_past_obstacle_2d.md):** Supersonic plasma expansion past an absorbing obstacle.
+- **[2D Planetary Magnetosphere](demos/magnetosphere_2d.md):** Supersonic flow past a conducting dipolar obstacle with day-side reconnection.
+- **[GEM Magnetic Reconnection](demos/gem_reconnection.md):** 2D Harris current sheet and Hall quadrupolar magnetic field.
+- **[Kinetic Landau Damping](demos/landau_damping.md):** Linear collisionless phase mixing and electric energy damping.
+- **[Two-Stream Instability](demos/two_stream.md):** Electrostatic wave growth and nonlinear phase-space vortex trapping.

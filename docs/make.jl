@@ -29,6 +29,7 @@ makedocs(;
             "1D Hybrid Shock Tube" => "demos/shock_tube.md",
             "2D Lunar Wake & Waves" => "demos/flow_past_obstacle_2d.md",
             "2D Planetary Magnetosphere" => "demos/magnetosphere_2d.md",
+            "GEM Magnetic Reconnection" => "demos/gem_reconnection.md",
             "Kinetic Landau Damping" => "demos/landau_damping.md",
             "Two-Stream Instability" => "demos/two_stream.md",
         ],
