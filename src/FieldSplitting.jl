@@ -7,13 +7,13 @@ using ..Grids: PhaseGrid1D3V
 using ..Grids2D: PhaseGrid2D3V
 
 export AbstractBackgroundField,
-       UniformBackgroundField,
-       DipoleField,
-       LineDipole2D,
-       evaluate_background_field,
-       fill_background_field_1d!,
-       fill_background_field_2d!,
-       fill_background_field_3d!
+    UniformBackgroundField,
+    DipoleField,
+    LineDipole2D,
+    evaluate_background_field,
+    fill_background_field_1d!,
+    fill_background_field_2d!,
+    fill_background_field_3d!
 
 raw"""
     AbstractBackgroundField
@@ -50,11 +50,11 @@ struct DipoleField{FT} <: AbstractBackgroundField
 end
 
 function DipoleField(;
-    center::Union{Tuple{Real, Real, Real}, AbstractVector{<:Real}} = (0.0, 0.0, 0.0),
-    moment::Union{Tuple{Real, Real, Real}, AbstractVector{<:Real}} = (0.0, 0.0, -1.0),
-    core_radius::Real = 1.0,
-    FT::Type = Float64
-)
+        center::Union{Tuple{Real, Real, Real}, AbstractVector{<:Real}} = (0.0, 0.0, 0.0),
+        moment::Union{Tuple{Real, Real, Real}, AbstractVector{<:Real}} = (0.0, 0.0, -1.0),
+        core_radius::Real = 1.0,
+        FT::Type = Float64
+    )
     return DipoleField{FT}(
         SVector{3, FT}(center[1], center[2], center[3]),
         SVector{3, FT}(moment[1], moment[2], moment[3]),
@@ -78,11 +78,11 @@ struct LineDipole2D{FT} <: AbstractBackgroundField
 end
 
 function LineDipole2D(;
-    center::Union{Tuple{Real, Real}, AbstractVector{<:Real}} = (0.0, 0.0),
-    moment::Real = 1.0,
-    core_radius::Real = 0.5,
-    FT::Type = Float64
-)
+        center::Union{Tuple{Real, Real}, AbstractVector{<:Real}} = (0.0, 0.0),
+        moment::Real = 1.0,
+        core_radius::Real = 0.5,
+        FT::Type = Float64
+    )
     return LineDipole2D{FT}(
         SVector{2, FT}(center[1], center[2]),
         FT(moment),
@@ -137,7 +137,7 @@ Evaluate 2D line dipole magnetic field at coordinate `(x, y)`.
     r4 = r^4
 
     Bx = -FT(2.0) * field.moment * rx * ry / r4
-    By =  field.moment * (rx^2 - ry^2) / r4
+    By = field.moment * (rx^2 - ry^2) / r4
 
     return SVector{3, FT}(Bx, By, zero(FT))
 end
@@ -148,11 +148,11 @@ end
 Populate 1D GLL nodal array with background magnetic field ``\\mathbf{B}_0(x)``.
 """
 function fill_background_field_1d!(
-    B0_arr::AbstractArray{FT, 3},
-    field::AbstractBackgroundField,
-    grid::PhaseGrid1D3V,
-    basis::GLLBasis4
-) where {FT}
+        B0_arr::AbstractArray{FT, 3},
+        field::AbstractBackgroundField,
+        grid::PhaseGrid1D3V,
+        basis::GLLBasis4
+    ) where {FT}
     Nx = size(B0_arr, 2)
     dx = FT(grid.dx)
     ξ = basis.ξ
@@ -176,13 +176,13 @@ end
 Populate 2D GLL nodal arrays with background magnetic field ``\\mathbf{B}_0(x, y)``.
 """
 function fill_background_field_2d!(
-    B0x::AbstractArray{FT, 4},
-    B0y::AbstractArray{FT, 4},
-    B0z::AbstractArray{FT, 4},
-    field::AbstractBackgroundField,
-    grid::PhaseGrid2D3V,
-    basis::GLLBasis4
-) where {FT}
+        B0x::AbstractArray{FT, 4},
+        B0y::AbstractArray{FT, 4},
+        B0z::AbstractArray{FT, 4},
+        field::AbstractBackgroundField,
+        grid::PhaseGrid2D3V,
+        basis::GLLBasis4
+    ) where {FT}
     Nx, Ny = size(B0x, 3), size(B0x, 4)
     dx = FT(grid.dx)
     dy = FT(grid.dy)
@@ -209,15 +209,15 @@ end
 Populate 3D GLL nodal arrays of size `(4, 4, 4, Nx, Ny, Nz)` with background magnetic field ``\\mathbf{B}_0(x, y, z)``.
 """
 function fill_background_field_3d!(
-    B0x::AbstractArray{FT, 6},
-    B0y::AbstractArray{FT, 6},
-    B0z::AbstractArray{FT, 6},
-    field::AbstractBackgroundField,
-    xmin::Real, xmax::Real, Nx::Integer,
-    ymin::Real, ymax::Real, Ny::Integer,
-    zmin::Real, zmax::Real, Nz::Integer,
-    basis::GLLBasis4
-) where {FT}
+        B0x::AbstractArray{FT, 6},
+        B0y::AbstractArray{FT, 6},
+        B0z::AbstractArray{FT, 6},
+        field::AbstractBackgroundField,
+        xmin::Real, xmax::Real, Nx::Integer,
+        ymin::Real, ymax::Real, Ny::Integer,
+        zmin::Real, zmax::Real, Nz::Integer,
+        basis::GLLBasis4
+    ) where {FT}
     dx = (FT(xmax) - FT(xmin)) / Nx
     dy = (FT(ymax) - FT(ymin)) / Ny
     dz = (FT(zmax) - FT(zmin)) / Nz

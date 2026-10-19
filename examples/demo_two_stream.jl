@@ -18,22 +18,23 @@ Configure and initialize a high-level `Simulation` for the counter-streaming bea
 instability in the electrostatic Vlasov-Poisson system.
 """
 function setup_two_stream(;
-    Nx::Integer = 24,
-    Nv::NTuple{3, Integer} = (48, 1, 1),
-    k::Real = 0.5,
-    v0::Real = 1.3,
-    vth::Real = 0.35,
-    alpha::Real = 0.05,
-    stepper::Symbol = :poisson_rk2,
-    cfl::Real = 0.25,
-    FT::Type = Float64
-)
+        Nx::Integer = 24,
+        Nv::NTuple{3, Integer} = (48, 1, 1),
+        k::Real = 0.5,
+        v0::Real = 1.3,
+        vth::Real = 0.35,
+        alpha::Real = 0.05,
+        stepper::Symbol = :poisson_rk2,
+        cfl::Real = 0.25,
+        FT::Type = Float64
+    )
     backend = CPU()
     L = FT(2π / k)
     x_bounds = (zero(FT), L)
     v_bounds = ((-4.0, 4.0), (-1.0, 1.0), (-1.0, 1.0))
 
-    sim = Simulation(backend;
+    sim = Simulation(
+        backend;
         dim = 1,
         Nx = Nx,
         Nv = Nv,
@@ -100,10 +101,10 @@ Default parameters advance to t = 13.8, capturing the full exponential growth, n
 saturation, and iconic phase-space vortex roll-up (BGK hole).
 """
 function run_demo_two_stream(;
-    n_steps::Integer = 460,
-    dt::Real = 0.03,
-    kwargs...
-)
+        n_steps::Integer = 460,
+        dt::Real = 0.03,
+        kwargs...
+    )
     sim = setup_two_stream(; kwargs...)
     grid = sim.grid
     basis = sim.basis
@@ -171,12 +172,12 @@ function run_demo_two_stream(;
         times = times,
         WE_history = WE_history,
         n_final = n_final,
-        t_final = sim.t
+        t_final = sim.t,
     )
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__
     println("Running Counter-Streaming Beam (Two-Stream) Instability Demonstration...")
     res = run_demo_two_stream()
-    println("Done! Propagated to t = $(round(res.t_final, digits=3)). Final energy W_E = $(round(res.WE_history[end], digits=5)).")
+    println("Done! Propagated to t = $(round(res.t_final, digits = 3)). Final energy W_E = $(round(res.WE_history[end], digits = 5)).")
 end

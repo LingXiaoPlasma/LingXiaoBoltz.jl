@@ -23,25 +23,25 @@ using VlasovDG
         # Analytical evaluation on child 1: ξ_fine1 in [-1, 0]
         for i in 1:4
             xi_child1 = (ξ[i] - 1.0) * 0.5
-            @test isapprox(u_fine1[i], poly_eval(xi_child1); atol = 1e-13)
+            @test isapprox(u_fine1[i], poly_eval(xi_child1); atol = 1.0e-13)
         end
 
         # Analytical evaluation on child 2: ξ_fine2 in [0, 1]
         for i in 1:4
             xi_child2 = (ξ[i] + 1.0) * 0.5
-            @test isapprox(u_fine2[i], poly_eval(xi_child2); atol = 1e-13)
+            @test isapprox(u_fine2[i], poly_eval(xi_child2); atol = 1.0e-13)
         end
 
         # 2. Strict Machine-Precision Flux Conservation:
         # ∫_{-1}^1 u_coarse dξ == ∫_{-1}^0 u_fine1 dξ + ∫_0^1 u_fine2 dξ
         integral_coarse = sum(w .* u_coarse)
         integral_fine = 0.5 * sum(w .* u_fine1) + 0.5 * sum(w .* u_fine2)
-        @test isapprox(integral_coarse, integral_fine; atol = 1e-14)
+        @test isapprox(integral_coarse, integral_fine; atol = 1.0e-14)
 
         # 3. Restriction Exactness
         u_restricted = restrict_fine_to_coarse(mortar, u_fine1, u_fine2)
         integral_restricted = sum(w .* u_restricted)
-        @test isapprox(integral_coarse, integral_restricted; atol = 1e-14)
+        @test isapprox(integral_coarse, integral_restricted; atol = 1.0e-14)
     end
 
     @testset "Spatial Quadtree AMR & 2:1 Mesh Balancing" begin

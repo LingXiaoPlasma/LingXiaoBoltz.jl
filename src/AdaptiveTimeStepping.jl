@@ -8,9 +8,9 @@ using ..TimeIntegration: compute_vlasov_dt
 using ..SimulationModule: Simulation, step!
 
 export PIDTimeStepController,
-       compute_pid_dt,
-       reset_controller!,
-       step_adaptive!
+    compute_pid_dt,
+    reset_controller!,
+    step_adaptive!
 
 raw"""
     PIDTimeStepController{FT}
@@ -38,17 +38,17 @@ mutable struct PIDTimeStepController{FT}
 end
 
 function PIDTimeStepController(;
-    cfl::Real = 0.3,
-    safety::Real = 0.9,
-    fac_min::Real = 0.2,
-    fac_max::Real = 1.5,
-    kP::Real = 0.15,
-    kI::Real = 0.35,
-    kD::Real = 0.05,
-    dt_min::Real = 1e-6,
-    dt_max::Real = 1.0,
-    FT::Type = Float64
-)
+        cfl::Real = 0.3,
+        safety::Real = 0.9,
+        fac_min::Real = 0.2,
+        fac_max::Real = 1.5,
+        kP::Real = 0.15,
+        kI::Real = 0.35,
+        kD::Real = 0.05,
+        dt_min::Real = 1.0e-6,
+        dt_max::Real = 1.0,
+        FT::Type = Float64
+    )
     return PIDTimeStepController{FT}(
         FT(cfl),
         FT(safety),
@@ -83,13 +83,13 @@ end
 Compute the next optimal time step using PID regulation on CFL ratio `e_n = dt_current / dt_cfl`.
 """
 function compute_pid_dt(
-    controller::PIDTimeStepController{FT},
-    dt_cfl::Real,
-    dt_current::Real
-) where {FT}
+        controller::PIDTimeStepController{FT},
+        dt_cfl::Real,
+        dt_current::Real
+    ) where {FT}
     dt_cfl_ft = FT(dt_cfl)
     dt_cur_ft = FT(dt_current)
-    e_n = max(FT(1e-4), dt_cur_ft / dt_cfl_ft)
+    e_n = max(FT(1.0e-4), dt_cur_ft / dt_cfl_ft)
 
     factor = controller.safety * (one(FT) / e_n)^controller.kI
 
@@ -118,10 +118,10 @@ Perform one coupled simulation step with PID-controlled adaptive time step $\Del
 Automatically evaluates physical CFL constraints across wave and gyration modes.
 """
 function step_adaptive!(
-    sim::Simulation,
-    controller::PIDTimeStepController;
-    kwargs...
-)
+        sim::Simulation,
+        controller::PIDTimeStepController;
+        kwargs...
+    )
     FT = eltype(sim.grid.xmin)
     B0x = get(kwargs, :B0x, nothing)
     B0y = get(kwargs, :B0y, nothing)

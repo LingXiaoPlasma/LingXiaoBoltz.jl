@@ -6,27 +6,27 @@ using TimerOutputs: TimerOutputs, TimerOutput, @timeit, reset_timer!, print_time
 
 using ..BasisGLL: GLLBasis4, gll_basis4
 using ..Grids: PhaseGrid1D3V, HybridFields1D, PhaseSpacePool1D3V, BlockManager,
-               create_dense_grid_1d3v
+    create_dense_grid_1d3v
 using ..Grids2D: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V,
-                 create_dense_grid_2d3v
+    create_dense_grid_2d3v
 using ..Grids3D: PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V,
-                 create_dense_grid_3d3v
+    create_dense_grid_3d3v
 using ..BlockSparse: create_sparse_grid_1d3v
 using ..TimeIntegration: ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, ssp_rk2_lowstorage_hybrid_step!,
-                         ssp_rk2_lowstorage_poisson_step!, compute_vlasov_dt,
-                         ssp_rk3_hybrid_step_2d!, ssp_rk2_lowstorage_hybrid_step_2d!,
-                         ssp_rk3_hybrid_step_3d!, ssp_rk2_lowstorage_hybrid_step_3d!
+    ssp_rk2_lowstorage_poisson_step!, compute_vlasov_dt,
+    ssp_rk3_hybrid_step_2d!, ssp_rk2_lowstorage_hybrid_step_2d!,
+    ssp_rk3_hybrid_step_3d!, ssp_rk2_lowstorage_hybrid_step_3d!
 using ..SpatialAMR: QuadtreeGrid2D, AMRFields2D, create_quadtree_2d, allocate_amr_fields_2d,
-                    adapt_grid!, step_amr_fields!
+    adapt_grid!, step_amr_fields!
 import ..IO: save_checkpoint, load_checkpoint, write_vtk_fields, write_vtk_vdf
 
 export Simulation, step!, run_simulation!,
-       AbstractCallback, VTKCallback, SummaryCallback,
-       save_checkpoint, write_vtk_fields, write_vtk_vdf,
-       reset_timer!, print_timer
+    AbstractCallback, VTKCallback, SummaryCallback,
+    save_checkpoint, write_vtk_fields, write_vtk_vdf,
+    reset_timer!, print_timer
 
 macro optional_timeit(to, label, expr)
-    quote
+    return quote
         local _to = $(esc(to))
         if _to !== nothing
             TimerOutputs.@timeit _to $(esc(label)) $(esc(expr))
@@ -62,10 +62,10 @@ end
 
 # Outer constructor with 13 arguments (defaults timer to TimerOutput())
 function Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend}(
-    grid, basis, fields, pool, mgr, backend,
-    t, step, dt, cfl, n_subcycles, stepper::Symbol,
-    metadata::Dict{String, Any} = Dict{String, Any}()
-) where {FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend}
+        grid, basis, fields, pool, mgr, backend,
+        t, step, dt, cfl, n_subcycles, stepper::Symbol,
+        metadata::Dict{String, Any} = Dict{String, Any}()
+    ) where {FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend}
     return Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend}(
         grid, basis, fields, pool, mgr, backend,
         t, step, dt, cfl, n_subcycles, stepper, metadata, TimerOutput()
@@ -74,9 +74,9 @@ end
 
 # Outer constructor for backward compatibility with 12 arguments (defaults stepper to :ssprk3, timer to TimerOutput())
 function Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend}(
-    grid, basis, fields, pool, mgr, backend,
-    t, step, dt, cfl, n_subcycles, metadata::Dict{String, Any} = Dict{String, Any}()
-) where {FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend}
+        grid, basis, fields, pool, mgr, backend,
+        t, step, dt, cfl, n_subcycles, metadata::Dict{String, Any} = Dict{String, Any}()
+    ) where {FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend}
     return Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend}(
         grid, basis, fields, pool, mgr, backend,
         t, step, dt, cfl, n_subcycles, :ssprk3, metadata, TimerOutput()
@@ -118,36 +118,38 @@ end
 Construct a high-level `Simulation` object for either 1D3V or 2D3V dense or dynamically block-sparse grids.
 `stepper` can be `:ssprk3` (3-register Shu-Osher SSP-RK3) or `:lowstorage_rk2` (2-register SSP-RK2, saving 33% memory).
 """
-function Simulation(backend;
-                    dim::Union{Nothing, Integer} = nothing,
-                    Nx::Integer = 16,
-                    Ny::Union{Nothing, Integer} = nothing,
-                    Nz::Union{Nothing, Integer} = nothing,
-                    Nv::Union{Integer, NTuple{3, Integer}} = (8, 8, 8),
-                    x_bounds::Tuple{Real, Real} = (0.0, 10.0),
-                    y_bounds::Union{Nothing, Tuple{Real, Real}} = nothing,
-                    z_bounds::Union{Nothing, Tuple{Real, Real}} = nothing,
-                    v_bounds::Union{Tuple{Real, Real}, NTuple{3, Tuple{Real, Real}}} = ((-4.0, 4.0), (-4.0, 4.0), (-4.0, 4.0)),
-                    FT::Type = Float64,
-                    FTF::Type = Float64,
-                    sparse::Bool = false,
-                    stepper::Symbol = :ssprk3,
-                    low_storage::Bool = (stepper == :lowstorage_rk2 || stepper == :poisson_rk2),
-                    max_blocks::Union{Nothing, Integer} = nothing,
-                    max_blocks_factor::Integer = 4,
-                    initial_blocks = nothing,
-                    Bx::Real = 1.0,
-                    qm::Real = 1.0,
-                    ch::Real = 1.0,
-                    cp::Real = 0.1,
-                    cfl::Real = 0.4,
-                    amr::Bool = false,
-                    max_amr_level::Integer = 3,
-                    adapt_interval::Integer = 5,
-                    periodic_x::Bool = true,
-                    periodic_y::Bool = true,
-                    periodic_z::Bool = true,
-                    periodic_v::Bool = false)
+function Simulation(
+        backend;
+        dim::Union{Nothing, Integer} = nothing,
+        Nx::Integer = 16,
+        Ny::Union{Nothing, Integer} = nothing,
+        Nz::Union{Nothing, Integer} = nothing,
+        Nv::Union{Integer, NTuple{3, Integer}} = (8, 8, 8),
+        x_bounds::Tuple{Real, Real} = (0.0, 10.0),
+        y_bounds::Union{Nothing, Tuple{Real, Real}} = nothing,
+        z_bounds::Union{Nothing, Tuple{Real, Real}} = nothing,
+        v_bounds::Union{Tuple{Real, Real}, NTuple{3, Tuple{Real, Real}}} = ((-4.0, 4.0), (-4.0, 4.0), (-4.0, 4.0)),
+        FT::Type = Float64,
+        FTF::Type = Float64,
+        sparse::Bool = false,
+        stepper::Symbol = :ssprk3,
+        low_storage::Bool = (stepper == :lowstorage_rk2 || stepper == :poisson_rk2),
+        max_blocks::Union{Nothing, Integer} = nothing,
+        max_blocks_factor::Integer = 4,
+        initial_blocks = nothing,
+        Bx::Real = 1.0,
+        qm::Real = 1.0,
+        ch::Real = 1.0,
+        cp::Real = 0.1,
+        cfl::Real = 0.4,
+        amr::Bool = false,
+        max_amr_level::Integer = 3,
+        adapt_interval::Integer = 5,
+        periodic_x::Bool = true,
+        periodic_y::Bool = true,
+        periodic_z::Bool = true,
+        periodic_v::Bool = false
+    )
     basis = gll_basis4(FT)
     actual_dim = dim === nothing ? ((Nz !== nothing || z_bounds !== nothing) ? 3 : ((Ny !== nothing || y_bounds !== nothing) ? 2 : 1)) : dim
 
@@ -156,7 +158,8 @@ function Simulation(backend;
         actual_Nz = Nz === nothing ? Nx : Nz
         actual_yb = y_bounds === nothing ? x_bounds : y_bounds
         actual_zb = z_bounds === nothing ? x_bounds : z_bounds
-        res = create_dense_grid_3d3v(backend;
+        res = create_dense_grid_3d3v(
+            backend;
             Nx = Nx,
             Ny = actual_Ny,
             Nz = actual_Nz,
@@ -182,7 +185,8 @@ function Simulation(backend;
         actual_yb = y_bounds === nothing ? x_bounds : y_bounds
         tree = create_quadtree_2d(Nx, actual_Ny; x_bounds = x_bounds, y_bounds = actual_yb, max_level = Int(max_amr_level))
         amr_fields = allocate_amr_fields_2d(tree, FT)
-        res = create_dense_grid_2d3v(backend;
+        res = create_dense_grid_2d3v(
+            backend;
             Nx = Nx,
             Ny = actual_Ny,
             Nv = Nv,
@@ -208,7 +212,8 @@ function Simulation(backend;
     elseif actual_dim == 2
         actual_Ny = Ny === nothing ? Nx : Ny
         actual_yb = y_bounds === nothing ? x_bounds : y_bounds
-        res = create_dense_grid_2d3v(backend;
+        res = create_dense_grid_2d3v(
+            backend;
             Nx = Nx,
             Ny = actual_Ny,
             Nv = Nv,
@@ -233,7 +238,8 @@ function Simulation(backend;
         init_blocks = initial_blocks === nothing ?
             [(ix, max(1, nvx ÷ 2), max(1, nvy ÷ 2), max(1, nvz ÷ 2)) for ix in 1:Nx] : initial_blocks
 
-        grid, pool, fields, mgr = create_sparse_grid_1d3v(backend;
+        grid, pool, fields, mgr = create_sparse_grid_1d3v(
+            backend;
             Nx = Nx,
             Nv = Nv,
             x_bounds = x_bounds,
@@ -248,7 +254,8 @@ function Simulation(backend;
             low_storage = low_storage
         )
     else
-        grid, pool, fields, mgr = create_dense_grid_1d3v(backend;
+        grid, pool, fields, mgr = create_dense_grid_1d3v(
+            backend;
             Nx = Nx,
             Nv = Nv,
             x_bounds = x_bounds,
@@ -274,13 +281,15 @@ end
 
 Advance the simulation by one coupled hybrid time step.
 """
-function step!(sim::Simulation;
-               dt = nothing,
-               cfl = sim.cfl,
-               n_sub = 5,
-               apply_limiter = true,
-               boundary_cond = nothing,
-               kwargs...)
+function step!(
+        sim::Simulation;
+        dt = nothing,
+        cfl = sim.cfl,
+        n_sub = 5,
+        apply_limiter = true,
+        boundary_cond = nothing,
+        kwargs...
+    )
     if sim.grid isa QuadtreeGrid2D
         actual_dt = dt === nothing ? typeof(sim.t)(0.01) : typeof(sim.t)(dt)
         sim.dt = actual_dt
@@ -409,14 +418,16 @@ mutable struct VTKCallback <: AbstractCallback
     last_output::Float64
 end
 
-function VTKCallback(; interval::Real = 1.0, prefix::AbstractString = "sim", outdir::AbstractString = "vtk_output",
-                      save_vdf::Bool = false, vdf_spatial_idx::Tuple = ())
+function VTKCallback(;
+        interval::Real = 1.0, prefix::AbstractString = "sim", outdir::AbstractString = "vtk_output",
+        save_vdf::Bool = false, vdf_spatial_idx::Tuple = ()
+    )
     mkpath(outdir)
     return VTKCallback(Float64(interval), String(prefix), String(outdir), save_vdf, vdf_spatial_idx, -Inf)
 end
 
 function (cb::VTKCallback)(sim::Simulation, t::Real, step::Int; force::Bool = false)
-    if force || (t - cb.last_output >= cb.interval - 1e-12)
+    return if force || (t - cb.last_output >= cb.interval - 1.0e-12)
         cb.last_output = Float64(t)
         base_name = string(cb.prefix, "_", lpad(step, 6, '0'))
         fpath = joinpath(cb.outdir, base_name)
@@ -439,8 +450,8 @@ end
 SummaryCallback(; interval::Int = 10) = SummaryCallback(interval)
 
 function (cb::SummaryCallback)(sim::Simulation, t::Real, step::Int; force::Bool = false)
-    if force || (step % cb.interval == 0)
-        println(stdout, "[Step $(lpad(step, 6))]  t = $(round(t, digits=4)), dt = $(round(sim.dt, digits=6)), subcycles = $(sim.n_subcycles)")
+    return if force || (step % cb.interval == 0)
+        println(stdout, "[Step $(lpad(step, 6))]  t = $(round(t, digits = 4)), dt = $(round(sim.dt, digits = 6)), subcycles = $(sim.n_subcycles)")
     end
 end
 
@@ -450,13 +461,15 @@ end
 Trixi-style simulation driver advancing `sim` from `tspan[1]` to `tspan[2]`.
 Profiles all sub-stages with `sim.timer`, invokes callbacks, and prints a formatted `TimerOutputs` table.
 """
-function run_simulation!(sim::Simulation;
-                         tspan::Tuple{Real, Real} = (0.0, 1.0),
-                         dt = nothing,
-                         callbacks = nothing,
-                         show_timer::Bool = true,
-                         verbose::Bool = true,
-                         kwargs...)
+function run_simulation!(
+        sim::Simulation;
+        tspan::Tuple{Real, Real} = (0.0, 1.0),
+        dt = nothing,
+        callbacks = nothing,
+        show_timer::Bool = true,
+        verbose::Bool = true,
+        kwargs...
+    )
     t_start, t_end = typeof(sim.t)(tspan[1]), typeof(sim.t)(tspan[2])
     sim.t = t_start
     cblist = callbacks === nothing ? AbstractCallback[] : (callbacks isa AbstractVector ? callbacks : [callbacks])

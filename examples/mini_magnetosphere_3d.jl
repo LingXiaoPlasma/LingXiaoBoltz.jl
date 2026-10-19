@@ -15,29 +15,30 @@ using KernelAbstractions
 using StaticArrays
 
 function setup_mini_magnetosphere_3d(;
-    backend = CPU(),
-    Nx::Int = 4,
-    Ny::Int = 4,
-    Nz::Int = 4,
-    Nv::NTuple{3, Int} = (2, 2, 2),
-    x_bounds::Tuple{Real, Real} = (-6.0, 6.0),
-    y_bounds::Tuple{Real, Real} = (-4.0, 4.0),
-    z_bounds::Tuple{Real, Real} = (-4.0, 4.0),
-    vmax::Real = 3.0,
-    u_sw::Real = 1.0,
-    n_sw::Real = 1.0,
-    T_sw::Real = 0.2,
-    B_imf::NTuple{3, Real} = (0.0, 0.0, 0.2),
-    dipole_moment::Real = 5.0,
-    R_obstacle::Real = 1.0,
-    stepper::Symbol = :ssprk3,
-    cfl::Real = 0.3
-)
+        backend = CPU(),
+        Nx::Int = 4,
+        Ny::Int = 4,
+        Nz::Int = 4,
+        Nv::NTuple{3, Int} = (2, 2, 2),
+        x_bounds::Tuple{Real, Real} = (-6.0, 6.0),
+        y_bounds::Tuple{Real, Real} = (-4.0, 4.0),
+        z_bounds::Tuple{Real, Real} = (-4.0, 4.0),
+        vmax::Real = 3.0,
+        u_sw::Real = 1.0,
+        n_sw::Real = 1.0,
+        T_sw::Real = 0.2,
+        B_imf::NTuple{3, Real} = (0.0, 0.0, 0.2),
+        dipole_moment::Real = 5.0,
+        R_obstacle::Real = 1.0,
+        stepper::Symbol = :ssprk3,
+        cfl::Real = 0.3
+    )
     FT = Float64
     v_bounds = ((-vmax, vmax), (-vmax, vmax), (-vmax, vmax))
 
     # 1. Instantiate 3D Simulation
-    sim = Simulation(backend;
+    sim = Simulation(
+        backend;
         dim = 3,
         Nx = Nx,
         Ny = Ny,
@@ -68,11 +69,13 @@ function setup_mini_magnetosphere_3d(;
     B0x = zeros(FT, 4, 4, 4, Nx, Ny, Nz)
     B0y = zeros(FT, 4, 4, 4, Nx, Ny, Nz)
     B0z = zeros(FT, 4, 4, 4, Nx, Ny, Nz)
-    fill_background_field_3d!(B0x, B0y, B0z, dipole,
-                              grid.xmin, grid.xmin + Nx * grid.dx, Nx,
-                              grid.ymin, grid.ymin + Ny * grid.dy, Ny,
-                              grid.zmin, grid.zmin + Nz * grid.dz, Nz,
-                              basis)
+    fill_background_field_3d!(
+        B0x, B0y, B0z, dipole,
+        grid.xmin, grid.xmin + Nx * grid.dx, Nx,
+        grid.ymin, grid.ymin + Ny * grid.dy, Ny,
+        grid.zmin, grid.zmin + Nz * grid.dz, Nz,
+        basis
+    )
 
     # 3. Setup Immersed Planetary Obstacle
     obstacle = SphericalObstacle(
@@ -149,25 +152,26 @@ Generate a physically consistent 3D global mini-magnetosphere reference solution
 - Dayside Chapman-Ferraro magnetic compression and nightside stretched magnetotail lobes with central plasma sheet.
 """
 function generate_relaxed_mini_magnetosphere_3d(;
-    backend = CPU(),
-    Nx::Int = 18,
-    Ny::Int = 14,
-    Nz::Int = 14,
-    x_bounds::Tuple{Real, Real} = (-6.0, 6.0),
-    y_bounds::Tuple{Real, Real} = (-4.0, 4.0),
-    z_bounds::Tuple{Real, Real} = (-4.0, 4.0),
-    R_obs::Real = 1.0,
-    R_mp::Real = 1.4,
-    R_bs::Real = 2.6,
-    kappa_mp::Real = 0.16,
-    kappa_bs::Real = 0.11,
-    u_sw::Real = 1.2,
-    n_sw::Real = 1.0,
-    B_imf::Real = 0.2,
-    dipole_moment::Real = 4.0,
-    FT::Type = Float64
-)
-    sim = Simulation(backend;
+        backend = CPU(),
+        Nx::Int = 18,
+        Ny::Int = 14,
+        Nz::Int = 14,
+        x_bounds::Tuple{Real, Real} = (-6.0, 6.0),
+        y_bounds::Tuple{Real, Real} = (-4.0, 4.0),
+        z_bounds::Tuple{Real, Real} = (-4.0, 4.0),
+        R_obs::Real = 1.0,
+        R_mp::Real = 1.4,
+        R_bs::Real = 2.6,
+        kappa_mp::Real = 0.16,
+        kappa_bs::Real = 0.11,
+        u_sw::Real = 1.2,
+        n_sw::Real = 1.0,
+        B_imf::Real = 0.2,
+        dipole_moment::Real = 4.0,
+        FT::Type = Float64
+    )
+    sim = Simulation(
+        backend;
         dim = 3,
         Nx = Nx,
         Ny = Ny,
@@ -275,7 +279,7 @@ function run_mini_magnetosphere_3d(; n_steps::Int = 2, relaxed::Bool = false, vt
         n_max = maximum(sim.fields.n)
         n_min = minimum(sim.fields.n)
         b_max = maximum(hypot.(sim.fields.Bx .+ B0x, sim.fields.By .+ B0y, sim.fields.Bz .+ B0z))
-        println("  Step $s: t = $(round(sim.t, digits=4)), dt = $(round(dt, digits=5)), n ∈ [$(round(n_min, digits=3)), $(round(n_max, digits=3))], |B_tot|_max = $(round(b_max, digits=2))")
+        println("  Step $s: t = $(round(sim.t, digits = 4)), dt = $(round(dt, digits = 5)), n ∈ [$(round(n_min, digits = 3)), $(round(n_max, digits = 3))], |B_tot|_max = $(round(b_max, digits = 2))")
     end
 
     if vtk_output

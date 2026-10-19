@@ -23,45 +23,45 @@ using VlasovDG
         for j in 1:4, i in 1:4
             xi_c = (ξ[i] - 1.0) * 0.5
             eta_c = (ξ[j] - 1.0) * 0.5
-            @test isapprox(u1[i, j], p2d(xi_c, eta_c); atol = 1e-13)
+            @test isapprox(u1[i, j], p2d(xi_c, eta_c); atol = 1.0e-13)
         end
 
         # Child 4 (NE: x in [0, 1], y in [0, 1])
         for j in 1:4, i in 1:4
             xi_c = (ξ[i] + 1.0) * 0.5
             eta_c = (ξ[j] + 1.0) * 0.5
-            @test isapprox(u4[i, j], p2d(xi_c, eta_c); atol = 1e-13)
+            @test isapprox(u4[i, j], p2d(xi_c, eta_c); atol = 1.0e-13)
         end
 
         # 2D Integral Conservation: ∫∫ u_coarse dx dy == ∑_{c=1}^4 (1/4) ∫∫ u_c dx dy
         int_coarse = sum(w .* (u_coarse * w))
         int_fine = 0.25 * (
             sum(w .* (u1 * w)) +
-            sum(w .* (u2 * w)) +
-            sum(w .* (u3 * w)) +
-            sum(w .* (u4 * w))
+                sum(w .* (u2 * w)) +
+                sum(w .* (u3 * w)) +
+                sum(w .* (u4 * w))
         )
-        @test isapprox(int_coarse, int_fine; atol = 1e-14)
+        @test isapprox(int_coarse, int_fine; atol = 1.0e-14)
 
         # 2D Conservative Restriction
         u_restored = restrict_2d_fine_to_coarse(mortar, u1, u2, u3, u4)
         int_restored = sum(w .* (u_restored * w))
-        @test isapprox(int_coarse, int_restored; atol = 1e-14)
+        @test isapprox(int_coarse, int_restored; atol = 1.0e-14)
     end
 
     @testset "2:1 Non-Conforming Mortar Interface Flux Jump Conservation" begin
         # Generate arbitrary face traces on coarse and fine boundaries
         u_coarse_face = SVector{4, FT}(1.2, -0.4, 2.5, 0.7)
-        u_fine1_face  = SVector{4, FT}(1.1, -0.3, 2.4, 0.6)
-        u_fine2_face  = SVector{4, FT}(0.9, -0.5, 2.6, 0.8)
+        u_fine1_face = SVector{4, FT}(1.1, -0.3, 2.4, 0.6)
+        u_fine2_face = SVector{4, FT}(0.9, -0.5, 2.6, 0.8)
 
         wavespeed = 1.5
         F_coarse, F1, F2 = compute_mortar_face_flux(mortar, u_coarse_face, u_fine1_face, u_fine2_face, wavespeed)
 
         # Verify ∫ F_coarse dξ == 0.5 ∫ F1 dξ + 0.5 ∫ F2 dξ to machine precision (< 10⁻¹⁴)
         flux_coarse_integral = sum(w .* F_coarse)
-        flux_fine_integral   = 0.5 * (sum(w .* F1) + sum(w .* F2))
-        @test isapprox(flux_coarse_integral, flux_fine_integral; atol = 1e-14)
+        flux_fine_integral = 0.5 * (sum(w .* F1) + sum(w .* F2))
+        @test isapprox(flux_coarse_integral, flux_fine_integral; atol = 1.0e-14)
     end
 
     @testset "Dynamic Quadtree AMR on Current Sheet Reconnection" begin
@@ -106,9 +106,11 @@ using VlasovDG
 
     @testset "Coupled Simulation AMR Stepping" begin
         # Test Simulation constructor with amr=true
-        sim = Simulation(backend; dim = 2, amr = true, Nx = 4, Ny = 4,
-                         x_bounds = (-1.0, 1.0), y_bounds = (-1.0, 1.0),
-                         max_amr_level = 2, adapt_interval = 2)
+        sim = Simulation(
+            backend; dim = 2, amr = true, Nx = 4, Ny = 4,
+            x_bounds = (-1.0, 1.0), y_bounds = (-1.0, 1.0),
+            max_amr_level = 2, adapt_interval = 2
+        )
         @test sim.grid isa QuadtreeGrid2D
         @test sim.fields isa AMRFields2D
         @test sim.step == 0
@@ -164,15 +166,15 @@ using VlasovDG
         simulated_waitall!(req1)
 
         # Verify bitwise exact received halos (< 10⁻¹⁴)
-        @test all(isapprox.(halo0.recv_right[:, :, 1], 99.0; atol = 1e-14))
-        @test all(isapprox.(halo0.recv_right[:, :, 5], 77.2; atol = 1e-14))
-        @test all(isapprox.(halo1.recv_left[:, :, 1], 42.0; atol = 1e-14))
-        @test all(isapprox.(halo1.recv_left[:, :, 5], -13.5; atol = 1e-14))
+        @test all(isapprox.(halo0.recv_right[:, :, 1], 99.0; atol = 1.0e-14))
+        @test all(isapprox.(halo0.recv_right[:, :, 5], 77.2; atol = 1.0e-14))
+        @test all(isapprox.(halo1.recv_left[:, :, 1], 42.0; atol = 1.0e-14))
+        @test all(isapprox.(halo1.recv_left[:, :, 5], -13.5; atol = 1.0e-14))
 
         # Test unpacking into boundary state
         unpack_halo_buffers!(fields0, halo0, p0)
         unpack_halo_buffers!(fields1, halo1, p1)
         # Average at right boundary of p0: 0.5 * (42.0 + 99.0) = 70.5
-        @test isapprox(fields0.Bx[4, 2, 4, 2], 70.5; atol = 1e-14)
+        @test isapprox(fields0.Bx[4, 2, 4, 2], 70.5; atol = 1.0e-14)
     end
 end

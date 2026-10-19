@@ -3,7 +3,8 @@ using Aqua
 using VlasovDG
 
 @testset "Aqua.jl" begin
-    Aqua.test_all(VlasovDG;
+    Aqua.test_all(
+        VlasovDG;
         ambiguities = true,
         unbound_args = true,
         undefined_exports = true,

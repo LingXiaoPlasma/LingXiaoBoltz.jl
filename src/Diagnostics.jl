@@ -9,17 +9,17 @@ using ..Grids3D
 using ..SimulationModule: Simulation, AbstractCallback
 
 export compute_total_mass, compute_total_momentum,
-       compute_energy_partition, compute_total_energy,
-       compute_casimir_invariants,
-       ConservationCallback, CasimirCallback,
-       print_conservation_summary,
-       extract_vdf_slice_vx_vy, extract_vdf_slice_x_vx,
-       compute_magnetosphere_standoff,
-       compute_reconnection_rate,
-       compute_hall_quadrupole,
-       extract_field_interpolator_2d,
-       resample_to_uniform_grid_2d,
-       sample_trajectory_2d
+    compute_energy_partition, compute_total_energy,
+    compute_casimir_invariants,
+    ConservationCallback, CasimirCallback,
+    print_conservation_summary,
+    extract_vdf_slice_vx_vy, extract_vdf_slice_x_vx,
+    compute_magnetosphere_standoff,
+    compute_reconnection_rate,
+    compute_hall_quadrupole,
+    extract_field_interpolator_2d,
+    resample_to_uniform_grid_2d,
+    sample_trajectory_2d
 
 # ==============================================================================
 # 1. Total Mass Computation (∫∫ f d³v d^d x = ∫ n d^d x)
@@ -124,7 +124,7 @@ end
 
 compute_total_mass(sim::Simulation; from_kinetic::Bool = false) =
     from_kinetic ? compute_total_mass(sim.pool, sim.basis, sim.grid, sim.mgr) :
-                   compute_total_mass(sim.fields, sim.basis, sim.grid)
+    compute_total_mass(sim.fields, sim.basis, sim.grid)
 
 # ==============================================================================
 # 2. Total Momentum Computation (P = ∫ m n u d^d x)
@@ -264,7 +264,7 @@ end
 
 compute_total_momentum(sim::Simulation; from_kinetic::Bool = false) =
     from_kinetic ? compute_total_momentum(sim.pool, sim.basis, sim.grid, sim.mgr) :
-                   compute_total_momentum(sim.fields, sim.basis, sim.grid)
+    compute_total_momentum(sim.fields, sim.basis, sim.grid)
 
 # ==============================================================================
 # 3. Hamiltonian Energy Partitioning
@@ -284,14 +284,14 @@ Compute the exact global Hamiltonian energy partition:
 Returns NamedTuple: `(E_tot, E_kin, E_mag, E_elec, E_fluid)`.
 """
 function compute_energy_partition(
-    fields::HybridFields1D,
-    pool::PhaseSpacePool1D3V,
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid1D3V{FT},
-    mgr::ManagerOrInt;
-    Te::Real = 0.0,
-    gamma_e::Real = 5/3
-) where {FT}
+        fields::HybridFields1D,
+        pool::PhaseSpacePool1D3V,
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid1D3V{FT},
+        mgr::ManagerOrInt;
+        Te::Real = 0.0,
+        gamma_e::Real = 5 / 3
+    ) where {FT}
     Nx = size(fields.By, 2)
     w = basis.w
     ξ = basis.ξ
@@ -308,7 +308,7 @@ function compute_energy_partition(
         wt = w[α] * dx_half
         B_sq = Bx_const^2 + fields.By[α, ix]^2 + fields.Bz[α, ix]^2
         E_sq = fields.Ex[α, ix]^2 + fields.Ey[α, ix]^2 + fields.Ez[α, ix]^2
-        E_mag  += 0.5 * wt * B_sq
+        E_mag += 0.5 * wt * B_sq
         E_elec += 0.5 * wt * E_sq
         total_mass += wt * fields.n[α, ix]
     end
@@ -341,14 +341,14 @@ function compute_energy_partition(
 end
 
 function compute_energy_partition(
-    fields::HybridFields2D,
-    pool::PhaseSpacePool2D3V,
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid2D3V{FT},
-    mgr::ManagerOrInt;
-    Te::Real = 0.0,
-    gamma_e::Real = 5/3
-) where {FT}
+        fields::HybridFields2D,
+        pool::PhaseSpacePool2D3V,
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid2D3V{FT},
+        mgr::ManagerOrInt;
+        Te::Real = 0.0,
+        gamma_e::Real = 5 / 3
+    ) where {FT}
     Nx, Ny = size(fields.n, 3), size(fields.n, 4)
     w = basis.w
     ξ = basis.ξ
@@ -363,7 +363,7 @@ function compute_energy_partition(
         wt = w[αx] * w[αy] * dxy_factor
         B_sq = fields.Bx[αx, αy, ix, iy]^2 + fields.By[αx, αy, ix, iy]^2 + fields.Bz[αx, αy, ix, iy]^2
         E_sq = fields.Ex[αx, αy, ix, iy]^2 + fields.Ey[αx, αy, ix, iy]^2 + fields.Ez[αx, αy, ix, iy]^2
-        E_mag  += 0.5 * wt * B_sq
+        E_mag += 0.5 * wt * B_sq
         E_elec += 0.5 * wt * E_sq
         total_mass += wt * fields.n[αx, αy, ix, iy]
     end
@@ -395,14 +395,14 @@ function compute_energy_partition(
 end
 
 function compute_energy_partition(
-    fields::HybridFields3D,
-    pool::PhaseSpacePool3D3V,
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid3D3V{FT},
-    mgr::ManagerOrInt;
-    Te::Real = 0.0,
-    gamma_e::Real = 5/3
-) where {FT}
+        fields::HybridFields3D,
+        pool::PhaseSpacePool3D3V,
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid3D3V{FT},
+        mgr::ManagerOrInt;
+        Te::Real = 0.0,
+        gamma_e::Real = 5 / 3
+    ) where {FT}
     Nx, Ny, Nz = size(fields.n, 4), size(fields.n, 5), size(fields.n, 6)
     w = basis.w
     ξ = basis.ξ
@@ -417,7 +417,7 @@ function compute_energy_partition(
         wt = w[αx] * w[αy] * w[αz] * dxyz_factor
         B_sq = fields.Bx[αx, αy, αz, ix, iy, iz]^2 + fields.By[αx, αy, αz, ix, iy, iz]^2 + fields.Bz[αx, αy, αz, ix, iy, iz]^2
         E_sq = fields.Ex[αx, αy, αz, ix, iy, iz]^2 + fields.Ey[αx, αy, αz, ix, iy, iz]^2 + fields.Ez[αx, αy, αz, ix, iy, iz]^2
-        E_mag  += 0.5 * wt * B_sq
+        E_mag += 0.5 * wt * B_sq
         E_elec += 0.5 * wt * E_sq
         total_mass += wt * fields.n[αx, αy, αz, ix, iy, iz]
     end
@@ -448,7 +448,7 @@ function compute_energy_partition(
     return (E_tot = E_tot, E_kin = E_kin, E_mag = E_mag, E_elec = E_elec, E_fluid = E_fluid)
 end
 
-function compute_energy_partition(sim::Simulation; Te::Union{Nothing, Real} = nothing, gamma_e::Real = 5/3)
+function compute_energy_partition(sim::Simulation; Te::Union{Nothing, Real} = nothing, gamma_e::Real = 5 / 3)
     actual_Te = Te === nothing ? Float64(get(sim.metadata, "Te", 0.0)) : Float64(Te)
     return compute_energy_partition(sim.fields, sim.pool, sim.basis, sim.grid, sim.mgr; Te = actual_Te, gamma_e = gamma_e)
 end
@@ -468,7 +468,7 @@ Compute kinetic Casimir invariants and entropy across the phase-space volume:
 - L2 Casimir norm: C2 = ½ ∫∫ f² d³v d^d x
 - Kinetic Entropy: S_kin = -∫∫ f ln(f + epsilon) d³v d^d x
 """
-function compute_casimir_invariants(pool::PhaseSpacePool1D3V, basis::GLLBasis4, grid::PhaseGrid1D3V, mgr::ManagerOrInt; epsilon::Real = 1e-12)
+function compute_casimir_invariants(pool::PhaseSpacePool1D3V, basis::GLLBasis4, grid::PhaseGrid1D3V, mgr::ManagerOrInt; epsilon::Real = 1.0e-12)
     w = basis.w
     dx_half = grid.dx * 0.5
     vol_factor = (grid.dv[1] * grid.dv[2] * grid.dv[3]) * 0.125
@@ -492,7 +492,7 @@ function compute_casimir_invariants(pool::PhaseSpacePool1D3V, basis::GLLBasis4, 
     return (C2 = C2, entropy = S_kin)
 end
 
-function compute_casimir_invariants(pool::PhaseSpacePool2D3V, basis::GLLBasis4, grid::PhaseGrid2D3V, mgr::ManagerOrInt; epsilon::Real = 1e-12)
+function compute_casimir_invariants(pool::PhaseSpacePool2D3V, basis::GLLBasis4, grid::PhaseGrid2D3V, mgr::ManagerOrInt; epsilon::Real = 1.0e-12)
     w = basis.w
     dxy_factor = (grid.dx * 0.5) * (grid.dy * 0.5)
     vol_factor = (grid.dv[1] * grid.dv[2] * grid.dv[3]) * 0.125
@@ -516,7 +516,7 @@ function compute_casimir_invariants(pool::PhaseSpacePool2D3V, basis::GLLBasis4, 
     return (C2 = C2, entropy = S_kin)
 end
 
-function compute_casimir_invariants(pool::PhaseSpacePool3D3V, basis::GLLBasis4, grid::PhaseGrid3D3V, mgr::ManagerOrInt; epsilon::Real = 1e-12)
+function compute_casimir_invariants(pool::PhaseSpacePool3D3V, basis::GLLBasis4, grid::PhaseGrid3D3V, mgr::ManagerOrInt; epsilon::Real = 1.0e-12)
     w = basis.w
     dxyz_factor = (grid.dx * 0.5) * (grid.dy * 0.5) * (grid.dz * 0.5)
     vol_factor = (grid.dv[1] * grid.dv[2] * grid.dv[3]) * 0.125
@@ -584,9 +584,9 @@ end
 
 function (cb::ConservationCallback)(sim::Simulation, t::Real, step::Int; force::Bool = false)
     trigger_step = cb.interval > 0 && (step % cb.interval == 0)
-    trigger_time = cb.dt_interval > 0.0 && (t - cb.last_output >= cb.dt_interval - 1e-12)
+    trigger_time = cb.dt_interval > 0.0 && (t - cb.last_output >= cb.dt_interval - 1.0e-12)
 
-    if force || trigger_step || trigger_time
+    return if force || trigger_step || trigger_time
         cb.last_output = Float64(t)
         mass = compute_total_mass(sim)
         P = compute_total_momentum(sim)
@@ -599,14 +599,14 @@ function (cb::ConservationCallback)(sim::Simulation, t::Real, step::Int; force::
 
         m0 = cb.mass_history[1]
         e0 = cb.energy_history[1].E_tot
-        m_drift = (mass - m0) / max(abs(m0), 1e-14)
-        e_drift = (E.E_tot - e0) / max(abs(e0), 1e-14)
+        m_drift = (mass - m0) / max(abs(m0), 1.0e-14)
+        e_drift = (E.E_tot - e0) / max(abs(e0), 1.0e-14)
 
         push!(cb.mass_drift, m_drift)
         push!(cb.energy_drift, e_drift)
 
         if cb.verbose
-            println("[Conservation step $(lpad(step, 6))] t = $(round(t, digits=4)) | ΔM/M0 = $(m_drift) | ΔE/E0 = $(e_drift)")
+            println("[Conservation step $(lpad(step, 6))] t = $(round(t, digits = 4)) | ΔM/M0 = $(m_drift) | ΔE/E0 = $(e_drift)")
         end
     end
 end
@@ -641,9 +641,9 @@ end
 
 function (cb::CasimirCallback)(sim::Simulation, t::Real, step::Int; force::Bool = false)
     trigger_step = cb.interval > 0 && (step % cb.interval == 0)
-    trigger_time = cb.dt_interval > 0.0 && (t - cb.last_output >= cb.dt_interval - 1e-12)
+    trigger_time = cb.dt_interval > 0.0 && (t - cb.last_output >= cb.dt_interval - 1.0e-12)
 
-    if force || trigger_step || trigger_time
+    return if force || trigger_step || trigger_time
         cb.last_output = Float64(t)
         cas = compute_casimir_invariants(sim)
 
@@ -652,7 +652,7 @@ function (cb::CasimirCallback)(sim::Simulation, t::Real, step::Int; force::Bool 
         push!(cb.entropy_history, cas.entropy)
 
         if cb.verbose
-            println("[Casimir step $(lpad(step, 6))] t = $(round(t, digits=4)) | C2 = $(cas.C2) | S = $(cas.entropy)")
+            println("[Casimir step $(lpad(step, 6))] t = $(round(t, digits = 4)) | C2 = $(cas.C2) | S = $(cas.entropy)")
         end
     end
 end
@@ -694,7 +694,7 @@ function print_conservation_summary(io::IO, cb::ConservationCallback)
     println(io, " Momentum Px      : Px(0) = $(P0[1]) ───> Px(final) = $(P_final[1])")
     println(io, " Momentum Py      : Py(0) = $(P0[2]) ───> Py(final) = $(P_final[2])")
     println(io, " Momentum Pz      : Pz(0) = $(P0[3]) ───> Pz(final) = $(P_final[3])")
-    println(io, "═"^78)
+    return println(io, "═"^78)
 end
 
 print_conservation_summary(cb::ConservationCallback) = print_conservation_summary(stdout, cb)
@@ -709,15 +709,15 @@ print_conservation_summary(cb::ConservationCallback) = print_conservation_summar
 Extract a 2D velocity distribution slice f(vx, vy) at spatial element `ix`.
 """
 function extract_vdf_slice_vx_vy(
-    pool::PhaseSpacePool1D3V{A5},
-    basis::GLLBasis4,
-    grid::PhaseGrid1D3V,
-    ix::Int;
-    nvx::Union{Int, Nothing} = nothing,
-    nvy::Union{Int, Nothing} = nothing,
-    ivz_probe::Union{Int, Nothing} = nothing,
-    integrate_vz::Bool = (ivz_probe === nothing)
-) where {A5}
+        pool::PhaseSpacePool1D3V{A5},
+        basis::GLLBasis4,
+        grid::PhaseGrid1D3V,
+        ix::Int;
+        nvx::Union{Int, Nothing} = nothing,
+        nvy::Union{Int, Nothing} = nothing,
+        ivz_probe::Union{Int, Nothing} = nothing,
+        integrate_vz::Bool = (ivz_probe === nothing)
+    ) where {A5}
     coords = Array(pool.block_coords)
     f_arr = Array(pool.f)
 
@@ -776,12 +776,12 @@ end
 Extract a 2D phase-space slice f(x, vx) near vy ≈ 0, vz ≈ 0.
 """
 function extract_vdf_slice_x_vx(
-    pool::PhaseSpacePool1D3V,
-    basis::GLLBasis4,
-    grid::PhaseGrid1D3V;
-    ivy_probe::Union{Int, Nothing} = nothing,
-    ivz_probe::Union{Int, Nothing} = nothing
-)
+        pool::PhaseSpacePool1D3V,
+        basis::GLLBasis4,
+        grid::PhaseGrid1D3V;
+        ivy_probe::Union{Int, Nothing} = nothing,
+        ivz_probe::Union{Int, Nothing} = nothing
+    )
     coords = Array(pool.block_coords)
     f_arr = Array(pool.f)
     ξ = basis.ξ
@@ -802,7 +802,7 @@ function extract_vdf_slice_x_vx(
     vx_coords = zeros(Float64, 4 * nvx)
 
     for b in 1:size(coords, 2)
-        ix  = coords[1, b]
+        ix = coords[1, b]
         ivx = coords[2, b]
         ivy = coords[3, b]
         ivz = coords[4, b]
@@ -810,10 +810,10 @@ function extract_vdf_slice_x_vx(
         if ivy == target_ivy && ivz == target_ivz
             for α in 1:4, β in 1:4
                 val = Float64(f_arr[β, 2, 2, α, b])
-                i_x  = (ix - 1) * 4 + α
+                i_x = (ix - 1) * 4 + α
                 i_vx = (ivx - 1) * 4 + β
                 slice_2d[i_x, i_vx] = val
-                x_coords[i_x]  = grid.xmin + grid.dx * ((ix - 1) + (ξ[α] + 1) * 0.5)
+                x_coords[i_x] = grid.xmin + grid.dx * ((ix - 1) + (ξ[α] + 1) * 0.5)
                 vx_coords[i_vx] = grid.vmin[1] + grid.dv[1] * ((ivx - 1) + (ξ[β] + 1) * 0.5)
             end
         end
@@ -839,12 +839,12 @@ Calculate subsolar bow shock position, magnetopause standoff distance, and shock
 along the equatorial cut ``y \\approx 0``.
 """
 function compute_magnetosphere_standoff(
-    fields::HybridFields2D{FTF},
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid2D3V{FT};
-    B0y::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
-    x_planet::Real = 0.0
-) where {FTF, FT}
+        fields::HybridFields2D{FTF},
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid2D3V{FT};
+        B0y::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+        x_planet::Real = 0.0
+    ) where {FTF, FT}
     Nx, Ny = size(fields.n, 3), size(fields.n, 4)
     ξ = basis.ξ
     dx = grid.dx
@@ -893,7 +893,7 @@ function compute_magnetosphere_standoff(
     by_uniq = Float64[]
 
     for i in 1:length(x_sorted)
-        if isempty(x_uniq) || abs(x_sorted[i] - x_uniq[end]) > 1e-10
+        if isempty(x_uniq) || abs(x_sorted[i] - x_uniq[end]) > 1.0e-10
             push!(x_uniq, x_sorted[i])
             push!(n_uniq, n_sorted[i])
             push!(by_uniq, by_sorted[i])
@@ -916,8 +916,8 @@ function compute_magnetosphere_standoff(
     # 1. Bow Shock: peak of -dn/dx (sharp compression)
     dn_dx = zeros(Float64, n_pts - 1)
     for i in 1:(n_pts - 1)
-        dx_loc = x_uniq[i+1] - x_uniq[i]
-        dn_dx[i] = dx_loc > 1e-12 ? (n_uniq[i+1] - n_uniq[i]) / dx_loc : 0.0
+        dx_loc = x_uniq[i + 1] - x_uniq[i]
+        dn_dx[i] = dx_loc > 1.0e-12 ? (n_uniq[i + 1] - n_uniq[i]) / dx_loc : 0.0
     end
     idx_bs = argmax(dn_dx)
     x_bs = 0.5 * (x_uniq[idx_bs] + x_uniq[idx_bs + 1])
@@ -925,16 +925,16 @@ function compute_magnetosphere_standoff(
     # Upstream and sheath densities
     n_upstream = maximum(n_uniq[1:max(1, idx_bs - 1)])
     n_sheath = maximum(n_uniq[min(n_pts, idx_bs + 1):end])
-    jump_ratio = n_upstream > 1e-8 ? n_sheath / n_upstream : 1.0
+    jump_ratio = n_upstream > 1.0e-8 ? n_sheath / n_upstream : 1.0
 
     # 2. Magnetopause: zero crossing of total tangential magnetic field By_tot = 0
     x_mp = NaN
     for i in 1:(n_pts - 1)
-        if by_uniq[i] * by_uniq[i+1] <= 0.0
+        if by_uniq[i] * by_uniq[i + 1] <= 0.0
             # Linear interpolation for zero crossing
-            denom = by_uniq[i+1] - by_uniq[i]
-            frac = abs(denom) > 1e-12 ? -by_uniq[i] / denom : 0.5
-            x_mp = x_uniq[i] + frac * (x_uniq[i+1] - x_uniq[i])
+            denom = by_uniq[i + 1] - by_uniq[i]
+            frac = abs(denom) > 1.0e-12 ? -by_uniq[i] / denom : 0.5
+            x_mp = x_uniq[i] + frac * (x_uniq[i + 1] - x_uniq[i])
             break
         end
     end
@@ -950,7 +950,7 @@ function compute_magnetosphere_standoff(
         n_profile = n_uniq,
         by_profile = by_uniq,
         itp_n = itp_n,
-        itp_by = itp_by
+        itp_by = itp_by,
     )
 end
 
@@ -960,12 +960,12 @@ end
 Compute normalized reconnection rate ``\\mathcal{R} = E_z^* / (v_{A,\\text{in}} B_{\\text{in}})`` at the subsolar X-line.
 """
 function compute_reconnection_rate(
-    fields::HybridFields2D{FTF},
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid2D3V{FT};
-    B0x::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
-    B0y::Union{Nothing, AbstractArray{<:Real, 4}} = nothing
-) where {FTF, FT}
+        fields::HybridFields2D{FTF},
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid2D3V{FT};
+        B0x::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+        B0y::Union{Nothing, AbstractArray{<:Real, 4}} = nothing
+    ) where {FTF, FT}
     Nx, Ny = size(fields.Ez, 3), size(fields.Ez, 4)
     Ez_max = maximum(abs, fields.Ez)
 
@@ -977,21 +977,25 @@ function compute_reconnection_rate(
     for ay in 1:4, ax in 1:4
         bx_val = Float64(fields.Bx[ax, ay, 1, iy_mid])
         by_val = Float64(fields.By[ax, ay, 1, iy_mid])
-        if B0x !== nothing; bx_val += Float64(B0x[ax, ay, 1, iy_mid]); end
-        if B0y !== nothing; by_val += Float64(B0y[ax, ay, 1, iy_mid]); end
+        if B0x !== nothing
+            bx_val += Float64(B0x[ax, ay, 1, iy_mid])
+        end
+        if B0y !== nothing
+            by_val += Float64(B0y[ax, ay, 1, iy_mid])
+        end
         b_inflow = max(b_inflow, sqrt(bx_val^2 + by_val^2))
         n_inflow = max(n_inflow, Float64(fields.n[ax, ay, 1, iy_mid]))
     end
 
-    vA_inflow = n_inflow > 1e-8 ? b_inflow / sqrt(n_inflow) : 1.0
+    vA_inflow = n_inflow > 1.0e-8 ? b_inflow / sqrt(n_inflow) : 1.0
     denom = vA_inflow * b_inflow
-    rate = denom > 1e-8 ? Float64(Ez_max) / denom : 0.0
+    rate = denom > 1.0e-8 ? Float64(Ez_max) / denom : 0.0
 
     return (
         reconnection_rate = rate,
         Ez_peak = Float64(Ez_max),
         vA_inflow = vA_inflow,
-        b_inflow = b_inflow
+        b_inflow = b_inflow,
     )
 end
 
@@ -1001,10 +1005,10 @@ end
 Measure peak out-of-plane Hall magnetic field ``B_z`` amplitude and quadrupole symmetry.
 """
 function compute_hall_quadrupole(
-    fields::HybridFields2D{FTF},
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid2D3V{FT}
-) where {FTF, FT}
+        fields::HybridFields2D{FTF},
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid2D3V{FT}
+    ) where {FTF, FT}
     Bz_min = minimum(fields.Bz)
     Bz_max = maximum(fields.Bz)
     Bz_amp = max(abs(Bz_min), abs(Bz_max))
@@ -1012,7 +1016,7 @@ function compute_hall_quadrupole(
     return (
         Bz_amplitude = Float64(Bz_amp),
         Bz_min = Float64(Bz_min),
-        Bz_max = Float64(Bz_max)
+        Bz_max = Float64(Bz_max),
     )
 end
 
@@ -1028,13 +1032,13 @@ over physical domain `(x, y)` using `FastInterpolations.jl`.
 `method` can be `:linear` or `:cubic`.
 """
 function extract_field_interpolator_2d(
-    fields::HybridFields2D{FTF},
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid2D3V{FT},
-    field_name::Symbol;
-    B0::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
-    method::Symbol = :linear
-) where {FTF, FT}
+        fields::HybridFields2D{FTF},
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid2D3V{FT},
+        field_name::Symbol;
+        B0::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+        method::Symbol = :linear
+    ) where {FTF, FT}
     Nx, Ny = size(fields.n, 3), size(fields.n, 4)
     ξ = basis.ξ
     dx, dy = grid.dx, grid.dy
@@ -1088,12 +1092,12 @@ Resample any 2D interpolant `itp(x, y)` onto a uniform Cartesian grid of size `(
 Returns `(x = x_unif, y = y_unif, data = grid_data)`.
 """
 function resample_to_uniform_grid_2d(
-    itp,
-    x_bounds::Tuple{Real, Real},
-    y_bounds::Tuple{Real, Real};
-    nx::Int = 100,
-    ny::Int = 100
-)
+        itp,
+        x_bounds::Tuple{Real, Real},
+        y_bounds::Tuple{Real, Real};
+        nx::Int = 100,
+        ny::Int = 100
+    )
     x_unif = collect(range(Float64(x_bounds[1]), Float64(x_bounds[2]), length = nx))
     y_unif = collect(range(Float64(y_bounds[1]), Float64(y_bounds[2]), length = ny))
     grid_data = zeros(Float64, nx, ny)
@@ -1115,11 +1119,11 @@ Sample a 2D interpolant along a discrete flight trajectory / orbit `[(x1, y1), (
 Returns a vector of sampled values.
 """
 function sample_trajectory_2d(
-    itp,
-    trajectory::AbstractVector{<:Union{Tuple{Real, Real}, AbstractVector{<:Real}}};
-    x_clamp::Union{Nothing, Tuple{Real, Real}} = nothing,
-    y_clamp::Union{Nothing, Tuple{Real, Real}} = nothing
-)
+        itp,
+        trajectory::AbstractVector{<:Union{Tuple{Real, Real}, AbstractVector{<:Real}}};
+        x_clamp::Union{Nothing, Tuple{Real, Real}} = nothing,
+        y_clamp::Union{Nothing, Tuple{Real, Real}} = nothing
+    )
     n_pts = length(trajectory)
     sampled = zeros(Float64, n_pts)
 

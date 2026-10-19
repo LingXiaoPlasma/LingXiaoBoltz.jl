@@ -16,18 +16,19 @@ using KernelAbstractions
 Configure and initialize a high-level `Simulation` for non-linear circularly polarized Alfvén wave propagation.
 """
 function setup_alfven_wave(;
-    Nx::Integer = 16,
-    Nv::NTuple{3, Integer} = (4, 4, 4),
-    deltaB::Real = 0.2,
-    vth::Real = 0.5,
-    B0::Real = 1.0,
-    stepper::Symbol = :lowstorage_rk2,
-    cfl::Real = 0.4,
-    FT::Type = Float64
-)
+        Nx::Integer = 16,
+        Nv::NTuple{3, Integer} = (4, 4, 4),
+        deltaB::Real = 0.2,
+        vth::Real = 0.5,
+        B0::Real = 1.0,
+        stepper::Symbol = :lowstorage_rk2,
+        cfl::Real = 0.4,
+        FT::Type = Float64
+    )
     backend = CPU()
     Lx = 2π
-    sim = Simulation(backend;
+    sim = Simulation(
+        backend;
         dim = 1,
         Nx = Nx,
         Nv = Nv,
@@ -104,7 +105,7 @@ Execute the circularly polarized Alfvén wave demonstration and return spatial f
 """
 function run_demo_alfven_wave(; t_end::Real = 0.2, dt::Real = 0.0035, kwargs...)
     sim = setup_alfven_wave(; kwargs...)
-    
+
     # Save initial fields
     x_nodes = Float64[]
     By_init = Float64[]
@@ -120,7 +121,7 @@ function run_demo_alfven_wave(; t_end::Real = 0.2, dt::Real = 0.0035, kwargs...)
         end
     end
 
-    run_simulation!(sim; tspan=(0.0, t_end), dt=dt, show_timer=false, verbose=false)
+    run_simulation!(sim; tspan = (0.0, t_end), dt = dt, show_timer = false, verbose = false)
 
     By_final = Float64[]
     Bz_final = Float64[]
@@ -133,12 +134,11 @@ function run_demo_alfven_wave(; t_end::Real = 0.2, dt::Real = 0.0035, kwargs...)
 
     print_timer(stdout, sim.timer)
     println()
-    return (sim=sim, x=x_nodes, By0=By_init, Bz0=Bz_init, By=By_final, Bz=Bz_final, t_final=sim.t)
+    return (sim = sim, x = x_nodes, By0 = By_init, Bz0 = Bz_init, By = By_final, Bz = Bz_final, t_final = sim.t)
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__
     println("Running Circularly Polarized Alfvén Wave Demonstration...")
     res = run_demo_alfven_wave()
-    println("Done! Propagated to t = $(round(res.t_final, digits=3)) over domain [0, 2π].")
+    println("Done! Propagated to t = $(round(res.t_final, digits = 3)) over domain [0, 2π].")
 end
-

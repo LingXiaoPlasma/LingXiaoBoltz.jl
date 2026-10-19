@@ -6,8 +6,8 @@ using ..BasisGLL
 using ..Grids
 
 export solve_fields_subcycled!, compute_ohm_electric_field!,
-       spatial_derivative_gll!, faraday_rhs!,
-       solve_poisson_1d!
+    spatial_derivative_gll!, faraday_rhs!,
+    solve_poisson_1d!
 
 """
     spatial_derivative_gll!(dU, U, basis, dx_inv; periodic=true)
@@ -16,12 +16,12 @@ Compute the 1D DG-GLL spatial derivative dU/dx of an array `U` of size `(4, Nx)`
 Uses strong DG-GLL form with central interface flux.
 """
 function spatial_derivative_gll!(
-    dU::AbstractMatrix{FT},
-    U::AbstractMatrix{FT},
-    basis::GLLBasis4,
-    dx_inv::Real;
-    periodic::Bool = true
-) where {FT}
+        dU::AbstractMatrix{FT},
+        U::AbstractMatrix{FT},
+        basis::GLLBasis4,
+        dx_inv::Real;
+        periodic::Bool = true
+    ) where {FT}
     Nx = size(U, 2)
     D = basis.D
     w_inv = basis.w_inv
@@ -30,7 +30,7 @@ function spatial_derivative_gll!(
     for ix in 1:Nx
         # Neighbor cell indices
         ix_p = ix < Nx ? ix + 1 : (periodic ? 1 : 0)
-        ix_m = ix > 1  ? ix - 1 : (periodic ? Nx : 0)
+        ix_m = ix > 1 ? ix - 1 : (periodic ? Nx : 0)
 
         # Traces at right face (α = 4)
         u_4 = U[4, ix]
@@ -69,25 +69,25 @@ Compute electric field E = (Ex, Ey, Ez) from Generalized Ohm's Law:
 E = -u_i × B + (J × B) / n - ∇Pe / n + η J
 """
 function compute_ohm_electric_field!(
-    fields::HybridFields1D{FTF},
-    basis::GLLBasis4,
-    dx_inv::Real;
-    Te::Real = 0.0,
-    eta::Real = 0.0,
-    n_floor::Real = 1e-4,
-    periodic::Bool = true,
-    B0_arr::Union{Nothing, AbstractArray{<:Real, 3}} = nothing
-) where {FTF}
+        fields::HybridFields1D{FTF},
+        basis::GLLBasis4,
+        dx_inv::Real;
+        Te::Real = 0.0,
+        eta::Real = 0.0,
+        n_floor::Real = 1.0e-4,
+        periodic::Bool = true,
+        B0_arr::Union{Nothing, AbstractArray{<:Real, 3}} = nothing
+    ) where {FTF}
     Nx = size(fields.By, 2)
     dBy_dx = similar(fields.By)
     dBz_dx = similar(fields.Bz)
-    dn_dx  = similar(fields.n)
+    dn_dx = similar(fields.n)
 
     # Current density: J = ∇ × B1 = (0, -∂Bz/∂x, ∂By/∂x)
-    spatial_derivative_gll!(dBy_dx, fields.By, basis, dx_inv; periodic=periodic)
-    spatial_derivative_gll!(dBz_dx, fields.Bz, basis, dx_inv; periodic=periodic)
+    spatial_derivative_gll!(dBy_dx, fields.By, basis, dx_inv; periodic = periodic)
+    spatial_derivative_gll!(dBz_dx, fields.Bz, basis, dx_inv; periodic = periodic)
     if Te > 0.0
-        spatial_derivative_gll!(dn_dx, fields.n, basis, dx_inv; periodic=periodic)
+        spatial_derivative_gll!(dn_dx, fields.n, basis, dx_inv; periodic = periodic)
     end
 
     floor_val = FTF(n_floor)
@@ -112,7 +112,7 @@ function compute_ohm_electric_field!(
 
         # J = (0, -dBz/dx, dBy/dx)
         jy = -dBz_dx[α, ix]
-        jz =  dBy_dx[α, ix]
+        jz = dBy_dx[α, ix]
 
         # -u_i × B_tot
         vxB_x = -(uy * bz - uz * by)
@@ -147,16 +147,16 @@ Evaluate Faraday's law RHS:
 ∂Bz/∂t = -∂Ey/∂x
 """
 function faraday_rhs!(
-    dBy::AbstractMatrix{FTF},
-    dBz::AbstractMatrix{FTF},
-    Ez::AbstractMatrix{FTF},
-    Ey::AbstractMatrix{FTF},
-    basis::GLLBasis4,
-    dx_inv::Real;
-    periodic::Bool = true
-) where {FTF}
-    spatial_derivative_gll!(dBy, Ez, basis, dx_inv; periodic=periodic)
-    spatial_derivative_gll!(dBz, Ey, basis, dx_inv; periodic=periodic)
+        dBy::AbstractMatrix{FTF},
+        dBz::AbstractMatrix{FTF},
+        Ez::AbstractMatrix{FTF},
+        Ey::AbstractMatrix{FTF},
+        basis::GLLBasis4,
+        dx_inv::Real;
+        periodic::Bool = true
+    ) where {FTF}
+    spatial_derivative_gll!(dBy, Ez, basis, dx_inv; periodic = periodic)
+    spatial_derivative_gll!(dBz, Ey, basis, dx_inv; periodic = periodic)
     dBz .= .-dBz
     return nothing
 end
@@ -168,17 +168,17 @@ Subcycle Faraday's and Generalized Ohm's laws over macro step `dt_macro` using S
 Ion moments (n, u) remain frozen during the subcycling.
 """
 function solve_fields_subcycled!(
-    fields::HybridFields1D{FTF},
-    basis::GLLBasis4,
-    dx_inv::Real,
-    dt_macro::Real;
-    n_sub::Int = 5,
-    Te::Real = 0.0,
-    eta::Real = 0.0,
-    n_floor::Real = 1e-4,
-    periodic::Bool = true,
-    B0_arr::Union{Nothing, AbstractArray{<:Real, 3}} = nothing
-) where {FTF}
+        fields::HybridFields1D{FTF},
+        basis::GLLBasis4,
+        dx_inv::Real,
+        dt_macro::Real;
+        n_sub::Int = 5,
+        Te::Real = 0.0,
+        eta::Real = 0.0,
+        n_floor::Real = 1.0e-4,
+        periodic::Bool = true,
+        B0_arr::Union{Nothing, AbstractArray{<:Real, 3}} = nothing
+    ) where {FTF}
     dt_sub = FTF(dt_macro / n_sub)
 
     By0 = similar(fields.By)
@@ -191,26 +191,26 @@ function solve_fields_subcycled!(
         copyto!(Bz0, fields.Bz)
 
         # SSP-RK3 Stage 1
-        compute_ohm_electric_field!(fields, basis, dx_inv; Te=Te, eta=eta, n_floor=n_floor, periodic=periodic, B0_arr=B0_arr)
-        faraday_rhs!(dBy, dBz, fields.Ez, fields.Ey, basis, dx_inv; periodic=periodic)
+        compute_ohm_electric_field!(fields, basis, dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, B0_arr = B0_arr)
+        faraday_rhs!(dBy, dBz, fields.Ez, fields.Ey, basis, dx_inv; periodic = periodic)
         fields.By .= By0 .+ dt_sub .* dBy
         fields.Bz .= Bz0 .+ dt_sub .* dBz
 
         # SSP-RK3 Stage 2
-        compute_ohm_electric_field!(fields, basis, dx_inv; Te=Te, eta=eta, n_floor=n_floor, periodic=periodic, B0_arr=B0_arr)
-        faraday_rhs!(dBy, dBz, fields.Ez, fields.Ey, basis, dx_inv; periodic=periodic)
+        compute_ohm_electric_field!(fields, basis, dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, B0_arr = B0_arr)
+        faraday_rhs!(dBy, dBz, fields.Ez, fields.Ey, basis, dx_inv; periodic = periodic)
         fields.By .= FTF(0.75) .* By0 .+ FTF(0.25) .* (fields.By .+ dt_sub .* dBy)
         fields.Bz .= FTF(0.75) .* Bz0 .+ FTF(0.25) .* (fields.Bz .+ dt_sub .* dBz)
 
         # SSP-RK3 Stage 3
-        compute_ohm_electric_field!(fields, basis, dx_inv; Te=Te, eta=eta, n_floor=n_floor, periodic=periodic, B0_arr=B0_arr)
-        faraday_rhs!(dBy, dBz, fields.Ez, fields.Ey, basis, dx_inv; periodic=periodic)
+        compute_ohm_electric_field!(fields, basis, dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, B0_arr = B0_arr)
+        faraday_rhs!(dBy, dBz, fields.Ez, fields.Ey, basis, dx_inv; periodic = periodic)
         fields.By .= FTF(1 / 3) .* By0 .+ FTF(2 / 3) .* (fields.By .+ dt_sub .* dBy)
         fields.Bz .= FTF(1 / 3) .* Bz0 .+ FTF(2 / 3) .* (fields.Bz .+ dt_sub .* dBz)
     end
 
     # Update final electric fields after B is updated
-    compute_ohm_electric_field!(fields, basis, dx_inv; Te=Te, eta=eta, n_floor=n_floor, periodic=periodic, B0_arr=B0_arr)
+    compute_ohm_electric_field!(fields, basis, dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, B0_arr = B0_arr)
 
     return nothing
 end
@@ -221,10 +221,10 @@ solve_fields_subcycled!(fields::HybridFields1D, basis::GLLBasis4, grid::PhaseGri
 # Precomputed GLL-4 antiderivative matrix: M[α, β] = ∫_{-1}^{ξ_α} ℓ_β(ξ') dξ'
 # Evaluated to machine precision on standard Gauss-Lobatto-Legendre nodes.
 const M_GLL4_ANTIDERIVATIVE = SMatrix{4, 4, Float64, 16}(
-    0.0, 0.2206011329583298, 0.14606553370833683, 1.0/6.0,
-    0.0, 0.3793988670416701, 0.9011480617833333,  5.0/6.0,
-    0.0, -0.0678153922250035, 0.4539344662916632, 5.0/6.0,
-    0.0, 0.020601132958329815, -0.05393446629166319, 1.0/6.0
+    0.0, 0.2206011329583298, 0.14606553370833683, 1.0 / 6.0,
+    0.0, 0.3793988670416701, 0.9011480617833333, 5.0 / 6.0,
+    0.0, -0.0678153922250035, 0.4539344662916632, 5.0 / 6.0,
+    0.0, 0.020601132958329815, -0.05393446629166319, 1.0 / 6.0
 )
 
 """
@@ -237,13 +237,13 @@ Uses exact degree-4 polynomial antiderivative integration on GLL nodes,
 ensuring C⁰ continuity and eliminating numerical grid-scale oscillations.
 """
 function solve_poisson_1d!(
-    Ex::AbstractMatrix{FTF},
-    n::AbstractMatrix{FTF},
-    dx::Real,
-    basis::GLLBasis4;
-    q::Real = -1.0,
-    n0::Real = 1.0
-) where {FTF}
+        Ex::AbstractMatrix{FTF},
+        n::AbstractMatrix{FTF},
+        dx::Real,
+        basis::GLLBasis4;
+        q::Real = -1.0,
+        n0::Real = 1.0
+    ) where {FTF}
     Nx = size(n, 2)
     w = basis.w
     half_dx = FTF(0.5 * dx)

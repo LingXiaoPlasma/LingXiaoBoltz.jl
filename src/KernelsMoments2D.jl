@@ -15,13 +15,13 @@ Compute 2D macroscopic ion moments (n, ux, uy, uz) from 5D phase space distribut
 f layout: (vx, vy, vz, x, y, b).
 """
 @kernel unsafe_indices = true function compute_moments_2d_kernel!(
-    n, nux, nuy, nuz,
-    @Const(f),
-    @Const(block_coords),
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid2D3V{FT},
-    vol_factor::FT
-) where {FT}
+        n, nux, nuy, nuz,
+        @Const(f),
+        @Const(block_coords),
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid2D3V{FT},
+        vol_factor::FT
+    ) where {FT}
     # Thread indices: β (vx), γ (vy), δ (vz), and combined spatial node (αx, αy)
     β, γ, δ, α_flat = @index(Local, NTuple)
     b = @index(Group, NTuple)[4]
@@ -30,7 +30,7 @@ f layout: (vx, vy, vz, x, y, b).
     αx = ((α_flat - 1) % 4) + 1
     αy = ((α_flat - 1) ÷ 4) + 1
 
-    sh_m0  = @localmem FT (4, 4, 4, 16)
+    sh_m0 = @localmem FT (4, 4, 4, 16)
     sh_m1x = @localmem FT (4, 4, 4, 16)
     sh_m1y = @localmem FT (4, 4, 4, 16)
     sh_m1z = @localmem FT (4, 4, 4, 16)
@@ -51,7 +51,7 @@ f layout: (vx, vy, vz, x, y, b).
         weight = w[β] * w[γ] * w[δ]
         m0 = val * weight
 
-        sh_m0[β, γ, δ, α_flat]  = m0
+        sh_m0[β, γ, δ, α_flat] = m0
         sh_m1x[β, γ, δ, α_flat] = vx * m0
         sh_m1y[β, γ, δ, α_flat] = vy * m0
         sh_m1z[β, γ, δ, α_flat] = vz * m0
@@ -64,19 +64,19 @@ f layout: (vx, vy, vz, x, y, b).
             ix = block_coords[1, b]
             iy = block_coords[2, b]
 
-            sum0  = zero(FT)
+            sum0 = zero(FT)
             sum1x = zero(FT)
             sum1y = zero(FT)
             sum1z = zero(FT)
 
             for k in 1:4, j in 1:4, i in 1:4
-                sum0  += sh_m0[i, j, k, α_flat]
+                sum0 += sh_m0[i, j, k, α_flat]
                 sum1x += sh_m1x[i, j, k, α_flat]
                 sum1y += sh_m1y[i, j, k, α_flat]
                 sum1z += sh_m1z[i, j, k, α_flat]
             end
 
-            Atomix.@atomic n[αx, αy, ix, iy]   += FTF(sum0 * vol_factor)
+            Atomix.@atomic n[αx, αy, ix, iy] += FTF(sum0 * vol_factor)
             Atomix.@atomic nux[αx, αy, ix, iy] += FTF(sum1x * vol_factor)
             Atomix.@atomic nuy[αx, αy, ix, iy] += FTF(sum1y * vol_factor)
             Atomix.@atomic nuz[αx, αy, ix, iy] += FTF(sum1z * vol_factor)
@@ -90,16 +90,16 @@ end
 Reduce 2D macroscopic density `n` and bulk flow velocity `u_i = (ux, uy, uz)` from 5D distribution `f`.
 """
 function compute_moments_2d!(
-    fields::HybridFields2D{FTF},
-    pool::PhaseSpacePool2D3V,
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid2D3V{FT},
-    n_active::Int;
-    n_floor::Real = 1e-4
-) where {FTF, FT}
+        fields::HybridFields2D{FTF},
+        pool::PhaseSpacePool2D3V,
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid2D3V{FT},
+        n_active::Int;
+        n_floor::Real = 1.0e-4
+    ) where {FTF, FT}
     backend = get_backend(pool.f)
 
-    fill!(fields.n,  zero(FTF))
+    fill!(fields.n, zero(FTF))
     fill!(fields.ux, zero(FTF))
     fill!(fields.uy, zero(FTF))
     fill!(fields.uz, zero(FTF))

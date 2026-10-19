@@ -16,16 +16,17 @@ using KernelAbstractions
 Configure and initialize a high-level `Simulation` for a 1D hybrid shock tube.
 """
 function setup_shock_tube(;
-    Nx::Integer = 24,
-    Nv::NTuple{3, Integer} = (4, 4, 4),
-    Bx::Real = 0.75,
-    stepper::Symbol = :lowstorage_rk2,
-    cfl::Real = 0.35,
-    FT::Type = Float64
-)
+        Nx::Integer = 24,
+        Nv::NTuple{3, Integer} = (4, 4, 4),
+        Bx::Real = 0.75,
+        stepper::Symbol = :lowstorage_rk2,
+        cfl::Real = 0.35,
+        FT::Type = Float64
+    )
     backend = CPU()
     x_min, x_max = -8.0, 8.0
-    sim = Simulation(backend;
+    sim = Simulation(
+        backend;
         dim = 1,
         Nx = Nx,
         Nv = Nv,
@@ -111,11 +112,11 @@ Execute the 1D hybrid shock tube demonstration and return spatial profiles of de
 """
 function run_demo_shock_tube(; t_end::Real = 0.2, dt::Real = 0.005, kwargs...)
     sim = setup_shock_tube(; kwargs...)
-    bc = BoundaryCondition1D(left=:outflow, right=:outflow)
+    bc = BoundaryCondition1D(left = :outflow, right = :outflow)
 
     # Initial density and magnetic field
     compute_moments!(sim.fields, sim.pool, sim.basis, sim.grid, sim.mgr)
-    
+
     x_nodes = Float64[]
     n_init = Float64[]
     By_init = Float64[]
@@ -131,7 +132,7 @@ function run_demo_shock_tube(; t_end::Real = 0.2, dt::Real = 0.005, kwargs...)
         end
     end
 
-    run_simulation!(sim; tspan=(0.0, t_end), dt=dt, boundary_cond=bc, show_timer=false, verbose=false)
+    run_simulation!(sim; tspan = (0.0, t_end), dt = dt, boundary_cond = bc, show_timer = false, verbose = false)
 
     # Final moments
     compute_moments!(sim.fields, sim.pool, sim.basis, sim.grid, sim.mgr)
@@ -156,12 +157,12 @@ function run_demo_shock_tube(; t_end::Real = 0.2, dt::Real = 0.005, kwargs...)
         n = n_final,
         ux = ux_final,
         By = By_final,
-        t_final = sim.t
+        t_final = sim.t,
     )
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__
     println("Running 1D Hybrid Shock Tube Demonstration...")
     res = run_demo_shock_tube()
-    println("Done! Propagated to t = $(round(res.t_final, digits=3)) with $(length(res.x)) GLL nodes.")
+    println("Done! Propagated to t = $(round(res.t_final, digits = 3)) with $(length(res.x)) GLL nodes.")
 end

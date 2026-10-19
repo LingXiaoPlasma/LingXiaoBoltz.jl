@@ -10,7 +10,8 @@ using VlasovDG
     @testset "3D3V Grid Creation & Neighbor Table" begin
         Nx, Ny, Nz = 2, 2, 2
         Nv = (4, 4, 4)
-        res3d = create_dense_grid_3d3v(backend;
+        res3d = create_dense_grid_3d3v(
+            backend;
             Nx = Nx, Ny = Ny, Nz = Nz, Nv = Nv,
             x_bounds = (-1.0, 1.0), y_bounds = (-2.0, 2.0), z_bounds = (-3.0, 3.0),
             v_bounds = ((-4.0, 4.0), (-4.0, 4.0), (-4.0, 4.0)),
@@ -30,7 +31,7 @@ using VlasovDG
 
         # Field dimensions (4, 4, 4, Nx, Ny, Nz)
         @test size(fields.Bx) == (4, 4, 4, Nx, Ny, Nz)
-        @test size(fields.n)  == (4, 4, 4, Nx, Ny, Nz)
+        @test size(fields.n) == (4, 4, 4, Nx, Ny, Nz)
 
         # Pool dimensions (4, 4, 4, 4, 4, 4, total_blocks)
         total_blocks = Nx * Ny * Nz * 4 * 4 * 4
@@ -53,7 +54,8 @@ using VlasovDG
 
     @testset "3D SBP-SAT Spatial Derivatives & GLM Divergence Cleaning" begin
         Nx, Ny, Nz = 4, 4, 4
-        res3d = create_dense_grid_3d3v(backend;
+        res3d = create_dense_grid_3d3v(
+            backend;
             Nx = Nx, Ny = Ny, Nz = Nz,
             x_bounds = (0.0, 2π), y_bounds = (0.0, 2π), z_bounds = (0.0, 2π)
         )
@@ -78,9 +80,9 @@ using VlasovDG
             u[ax, ay, az, ix, iy, iz] = sin(x) * cos(y) * sin(z)
         end
 
-        spatial_derivative_gll_3d_x!(du_dx, u, basis, grid.dx_inv; periodic=true)
-        spatial_derivative_gll_3d_y!(du_dy, u, basis, grid.dy_inv; periodic=true)
-        spatial_derivative_gll_3d_z!(du_dz, u, basis, grid.dz_inv; periodic=true)
+        spatial_derivative_gll_3d_x!(du_dx, u, basis, grid.dx_inv; periodic = true)
+        spatial_derivative_gll_3d_y!(du_dy, u, basis, grid.dy_inv; periodic = true)
+        spatial_derivative_gll_3d_z!(du_dz, u, basis, grid.dz_inv; periodic = true)
 
         # Check interior nodes (avoid high-frequency boundary traces in 4th-order GLL)
         err_x = 0.0
@@ -113,14 +115,16 @@ using VlasovDG
         fields.uy .= -0.2
         fields.uz .= 0.05
 
-        compute_ohm_electric_field_3d!(fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
-                                      Te=0.0, eta=0.01, periodic=true)
+        compute_ohm_electric_field_3d!(
+            fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
+            Te = 0.0, eta = 0.01, periodic = true
+        )
         @test all(isfinite, fields.Ex)
         @test all(isfinite, fields.Ey)
         @test all(isfinite, fields.Ez)
 
         # Subcycled solver step
-        solve_fields_subcycled_3d!(fields, basis, grid, 0.01; n_sub=3, Te=0.0, eta=0.01, periodic=true)
+        solve_fields_subcycled_3d!(fields, basis, grid, 0.01; n_sub = 3, Te = 0.0, eta = 0.01, periodic = true)
         @test all(isfinite, fields.Bx)
         @test all(isfinite, fields.By)
         @test all(isfinite, fields.Bz)
@@ -130,7 +134,8 @@ using VlasovDG
     @testset "3D3V Moment Reductions" begin
         Nx, Ny, Nz = 2, 2, 2
         Nv = (4, 4, 4)
-        res3d = create_dense_grid_3d3v(backend;
+        res3d = create_dense_grid_3d3v(
+            backend;
             Nx = Nx, Ny = Ny, Nz = Nz, Nv = Nv,
             x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), z_bounds = (0.0, 1.0),
             v_bounds = ((-4.0, 4.0), (-4.0, 4.0), (-4.0, 4.0))
@@ -168,16 +173,17 @@ using VlasovDG
         compute_moments_3d!(fields, pool, basis, grid, total_blocks)
 
         # In interior, density should be very close to 1.0 and velocities close to u0
-        @test all(x -> isapprox(x, 1.0, atol=0.05), fields.n)
-        @test all(x -> isapprox(x, 0.5, atol=0.05), fields.ux)
-        @test all(x -> isapprox(x, -0.3, atol=0.05), fields.uy)
-        @test all(x -> isapprox(x, 0.2, atol=0.05), fields.uz)
+        @test all(x -> isapprox(x, 1.0, atol = 0.05), fields.n)
+        @test all(x -> isapprox(x, 0.5, atol = 0.05), fields.ux)
+        @test all(x -> isapprox(x, -0.3, atol = 0.05), fields.uy)
+        @test all(x -> isapprox(x, 0.2, atol = 0.05), fields.uz)
     end
 
     @testset "6D DG-GLL Vlasov RHS & Stage Update" begin
         Nx, Ny, Nz = 2, 2, 2
         Nv = (4, 4, 4)
-        res3d = create_dense_grid_3d3v(backend;
+        res3d = create_dense_grid_3d3v(
+            backend;
             Nx = Nx, Ny = Ny, Nz = Nz, Nv = Nv,
             x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), z_bounds = (0.0, 1.0),
             v_bounds = ((-4.0, 4.0), (-4.0, 4.0), (-4.0, 4.0))
@@ -198,19 +204,22 @@ using VlasovDG
         fields.Bz .= 0.0
 
         vlasov_dg_rhs_3d!(pool, fields, basis, grid, total_blocks)
-        @test maximum(abs.(pool.rhs)) < 1e-12
+        @test maximum(abs.(pool.rhs)) < 1.0e-12
 
         # Test fused stage update
         copyto!(pool.f0, pool.f)
-        vlasov_dg_stage_update_3d!(pool.f, pool.f0, pool.f0, 1.0, 0.0, 0.01,
-                                  pool, fields, basis, grid, total_blocks)
-        @test maximum(abs.(pool.f .- 1.0)) < 1e-12
+        vlasov_dg_stage_update_3d!(
+            pool.f, pool.f0, pool.f0, 1.0, 0.0, 0.01,
+            pool, fields, basis, grid, total_blocks
+        )
+        @test maximum(abs.(pool.f .- 1.0)) < 1.0e-12
     end
 
     @testset "3D3V Zhang-Shu Positivity Limiter" begin
         Nx, Ny, Nz = 2, 2, 2
         Nv = (4, 4, 4)
-        res3d = create_dense_grid_3d3v(backend;
+        res3d = create_dense_grid_3d3v(
+            backend;
             Nx = Nx, Ny = Ny, Nz = Nz, Nv = Nv
         )
         pool = res3d.pool
@@ -238,13 +247,14 @@ using VlasovDG
 
         # Verify mass conservation
         mass_after = sum(pool.f[:, :, :, :, :, :, 1] .* w_all)
-        @test mass_after ≈ mass_before atol=1e-13
+        @test mass_after ≈ mass_before atol = 1.0e-13
     end
 
     @testset "3D3V Boris Rotational Splitting" begin
         Nx, Ny, Nz = 2, 2, 2
         Nv = (4, 4, 4)
-        res3d = create_dense_grid_3d3v(backend;
+        res3d = create_dense_grid_3d3v(
+            backend;
             Nx = Nx, Ny = Ny, Nz = Nz, Nv = Nv,
             v_bounds = ((-4.0, 4.0), (-4.0, 4.0), (-4.0, 4.0))
         )
@@ -283,7 +293,7 @@ using VlasovDG
         end
 
         copyto!(pool.f0, pool.f)
-        boris_rotation_step_3d!(pool.f, pool.f0, pool, fields, basis, grid, dt_quarter; n_active=total_blocks)
+        boris_rotation_step_3d!(pool.f, pool.f0, pool, fields, basis, grid, dt_quarter; n_active = total_blocks)
 
         # After π/2 rotation about z-axis, peak should rotate from (vx=1, vy=0) to (vx=0, vy=-1)
         compute_moments_3d!(fields, pool, basis, grid, total_blocks)
@@ -294,7 +304,8 @@ using VlasovDG
 
     @testset "3D Rectilinear VTK Export" begin
         Nx, Ny, Nz = 2, 2, 2
-        res3d = create_dense_grid_3d3v(backend;
+        res3d = create_dense_grid_3d3v(
+            backend;
             Nx = Nx, Ny = Ny, Nz = Nz,
             x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), z_bounds = (0.0, 1.0)
         )
@@ -309,6 +320,6 @@ using VlasovDG
         vtk_path = write_vtk_fields(tmp_file, grid, basis, fields)
         @test isfile(vtk_path[1])
         @test filesize(vtk_path[1]) > 0
-        rm(vtk_path[1], force=true)
+        rm(vtk_path[1], force = true)
     end
 end

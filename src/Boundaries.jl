@@ -7,16 +7,16 @@ using ..Grids2D: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V
 using ..Grids3D: PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V
 
 export BoundaryCondition1D, apply_boundary_conditions!,
-       AbstractBoundaryCondition,
-       PeriodicBoundary,
-       OutflowBoundary,
-       ConductingWallBoundary,
-       InflowBoundary,
-       DomainBoundaries2D,
-       DomainBoundaries3D,
-       apply_domain_boundaries_2d!,
-       apply_domain_boundaries_2d_fields!,
-       apply_domain_boundaries_3d!
+    AbstractBoundaryCondition,
+    PeriodicBoundary,
+    OutflowBoundary,
+    ConductingWallBoundary,
+    InflowBoundary,
+    DomainBoundaries2D,
+    DomainBoundaries3D,
+    apply_domain_boundaries_2d!,
+    apply_domain_boundaries_2d_fields!,
+    apply_domain_boundaries_3d!
 
 """
     BoundaryCondition1D
@@ -39,14 +39,14 @@ struct BoundaryCondition1D{FT}
 end
 
 function BoundaryCondition1D(;
-    left::Symbol = :periodic,
-    right::Symbol = :periodic,
-    n_sw::Real = 1.0,
-    u_sw = (1.0, 0.0, 0.0),
-    vth_sw::Real = 0.5,
-    B_sw = (0.0, 0.0),
-    FT::Type{<:AbstractFloat} = Float64
-)
+        left::Symbol = :periodic,
+        right::Symbol = :periodic,
+        n_sw::Real = 1.0,
+        u_sw = (1.0, 0.0, 0.0),
+        vth_sw::Real = 0.5,
+        B_sw = (0.0, 0.0),
+        FT::Type{<:AbstractFloat} = Float64
+    )
     return BoundaryCondition1D{FT}(
         left,
         right,
@@ -59,13 +59,13 @@ end
 
 @inline function lagrange_basis4(xi_val::FT, xi_nodes::NTuple{4, FT}) where {FT}
     l1 = ((xi_val - xi_nodes[2]) * (xi_val - xi_nodes[3]) * (xi_val - xi_nodes[4])) /
-         ((xi_nodes[1] - xi_nodes[2]) * (xi_nodes[1] - xi_nodes[3]) * (xi_nodes[1] - xi_nodes[4]))
+        ((xi_nodes[1] - xi_nodes[2]) * (xi_nodes[1] - xi_nodes[3]) * (xi_nodes[1] - xi_nodes[4]))
     l2 = ((xi_val - xi_nodes[1]) * (xi_val - xi_nodes[3]) * (xi_val - xi_nodes[4])) /
-         ((xi_nodes[2] - xi_nodes[1]) * (xi_nodes[2] - xi_nodes[3]) * (xi_nodes[2] - xi_nodes[4]))
+        ((xi_nodes[2] - xi_nodes[1]) * (xi_nodes[2] - xi_nodes[3]) * (xi_nodes[2] - xi_nodes[4]))
     l3 = ((xi_val - xi_nodes[1]) * (xi_val - xi_nodes[2]) * (xi_val - xi_nodes[4])) /
-         ((xi_nodes[3] - xi_nodes[1]) * (xi_nodes[3] - xi_nodes[2]) * (xi_nodes[3] - xi_nodes[4]))
+        ((xi_nodes[3] - xi_nodes[1]) * (xi_nodes[3] - xi_nodes[2]) * (xi_nodes[3] - xi_nodes[4]))
     l4 = ((xi_val - xi_nodes[1]) * (xi_val - xi_nodes[2]) * (xi_val - xi_nodes[3])) /
-         ((xi_nodes[4] - xi_nodes[1]) * (xi_nodes[4] - xi_nodes[2]) * (xi_nodes[4] - xi_nodes[3]))
+        ((xi_nodes[4] - xi_nodes[1]) * (xi_nodes[4] - xi_nodes[2]) * (xi_nodes[4] - xi_nodes[3]))
     return (l1, l2, l3, l4)
 end
 
@@ -77,12 +77,12 @@ Fills `pool.f_bc_left` and `pool.f_bc_right` for boundary faces, and enforces
 boundary values on `fields.By` and `fields.Bz`.
 """
 function apply_boundary_conditions!(
-    fields::HybridFields1D{FTF},
-    pool::PhaseSpacePool1D3V,
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid1D3V{FT},
-    bc::BoundaryCondition1D{FT}
-) where {FTF, FT}
+        fields::HybridFields1D{FTF},
+        pool::PhaseSpacePool1D3V,
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid1D3V{FT},
+        bc::BoundaryCondition1D{FT}
+    ) where {FTF, FT}
     Nx = size(fields.By, 2)
     total_blocks = size(pool.block_coords, 2)
     coords = pool.block_coords
@@ -119,7 +119,7 @@ function apply_boundary_conditions!(
     u_sw = bc.u_sw
 
     for b in 1:total_blocks
-        ix  = Int(coords[1, b])
+        ix = Int(coords[1, b])
         ivx = Int(coords[2, b])
         ivy = Int(coords[3, b])
         ivz = Int(coords[4, b])
@@ -168,9 +168,9 @@ function apply_boundary_conditions!(
                             b_target = Nx + Nx * ((target_ivx - 1) + nvx * ((ivy - 1) + nvy * (ivz - 1)))
                             f_val = (
                                 l1 * pool.f[1, γ, δ, 4, b_target] +
-                                l2 * pool.f[2, γ, δ, 4, b_target] +
-                                l3 * pool.f[3, γ, δ, 4, b_target] +
-                                l4 * pool.f[4, γ, δ, 4, b_target]
+                                    l2 * pool.f[2, γ, δ, 4, b_target] +
+                                    l3 * pool.f[3, γ, δ, 4, b_target] +
+                                    l4 * pool.f[4, γ, δ, 4, b_target]
                             )
                             pool.f_bc_right[β, γ, δ, b] = max(zero(FT), f_val)
                         else
@@ -230,12 +230,12 @@ struct InflowBoundary{FT} <: AbstractBoundaryCondition
 end
 
 function InflowBoundary(;
-    n0::Real = 1.0,
-    u0 = (1.0, 0.0, 0.0),
-    T0::Real = 0.5,
-    B1_ext = (0.0, 0.0, 0.0),
-    FT::Type = Float64
-)
+        n0::Real = 1.0,
+        u0 = (1.0, 0.0, 0.0),
+        T0::Real = 0.5,
+        B1_ext = (0.0, 0.0, 0.0),
+        FT::Type = Float64
+    )
     return InflowBoundary{FT}(
         FT(n0),
         SVector{3, FT}(FT(u0[1]), FT(u0[2]), FT(u0[3])),
@@ -300,9 +300,9 @@ Apply directional domain boundary conditions to 2D electromagnetic fields:
 - `y_min`, `y_max`: Inflow pinning or Outflow zero-gradient allowing bent field lines to exit freely
 """
 function apply_domain_boundaries_2d_fields!(
-    fields::HybridFields2D{FTF},
-    bcs::DomainBoundaries2D
-) where {FTF}
+        fields::HybridFields2D{FTF},
+        bcs::DomainBoundaries2D
+    ) where {FTF}
     Nx, Ny = size(fields.Bx, 3), size(fields.Bx, 4)
 
     # 1. X-min boundary
@@ -389,13 +389,13 @@ end
 Apply directional domain boundary conditions to 2D hybrid fields and kinetic distribution function buffers.
 """
 function apply_domain_boundaries_2d!(
-    fields::HybridFields2D{FTF},
-    pool::PhaseSpacePool2D3V,
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid2D3V{FT},
-    bcs::DomainBoundaries2D,
-    n_active::Integer
-) where {FTF, FT}
+        fields::HybridFields2D{FTF},
+        pool::PhaseSpacePool2D3V,
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid2D3V{FT},
+        bcs::DomainBoundaries2D,
+        n_active::Integer
+    ) where {FTF, FT}
     Nx, Ny = size(fields.Bx, 3), size(fields.Bx, 4)
     ξ = basis.ξ
     coords = pool.block_coords
@@ -431,7 +431,7 @@ function apply_domain_boundaries_2d!(
         end
         qz *= FT(0.5) * grid.dv[3]
         q_prod = qx * qy * qz
-        q_prod > 1e-12 ? FT(n0 / q_prod) : FT(n0 / ((2 * π * T0)^1.5))
+        q_prod > 1.0e-12 ? FT(n0 / q_prod) : FT(n0 / ((2 * π * T0)^1.5))
     else
         zero(FT)
     end
@@ -463,14 +463,14 @@ function apply_domain_boundaries_2d!(
         end
         qz *= FT(0.5) * grid.dv[3]
         q_prod = qx * qy * qz
-        q_prod > 1e-12 ? FT(n0 / q_prod) : FT(n0 / ((2 * π * T0)^1.5))
+        q_prod > 1.0e-12 ? FT(n0 / q_prod) : FT(n0 / ((2 * π * T0)^1.5))
     else
         zero(FT)
     end
 
     for b in 1:n_active
-        ix  = Int(coords[1, b])
-        iy  = Int(coords[2, b])
+        ix = Int(coords[1, b])
+        iy = Int(coords[2, b])
         ivx = Int(coords[3, b])
         ivy = Int(coords[4, b])
         ivz = Int(coords[5, b])
@@ -551,17 +551,17 @@ end
 Apply directional domain boundary conditions to 3D fields and distribution function.
 """
 function apply_domain_boundaries_3d!(
-    Bx::AbstractArray{FTF, 6},
-    By::AbstractArray{FTF, 6},
-    Bz::AbstractArray{FTF, 6},
-    psi::AbstractArray{FTF, 6},
-    f::AbstractArray{FT, 7},
-    block_coords::AbstractMatrix{<:Integer},
-    basis::GLLBasis4{FT},
-    bcs::DomainBoundaries3D,
-    n_active::Integer;
-    grid::Union{Nothing, PhaseGrid3D3V{FT}} = nothing
-) where {FTF, FT}
+        Bx::AbstractArray{FTF, 6},
+        By::AbstractArray{FTF, 6},
+        Bz::AbstractArray{FTF, 6},
+        psi::AbstractArray{FTF, 6},
+        f::AbstractArray{FT, 7},
+        block_coords::AbstractMatrix{<:Integer},
+        basis::GLLBasis4{FT},
+        bcs::DomainBoundaries3D,
+        n_active::Integer;
+        grid::Union{Nothing, PhaseGrid3D3V{FT}} = nothing
+    ) where {FTF, FT}
     Nx, Ny, Nz = size(Bx, 4), size(Bx, 5), size(Bx, 6)
 
     # 1. Electromagnetic fields on X faces
@@ -657,7 +657,7 @@ function apply_domain_boundaries_3d!(
             end
             qz *= FT(0.5) * grid.dv[3]
             q_prod = qx * qy * qz
-            norm_const = q_prod > 1e-12 ? FT(n0 / q_prod) : FT(n0 / ((2 * π * T0)^1.5))
+            norm_const = q_prod > 1.0e-12 ? FT(n0 / q_prod) : FT(n0 / ((2 * π * T0)^1.5))
             for b in 1:n_active
                 if block_coords[1, b] == 1
                     ivx = block_coords[4, b]
@@ -696,14 +696,14 @@ end
 Convenience overload applying directional boundary conditions to 3D fields and pool.
 """
 function apply_domain_boundaries_3d!(
-    fields::HybridFields3D,
-    pool::PhaseSpacePool3D3V,
-    basis::GLLBasis4,
-    grid::PhaseGrid3D3V,
-    bcs::DomainBoundaries3D,
-    n_active::Integer = size(pool.block_coords, 2)
-)
-    apply_domain_boundaries_3d!(
+        fields::HybridFields3D,
+        pool::PhaseSpacePool3D3V,
+        basis::GLLBasis4,
+        grid::PhaseGrid3D3V,
+        bcs::DomainBoundaries3D,
+        n_active::Integer = size(pool.block_coords, 2)
+    )
+    return apply_domain_boundaries_3d!(
         fields.Bx, fields.By, fields.Bz, fields.psi,
         pool.f, pool.block_coords, basis, bcs, n_active;
         grid = grid

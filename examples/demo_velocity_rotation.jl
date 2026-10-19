@@ -16,17 +16,18 @@ using KernelAbstractions
 Configure and initialize a high-level `Simulation` for velocity-space ion gyration.
 """
 function setup_velocity_rotation(;
-    Nx::Integer = 1,
-    Nv::NTuple{3, Integer} = (8, 8, 4),
-    u0::Real = 1.5,
-    vth::Real = 0.6,
-    B0::Real = 1.0,
-    stepper::Symbol = :vlasov_rk3,
-    cfl::Real = 0.35,
-    FT::Type = Float64
-)
+        Nx::Integer = 1,
+        Nv::NTuple{3, Integer} = (8, 8, 4),
+        u0::Real = 1.5,
+        vth::Real = 0.6,
+        B0::Real = 1.0,
+        stepper::Symbol = :vlasov_rk3,
+        cfl::Real = 0.35,
+        FT::Type = Float64
+    )
     backend = CPU()
-    sim = Simulation(backend;
+    sim = Simulation(
+        backend;
         dim = 1,
         Nx = Nx,
         Nv = Nv,
@@ -99,17 +100,17 @@ function run_demo_velocity_rotation(; t_end::Real = 2π, kwargs...)
     s0 = extract_vdf_slice_vx_vy(sim.pool, sim.basis, sim.grid, 1)
     snapshots[0.0] = s0
 
-    run_simulation!(sim; tspan=(sim.t, 0.25 * t_end), dt=dt, show_timer=false, verbose=false)
+    run_simulation!(sim; tspan = (sim.t, 0.25 * t_end), dt = dt, show_timer = false, verbose = false)
     s1 = extract_vdf_slice_vx_vy(sim.pool, sim.basis, sim.grid, 1)
-    snapshots[round(sim.t, digits=3)] = s1
+    snapshots[round(sim.t, digits = 3)] = s1
 
-    run_simulation!(sim; tspan=(sim.t, 0.50 * t_end), dt=dt, show_timer=false, verbose=false)
+    run_simulation!(sim; tspan = (sim.t, 0.5 * t_end), dt = dt, show_timer = false, verbose = false)
     s2 = extract_vdf_slice_vx_vy(sim.pool, sim.basis, sim.grid, 1)
-    snapshots[round(sim.t, digits=3)] = s2
+    snapshots[round(sim.t, digits = 3)] = s2
 
-    run_simulation!(sim; tspan=(sim.t, t_end), dt=dt, show_timer=false, verbose=false)
+    run_simulation!(sim; tspan = (sim.t, t_end), dt = dt, show_timer = false, verbose = false)
     s3 = extract_vdf_slice_vx_vy(sim.pool, sim.basis, sim.grid, 1)
-    snapshots[round(sim.t, digits=3)] = s3
+    snapshots[round(sim.t, digits = 3)] = s3
 
     print_timer(stdout, sim.timer)
     println()
@@ -121,7 +122,7 @@ function run_demo_velocity_rotation(; t_end::Real = 2π, kwargs...)
         f1 = s1.slice,
         f2 = s2.slice,
         f3 = s3.slice,
-        snapshots = snapshots
+        snapshots = snapshots,
     )
 end
 
@@ -130,4 +131,3 @@ if abspath(PROGRAM_FILE) == @__FILE__
     res = run_demo_velocity_rotation()
     println("Done! Captured $(length(res.snapshots)) snapshots over gyroperiod τ_ci = $(res.sim.metadata["tau_ci"]).")
 end
-

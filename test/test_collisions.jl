@@ -12,7 +12,8 @@ using VlasovDG
     @testset "1D3V Dougherty Conservation & Maxwellian Null-Space" begin
         Nx = 2
         Nv = (4, 4, 4)
-        grid, pool, fields, mgr = create_dense_grid_1d3v(backend;
+        grid, pool, fields, mgr = create_dense_grid_1d3v(
+            backend;
             Nx = Nx,
             Nv = Nv,
             x_bounds = (0.0, 2.0),
@@ -58,7 +59,7 @@ using VlasovDG
                 vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + 1) * 0.5)
                 vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + 1) * 0.5)
                 vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + 1) * 0.5)
-                pool.f[β, γ, δ, α, b] = norm_aniso * exp(-vx^2/(2Tx_init) - vy^2/(2Ty_init) - vz^2/(2Tz_init))
+                pool.f[β, γ, δ, α, b] = norm_aniso * exp(-vx^2 / (2Tx_init) - vy^2 / (2Ty_init) - vz^2 / (2Tz_init))
             end
         end
 
@@ -94,17 +95,18 @@ using VlasovDG
             end
         end
 
-        @test abs(delta_mass) < 1e-13
-        @test abs(delta_Px) < 1e-13
-        @test abs(delta_Py) < 1e-13
-        @test abs(delta_Pz) < 1e-13
-        @test abs(delta_Ekin) < 1e-13
+        @test abs(delta_mass) < 1.0e-13
+        @test abs(delta_Px) < 1.0e-13
+        @test abs(delta_Py) < 1.0e-13
+        @test abs(delta_Pz) < 1.0e-13
+        @test abs(delta_Ekin) < 1.0e-13
     end
 
     @testset "Bi-Maxwellian Relaxation & H-Theorem Monotonicity" begin
         Nx = 1
         Nv = (4, 4, 4)
-        grid, pool, fields, mgr = create_dense_grid_1d3v(backend;
+        grid, pool, fields, mgr = create_dense_grid_1d3v(
+            backend;
             Nx = Nx,
             Nv = Nv,
             x_bounds = (0.0, 1.0),
@@ -125,7 +127,7 @@ using VlasovDG
                 vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + 1) * 0.5)
                 vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + 1) * 0.5)
                 vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + 1) * 0.5)
-                pool.f[β, γ, δ, α, b] = norm_c * exp(-vx^2/(2Tx_init) - vy^2/(2Ty_init) - vz^2/(2Tz_init))
+                pool.f[β, γ, δ, α, b] = norm_c * exp(-vx^2 / (2Tx_init) - vy^2 / (2Ty_init) - vz^2 / (2Tz_init))
             end
         end
 
@@ -147,7 +149,7 @@ using VlasovDG
         # Temperature anisotropy should decrease monotonically towards 0
         @test final_aniso < init_aniso
         # Isotropic temperature should be conserved
-        @test isapprox(final_temps.T_iso, init_temps.T_iso, rtol = 1e-12)
+        @test isapprox(final_temps.T_iso, init_temps.T_iso, rtol = 1.0e-12)
 
         # H-theorem audit: entropy should increase
         h_audit = verify_h_theorem(f_start, pool.f, basis, grid, mgr)
@@ -157,7 +159,8 @@ using VlasovDG
 
     @testset "2D3V & 3D3V Dougherty Collisions Conservation" begin
         # 2D3V
-        grid2d, pool2d, fields2d, mgr2d = create_dense_grid_2d3v(backend;
+        grid2d, pool2d, fields2d, mgr2d = create_dense_grid_2d3v(
+            backend;
             Nx = 2,
             Ny = 2,
             Nv = (3, 3, 3),
@@ -191,10 +194,11 @@ using VlasovDG
                 mass2d_leak += wt * rhs2d[β, γ, δ, αx, αy, b]
             end
         end
-        @test abs(mass2d_leak) < 1e-13
+        @test abs(mass2d_leak) < 1.0e-13
 
         # 3D3V
-        grid3d, pool3d, fields3d, mgr3d = create_dense_grid_3d3v(backend;
+        grid3d, pool3d, fields3d, mgr3d = create_dense_grid_3d3v(
+            backend;
             Nx = 1,
             Ny = 1,
             Nz = 1,
@@ -220,11 +224,12 @@ using VlasovDG
                 mass3d_leak += wt * rhs3d[β, γ, δ, αx, αy, αz, b]
             end
         end
-        @test abs(mass3d_leak) < 5e-13
+        @test abs(mass3d_leak) < 5.0e-13
     end
 
     @testset "Strang Splitting (Vlasov-Hybrid + Dougherty Collisions)" begin
-        grid, pool, fields, mgr = create_dense_grid_1d3v(backend;
+        grid, pool, fields, mgr = create_dense_grid_1d3v(
+            backend;
             Nx = 4,
             Nv = (4, 4, 4),
             x_bounds = (0.0, 4.0),

@@ -10,31 +10,32 @@ using KernelAbstractions
 using StaticArrays
 
 function setup_gem_reconnection(;
-    backend = CPU(),
-    Nx::Int = 16,
-    Ny::Int = 8,
-    Nv::NTuple{3, Int} = (4, 4, 4),
-    Lx::Float64 = 25.6,
-    Ly::Float64 = 12.8,
-    vmax::Float64 = 3.0,
-    B0::Float64 = 1.0,
-    Bg::Float64 = 0.0,
-    lambda::Float64 = 1.0,
-    nc::Float64 = 1.0,
-    nb::Float64 = 0.2,
-    Ti::Float64 = 0.5 * (5.0 / 6.0),
-    Te::Float64 = 0.5 * (1.0 / 6.0),
-    psi0::Float64 = 0.25,
-    delta_n::Float64 = 0.0,
-    stepper::Symbol = :ssprk3,
-    cfl::Float64 = 0.3
-)
+        backend = CPU(),
+        Nx::Int = 16,
+        Ny::Int = 8,
+        Nv::NTuple{3, Int} = (4, 4, 4),
+        Lx::Float64 = 25.6,
+        Ly::Float64 = 12.8,
+        vmax::Float64 = 3.0,
+        B0::Float64 = 1.0,
+        Bg::Float64 = 0.0,
+        lambda::Float64 = 1.0,
+        nc::Float64 = 1.0,
+        nb::Float64 = 0.2,
+        Ti::Float64 = 0.5 * (5.0 / 6.0),
+        Te::Float64 = 0.5 * (1.0 / 6.0),
+        psi0::Float64 = 0.25,
+        delta_n::Float64 = 0.0,
+        stepper::Symbol = :ssprk3,
+        cfl::Float64 = 0.3
+    )
     FT = Float64
     x_bounds = (-Lx / 2, Lx / 2)
     y_bounds = (-Ly / 2, Ly / 2)
     v_bounds = ((-vmax, vmax), (-vmax, vmax), (-vmax, vmax))
 
-    sim = Simulation(backend;
+    sim = Simulation(
+        backend;
         dim = 2,
         Nx = Nx,
         Ny = Ny,
@@ -67,7 +68,7 @@ function setup_gem_reconnection(;
         # Flux perturbation: psi(x, y) = psi0 * cos(2π x / Lx) * cos(π y / Ly)
         # B_pert = (∂psi/∂y, -∂psi/∂x, 0)
         dBx = -psi0 * (π / Ly) * cos(2π * x / Lx) * sin(π * y / Ly)
-        dBy =  psi0 * (2π / Lx) * sin(2π * x / Lx) * cos(π * y / Ly)
+        dBy = psi0 * (2π / Lx) * sin(2π * x / Lx) * cos(π * y / Ly)
 
         fields.Bx[ax, ay, ix, iy] = Bx0 + dBx
         fields.By[ax, ay, ix, iy] = dBy
@@ -121,8 +122,10 @@ function setup_gem_reconnection(;
 
     # 3. Compute Initial Moments & Self-Consistent Ohm Electric Field
     compute_moments_2d!(fields, pool, basis, grid, mgr.n_active)
-    compute_ohm_electric_field_2d!(fields, basis, grid.dx_inv, grid.dy_inv;
-                                  Te = Te, eta = 0.005, periodic = false)
+    compute_ohm_electric_field_2d!(
+        fields, basis, grid.dx_inv, grid.dy_inv;
+        Te = Te, eta = 0.005, periodic = false
+    )
 
     return sim
 end
@@ -130,22 +133,22 @@ end
 function smooth_gem_interfaces!(fields; periodic_x = true)
     Nx, Ny = size(fields.Bx, 3), size(fields.Bx, 4)
     # Average across y interfaces to eliminate GLL interface ringing
-    for iy in 1:(Ny-1), ix in 1:Nx, ax in 1:4
-        avg_x = 0.5 * (fields.Ex[ax, 4, ix, iy] + fields.Ex[ax, 1, ix, iy+1])
+    for iy in 1:(Ny - 1), ix in 1:Nx, ax in 1:4
+        avg_x = 0.5 * (fields.Ex[ax, 4, ix, iy] + fields.Ex[ax, 1, ix, iy + 1])
         fields.Ex[ax, 4, ix, iy] = avg_x
-        fields.Ex[ax, 1, ix, iy+1] = avg_x
+        fields.Ex[ax, 1, ix, iy + 1] = avg_x
 
-        avg_y = 0.5 * (fields.Ey[ax, 4, ix, iy] + fields.Ey[ax, 1, ix, iy+1])
+        avg_y = 0.5 * (fields.Ey[ax, 4, ix, iy] + fields.Ey[ax, 1, ix, iy + 1])
         fields.Ey[ax, 4, ix, iy] = avg_y
-        fields.Ey[ax, 1, ix, iy+1] = avg_y
+        fields.Ey[ax, 1, ix, iy + 1] = avg_y
 
-        avg_z = 0.5 * (fields.Ez[ax, 4, ix, iy] + fields.Ez[ax, 1, ix, iy+1])
+        avg_z = 0.5 * (fields.Ez[ax, 4, ix, iy] + fields.Ez[ax, 1, ix, iy + 1])
         fields.Ez[ax, 4, ix, iy] = avg_z
-        fields.Ez[ax, 1, ix, iy+1] = avg_z
+        fields.Ez[ax, 1, ix, iy + 1] = avg_z
 
-        avg_bz = 0.5 * (fields.Bz[ax, 4, ix, iy] + fields.Bz[ax, 1, ix, iy+1])
+        avg_bz = 0.5 * (fields.Bz[ax, 4, ix, iy] + fields.Bz[ax, 1, ix, iy + 1])
         fields.Bz[ax, 4, ix, iy] = avg_bz
-        fields.Bz[ax, 1, ix, iy+1] = avg_bz
+        fields.Bz[ax, 1, ix, iy + 1] = avg_bz
     end
     # Average across x interfaces
     for iy in 1:Ny, ix in 1:Nx, ay in 1:4
@@ -163,10 +166,12 @@ function run_gem_reconnection(; n_steps::Int = 20, vtk_interval::Int = 10, outdi
     backend = CPU()
     mkpath(outdir)
     println("=== Initializing GEM Magnetic Reconnection Benchmark ===")
-    sim = setup_gem_reconnection(backend = backend, Nx = 16, Ny = 8, Nv = (4, 4, 4),
-                                 lambda = 1.0, psi0 = 0.25, delta_n = 0.35)
+    sim = setup_gem_reconnection(
+        backend = backend, Nx = 16, Ny = 8, Nv = (4, 4, 4),
+        lambda = 1.0, psi0 = 0.25, delta_n = 0.35
+    )
 
-    println("Initial step: dt = $(round(sim.dt, digits=5)), CFL = $(round(sim.cfl, digits=2))")
+    println("Initial step: dt = $(round(sim.dt, digits = 5)), CFL = $(round(sim.cfl, digits = 2))")
     write_vtk_fields(joinpath(outdir, "gem_fields_00000"), sim)
     write_vtk_vdf(joinpath(outdir, "gem_vdf_xline_00000"), sim, 8, 4)
 
@@ -176,11 +181,15 @@ function run_gem_reconnection(; n_steps::Int = 20, vtk_interval::Int = 10, outdi
 
     for step_idx in 1:n_steps
         compute_moments_2d!(sim.fields, sim.pool, sim.basis, sim.grid, sim.mgr.n_active)
-        compute_ohm_electric_field_2d!(sim.fields, sim.basis, sim.grid.dx_inv, sim.grid.dy_inv;
-                                      Te = Te, eta = eta, periodic = false)
+        compute_ohm_electric_field_2d!(
+            sim.fields, sim.basis, sim.grid.dx_inv, sim.grid.dy_inv;
+            Te = Te, eta = eta, periodic = false
+        )
         smooth_gem_interfaces!(sim.fields)
-        solve_fields_subcycled_2d!(sim.fields, sim.basis, sim.grid, dt;
-                                  n_sub = 5, Te = Te, eta = eta, periodic = false)
+        solve_fields_subcycled_2d!(
+            sim.fields, sim.basis, sim.grid, dt;
+            n_sub = 5, Te = Te, eta = eta, periodic = false
+        )
         smooth_gem_interfaces!(sim.fields)
         sim.t += dt
         sim.step += 1
@@ -190,7 +199,7 @@ function run_gem_reconnection(; n_steps::Int = 20, vtk_interval::Int = 10, outdi
             x_mid = 8
             y_mid = 4
             Ez_xline = sim.fields.Ez[2, 2, x_mid, y_mid]
-            println("Step $(lpad(sim.step, 4)) | t = $(rpad(round(sim.t, digits=4), 6)) | dt = $(round(dt, digits=5)) | max|Bz| (Hall) = $(round(max_Bz, digits=5)) | Ez(X) = $(round(Ez_xline, digits=5))")
+            println("Step $(lpad(sim.step, 4)) | t = $(rpad(round(sim.t, digits = 4), 6)) | dt = $(round(dt, digits = 5)) | max|Bz| (Hall) = $(round(max_Bz, digits = 5)) | Ez(X) = $(round(Ez_xline, digits = 5))")
 
             step_str = lpad(step_idx, 5, '0')
             write_vtk_fields(joinpath(outdir, "gem_fields_$step_str"), sim)

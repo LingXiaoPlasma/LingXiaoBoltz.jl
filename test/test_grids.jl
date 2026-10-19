@@ -6,7 +6,8 @@ using VlasovDG
     backend = CPU()
     Nx = 4
     Nv = (2, 3, 2)
-    grid, pool, fields, mgr = create_dense_grid_1d3v(backend;
+    grid, pool, fields, mgr = create_dense_grid_1d3v(
+        backend;
         Nx = Nx,
         Nv = Nv,
         x_bounds = (0.0, 10.0),

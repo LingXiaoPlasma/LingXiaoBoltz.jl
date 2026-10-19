@@ -6,13 +6,13 @@ using ..Grids2D: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V
 using ..Grids3D: PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V
 
 export SphericalObstacle,
-       is_inside_obstacle,
-       obstacle_distance,
-       obstacle_normal,
-       apply_obstacle_particles_2d!,
-       apply_obstacle_fields_2d!,
-       apply_obstacle_particles_3d!,
-       apply_obstacle_fields_3d!
+    is_inside_obstacle,
+    obstacle_distance,
+    obstacle_normal,
+    apply_obstacle_particles_2d!,
+    apply_obstacle_fields_2d!,
+    apply_obstacle_particles_3d!,
+    apply_obstacle_fields_3d!
 
 """
     SphericalObstacle{FT}
@@ -39,15 +39,15 @@ struct SphericalObstacle{FT}
 end
 
 function SphericalObstacle(;
-    center::Tuple{Real, Real, Real} = (0.0, 0.0, 0.0),
-    radius::Real = 1.0,
-    particle_bc::Symbol = :absorbing,
-    field_bc::Symbol = :conducting,
-    core_resistivity::Real = 0.0,
-    surface_temp::Real = 0.1,
-    penalization_rate::Real = 0.05,
-    FT::Type = Float64
-)
+        center::Tuple{Real, Real, Real} = (0.0, 0.0, 0.0),
+        radius::Real = 1.0,
+        particle_bc::Symbol = :absorbing,
+        field_bc::Symbol = :conducting,
+        core_resistivity::Real = 0.0,
+        surface_temp::Real = 0.1,
+        penalization_rate::Real = 0.05,
+        FT::Type = Float64
+    )
     return SphericalObstacle{FT}(
         SVector{3, FT}(center[1], center[2], center[3]),
         FT(radius),
@@ -105,12 +105,12 @@ Apply obstacle particle boundary conditions to the 2D3V distribution function.
 Inside the obstacle body (``r \\le R_B``), particles are absorbed (or reflected/neutralized).
 """
 function apply_obstacle_particles_2d!(
-    pool::PhaseSpacePool2D3V,
-    obs::SphericalObstacle{FT},
-    grid::PhaseGrid2D3V{FT},
-    basis::GLLBasis4{FT},
-    n_active::Integer
-) where {FT}
+        pool::PhaseSpacePool2D3V,
+        obs::SphericalObstacle{FT},
+        grid::PhaseGrid2D3V{FT},
+        basis::GLLBasis4{FT},
+        n_active::Integer
+    ) where {FT}
     block_coords = pool.block_coords
     f = pool.f
     ξ = basis.ξ
@@ -164,11 +164,11 @@ Apply obstacle electrodynamic boundary conditions to 2D hybrid fields:
   the obstacle body via mollifier χ(r), while magnetic fields B₁ penetrate freely.
 """
 function apply_obstacle_fields_2d!(
-    fields::HybridFields2D{FTF},
-    obs::SphericalObstacle{FT},
-    grid::PhaseGrid2D3V{FT},
-    basis::GLLBasis4{FT}
-) where {FTF, FT}
+        fields::HybridFields2D{FTF},
+        obs::SphericalObstacle{FT},
+        grid::PhaseGrid2D3V{FT},
+        basis::GLLBasis4{FT}
+    ) where {FTF, FT}
     Nx, Ny = size(fields.Bx, 3), size(fields.Bx, 4)
     dx = grid.dx
     dy = grid.dy
@@ -192,7 +192,7 @@ function apply_obstacle_fields_2d!(
                     if r2 < obs.radius^2
                         r = sqrt(r2)
                         chi = r <= (obs.radius - delta) ? one(FTF) :
-                              FTF(0.5) * (one(FTF) + cos(FTF(pi) * ((r - (obs.radius - delta)) / delta)))
+                            FTF(0.5) * (one(FTF) + cos(FTF(pi) * ((r - (obs.radius - delta)) / delta)))
 
                         w = one(FTF) - chi
                         fields.Ex[ax, ay, ix, iy] *= w
@@ -220,14 +220,14 @@ end
 Apply obstacle particle absorption to 3D3V distribution function.
 """
 function apply_obstacle_particles_3d!(
-    f::AbstractArray{FT, 7},
-    block_coords::AbstractMatrix{<:Integer},
-    obs::SphericalObstacle{FT},
-    xmin::Real, ymin::Real, zmin::Real,
-    dx::Real, dy::Real, dz::Real,
-    basis::GLLBasis4{FT},
-    n_active::Integer
-) where {FT}
+        f::AbstractArray{FT, 7},
+        block_coords::AbstractMatrix{<:Integer},
+        obs::SphericalObstacle{FT},
+        xmin::Real, ymin::Real, zmin::Real,
+        dx::Real, dy::Real, dz::Real,
+        basis::GLLBasis4{FT},
+        n_active::Integer
+    ) where {FT}
     ξ = basis.ξ
 
     for b in 1:n_active
@@ -266,18 +266,18 @@ Apply obstacle electrodynamic boundary conditions to 3D hybrid fields:
 - `:dielectric`: Smooth damping of electric fields with magnetic field penetration.
 """
 function apply_obstacle_fields_3d!(
-    Bx::AbstractArray{FTF, 6},
-    By::AbstractArray{FTF, 6},
-    Bz::AbstractArray{FTF, 6},
-    Ex::AbstractArray{FTF, 6},
-    Ey::AbstractArray{FTF, 6},
-    Ez::AbstractArray{FTF, 6},
-    psi::AbstractArray{FTF, 6},
-    obs::SphericalObstacle{FT},
-    xmin::Real, ymin::Real, zmin::Real,
-    dx::Real, dy::Real, dz::Real,
-    basis::GLLBasis4{FT}
-) where {FTF, FT}
+        Bx::AbstractArray{FTF, 6},
+        By::AbstractArray{FTF, 6},
+        Bz::AbstractArray{FTF, 6},
+        Ex::AbstractArray{FTF, 6},
+        Ey::AbstractArray{FTF, 6},
+        Ez::AbstractArray{FTF, 6},
+        psi::AbstractArray{FTF, 6},
+        obs::SphericalObstacle{FT},
+        xmin::Real, ymin::Real, zmin::Real,
+        dx::Real, dy::Real, dz::Real,
+        basis::GLLBasis4{FT}
+    ) where {FTF, FT}
     Nx = size(Bx, 4)
     Ny = size(Bx, 5)
     Nz = size(Bx, 6)
@@ -306,7 +306,7 @@ function apply_obstacle_fields_3d!(
                             if r2 < obs.radius^2
                                 r = sqrt(r2)
                                 chi = r <= (obs.radius - delta) ? one(FTF) :
-                                      FTF(0.5) * (one(FTF) + cos(FTF(pi) * ((r - (obs.radius - delta)) / delta)))
+                                    FTF(0.5) * (one(FTF) + cos(FTF(pi) * ((r - (obs.radius - delta)) / delta)))
 
                                 w = one(FTF) - chi
                                 Ex[ax, ay, az, ix, iy, iz] *= w
@@ -336,13 +336,13 @@ end
 Apply obstacle particle absorption to 3D3V phase-space pool.
 """
 function apply_obstacle_particles_3d!(
-    pool::PhaseSpacePool3D3V,
-    obs::SphericalObstacle,
-    grid::PhaseGrid3D3V,
-    basis::GLLBasis4,
-    n_active::Integer = size(pool.block_coords, 2)
-)
-    apply_obstacle_particles_3d!(pool.f, pool.block_coords, obs, grid.xmin, grid.ymin, grid.zmin, grid.dx, grid.dy, grid.dz, basis, n_active)
+        pool::PhaseSpacePool3D3V,
+        obs::SphericalObstacle,
+        grid::PhaseGrid3D3V,
+        basis::GLLBasis4,
+        n_active::Integer = size(pool.block_coords, 2)
+    )
+    return apply_obstacle_particles_3d!(pool.f, pool.block_coords, obs, grid.xmin, grid.ymin, grid.zmin, grid.dx, grid.dy, grid.dz, basis, n_active)
 end
 
 """
@@ -351,12 +351,12 @@ end
 Apply obstacle electrodynamic boundary conditions to 3D hybrid fields.
 """
 function apply_obstacle_fields_3d!(
-    fields::HybridFields3D,
-    obs::SphericalObstacle,
-    grid::PhaseGrid3D3V,
-    basis::GLLBasis4
-)
-    apply_obstacle_fields_3d!(fields.Bx, fields.By, fields.Bz, fields.Ex, fields.Ey, fields.Ez, fields.psi, obs, grid.xmin, grid.ymin, grid.zmin, grid.dx, grid.dy, grid.dz, basis)
+        fields::HybridFields3D,
+        obs::SphericalObstacle,
+        grid::PhaseGrid3D3V,
+        basis::GLLBasis4
+    )
+    return apply_obstacle_fields_3d!(fields.Bx, fields.By, fields.Bz, fields.Ex, fields.Ey, fields.Ez, fields.psi, obs, grid.xmin, grid.ymin, grid.zmin, grid.dx, grid.dy, grid.dz, basis)
 end
 
 end # module Obstacles

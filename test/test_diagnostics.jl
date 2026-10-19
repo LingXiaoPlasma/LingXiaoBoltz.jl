@@ -11,7 +11,8 @@ using VlasovDG
     @testset "1D3V Mass, Momentum, Energy & Casimir Conservation" begin
         Nx = 4
         Nv = (8, 8, 8)
-        grid, pool, fields, mgr = create_dense_grid_1d3v(backend;
+        grid, pool, fields, mgr = create_dense_grid_1d3v(
+            backend;
             Nx = Nx,
             Nv = Nv,
             x_bounds = (0.0, 4.0),
@@ -55,8 +56,8 @@ using VlasovDG
         # Test Mass Equivalence: macroscopic vs microscopic
         mass_macro = compute_total_mass(fields, basis, grid)
         mass_micro = compute_total_mass(pool, basis, grid, mgr.n_active)
-        @test isapprox(mass_macro, 4.0 * n_exact, rtol=1e-3)
-        @test isapprox(mass_macro, mass_micro, rtol=1e-12)
+        @test isapprox(mass_macro, 4.0 * n_exact, rtol = 1.0e-3)
+        @test isapprox(mass_macro, mass_micro, rtol = 1.0e-12)
 
         # Test Momentum Equivalence: macroscopic vs microscopic
         P_macro = compute_total_momentum(fields, basis, grid)
@@ -65,10 +66,10 @@ using VlasovDG
         expected_Py = mass_macro * u_exact[2]
         expected_Pz = mass_macro * u_exact[3]
 
-        @test isapprox(P_macro[1], expected_Px, rtol=1e-3)
-        @test isapprox(P_macro[2], expected_Py, rtol=1e-3)
-        @test isapprox(P_macro[3], expected_Pz, rtol=1e-3)
-        @test isapprox(P_macro, P_micro, rtol=1e-12)
+        @test isapprox(P_macro[1], expected_Px, rtol = 1.0e-3)
+        @test isapprox(P_macro[2], expected_Py, rtol = 1.0e-3)
+        @test isapprox(P_macro[3], expected_Pz, rtol = 1.0e-3)
+        @test isapprox(P_macro, P_micro, rtol = 1.0e-12)
 
         # Test Energy Partition Breakdown
         E_tot, E_kin, E_mag, E_elec, E_fluid = compute_energy_partition(fields, pool, basis, grid, mgr.n_active)
@@ -76,11 +77,11 @@ using VlasovDG
         @test E_kin > 0.0
         @test E_mag > 0.0
         @test E_elec > 0.0
-        @test isapprox(E_tot, E_kin + E_mag + E_elec + E_fluid, rtol=1e-14)
+        @test isapprox(E_tot, E_kin + E_mag + E_elec + E_fluid, rtol = 1.0e-14)
 
         # Consistency with compute_total_energy
         E_tot_legacy = compute_total_energy(fields, pool, basis, grid, mgr.n_active)
-        @test isapprox(E_tot, E_tot_legacy.E_tot, rtol=1e-14)
+        @test isapprox(E_tot, E_tot_legacy.E_tot, rtol = 1.0e-14)
 
         # Test Casimir Invariants (L2 norm and Boltzmann entropy)
         C2, S = compute_casimir_invariants(pool, basis, grid, mgr.n_active)
@@ -88,11 +89,11 @@ using VlasovDG
         @test isfinite(S)
 
         # Test VDF Slices
-        slice_vx_vy = extract_vdf_slice_vx_vy(pool, basis, grid, 2; ivz_probe=4)
+        slice_vx_vy = extract_vdf_slice_vx_vy(pool, basis, grid, 2; ivz_probe = 4)
         @test size(slice_vx_vy.slice) == (Nv[1] * 4, Nv[2] * 4)
         @test all(slice_vx_vy.slice .>= 0.0)
 
-        slice_x_vx = extract_vdf_slice_x_vx(pool, basis, grid; ivy_probe=4, ivz_probe=4)
+        slice_x_vx = extract_vdf_slice_x_vx(pool, basis, grid; ivy_probe = 4, ivz_probe = 4)
         @test size(slice_x_vx.slice) == (Nx * 4, Nv[1] * 4)
         @test all(slice_x_vx.slice .>= 0.0)
     end
@@ -100,7 +101,8 @@ using VlasovDG
     @testset "2D3V Mass, Momentum, Energy & Casimir Conservation" begin
         Nx, Ny = 2, 2
         Nv = (4, 4, 4)
-        grid, pool, fields, mgr = create_dense_grid_2d3v(backend;
+        grid, pool, fields, mgr = create_dense_grid_2d3v(
+            backend;
             Nx = Nx,
             Ny = Ny,
             Nv = Nv,
@@ -144,19 +146,19 @@ using VlasovDG
         # Test Mass
         mass_macro = compute_total_mass(fields, basis, grid)
         mass_micro = compute_total_mass(pool, basis, grid, mgr.n_active)
-        @test isapprox(mass_macro, 4.0 * n_exact, rtol=0.03)
-        @test isapprox(mass_macro, mass_micro, rtol=1e-12)
+        @test isapprox(mass_macro, 4.0 * n_exact, rtol = 0.03)
+        @test isapprox(mass_macro, mass_micro, rtol = 1.0e-12)
 
         # Test Momentum
         P_macro = compute_total_momentum(fields, basis, grid)
         P_micro = compute_total_momentum(pool, basis, grid, mgr.n_active)
-        @test isapprox(P_macro, P_micro, rtol=1e-12)
+        @test isapprox(P_macro, P_micro, rtol = 1.0e-12)
 
         # Test Energy Partition
         E_tot, E_kin, E_mag, E_elec, E_fluid = compute_energy_partition(fields, pool, basis, grid, mgr.n_active)
         @test E_tot > 0.0
-        @test isapprox(E_tot, E_kin + E_mag + E_elec + E_fluid, rtol=1e-14)
-        @test isapprox(E_tot, compute_total_energy(fields, pool, basis, grid, mgr.n_active).E_tot, rtol=1e-14)
+        @test isapprox(E_tot, E_kin + E_mag + E_elec + E_fluid, rtol = 1.0e-14)
+        @test isapprox(E_tot, compute_total_energy(fields, pool, basis, grid, mgr.n_active).E_tot, rtol = 1.0e-14)
 
         # Test Casimir
         C2, S = compute_casimir_invariants(pool, basis, grid, mgr.n_active)
@@ -167,7 +169,8 @@ using VlasovDG
     @testset "3D3V Mass, Momentum, Energy & Casimir Conservation" begin
         Nx, Ny, Nz = 2, 2, 2
         Nv = (4, 4, 4)
-        grid, pool, fields, mgr = create_dense_grid_3d3v(backend;
+        grid, pool, fields, mgr = create_dense_grid_3d3v(
+            backend;
             Nx = Nx,
             Ny = Ny,
             Nz = Nz,
@@ -212,18 +215,18 @@ using VlasovDG
         # Test Mass
         mass_macro = compute_total_mass(fields, basis, grid)
         mass_micro = compute_total_mass(pool, basis, grid, mgr.n_active)
-        @test isapprox(mass_macro, mass_micro, rtol=1e-12)
+        @test isapprox(mass_macro, mass_micro, rtol = 1.0e-12)
 
         # Test Momentum
         P_macro = compute_total_momentum(fields, basis, grid)
         P_micro = compute_total_momentum(pool, basis, grid, mgr.n_active)
-        @test isapprox(P_macro, P_micro, rtol=1e-12)
+        @test isapprox(P_macro, P_micro, rtol = 1.0e-12)
 
         # Test Energy Partition
         E_tot, E_kin, E_mag, E_elec, E_fluid = compute_energy_partition(fields, pool, basis, grid, mgr.n_active)
         @test E_tot > 0.0
-        @test isapprox(E_tot, E_kin + E_mag + E_elec + E_fluid, rtol=1e-14)
-        @test isapprox(E_tot, compute_total_energy(fields, pool, basis, grid, mgr.n_active).E_tot, rtol=1e-14)
+        @test isapprox(E_tot, E_kin + E_mag + E_elec + E_fluid, rtol = 1.0e-14)
+        @test isapprox(E_tot, compute_total_energy(fields, pool, basis, grid, mgr.n_active).E_tot, rtol = 1.0e-14)
 
         # Test Casimir
         C2, S = compute_casimir_invariants(pool, basis, grid, mgr.n_active)
@@ -232,7 +235,8 @@ using VlasovDG
     end
 
     @testset "ConservationCallback & CasimirCallback Execution" begin
-        sim = Simulation(backend;
+        sim = Simulation(
+            backend;
             Nx = 4,
             Nv = (4, 4, 4),
             x_bounds = (0.0, 10.0),
@@ -277,7 +281,8 @@ using VlasovDG
 
     @testset "FastInterpolations Diagnostic Utilities" begin
         Nx, Ny = 4, 4
-        grid2, pool2, fields2, mgr2 = create_dense_grid_2d3v(backend;
+        grid2, pool2, fields2, mgr2 = create_dense_grid_2d3v(
+            backend;
             Nx = Nx,
             Ny = Ny,
             Nv = (1, 1, 1),
@@ -312,14 +317,14 @@ using VlasovDG
 
         val_lin = itp_lin(0.0, 0.0)
         val_cub = itp_cub(0.0, 0.0)
-        @test isapprox(val_lin, 1.0, atol = 1e-4)
-        @test isapprox(val_cub, 1.0, atol = 1e-4)
+        @test isapprox(val_lin, 1.0, atol = 1.0e-4)
+        @test isapprox(val_cub, 1.0, atol = 1.0e-4)
 
         # Off-center query
         xq, yq = 1.5, -0.8
         expected = 1.0 + 0.1 * xq - 0.05 * yq
-        @test isapprox(itp_lin(xq, yq), expected, atol = 1e-3)
-        @test isapprox(itp_cub(xq, yq), expected, atol = 1e-3)
+        @test isapprox(itp_lin(xq, yq), expected, atol = 1.0e-3)
+        @test isapprox(itp_cub(xq, yq), expected, atol = 1.0e-3)
 
         # 3. Test resample_to_uniform_grid_2d
         resampled = resample_to_uniform_grid_2d(itp_lin, (-3.0, 3.0), (-2.0, 2.0); nx = 25, ny = 20)
@@ -333,7 +338,7 @@ using VlasovDG
         sampled_vals = sample_trajectory_2d(itp_lin, orbit)
         @test length(sampled_vals) == 21
         @test all(isfinite, sampled_vals)
-        @test isapprox(sampled_vals[1], itp_lin(orbit[1]...), atol = 1e-12)
-        @test isapprox(sampled_vals[end], itp_lin(orbit[end]...), atol = 1e-12)
+        @test isapprox(sampled_vals[1], itp_lin(orbit[1]...), atol = 1.0e-12)
+        @test isapprox(sampled_vals[end], itp_lin(orbit[end]...), atol = 1.0e-12)
     end
 end

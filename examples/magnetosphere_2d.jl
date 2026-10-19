@@ -21,27 +21,28 @@ using StaticArrays
 Configure and initialize a 2D planetary magnetosphere simulation.
 """
 function setup_magnetosphere_2d(;
-    Nx::Integer = 16,
-    Ny::Integer = 12,
-    Nv::NTuple{3, Integer} = (2, 2, 2),
-    radius::Real = 0.65,
-    xc::Real = 0.0,
-    yc::Real = 0.0,
-    dipole_moment::Real = 2.2,
-    u_inflow::Real = 1.4,
-    B_imf::Real = -0.4,
-    T_inflow::Real = 0.25,
-    cfl::Real = 0.35,
-    vmax::Real = 3.5,
-    stepper::Symbol = :ssprk3,
-    field_bc::Symbol = :conducting,
-    FT::Type = Float64
-)
+        Nx::Integer = 16,
+        Ny::Integer = 12,
+        Nv::NTuple{3, Integer} = (2, 2, 2),
+        radius::Real = 0.65,
+        xc::Real = 0.0,
+        yc::Real = 0.0,
+        dipole_moment::Real = 2.2,
+        u_inflow::Real = 1.4,
+        B_imf::Real = -0.4,
+        T_inflow::Real = 0.25,
+        cfl::Real = 0.35,
+        vmax::Real = 3.5,
+        stepper::Symbol = :ssprk3,
+        field_bc::Symbol = :conducting,
+        FT::Type = Float64
+    )
     backend = CPU()
     x_bounds = (-6.0, 6.0)
     y_bounds = (-4.5, 4.5)
 
-    sim = Simulation(backend;
+    sim = Simulation(
+        backend;
         dim = 2,
         Nx = Nx,
         Ny = Ny,
@@ -107,7 +108,7 @@ function setup_magnetosphere_2d(;
         safety = 0.85,
         fac_min = 0.25,
         fac_max = 1.35,
-        dt_min = 1e-5,
+        dt_min = 1.0e-5,
         dt_max = 0.05,
         FT = FT
     )
@@ -154,7 +155,7 @@ function setup_magnetosphere_2d(;
             eta_obs = one(FT) - FT((radius / r)^2)
             y_tail = R_mp + 0.35 * max(0.0, x)^0.65
             w_cav = x <= 0.0 ? FT(0.5) * (one(FT) + tanh((x - (-R_mp + kappa_mp * y^2)) / 0.25)) :
-                               FT(0.5) * (one(FT) - tanh((abs(y) - y_tail) / 0.30))
+                FT(0.5) * (one(FT) - tanh((abs(y) - y_tail) / 0.3))
             B0x[ax, ay, ix, iy] *= eta_obs * w_cav
             B0y[ax, ay, ix, iy] *= eta_obs * w_cav
         end
@@ -175,18 +176,18 @@ function setup_magnetosphere_2d(;
 
         x_bs = -R_bs + kappa_bs * y^2
         y_tail = R_mp + 0.35 * max(0.0, x)^0.65
-        S_bs = FT(0.5) * (one(FT) + tanh((x - x_bs) / 0.30))
+        S_bs = FT(0.5) * (one(FT) + tanh((x - x_bs) / 0.3))
 
         W_cav = if x <= 0.0
             FT(0.5) * (one(FT) + tanh((x - (-R_mp + kappa_mp * y^2)) / 0.25))
         else
-            FT(0.5) * (one(FT) - tanh((abs(y) - y_tail) / 0.30))
+            FT(0.5) * (one(FT) - tanh((abs(y) - y_tail) / 0.3))
         end
         w_x0 = exp(-x^2 / 0.8)
         if w_x0 > 0.01
             W_day = FT(0.5) * (one(FT) + tanh((x - (-R_mp + kappa_mp * y^2)) / 0.25))
-            W_night = FT(0.5) * (one(FT) - tanh((abs(y) - y_tail) / 0.30))
-            sig_x = FT(0.5) * (one(FT) + tanh(x / 0.30))
+            W_night = FT(0.5) * (one(FT) - tanh((abs(y) - y_tail) / 0.3))
+            sig_x = FT(0.5) * (one(FT) + tanh(x / 0.3))
             W_cav = (one(FT) - sig_x) * W_day + sig_x * W_night
         end
 
@@ -220,7 +221,7 @@ function setup_magnetosphere_2d(;
 
         w_tail = FT(clamp((x - 0.4) / 1.4, 0.0, 1.0))
         bx_cav = w_tail * bx_lobe
-        by_cav = (one(FT) - w_tail) * FT(0.40 * exp(-r / 1.6)) + w_tail * by_tail_reconn
+        by_cav = (one(FT) - w_tail) * FT(0.4 * exp(-r / 1.6)) + w_tail * by_tail_reconn
 
         # Total perturbation field
         bx_val = (one(FT) - W_cav) * bx_ext + W_cav * bx_cav
@@ -241,12 +242,12 @@ function setup_magnetosphere_2d(;
 
         # Dayside and tail reconnection Hall Bz quadrupoles
         d_x_day = (x - (-R_mp)) / 0.55
-        d_y_day = y / 0.70
+        d_y_day = y / 0.7
         bz_dayside = -FT(0.35) * d_x_day * d_y_day * exp(-(d_x_day^2 + d_y_day^2))
 
         d_x_tail_rec = (x - x_xline) / 1.1
         d_y_tail_rec = y / 0.65
-        bz_tail_rec = FT(0.30) * d_x_tail_rec * d_y_tail_rec * exp(-(d_x_tail_rec^2 + d_y_tail_rec^2))
+        bz_tail_rec = FT(0.3) * d_x_tail_rec * d_y_tail_rec * exp(-(d_x_tail_rec^2 + d_y_tail_rec^2))
 
         fields.Bz[ax, ay, ix, iy] = bz_dayside + bz_tail_rec
     end
@@ -273,12 +274,12 @@ function setup_magnetosphere_2d(;
 
             x_bs = -R_bs + kappa_bs * y^2
             y_tail = R_mp + 0.35 * max(0.0, x)^0.65
-            S_bs = FT(0.5) * (one(FT) + tanh((x - x_bs) / 0.30))
+            S_bs = FT(0.5) * (one(FT) + tanh((x - x_bs) / 0.3))
 
             W_cav = if x <= 0.0
                 FT(0.5) * (one(FT) + tanh((x - (-R_mp + kappa_mp * y^2)) / 0.25))
             else
-                FT(0.5) * (one(FT) - tanh((abs(y) - y_tail) / 0.30))
+                FT(0.5) * (one(FT) - tanh((abs(y) - y_tail) / 0.3))
             end
 
             n_sh = FT(r_comp) * one(FT)
@@ -293,7 +294,7 @@ function setup_magnetosphere_2d(;
 
             in_tail = (x > 0.5) && (abs(y) < y_tail)
             S_tail_sheet = one(FT) / FT(cosh(y / lambda_tail)^2)
-            n_cav_val = in_tail ? FT(0.20 + 0.80 * S_tail_sheet) : FT(0.15)
+            n_cav_val = in_tail ? FT(0.2 + 0.8 * S_tail_sheet) : FT(0.15)
             ux_cav_val = in_tail ? FT(0.35 * (1.0 - S_tail_sheet)) : zero(FT)
             uy_cav_val = zero(FT)
             T_cav_val = in_tail ? FT(2.0) * T_sw : FT(1.5) * T_sw
@@ -357,7 +358,7 @@ function setup_magnetosphere_2d(;
         B0x = B0x,
         B0y = B0y,
         B0z = B0z,
-        controller = controller
+        controller = controller,
     )
 end
 
@@ -367,12 +368,12 @@ end
 Execute the 2D planetary magnetosphere simulation and extract fields and diagnostics.
 """
 function run_magnetosphere_2d(;
-    n_steps::Integer = 10,
-    dt::Union{Nothing, Real} = nothing,
-    use_adaptive_dt::Bool = true,
-    eta::Real = 0.05,
-    kwargs...
-)
+        n_steps::Integer = 10,
+        dt::Union{Nothing, Real} = nothing,
+        use_adaptive_dt::Bool = true,
+        eta::Real = 0.05,
+        kwargs...
+    )
     setup = setup_magnetosphere_2d(; kwargs...)
     sim = setup.sim
     grid = sim.grid
@@ -392,7 +393,8 @@ function run_magnetosphere_2d(;
 
     for s in 1:n_steps
         step_dt = if use_adaptive_dt && dt === nothing
-            step_adaptive!(sim, controller;
+            step_adaptive!(
+                sim, controller;
                 n_sub = 8,
                 eta = eta,
                 n_floor = 0.08,
@@ -405,7 +407,8 @@ function run_magnetosphere_2d(;
             )
         else
             actual_dt = dt === nothing ? 0.008 : dt
-            step!(sim;
+            step!(
+                sim;
                 dt = actual_dt,
                 n_sub = 8,
                 eta = eta,
@@ -445,7 +448,7 @@ function run_magnetosphere_2d(;
         end
     end
 
-    n_map  = zeros(Float64, Nx_u, Ny_u)
+    n_map = zeros(Float64, Nx_u, Ny_u)
     Bx_map = zeros(Float64, Nx_u, Ny_u)
     By_map = zeros(Float64, Nx_u, Ny_u)
     Bz_map = zeros(Float64, Nx_u, Ny_u)
@@ -457,7 +460,7 @@ function run_magnetosphere_2d(;
     for iy in 1:Ny, ix in 1:Nx, ay in 1:4, ax in 1:4
         gx = (ix - 1) * 3 + ax
         gy = (iy - 1) * 3 + ay
-        n_map[gx, gy]  += Float64(fields.n[ax, ay, ix, iy])
+        n_map[gx, gy] += Float64(fields.n[ax, ay, ix, iy])
         Bx_map[gx, gy] += Float64(fields.Bx[ax, ay, ix, iy] + B0x[ax, ay, ix, iy])
         By_map[gx, gy] += Float64(fields.By[ax, ay, ix, iy] + B0y[ax, ay, ix, iy])
         Bz_map[gx, gy] += Float64(fields.Bz[ax, ay, ix, iy] + B0z[ax, ay, ix, iy])
@@ -467,7 +470,7 @@ function run_magnetosphere_2d(;
         count_map[gx, gy] += 1.0
     end
 
-    n_map  ./= count_map
+    n_map ./= count_map
     Bx_map ./= count_map
     By_map ./= count_map
     Bz_map ./= count_map
@@ -482,7 +485,7 @@ function run_magnetosphere_2d(;
         yv = y_2d[gy]
         rv = sqrt(xv^2 + yv^2)
         if rv <= radius_obs
-            n_map[gx, gy]  = 0.0
+            n_map[gx, gy] = 0.0
             Bx_map[gx, gy] = 0.0
             By_map[gx, gy] = 0.0
             Bz_map[gx, gy] = 0.0
@@ -513,14 +516,13 @@ function run_magnetosphere_2d(;
         Ez = Ez_map,
         ux = ux_map,
         uy = uy_map,
-        u_mag = sqrt.(ux_map.^2 .+ uy_map.^2),
-        B_mag = sqrt.(Bx_map.^2 .+ By_map.^2 .+ Bz_map.^2),
+        u_mag = sqrt.(ux_map .^ 2 .+ uy_map .^ 2),
+        B_mag = sqrt.(Bx_map .^ 2 .+ By_map .^ 2 .+ Bz_map .^ 2),
         times = times,
         dt_history = dt_history,
         standoff = standoff_diag,
         reconnection = reconn_diag,
         hall = hall_diag,
-        radius = setup.sim.metadata["radius"]
+        radius = setup.sim.metadata["radius"],
     )
 end
-

@@ -16,14 +16,14 @@ using ..KernelsVlasov3D: vlasov_dg_stage_update_3d!
 using ..KernelsLimiter: zhang_shu_limiter_2d!, zhang_shu_limiter_3d!
 
 export PoissonSolver2D,
-       PoissonSolver3D,
-       solve_poisson_2d!,
-       solve_poisson_3d!,
-       ssp_rk2_lowstorage_poisson_step_2d!,
-       ssp_rk2_lowstorage_poisson_step_3d!
+    PoissonSolver3D,
+    solve_poisson_2d!,
+    solve_poisson_3d!,
+    ssp_rk2_lowstorage_poisson_step_2d!,
+    ssp_rk2_lowstorage_poisson_step_3d!
 
 macro optional_timeit(to, label, expr)
-    quote
+    return quote
         if $(esc(to)) !== nothing
             TimerOutputs.@timeit $(esc(to)) $(esc(label)) $(esc(expr))
         else
@@ -143,13 +143,13 @@ struct PoissonSolver2D
 end
 
 function PoissonSolver2D(
-    Nx::Int,
-    Ny::Int,
-    Lx::Real,
-    Ly::Real,
-    basis::GLLBasis4;
-    periodic::Tuple{Bool, Bool} = (true, true)
-)
+        Nx::Int,
+        Ny::Int,
+        Lx::Real,
+        Ly::Real,
+        basis::GLLBasis4;
+        periodic::Tuple{Bool, Bool} = (true, true)
+    )
     dx, Ndof_x, M_diag_x, Lambda_x, Vx, elem2glob_x =
         _build_1d_poisson_components(Nx, Lx, basis; periodic = periodic[1])
     dy, Ndof_y, M_diag_y, Lambda_y, Vy, elem2glob_y =
@@ -172,11 +172,11 @@ function PoissonSolver2D(
 end
 
 function PoissonSolver2D(
-    fields::HybridFields2D,
-    grid::PhaseGrid2D3V,
-    basis::GLLBasis4;
-    periodic::Tuple{Bool, Bool} = (true, true)
-)
+        fields::HybridFields2D,
+        grid::PhaseGrid2D3V,
+        basis::GLLBasis4;
+        periodic::Tuple{Bool, Bool} = (true, true)
+    )
     Nx, Ny = size(fields.n, 3), size(fields.n, 4)
     Lx = Nx * grid.dx
     Ly = Ny * grid.dy
@@ -184,12 +184,12 @@ function PoissonSolver2D(
 end
 
 function PoissonSolver2D(
-    Nx::Int,
-    Ny::Int,
-    grid::PhaseGrid2D3V,
-    basis::GLLBasis4;
-    periodic::Tuple{Bool, Bool} = (true, true)
-)
+        Nx::Int,
+        Ny::Int,
+        grid::PhaseGrid2D3V,
+        basis::GLLBasis4;
+        periodic::Tuple{Bool, Bool} = (true, true)
+    )
     Lx = Nx * grid.dx
     Ly = Ny * grid.dy
     return PoissonSolver2D(Nx, Ny, Lx, Ly, basis; periodic = periodic)
@@ -201,13 +201,13 @@ end
 Solve the 2D Poisson equation -∇² Φ = q (n - n0) and update `fields.Ex` and `fields.Ey` via exact SBP gradient E = -∇Φ.
 """
 function solve_poisson_2d!(
-    fields::HybridFields2D{FTF},
-    solver::PoissonSolver2D,
-    basis::GLLBasis4,
-    grid::PhaseGrid2D3V;
-    q::Real = -1.0,
-    n0::Real = 1.0
-) where {FTF}
+        fields::HybridFields2D{FTF},
+        solver::PoissonSolver2D,
+        basis::GLLBasis4,
+        grid::PhaseGrid2D3V;
+        q::Real = -1.0,
+        n0::Real = 1.0
+    ) where {FTF}
     Nx, Ny = solver.Nx, solver.Ny
     w = basis.w
     half_dx = Float64(grid.dx * 0.5)
@@ -250,7 +250,7 @@ function solve_poisson_2d!(
     # 4. Diagonal eigenvalue inversion
     for j in 1:solver.Ndof_y, i in 1:solver.Ndof_x
         lam = solver.Lambda_x[i] + solver.Lambda_y[j]
-        if lam > 1e-10
+        if lam > 1.0e-10
             solver.Phi_tilde[i, j] = solver.B_tilde[i, j] / lam
         else
             solver.Phi_tilde[i, j] = 0.0
@@ -297,16 +297,16 @@ end
 Pure array API for 2D Poisson solver.
 """
 function solve_poisson_2d!(
-    Ex::AbstractArray{FT, 4},
-    Ey::AbstractArray{FT, 4},
-    Phi::AbstractArray{FT, 4},
-    rho::AbstractArray{FT, 4},
-    solver::PoissonSolver2D,
-    basis::GLLBasis4,
-    dx::Real,
-    dy::Real;
-    subtract_mean::Bool = true
-) where {FT}
+        Ex::AbstractArray{FT, 4},
+        Ey::AbstractArray{FT, 4},
+        Phi::AbstractArray{FT, 4},
+        rho::AbstractArray{FT, 4},
+        solver::PoissonSolver2D,
+        basis::GLLBasis4,
+        dx::Real,
+        dy::Real;
+        subtract_mean::Bool = true
+    ) where {FT}
     Nx, Ny = solver.Nx, solver.Ny
     w = basis.w
     half_dx = Float64(dx * 0.5)
@@ -343,7 +343,7 @@ function solve_poisson_2d!(
 
     for j in 1:solver.Ndof_y, i in 1:solver.Ndof_x
         lam = solver.Lambda_x[i] + solver.Lambda_y[j]
-        if lam > 1e-10
+        if lam > 1.0e-10
             solver.Phi_tilde[i, j] = solver.B_tilde[i, j] / lam
         else
             solver.Phi_tilde[i, j] = 0.0
@@ -425,15 +425,15 @@ struct PoissonSolver3D
 end
 
 function PoissonSolver3D(
-    Nx::Int,
-    Ny::Int,
-    Nz::Int,
-    Lx::Real,
-    Ly::Real,
-    Lz::Real,
-    basis::GLLBasis4;
-    periodic::NTuple{3, Bool} = (true, true, true)
-)
+        Nx::Int,
+        Ny::Int,
+        Nz::Int,
+        Lx::Real,
+        Ly::Real,
+        Lz::Real,
+        basis::GLLBasis4;
+        periodic::NTuple{3, Bool} = (true, true, true)
+    )
     dx, Ndof_x, M_diag_x, Lambda_x, Vx, elem2glob_x =
         _build_1d_poisson_components(Nx, Lx, basis; periodic = periodic[1])
     dy, Ndof_y, M_diag_y, Lambda_y, Vy, elem2glob_y =
@@ -458,11 +458,11 @@ function PoissonSolver3D(
 end
 
 function PoissonSolver3D(
-    fields::HybridFields3D,
-    grid::PhaseGrid3D3V,
-    basis::GLLBasis4;
-    periodic::NTuple{3, Bool} = (true, true, true)
-)
+        fields::HybridFields3D,
+        grid::PhaseGrid3D3V,
+        basis::GLLBasis4;
+        periodic::NTuple{3, Bool} = (true, true, true)
+    )
     Nx, Ny, Nz = size(fields.n, 4), size(fields.n, 5), size(fields.n, 6)
     Lx = Nx * grid.dx
     Ly = Ny * grid.dy
@@ -471,13 +471,13 @@ function PoissonSolver3D(
 end
 
 function PoissonSolver3D(
-    Nx::Int,
-    Ny::Int,
-    Nz::Int,
-    grid::PhaseGrid3D3V,
-    basis::GLLBasis4;
-    periodic::NTuple{3, Bool} = (true, true, true)
-)
+        Nx::Int,
+        Ny::Int,
+        Nz::Int,
+        grid::PhaseGrid3D3V,
+        basis::GLLBasis4;
+        periodic::NTuple{3, Bool} = (true, true, true)
+    )
     Lx = Nx * grid.dx
     Ly = Ny * grid.dy
     Lz = Nz * grid.dz
@@ -490,13 +490,13 @@ end
 Solve the 3D Poisson equation -∇² Φ = q (n - n0) and update `fields.Ex`, `fields.Ey`, and `fields.Ez`.
 """
 function solve_poisson_3d!(
-    fields::HybridFields3D{FTF},
-    solver::PoissonSolver3D,
-    basis::GLLBasis4,
-    grid::PhaseGrid3D3V;
-    q::Real = -1.0,
-    n0::Real = 1.0
-) where {FTF}
+        fields::HybridFields3D{FTF},
+        solver::PoissonSolver3D,
+        basis::GLLBasis4,
+        grid::PhaseGrid3D3V;
+        q::Real = -1.0,
+        n0::Real = 1.0
+    ) where {FTF}
     Nx, Ny, Nz = solver.Nx, solver.Ny, solver.Nz
     w = basis.w
     half_dx = Float64(grid.dx * 0.5)
@@ -545,7 +545,7 @@ function solve_poisson_3d!(
     # Diagonal inversion
     for k in 1:nz, j in 1:ny, i in 1:nx
         lam = solver.Lambda_x[i] + solver.Lambda_y[j] + solver.Lambda_z[k]
-        if lam > 1e-10
+        if lam > 1.0e-10
             solver.Phi_tilde[i, j, k] = solver.B_tilde[i, j, k] / lam
         else
             solver.Phi_tilde[i, j, k] = 0.0
@@ -600,18 +600,18 @@ end
 Pure array API for 3D Poisson solver.
 """
 function solve_poisson_3d!(
-    Ex::AbstractArray{FT, 6},
-    Ey::AbstractArray{FT, 6},
-    Ez::AbstractArray{FT, 6},
-    Phi::AbstractArray{FT, 6},
-    rho::AbstractArray{FT, 6},
-    solver::PoissonSolver3D,
-    basis::GLLBasis4,
-    dx::Real,
-    dy::Real,
-    dz::Real;
-    subtract_mean::Bool = true
-) where {FT}
+        Ex::AbstractArray{FT, 6},
+        Ey::AbstractArray{FT, 6},
+        Ez::AbstractArray{FT, 6},
+        Phi::AbstractArray{FT, 6},
+        rho::AbstractArray{FT, 6},
+        solver::PoissonSolver3D,
+        basis::GLLBasis4,
+        dx::Real,
+        dy::Real,
+        dz::Real;
+        subtract_mean::Bool = true
+    ) where {FT}
     Nx, Ny, Nz = solver.Nx, solver.Ny, solver.Nz
     w = basis.w
     half_dx = Float64(dx * 0.5)
@@ -656,7 +656,7 @@ function solve_poisson_3d!(
 
     for k in 1:nz, j in 1:ny, i in 1:nx
         lam = solver.Lambda_x[i] + solver.Lambda_y[j] + solver.Lambda_z[k]
-        if lam > 1e-10
+        if lam > 1.0e-10
             solver.Phi_tilde[i, j, k] = solver.B_tilde[i, j, k] / lam
         else
             solver.Phi_tilde[i, j, k] = 0.0
@@ -712,19 +712,19 @@ end
 Low-storage 2-register SSP-RK2 time step coupling 2D3V kinetic particles and 2D electrostatic Poisson electric field.
 """
 function ssp_rk2_lowstorage_poisson_step_2d!(
-    pool::PhaseSpacePool2D3V,
-    fields::HybridFields2D{FTF},
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid2D3V{FT},
-    mgr::BlockManager,
-    solver::PoissonSolver2D;
-    dt::Real,
-    q::Real = grid.qm,
-    n0::Real = 1.0,
-    use_limiter::Bool = true,
-    timer::Union{Nothing, TimerOutput} = nothing,
-    kwargs...
-) where {FTF, FT}
+        pool::PhaseSpacePool2D3V,
+        fields::HybridFields2D{FTF},
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid2D3V{FT},
+        mgr::BlockManager,
+        solver::PoissonSolver2D;
+        dt::Real,
+        q::Real = grid.qm,
+        n0::Real = 1.0,
+        use_limiter::Bool = true,
+        timer::Union{Nothing, TimerOutput} = nothing,
+        kwargs...
+    ) where {FTF, FT}
     backend = get_backend(pool.f)
     n_active = mgr.n_active
     Δt = FT(dt)
@@ -765,19 +765,19 @@ end
 Low-storage 2-register SSP-RK2 time step coupling 3D3V kinetic particles and 3D electrostatic Poisson electric field.
 """
 function ssp_rk2_lowstorage_poisson_step_3d!(
-    pool::PhaseSpacePool3D3V,
-    fields::HybridFields3D{FTF},
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid3D3V{FT},
-    mgr::BlockManager,
-    solver::PoissonSolver3D;
-    dt::Real,
-    q::Real = grid.qm,
-    n0::Real = 1.0,
-    use_limiter::Bool = true,
-    timer::Union{Nothing, TimerOutput} = nothing,
-    kwargs...
-) where {FTF, FT}
+        pool::PhaseSpacePool3D3V,
+        fields::HybridFields3D{FTF},
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid3D3V{FT},
+        mgr::BlockManager,
+        solver::PoissonSolver3D;
+        dt::Real,
+        q::Real = grid.qm,
+        n0::Real = 1.0,
+        use_limiter::Bool = true,
+        timer::Union{Nothing, TimerOutput} = nothing,
+        kwargs...
+    ) where {FTF, FT}
     backend = get_backend(pool.f)
     n_active = mgr.n_active
     Δt = FT(dt)

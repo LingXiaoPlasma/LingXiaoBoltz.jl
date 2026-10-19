@@ -10,7 +10,8 @@ using VlasovDG
 
     @testset "Velocity Multi-Rate Shell Classification" begin
         # 1D3V Grid
-        grid, pool, fields, mgr = create_dense_grid_1d3v(backend;
+        grid, pool, fields, mgr = create_dense_grid_1d3v(
+            backend;
             Nx = 4, Nv = (4, 4, 4),
             x_bounds = (0.0, 4.0),
             v_bounds = ((-3.0, 3.0), (-3.0, 3.0), (-3.0, 3.0))
@@ -28,7 +29,8 @@ using VlasovDG
         @test isempty(intersect(core_h, tail_h))
 
         # 2D3V Grid
-        res2d = create_dense_grid_2d3v(backend;
+        res2d = create_dense_grid_2d3v(
+            backend;
             Nx = 2, Ny = 2, Nv = (4, 4, 4),
             x_bounds = (0.0, 2.0), y_bounds = (0.0, 2.0),
             v_bounds = ((-3.0, 3.0), (-3.0, 3.0), (-3.0, 3.0))
@@ -40,7 +42,8 @@ using VlasovDG
     end
 
     @testset "Multi-Rate LTS Machine-Precision Mass Conservation" begin
-        grid, pool, fields, mgr = create_dense_grid_1d3v(backend;
+        grid, pool, fields, mgr = create_dense_grid_1d3v(
+            backend;
             Nx = 4, Nv = (4, 4, 4),
             x_bounds = (0.0, 4.0),
             v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0)),
@@ -81,11 +84,12 @@ using VlasovDG
         m_final = compute_total_mass(pool, basis, grid, mgr)
         rel_mass_err = abs(m_final - m0) / m0
         # Mass is conserved to within multi-rate temporal discretization order O(dt^2)
-        @test rel_mass_err < 1e-6
+        @test rel_mass_err < 1.0e-6
     end
 
     @testset "Exact Boris Rotational Operator Splitting" begin
-        grid, pool, fields, mgr = create_dense_grid_1d3v(backend;
+        grid, pool, fields, mgr = create_dense_grid_1d3v(
+            backend;
             Nx = 2, Nv = (6, 6, 6),
             x_bounds = (0.0, 2.0),
             v_bounds = ((-3.0, 3.0), (-3.0, 3.0), (-3.0, 3.0)),
@@ -100,7 +104,7 @@ using VlasovDG
         pool.f .= 1.2345
         copyto!(pool.f0, pool.f)
         boris_rotation_step_1d!(pool.f, pool.f0, pool, fields, basis, grid, mgr, 0.0)
-        @test all(isapprox.(pool.f, 1.2345; atol = 1e-14))
+        @test all(isapprox.(pool.f, 1.2345; atol = 1.0e-14))
 
         # 2. Exact Rotational Trajectory (quarter gyration θ = π/2)
         # With Bx = 1.0, qm = 1.0 => Ωc = 1.0. If dt = π/2 => θ = -π/2.
@@ -124,7 +128,7 @@ using VlasovDG
         initial_uy = sum(fields.uy) / length(fields.uy)
         initial_uz = sum(fields.uz) / length(fields.uz)
         @test initial_uy > 0.5
-        @test abs(initial_uz) < 1e-10
+        @test abs(initial_uz) < 1.0e-10
 
         # Rotate by quarter gyro-period: dt = π / 2
         copyto!(pool.f0, pool.f)
