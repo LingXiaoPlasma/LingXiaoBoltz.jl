@@ -83,8 +83,33 @@ function setup_flow_past_obstacle_2d(;
     dx, dy = grid.dx, grid.dy
     dv, vmin = grid.dv, grid.vmin
     vth = FT(0.5)
-    norm_c = FT(1.0 / ((2π * vth^2)^1.5))
+    vth2 = FT(2) * vth^2
     u_in = FT(u_inflow)
+
+    # Compute exact discrete GLL normalization so initial solar wind density is identically 1.0
+    Nvx, Nvy, Nvz = Nv[1], Nv[2], Nv[3]
+    qx = zero(FT)
+    for ivx in 1:Nvx, β in 1:4
+        vx = vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
+        qx += basis.w[β] * exp(-(vx - u_in)^2 / vth2)
+    end
+    qx *= FT(0.5) * dv[1]
+
+    qy = zero(FT)
+    for ivy in 1:Nvy, γ in 1:4
+        vy = vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
+        qy += basis.w[γ] * exp(-vy^2 / vth2)
+    end
+    qy *= FT(0.5) * dv[2]
+
+    qz = zero(FT)
+    for ivz in 1:Nvz, δ in 1:4
+        vz = vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
+        qz += basis.w[δ] * exp(-vz^2 / vth2)
+    end
+    qz *= FT(0.5) * dv[3]
+
+    norm_c = FT(1.0 / (qx * qy * qz))
 
     fill!(fields.Bx, zero(FT))
     fill!(fields.By, FT(B_inflow))
@@ -199,6 +224,7 @@ function run_demo_flow_past_obstacle_2d(;
     Bz_map = Matrix{Float64}(undef, length(x_nodes), length(y_nodes))
     B_mag  = Matrix{Float64}(undef, length(x_nodes), length(y_nodes))
     ux_map = Matrix{Float64}(undef, length(x_nodes), length(y_nodes))
+    uy_map = Matrix{Float64}(undef, length(x_nodes), length(y_nodes))
 
     for iy in 1:Ny, ay in 1:4
         idx_y = (iy - 1) * 4 + ay
@@ -213,6 +239,7 @@ function run_demo_flow_past_obstacle_2d(;
             Bz_map[idx_x, idx_y] = bz
             B_mag[idx_x, idx_y]  = sqrt(bx^2 + by^2 + bz^2)
             ux_map[idx_x, idx_y] = sim.fields.ux[ax, ay, ix, iy]
+            uy_map[idx_x, idx_y] = sim.fields.uy[ax, ay, ix, iy]
         end
     end
 
@@ -226,8 +253,10 @@ function run_demo_flow_past_obstacle_2d(;
         n = n_map,
         Bx = Bx_map,
         By = By_map,
+        Bz = Bz_map,
         B_mag = B_mag,
         ux = ux_map,
+        uy = uy_map,
         obstacle = obs,
         t_final = sim.t
     )

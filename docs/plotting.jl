@@ -332,51 +332,98 @@ end
 """
     plot_demo_obstacle_2d(res, output_png::String)
 
-Generate 3-panel figure for 2D supersonic solar wind flow past the Moon (Lunar Wake & Wave Formation):
+Generate publication-quality 4-panel multi-row figure for 2D supersonic solar wind flow past the Moon:
 (a) 2D density heatmap n(x, y) with solid lunar disk and Mach cone refilling envelope
 (b) 2D magnetic magnitude |B|(x, y) showing diamagnetic central magnetic enhancement in the wake cavity
-(c) 1D transverse cuts n(y) and |B|(y) across the expanding wake at different downstream distances.
+(c) 1D transverse cuts n(y) across the expanding wake at near, mid, and far downstream distances
+(d) Mid-wake diamagnetic field enhancement |B|(y) and ambipolar inward refilling flow u_y(y).
 """
 function plot_demo_obstacle_2d(res, output_png::String)
-    fig = Figure(size = (1250, 360), fontsize = 14)
+    fig = Figure(size = (960, 720), fontsize = 16)
     x = res.x
     y = res.y
 
     # Circle representing obstacle
     obs = res.obstacle
-    theta = range(0, 2π, length=100)
+    theta = range(0, 2π, length = 120)
     xc = obs.center[1] .+ obs.radius .* cos.(theta)
     yc = obs.center[2] .+ obs.radius .* sin.(theta)
 
     # Panel (a): 2D Density Heatmap with Mach Cone
-    ax1 = Axis(fig[1, 1], title = "(a) Lunar Wake Density n(x, y)", xlabel = "x / d_i", ylabel = "y / d_i", aspect = DataAspect())
-    hm1 = heatmap!(ax1, x, y, res.n, colormap = :inferno)
-    poly!(ax1, Point2f.(zip(xc, yc)), color = :gray20)
+    ax1 = Axis(fig[1, 1],
+        title = "(a) Plasma Density n(x, y) / n_0",
+        xlabel = "x / d_i",
+        ylabel = "y / d_i",
+        titlesize = 16,
+        aspect = DataAspect()
+    )
+    hm1 = heatmap!(ax1, x, y, res.n, colormap = :inferno, colorrange = (0.0, 1.05))
+    poly!(ax1, Point2f.(zip(xc, yc)), color = :gray25)
     lines!(ax1, xc, yc, color = :white, linewidth = 2.0)
-    x_cone = range(obs.center[1], maximum(x), length=50)
-    lines!(ax1, x_cone, obs.center[2] .+ (obs.radius .+ 0.25 .* (x_cone .- obs.center[1])), color = :white, linestyle = :dash, linewidth = 1.2)
-    lines!(ax1, x_cone, obs.center[2] .- (obs.radius .+ 0.25 .* (x_cone .- obs.center[1])), color = :white, linestyle = :dash, linewidth = 1.2)
-    Colorbar(fig[1, 2], hm1, label = "n / n_0")
+    text!(ax1, obs.center[1], obs.center[2], text = "Moon", align = (:center, :center), color = :white, fontsize = 13, font = :bold)
+
+    # Mach cone refilling envelope
+    x_cone = range(obs.center[1], maximum(x), length = 60)
+    mach_slope = 0.25
+    lines!(ax1, x_cone, obs.center[2] .+ (obs.radius .+ mach_slope .* (x_cone .- obs.center[1])), color = :white, linestyle = :dash, linewidth = 1.5)
+    lines!(ax1, x_cone, obs.center[2] .- (obs.radius .+ mach_slope .* (x_cone .- obs.center[1])), color = :white, linestyle = :dash, linewidth = 1.5)
+    text!(ax1, 2.5, obs.center[2] + obs.radius + mach_slope * (2.5 - obs.center[1]) + 0.3, text = "Mach Cone", color = :white, fontsize = 12, rotation = atan(mach_slope))
+
+    Colorbar(fig[1, 2], hm1, label = "Density n / n_0", height = Relative(0.85), width = 16, labelsize = 14, ticklabelsize = 12)
 
     # Panel (b): 2D Magnetic Field Magnitude
-    ax2 = Axis(fig[1, 3], title = "(b) Magnetic Field |B|(x, y)", xlabel = "x / d_i", ylabel = "y / d_i", aspect = DataAspect())
-    hm2 = heatmap!(ax2, x, y, res.B_mag, colormap = :plasma)
-    poly!(ax2, Point2f.(zip(xc, yc)), color = :gray20)
+    ax2 = Axis(fig[1, 3],
+        title = "(b) Magnetic Field |B|(x, y) / B_0",
+        xlabel = "x / d_i",
+        ylabel = "y / d_i",
+        titlesize = 16,
+        aspect = DataAspect()
+    )
+    hm2 = heatmap!(ax2, x, y, res.B_mag, colormap = :plasma, colorrange = (0.6, 1.45))
+    poly!(ax2, Point2f.(zip(xc, yc)), color = :gray25)
     lines!(ax2, xc, yc, color = :white, linewidth = 2.0)
-    Colorbar(fig[1, 4], hm2, label = "|B| / B_0")
+    text!(ax2, obs.center[1], obs.center[2], text = "Moon", align = (:center, :center), color = :white, fontsize = 13, font = :bold)
 
-    # Panel (c): 1D Transverse Cuts across the Wake
-    ax3 = Axis(fig[1, 5], title = "(c) Transverse Cuts Across Wake", xlabel = "y / d_i", ylabel = "Normalized Values")
-    ix1 = argmin(abs.(x .- (obs.center[1] + 1.4 * obs.radius)))
-    ix2 = argmin(abs.(x .- 1.5))
-    ix3 = argmin(abs.(x .- 4.0))
+    Colorbar(fig[1, 4], hm2, label = "|B| / B_0", height = Relative(0.85), width = 16, labelsize = 14, ticklabelsize = 12)
 
-    lines!(ax3, y, res.n[ix1, :], color = :firebrick, linewidth = 2.2, label = "n at x = $(round(x[ix1], digits=1))")
-    lines!(ax3, y, res.n[ix2, :], color = :darkorange, linewidth = 2.2, label = "n at x = $(round(x[ix2], digits=1))")
-    lines!(ax3, y, res.n[ix3, :], color = :forestgreen, linewidth = 2.2, label = "n at x = $(round(x[ix3], digits=1))")
-    lines!(ax3, y, res.B_mag[ix2, :], color = :navy, linestyle = :dash, linewidth = 2.2, label = "|B| at x = $(round(x[ix2], digits=1))")
-    vlines!(ax3, [-obs.radius, obs.radius], color = :gray60, linestyle = :dot, label = "Obstacle Limbs")
-    axislegend(ax3, position = :rb, labelsize = 10)
+    # Panel (c): Transverse Density Profiles Across Wake
+    ax3 = Axis(fig[2, 1:2],
+        title = "(c) Transverse Density Profiles Across Wake",
+        xlabel = "y / d_i",
+        ylabel = "Density n / n_0",
+        titlesize = 16
+    )
+    ix1 = argmin(abs.(x .- (obs.center[1] + 1.4 * obs.radius)))  # ~ -0.38 di (near terminator)
+    ix2 = argmin(abs.(x .- 1.5))                                 # 1.5 di (mid wake)
+    ix3 = argmin(abs.(x .- 4.0))                                 # 4.0 di (far wake)
+
+    lines!(ax3, y, res.n[ix1, :], color = "#0072B2", linewidth = 2.5, label = "Near Wake (x = $(round(x[ix1], digits=1)) d_i)")
+    lines!(ax3, y, res.n[ix2, :], color = "#D55E00", linewidth = 2.5, label = "Mid Wake (x = $(round(x[ix2], digits=1)) d_i)")
+    lines!(ax3, y, res.n[ix3, :], color = "#009E73", linewidth = 2.5, label = "Far Wake (x = $(round(x[ix3], digits=1)) d_i)")
+    vlines!(ax3, [-obs.radius, obs.radius], color = :gray50, linestyle = :dot, linewidth = 1.5, label = "Lunar Limbs (±R_M)")
+    hlines!(ax3, [1.0], color = :gray70, linestyle = :dash, linewidth = 1.0)
+    axislegend(ax3, position = :rb, labelsize = 12, framevisible = true)
+
+    # Panel (d): Diamagnetic Field Enhancement & Ambipolar Flow Deflection
+    ax4 = Axis(fig[2, 3:4],
+        title = "(d) Mid-Wake Structure (x = $(round(x[ix2], digits=1)) d_i)",
+        xlabel = "y / d_i",
+        ylabel = "Normalized Quantity",
+        titlesize = 16
+    )
+    lines!(ax4, y, res.B_mag[ix2, :], color = "#7570B3", linewidth = 2.5, label = "Field Magnitude |B| / B_0")
+    if haskey(res, :uy)
+        lines!(ax4, y, res.uy[ix2, :], color = "#E7298A", linewidth = 2.5, linestyle = :dash, label = "Ambipolar Inflow u_y / v_A")
+    end
+    vlines!(ax4, [-obs.radius, obs.radius], color = :gray50, linestyle = :dot, linewidth = 1.5, label = "Lunar Limbs (±R_M)")
+    hlines!(ax4, [0.0], color = :gray70, linestyle = :dash, linewidth = 1.0)
+    axislegend(ax4, position = :rt, labelsize = 12, framevisible = true)
+
+    # Layout gaps
+    colgap!(fig.layout, 1, 10)
+    colgap!(fig.layout, 2, 25)
+    colgap!(fig.layout, 3, 10)
+    rowgap!(fig.layout, 25)
 
     mkpath(dirname(output_png))
     save(output_png, fig, px_per_unit = 2)
