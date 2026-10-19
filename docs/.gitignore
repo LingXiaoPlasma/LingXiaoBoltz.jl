@@ -38,5 +38,4 @@ src/.vitepress/temp
 # Node / npm
 node_modules/
 package-lock.json
-package.json
 .npm/

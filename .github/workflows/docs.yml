@@ -5,7 +5,17 @@ on:
     branches:
       - main
     tags: ['*']
+    paths:
+      - 'docs/**'
+      - 'examples/**'
+      - 'src/**'
+      - 'Project.toml'
+      - '.github/workflows/docs.yml'
   pull_request:
+    paths:
+      - 'docs/**'
+      - 'examples/**'
+      - '.github/workflows/docs.yml'
   workflow_dispatch:
 
 concurrency:
@@ -24,18 +34,42 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Detect Changed Paths
+        uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            demos:
+              - 'examples/**'
+              - 'docs/generate_figures.jl'
+              - 'docs/plotting.jl'
+
       - uses: julia-actions/setup-julia@v2
         with:
           version: '1'
+
       - uses: julia-actions/cache@v2
+
+      - name: Cache Node Modules
+        uses: actions/cache@v4
+        with:
+          path: docs/node_modules
+          key: ${{ runner.os }}-docs-node-modules-${{ hashFiles('docs/package.json') }}
+          restore-keys: |
+            ${{ runner.os }}-docs-node-modules-
+
       - name: Install dependencies
         run: |
           julia --project=docs/ -e '
             using Pkg
             Pkg.develop(PackageSpec(path=pwd()))
             Pkg.instantiate()'
+
       - name: Generate Demonstration Figures
+        if: steps.filter.outputs.demos == 'true' || github.event_name == 'workflow_dispatch'
         run: julia --project=docs/ docs/generate_figures.jl
+
       - name: Build and deploy
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

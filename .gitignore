@@ -41,7 +41,6 @@ Manifest.toml
 # Node / npm dependencies and packages
 node_modules/
 package-lock.json
-package.json
 .npm/
 
 # Simulation output artifacts (ParaView VTK & JLD2 checkpoints)
