@@ -6,10 +6,10 @@ using ..BasisGLL
 using ..Grids
 
 export create_sparse_grid_1d3v,
-       activate_halo_blocks!,
-       prune_empty_blocks!,
-       reorder_and_compact_blocks!,
-       get_active_block_ratio
+    activate_halo_blocks!,
+    prune_empty_blocks!,
+    reorder_and_compact_blocks!,
+    get_active_block_ratio
 
 """
     create_sparse_grid_1d3v(backend; Nx, Nv, x_bounds, v_bounds, max_blocks, initial_blocks, FT=Float32, FTF=Float64, Bx=1.0, qm=1.0, periodic_x=true)
@@ -17,20 +17,21 @@ export create_sparse_grid_1d3v,
 Create a dynamically adaptive block-sparse 1D3V phase-space grid.
 Allocates a memory pool with capacity `max_blocks`, and initializes only `initial_blocks`.
 """
-function create_sparse_grid_1d3v(backend;
-    Nx::Int,
-    Nv::Union{Int, NTuple{3, Int}},
-    x_bounds::Tuple{Real, Real},
-    v_bounds::Union{Tuple{Real, Real}, NTuple{3, Tuple{Real, Real}}},
-    max_blocks::Int,
-    initial_blocks::Vector{NTuple{4, Int}} = NTuple{4, Int}[],
-    FT::Type{<:AbstractFloat} = Float32,
-    FTF::Type{<:AbstractFloat} = Float64,
-    Bx::Real = 1.0,
-    qm::Real = 1.0,
-    periodic_x::Bool = true,
-    low_storage::Bool = false
-)
+function create_sparse_grid_1d3v(
+        backend;
+        Nx::Int,
+        Nv::Union{Int, NTuple{3, Int}},
+        x_bounds::Tuple{Real, Real},
+        v_bounds::Union{Tuple{Real, Real}, NTuple{3, Tuple{Real, Real}}},
+        max_blocks::Int,
+        initial_blocks::Vector{NTuple{4, Int}} = NTuple{4, Int}[],
+        FT::Type{<:AbstractFloat} = Float32,
+        FTF::Type{<:AbstractFloat} = Float64,
+        Bx::Real = 1.0,
+        qm::Real = 1.0,
+        periodic_x::Bool = true,
+        low_storage::Bool = false
+    )
     nvx, nvy, nvz = Nv isa Int ? (Nv, Nv, Nv) : Nv
     vb = v_bounds isa Tuple{Real, Real} ? (v_bounds, v_bounds, v_bounds) : v_bounds
 
@@ -48,7 +49,7 @@ function create_sparse_grid_1d3v(backend;
     f = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, max_blocks)
     f0 = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, max_blocks)
     rhs = low_storage ? KernelAbstractions.zeros(backend, FT, 0, 0, 0, 0, 0) :
-                        KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, max_blocks)
+        KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, max_blocks)
 
 
     f_bc_left = KernelAbstractions.zeros(backend, FT, 4, 4, 4, max_blocks)
@@ -58,7 +59,7 @@ function create_sparse_grid_1d3v(backend;
     neighbors = KernelAbstractions.zeros(backend, Int32, 8, max_blocks)
 
     pool = PhaseSpacePool1D3V(f, f0, rhs, block_coords, neighbors, f_bc_left, f_bc_right)
-    fields = allocate_fields_1d(backend, Nx; FTF=FTF, Bx=Bx)
+    fields = allocate_fields_1d(backend, Nx; FTF = FTF, Bx = Bx)
 
     n_active = length(initial_blocks)
     @assert n_active <= max_blocks "Initial active blocks ($n_active) exceed max_blocks ($max_blocks)"
@@ -72,7 +73,7 @@ function create_sparse_grid_1d3v(backend;
         for (i, b_coord) in enumerate(sorted_init)
             pool.block_coords[:, i] .= Int32.(b_coord)
         end
-        reorder_and_compact_blocks!(pool, manager, (nvx, nvy, nvz); periodic_x=periodic_x)
+        reorder_and_compact_blocks!(pool, manager, (nvx, nvy, nvz); periodic_x = periodic_x)
     end
 
     return grid, pool, fields, manager
@@ -85,12 +86,12 @@ Compact active blocks to contiguous range `1:mgr.n_active`, sort by spatial cell
 to satisfy the memory ordering invariant (§5.3), and rebuild the 8-direction neighbor table.
 """
 function reorder_and_compact_blocks!(
-    pool::PhaseSpacePool1D3V,
-    mgr::BlockManager,
-    Nv::NTuple{3, Int};
-    periodic_x::Bool = true,
-    keep_indices::Union{Nothing, Vector{Int}} = nothing
-)
+        pool::PhaseSpacePool1D3V,
+        mgr::BlockManager,
+        Nv::NTuple{3, Int};
+        periodic_x::Bool = true,
+        keep_indices::Union{Nothing, Vector{Int}} = nothing
+    )
     nvx, nvy, nvz = Nv
     active_indices = keep_indices === nothing ? collect(1:mgr.n_active) : keep_indices
     N_new = length(active_indices)
@@ -143,7 +144,7 @@ function reorder_and_compact_blocks!(
     end
 
     for b in 1:N_new
-        ix  = coords_current[1, b]
+        ix = coords_current[1, b]
         ivx = coords_current[2, b]
         ivy = coords_current[3, b]
         ivz = coords_current[4, b]
@@ -202,14 +203,14 @@ If any boundary face node exceeds `f_spawn` and the neighbor is inactive (0),
 dynamically activate the adjacent block from the pool and stitch neighbor connections.
 """
 function activate_halo_blocks!(
-    pool::PhaseSpacePool1D3V,
-    basis::GLLBasis4,
-    grid::PhaseGrid1D3V,
-    mgr::BlockManager,
-    Nv::NTuple{3, Int};
-    f_spawn::Real = 1e-7,
-    periodic_x::Bool = true
-)
+        pool::PhaseSpacePool1D3V,
+        basis::GLLBasis4,
+        grid::PhaseGrid1D3V,
+        mgr::BlockManager,
+        Nv::NTuple{3, Int};
+        f_spawn::Real = 1.0e-7,
+        periodic_x::Bool = true
+    )
     nvx, nvy, nvz = Nv
     n_act = mgr.n_active
     f_arr = Array(pool.f)
@@ -227,7 +228,7 @@ function activate_halo_blocks!(
     spawn_val = Float64(f_spawn)
 
     for b in 1:n_act
-        ix  = coords[1, b]
+        ix = coords[1, b]
         ivx = coords[2, b]
         ivy = coords[3, b]
         ivz = coords[4, b]
@@ -327,7 +328,7 @@ function activate_halo_blocks!(
     end
 
     # Re-sort blocks to restore the ix-ordering invariant (§5.3) and stitch neighbors
-    reorder_and_compact_blocks!(pool, mgr, Nv; periodic_x=periodic_x)
+    reorder_and_compact_blocks!(pool, mgr, Nv; periodic_x = periodic_x)
 
     return n_spawned
 end
@@ -339,14 +340,14 @@ Prune blocks whose content is below `f_prune` and whose neighbors are also below
 Returns `(n_pruned, pruned_mass)`.
 """
 function prune_empty_blocks!(
-    pool::PhaseSpacePool1D3V,
-    basis::GLLBasis4,
-    grid::PhaseGrid1D3V,
-    mgr::BlockManager,
-    Nv::NTuple{3, Int};
-    f_prune::Real = 1e-8,
-    periodic_x::Bool = true
-)
+        pool::PhaseSpacePool1D3V,
+        basis::GLLBasis4,
+        grid::PhaseGrid1D3V,
+        mgr::BlockManager,
+        Nv::NTuple{3, Int};
+        f_prune::Real = 1.0e-8,
+        periodic_x::Bool = true
+    )
     n_act = mgr.n_active
     f_arr = Array(pool.f)
     neighbors = Array(pool.neighbors)
@@ -400,7 +401,7 @@ function prune_empty_blocks!(
     end
 
     # Compact remaining blocks
-    reorder_and_compact_blocks!(pool, mgr, Nv; periodic_x=periodic_x, keep_indices=keep_indices)
+    reorder_and_compact_blocks!(pool, mgr, Nv; periodic_x = periodic_x, keep_indices = keep_indices)
 
     return (n_pruned = n_pruned, pruned_mass = pruned_mass)
 end

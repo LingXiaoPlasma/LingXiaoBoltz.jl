@@ -10,7 +10,8 @@ using VlasovDG
     Nx = 8
     L = 10.0
     k = 2π / L
-    grid, pool, fields, mgr = create_dense_grid_1d3v(backend;
+    grid, pool, fields, mgr = create_dense_grid_1d3v(
+        backend;
         Nx = Nx,
         Nv = (4, 6, 6),
         x_bounds = (0.0, L),
@@ -60,10 +61,10 @@ using VlasovDG
     end
 
     compute_moments!(fields, pool, basis, grid, mgr.n_active)
-    compute_ohm_electric_field!(fields, basis, grid.dx_inv; periodic=true)
+    compute_ohm_electric_field!(fields, basis, grid.dx_inv; periodic = true)
 
     # Compute initial total magnetic energy
-    initial_B_energy = sum(fields.By.^2 .+ fields.Bz.^2)
+    initial_B_energy = sum(fields.By .^ 2 .+ fields.Bz .^ 2)
 
     # Evolve for t = 1.0 (~0.1 wave period)
     t_end = 1.0
@@ -72,19 +73,20 @@ using VlasovDG
     actual_dt = t_end / n_steps
 
     for step in 1:n_steps
-        ssp_rk3_hybrid_step!(pool, fields, basis, grid, mgr;
-            dt=actual_dt,
-            n_sub=4,
-            use_limiter=true,
-            periodic=true
+        ssp_rk3_hybrid_step!(
+            pool, fields, basis, grid, mgr;
+            dt = actual_dt,
+            n_sub = 4,
+            use_limiter = true,
+            periodic = true
         )
     end
 
-    final_B_energy = sum(fields.By.^2 .+ fields.Bz.^2)
+    final_B_energy = sum(fields.By .^ 2 .+ fields.Bz .^ 2)
 
     # 1. Alfvén wave stability: Magnetic energy remains stable and bounded within kinetic dispersion limits
     energy_ratio = final_B_energy / initial_B_energy
-    @test 0.70 < energy_ratio < 1.05
+    @test 0.7 < energy_ratio < 1.05
 
     # 2. Wave propagation check: Check that wave has translated downstream
     # At t = 1.0 with vp ≈ 1.0, phase shift Δϕ = k * vp * t = (2π/10) * 1.0 ≈ 0.628 rad

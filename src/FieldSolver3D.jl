@@ -6,11 +6,11 @@ using ..BasisGLL
 using ..Grids3D
 
 export spatial_derivative_gll_3d_x!,
-       spatial_derivative_gll_3d_y!,
-       spatial_derivative_gll_3d_z!,
-       compute_ohm_electric_field_3d!,
-       faraday_glm_rhs_3d!,
-       solve_fields_subcycled_3d!
+    spatial_derivative_gll_3d_y!,
+    spatial_derivative_gll_3d_z!,
+    compute_ohm_electric_field_3d!,
+    faraday_glm_rhs_3d!,
+    solve_fields_subcycled_3d!
 
 """
     spatial_derivative_gll_3d_x!(du_dx, u, basis, dx_inv; periodic=true)
@@ -19,12 +19,12 @@ Compute ∂u/∂x on 3D GLL hexahedral elements using DG weak formulation with c
 du_dx = (2 / Δx) [ D_x u + surface_sat_x ]
 """
 function spatial_derivative_gll_3d_x!(
-    du_dx::AbstractArray{FT, 6},
-    u::AbstractArray{FT, 6},
-    basis::GLLBasis4,
-    dx_inv::Real;
-    periodic::Bool = true
-) where {FT}
+        du_dx::AbstractArray{FT, 6},
+        u::AbstractArray{FT, 6},
+        basis::GLLBasis4,
+        dx_inv::Real;
+        periodic::Bool = true
+    ) where {FT}
     Nx, Ny, Nz = size(u, 4), size(u, 5), size(u, 6)
     D = basis.D
     w_inv = basis.w_inv
@@ -32,7 +32,7 @@ function spatial_derivative_gll_3d_x!(
 
     for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx, az in 1:4, ay in 1:4
         ix_p = ix < Nx ? ix + 1 : (periodic ? 1 : 0)
-        ix_m = ix > 1  ? ix - 1 : (periodic ? Nx : 0)
+        ix_m = ix > 1 ? ix - 1 : (periodic ? Nx : 0)
 
         u_4 = u[4, ay, az, ix, iy, iz]
         u_R_ext = ix_p > 0 ? u[1, ay, az, ix_p, iy, iz] : u_4
@@ -44,7 +44,7 @@ function spatial_derivative_gll_3d_x!(
 
         for ax in 1:4
             vol = D[ax, 1] * u[1, ay, az, ix, iy, iz] + D[ax, 2] * u[2, ay, az, ix, iy, iz] +
-                  D[ax, 3] * u[3, ay, az, ix, iy, iz] + D[ax, 4] * u[4, ay, az, ix, iy, iz]
+                D[ax, 3] * u[3, ay, az, ix, iy, iz] + D[ax, 4] * u[4, ay, az, ix, iy, iz]
 
             sat = zero(FT)
             if ax == 4
@@ -65,12 +65,12 @@ end
 Compute ∂u/∂y on 3D GLL hexahedral elements.
 """
 function spatial_derivative_gll_3d_y!(
-    du_dy::AbstractArray{FT, 6},
-    u::AbstractArray{FT, 6},
-    basis::GLLBasis4,
-    dy_inv::Real;
-    periodic::Bool = true
-) where {FT}
+        du_dy::AbstractArray{FT, 6},
+        u::AbstractArray{FT, 6},
+        basis::GLLBasis4,
+        dy_inv::Real;
+        periodic::Bool = true
+    ) where {FT}
     Nx, Ny, Nz = size(u, 4), size(u, 5), size(u, 6)
     D = basis.D
     w_inv = basis.w_inv
@@ -78,7 +78,7 @@ function spatial_derivative_gll_3d_y!(
 
     for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx, az in 1:4, ax in 1:4
         iy_p = iy < Ny ? iy + 1 : (periodic ? 1 : 0)
-        iy_m = iy > 1  ? iy - 1 : (periodic ? Ny : 0)
+        iy_m = iy > 1 ? iy - 1 : (periodic ? Ny : 0)
 
         u_4 = u[ax, 4, az, ix, iy, iz]
         u_T_ext = iy_p > 0 ? u[ax, 1, az, ix, iy_p, iz] : u_4
@@ -90,7 +90,7 @@ function spatial_derivative_gll_3d_y!(
 
         for ay in 1:4
             vol = D[ay, 1] * u[ax, 1, az, ix, iy, iz] + D[ay, 2] * u[ax, 2, az, ix, iy, iz] +
-                  D[ay, 3] * u[ax, 3, az, ix, iy, iz] + D[ay, 4] * u[ax, 4, az, ix, iy, iz]
+                D[ay, 3] * u[ax, 3, az, ix, iy, iz] + D[ay, 4] * u[ax, 4, az, ix, iy, iz]
 
             sat = zero(FT)
             if ay == 4
@@ -111,12 +111,12 @@ end
 Compute ∂u/∂z on 3D GLL hexahedral elements.
 """
 function spatial_derivative_gll_3d_z!(
-    du_dz::AbstractArray{FT, 6},
-    u::AbstractArray{FT, 6},
-    basis::GLLBasis4,
-    dz_inv::Real;
-    periodic::Bool = true
-) where {FT}
+        du_dz::AbstractArray{FT, 6},
+        u::AbstractArray{FT, 6},
+        basis::GLLBasis4,
+        dz_inv::Real;
+        periodic::Bool = true
+    ) where {FT}
     Nx, Ny, Nz = size(u, 4), size(u, 5), size(u, 6)
     D = basis.D
     w_inv = basis.w_inv
@@ -124,7 +124,7 @@ function spatial_derivative_gll_3d_z!(
 
     for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx, ay in 1:4, ax in 1:4
         iz_p = iz < Nz ? iz + 1 : (periodic ? 1 : 0)
-        iz_m = iz > 1  ? iz - 1 : (periodic ? Nz : 0)
+        iz_m = iz > 1 ? iz - 1 : (periodic ? Nz : 0)
 
         u_4 = u[ax, ay, 4, ix, iy, iz]
         u_F_ext = iz_p > 0 ? u[ax, ay, 1, ix, iy, iz_p] : u_4
@@ -136,7 +136,7 @@ function spatial_derivative_gll_3d_z!(
 
         for az in 1:4
             vol = D[az, 1] * u[ax, ay, 1, ix, iy, iz] + D[az, 2] * u[ax, ay, 2, ix, iy, iz] +
-                  D[az, 3] * u[ax, ay, 3, ix, iy, iz] + D[az, 4] * u[ax, ay, 4, ix, iy, iz]
+                D[az, 3] * u[ax, ay, 3, ix, iy, iz] + D[az, 4] * u[ax, ay, 4, ix, iy, iz]
 
             sat = zero(FT)
             if az == 4
@@ -159,19 +159,19 @@ E = - u_i × B_tot + (J × B_tot) / n - ∇P_e / n + η J
 with 3D curl: J = ∇ × B1 = (∂Bz/∂y - ∂By/∂z, ∂Bx/∂z - ∂Bz/∂x, ∂By/∂x - ∂Bx/∂y).
 """
 function compute_ohm_electric_field_3d!(
-    fields::HybridFields3D{FTF},
-    basis::GLLBasis4,
-    dx_inv::Real,
-    dy_inv::Real,
-    dz_inv::Real;
-    Te::Real = 0.0,
-    eta::Real = 0.0,
-    n_floor::Real = 1e-4,
-    periodic::Bool = true,
-    B0x::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
-    B0y::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
-    B0z::Union{Nothing, AbstractArray{<:Real, 6}} = nothing
-) where {FTF}
+        fields::HybridFields3D{FTF},
+        basis::GLLBasis4,
+        dx_inv::Real,
+        dy_inv::Real,
+        dz_inv::Real;
+        Te::Real = 0.0,
+        eta::Real = 0.0,
+        n_floor::Real = 1.0e-4,
+        periodic::Bool = true,
+        B0x::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
+        B0y::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
+        B0z::Union{Nothing, AbstractArray{<:Real, 6}} = nothing
+    ) where {FTF}
     dBz_dy = similar(fields.Bz)
     dBy_dz = similar(fields.By)
     dBx_dz = similar(fields.Bx)
@@ -261,15 +261,15 @@ Evaluate 3D Faraday's Law with Hyperbolic Divergence Cleaning (Dedner et al. GLM
 ∂ψ/∂t  = -c_h² (∂Bx/∂x + ∂By/∂y + ∂Bz/∂z) - (c_h² / c_p²) ψ
 """
 function faraday_glm_rhs_3d!(
-    dBx::AbstractArray{FTF, 6},
-    dBy::AbstractArray{FTF, 6},
-    dBz::AbstractArray{FTF, 6},
-    dpsi::AbstractArray{FTF, 6},
-    fields::HybridFields3D{FTF},
-    basis::GLLBasis4,
-    grid::PhaseGrid3D3V;
-    periodic::Bool = true
-) where {FTF}
+        dBx::AbstractArray{FTF, 6},
+        dBy::AbstractArray{FTF, 6},
+        dBz::AbstractArray{FTF, 6},
+        dpsi::AbstractArray{FTF, 6},
+        fields::HybridFields3D{FTF},
+        basis::GLLBasis4,
+        grid::PhaseGrid3D3V;
+        periodic::Bool = true
+    ) where {FTF}
     dEz_dy = similar(fields.Ez)
     dEy_dz = similar(fields.Ey)
     dEx_dz = similar(fields.Ex)
@@ -280,9 +280,9 @@ function faraday_glm_rhs_3d!(
     dpsi_dx = similar(fields.psi)
     dpsi_dy = similar(fields.psi)
     dpsi_dz = similar(fields.psi)
-    dBx_dx  = similar(fields.Bx)
-    dBy_dy  = similar(fields.By)
-    dBz_dz  = similar(fields.Bz)
+    dBx_dx = similar(fields.Bx)
+    dBy_dy = similar(fields.By)
+    dBz_dz = similar(fields.Bz)
 
     spatial_derivative_gll_3d_y!(dEz_dy, fields.Ez, basis, grid.dy_inv; periodic = periodic)
     spatial_derivative_gll_3d_z!(dEy_dz, fields.Ey, basis, grid.dz_inv; periodic = periodic)
@@ -300,7 +300,7 @@ function faraday_glm_rhs_3d!(
     spatial_derivative_gll_3d_z!(dBz_dz, fields.Bz, basis, grid.dz_inv; periodic = periodic)
 
     ch2 = FTF(grid.ch^2)
-    damping = FTF(grid.ch^2 / (grid.cp^2 + 1e-12))
+    damping = FTF(grid.ch^2 / (grid.cp^2 + 1.0e-12))
 
     @. dBx = -(dEz_dy - dEy_dz) - dpsi_dx
     @. dBy = -(dEx_dz - dEz_dx) - dpsi_dy
@@ -316,91 +316,99 @@ end
 Subcycle 3D Faraday's law + GLM and Generalized Ohm's law over macro time step `dt_macro` using SSP-RK3.
 """
 function solve_fields_subcycled_3d!(
-    fields::HybridFields3D{FTF},
-    basis::GLLBasis4,
-    grid::PhaseGrid3D3V,
-    dt_macro::Real;
-    n_sub::Int = 5,
-    Te::Real = 0.0,
-    eta::Real = 0.0,
-    n_floor::Real = 1e-4,
-    periodic::Bool = true,
-    B0x::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
-    B0y::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
-    B0z::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
-    post_stage_callback! = nothing
-) where {FTF}
+        fields::HybridFields3D{FTF},
+        basis::GLLBasis4,
+        grid::PhaseGrid3D3V,
+        dt_macro::Real;
+        n_sub::Int = 5,
+        Te::Real = 0.0,
+        eta::Real = 0.0,
+        n_floor::Real = 1.0e-4,
+        periodic::Bool = true,
+        B0x::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
+        B0y::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
+        B0z::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
+        post_stage_callback! = nothing
+    ) where {FTF}
     dt_sub = FTF(dt_macro / n_sub)
 
-    Bx0  = similar(fields.Bx)
-    By0  = similar(fields.By)
-    Bz0  = similar(fields.Bz)
+    Bx0 = similar(fields.Bx)
+    By0 = similar(fields.By)
+    Bz0 = similar(fields.Bz)
     psi0 = similar(fields.psi)
 
-    dBx  = similar(fields.Bx)
-    dBy  = similar(fields.By)
-    dBz  = similar(fields.Bz)
+    dBx = similar(fields.Bx)
+    dBy = similar(fields.By)
+    dBz = similar(fields.Bz)
     dpsi = similar(fields.psi)
 
     for _ in 1:n_sub
-        copyto!(Bx0,  fields.Bx)
-        copyto!(By0,  fields.By)
-        copyto!(Bz0,  fields.Bz)
+        copyto!(Bx0, fields.Bx)
+        copyto!(By0, fields.By)
+        copyto!(Bz0, fields.Bz)
         copyto!(psi0, fields.psi)
 
         # Stage 1
-        compute_ohm_electric_field_3d!(fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
-                                      Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-                                      B0x = B0x, B0y = B0y, B0z = B0z)
+        compute_ohm_electric_field_3d!(
+            fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
+            Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
+            B0x = B0x, B0y = B0y, B0z = B0z
+        )
         if post_stage_callback! !== nothing
             post_stage_callback!(fields)
         end
         faraday_glm_rhs_3d!(dBx, dBy, dBz, dpsi, fields, basis, grid; periodic = periodic)
-        @. fields.Bx  = Bx0  + dt_sub * dBx
-        @. fields.By  = By0  + dt_sub * dBy
-        @. fields.Bz  = Bz0  + dt_sub * dBz
+        @. fields.Bx = Bx0 + dt_sub * dBx
+        @. fields.By = By0 + dt_sub * dBy
+        @. fields.Bz = Bz0 + dt_sub * dBz
         @. fields.psi = psi0 + dt_sub * dpsi
         if post_stage_callback! !== nothing
             post_stage_callback!(fields)
         end
 
         # Stage 2
-        compute_ohm_electric_field_3d!(fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
-                                      Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-                                      B0x = B0x, B0y = B0y, B0z = B0z)
+        compute_ohm_electric_field_3d!(
+            fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
+            Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
+            B0x = B0x, B0y = B0y, B0z = B0z
+        )
         if post_stage_callback! !== nothing
             post_stage_callback!(fields)
         end
         faraday_glm_rhs_3d!(dBx, dBy, dBz, dpsi, fields, basis, grid; periodic = periodic)
-        @. fields.Bx  = FTF(0.75) * Bx0  + FTF(0.25) * (fields.Bx  + dt_sub * dBx)
-        @. fields.By  = FTF(0.75) * By0  + FTF(0.25) * (fields.By  + dt_sub * dBy)
-        @. fields.Bz  = FTF(0.75) * Bz0  + FTF(0.25) * (fields.Bz  + dt_sub * dBz)
+        @. fields.Bx = FTF(0.75) * Bx0 + FTF(0.25) * (fields.Bx + dt_sub * dBx)
+        @. fields.By = FTF(0.75) * By0 + FTF(0.25) * (fields.By + dt_sub * dBy)
+        @. fields.Bz = FTF(0.75) * Bz0 + FTF(0.25) * (fields.Bz + dt_sub * dBz)
         @. fields.psi = FTF(0.75) * psi0 + FTF(0.25) * (fields.psi + dt_sub * dpsi)
         if post_stage_callback! !== nothing
             post_stage_callback!(fields)
         end
 
         # Stage 3
-        compute_ohm_electric_field_3d!(fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
-                                      Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-                                      B0x = B0x, B0y = B0y, B0z = B0z)
+        compute_ohm_electric_field_3d!(
+            fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
+            Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
+            B0x = B0x, B0y = B0y, B0z = B0z
+        )
         if post_stage_callback! !== nothing
             post_stage_callback!(fields)
         end
         faraday_glm_rhs_3d!(dBx, dBy, dBz, dpsi, fields, basis, grid; periodic = periodic)
-        @. fields.Bx  = FTF(1/3) * Bx0  + FTF(2/3) * (fields.Bx  + dt_sub * dBx)
-        @. fields.By  = FTF(1/3) * By0  + FTF(2/3) * (fields.By  + dt_sub * dBy)
-        @. fields.Bz  = FTF(1/3) * Bz0  + FTF(2/3) * (fields.Bz  + dt_sub * dBz)
-        @. fields.psi = FTF(1/3) * psi0 + FTF(2/3) * (fields.psi + dt_sub * dpsi)
+        @. fields.Bx = FTF(1 / 3) * Bx0 + FTF(2 / 3) * (fields.Bx + dt_sub * dBx)
+        @. fields.By = FTF(1 / 3) * By0 + FTF(2 / 3) * (fields.By + dt_sub * dBy)
+        @. fields.Bz = FTF(1 / 3) * Bz0 + FTF(2 / 3) * (fields.Bz + dt_sub * dBz)
+        @. fields.psi = FTF(1 / 3) * psi0 + FTF(2 / 3) * (fields.psi + dt_sub * dpsi)
         if post_stage_callback! !== nothing
             post_stage_callback!(fields)
         end
     end
 
     # Final update of electric fields
-    compute_ohm_electric_field_3d!(fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
-                                  Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-                                  B0x = B0x, B0y = B0y, B0z = B0z)
+    compute_ohm_electric_field_3d!(
+        fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
+        Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
+        B0x = B0x, B0y = B0y, B0z = B0z
+    )
     if post_stage_callback! !== nothing
         post_stage_callback!(fields)
     end

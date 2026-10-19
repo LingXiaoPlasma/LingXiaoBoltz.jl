@@ -7,17 +7,17 @@ using ..Grids: PhaseGrid1D3V, HybridFields1D, PhaseSpacePool1D3V, BlockManager
 using ..Grids2D: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V
 using ..Grids3D: PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V
 using ..TimeIntegration: ssp_rk2_lowstorage_hybrid_step!,
-                         ssp_rk2_lowstorage_hybrid_step_2d!,
-                         ssp_rk2_lowstorage_hybrid_step_3d!
+    ssp_rk2_lowstorage_hybrid_step_2d!,
+    ssp_rk2_lowstorage_hybrid_step_3d!
 
 export DoughertyCollisionOperator,
-       compute_dougherty_collisions!,
-       dougherty_collision_step!,
-       strang_collision_step_1d!,
-       strang_collision_step_2d!,
-       strang_collision_step_3d!,
-       verify_h_theorem,
-       measure_temperature_relaxation
+    compute_dougherty_collisions!,
+    dougherty_collision_step!,
+    strang_collision_step_1d!,
+    strang_collision_step_2d!,
+    strang_collision_step_3d!,
+    verify_h_theorem,
+    measure_temperature_relaxation
 
 """
     DoughertyCollisionOperator
@@ -36,8 +36,8 @@ Fields:
 Base.@kwdef struct DoughertyCollisionOperator
     nu::Float64 = 0.01
     sigma::Float64 = 8.0
-    floor::Float64 = 1e-6
-    vth_floor::Float64 = 1e-4
+    floor::Float64 = 1.0e-6
+    vth_floor::Float64 = 1.0e-4
     conservative::Bool = true
 end
 
@@ -56,14 +56,14 @@ Compute the Dougherty kinetic collision operator C_D[f] on 1D3V phase-space grid
 Accumulates or sets `rhs[β, γ, δ, α, b]` with exact discrete conservation of mass, momentum, and energy.
 """
 function compute_dougherty_collisions!(
-    rhs::AbstractArray{FT, 5},
-    pool::PhaseSpacePool1D3V,
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid1D3V{FT},
-    mgr::Union{BlockManager, Integer};
-    op::DoughertyCollisionOperator = DoughertyCollisionOperator(),
-    accumulate::Bool = false
-) where {FT}
+        rhs::AbstractArray{FT, 5},
+        pool::PhaseSpacePool1D3V,
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid1D3V{FT},
+        mgr::Union{BlockManager, Integer};
+        op::DoughertyCollisionOperator = DoughertyCollisionOperator(),
+        accumulate::Bool = false
+    ) where {FT}
     n_act = _n_active(mgr)
     if n_act == 0 || op.nu == 0.0
         if !accumulate
@@ -254,7 +254,7 @@ function compute_dougherty_collisions!(
                 end
 
                 # Regularize diagonal in case of extreme under-resolved velocity grids
-                cond_est = op.vth_floor * 1e-12
+                cond_est = op.vth_floor * 1.0e-12
                 for i in 1:5
                     A_mat[i, i] += cond_est
                 end
@@ -274,7 +274,7 @@ function compute_dougherty_collisions!(
                         f_M = norm_M * exp(-dist2 / (2 * vth2))
 
                         phi = SVector{5, Float64}(1.0, Float64(vx), Float64(vy), Float64(vz), Float64(v2))
-                        corr_dot = lambda_vec[1]*phi[1] + lambda_vec[2]*phi[2] + lambda_vec[3]*phi[3] + lambda_vec[4]*phi[4] + lambda_vec[5]*phi[5]
+                        corr_dot = lambda_vec[1] * phi[1] + lambda_vec[2] * phi[2] + lambda_vec[3] * phi[3] + lambda_vec[4] * phi[4] + lambda_vec[5] * phi[5]
                         corr = FT(corr_dot * f_M)
 
                         R_raw[β, γ, δ, α, b] -= corr
@@ -304,14 +304,14 @@ end
 Compute the Dougherty kinetic collision operator C_D[f] on 2D3V phase-space grid.
 """
 function compute_dougherty_collisions!(
-    rhs::AbstractArray{FT, 6},
-    pool::PhaseSpacePool2D3V,
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid2D3V{FT},
-    mgr::Union{BlockManager, Integer};
-    op::DoughertyCollisionOperator = DoughertyCollisionOperator(),
-    accumulate::Bool = false
-) where {FT}
+        rhs::AbstractArray{FT, 6},
+        pool::PhaseSpacePool2D3V,
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid2D3V{FT},
+        mgr::Union{BlockManager, Integer};
+        op::DoughertyCollisionOperator = DoughertyCollisionOperator(),
+        accumulate::Bool = false
+    ) where {FT}
     n_act = _n_active(mgr)
     if n_act == 0 || op.nu == 0.0
         if !accumulate
@@ -487,7 +487,7 @@ function compute_dougherty_collisions!(
                     end
                 end
 
-                cond_est = op.vth_floor * 1e-12
+                cond_est = op.vth_floor * 1.0e-12
                 for i in 1:5
                     A_mat[i, i] += cond_est
                 end
@@ -506,7 +506,7 @@ function compute_dougherty_collisions!(
                         f_M = norm_M * exp(-dist2 / (2 * vth2))
 
                         phi = SVector{5, Float64}(1.0, Float64(vx), Float64(vy), Float64(vz), Float64(v2))
-                        corr_dot = lambda_vec[1]*phi[1] + lambda_vec[2]*phi[2] + lambda_vec[3]*phi[3] + lambda_vec[4]*phi[4] + lambda_vec[5]*phi[5]
+                        corr_dot = lambda_vec[1] * phi[1] + lambda_vec[2] * phi[2] + lambda_vec[3] * phi[3] + lambda_vec[4] * phi[4] + lambda_vec[5] * phi[5]
                         corr = FT(corr_dot * f_M)
 
                         R_raw[β, γ, δ, αx, αy, b] -= corr
@@ -535,14 +535,14 @@ end
 Compute the Dougherty kinetic collision operator C_D[f] on 3D3V phase-space grid.
 """
 function compute_dougherty_collisions!(
-    rhs::AbstractArray{FT, 7},
-    pool::PhaseSpacePool3D3V,
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid3D3V{FT},
-    mgr::Union{BlockManager, Integer};
-    op::DoughertyCollisionOperator = DoughertyCollisionOperator(),
-    accumulate::Bool = false
-) where {FT}
+        rhs::AbstractArray{FT, 7},
+        pool::PhaseSpacePool3D3V,
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid3D3V{FT},
+        mgr::Union{BlockManager, Integer};
+        op::DoughertyCollisionOperator = DoughertyCollisionOperator(),
+        accumulate::Bool = false
+    ) where {FT}
     n_act = _n_active(mgr)
     if n_act == 0 || op.nu == 0.0
         if !accumulate
@@ -719,7 +719,7 @@ function compute_dougherty_collisions!(
                     end
                 end
 
-                cond_est = op.vth_floor * 1e-12
+                cond_est = op.vth_floor * 1.0e-12
                 for i in 1:5
                     A_mat[i, i] += cond_est
                 end
@@ -738,7 +738,7 @@ function compute_dougherty_collisions!(
                         f_M = norm_M * exp(-dist2 / (2 * vth2))
 
                         phi = SVector{5, Float64}(1.0, Float64(vx), Float64(vy), Float64(vz), Float64(v2))
-                        corr_dot = lambda_vec[1]*phi[1] + lambda_vec[2]*phi[2] + lambda_vec[3]*phi[3] + lambda_vec[4]*phi[4] + lambda_vec[5]*phi[5]
+                        corr_dot = lambda_vec[1] * phi[1] + lambda_vec[2] * phi[2] + lambda_vec[3] * phi[3] + lambda_vec[4] * phi[4] + lambda_vec[5] * phi[5]
                         corr = FT(corr_dot * f_M)
 
                         R_raw[β, γ, δ, αx, αy, αz, b] -= corr
@@ -768,66 +768,66 @@ Advance the distribution function f purely under collisions over time step `dt` 
 Guarantees discrete conservation of mass, momentum, and energy to machine precision.
 """
 function dougherty_collision_step!(
-    pool::PhaseSpacePool1D3V{A5},
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid1D3V{FT},
-    mgr::Union{BlockManager, Integer},
-    dt::Real;
-    op::DoughertyCollisionOperator = DoughertyCollisionOperator(),
-    n_sub::Int = 1
-) where {A5, FT}
+        pool::PhaseSpacePool1D3V{A5},
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid1D3V{FT},
+        mgr::Union{BlockManager, Integer},
+        dt::Real;
+        op::DoughertyCollisionOperator = DoughertyCollisionOperator(),
+        n_sub::Int = 1
+    ) where {A5, FT}
     sub_dt = FT(dt) / FT(n_sub)
     k1 = similar(pool.f)
     k2 = similar(pool.f)
     for _ in 1:n_sub
-        compute_dougherty_collisions!(k1, pool, basis, grid, mgr; op=op, accumulate=false)
+        compute_dougherty_collisions!(k1, pool, basis, grid, mgr; op = op, accumulate = false)
         f_orig = copy(pool.f)
         pool.f .+= sub_dt .* k1
-        compute_dougherty_collisions!(k2, pool, basis, grid, mgr; op=op, accumulate=false)
+        compute_dougherty_collisions!(k2, pool, basis, grid, mgr; op = op, accumulate = false)
         pool.f .= FT(0.5) .* f_orig .+ FT(0.5) .* (pool.f .+ sub_dt .* k2)
     end
     return nothing
 end
 
 function dougherty_collision_step!(
-    pool::PhaseSpacePool2D3V,
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid2D3V{FT},
-    mgr::Union{BlockManager, Integer},
-    dt::Real;
-    op::DoughertyCollisionOperator = DoughertyCollisionOperator(),
-    n_sub::Int = 1
-) where {FT}
+        pool::PhaseSpacePool2D3V,
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid2D3V{FT},
+        mgr::Union{BlockManager, Integer},
+        dt::Real;
+        op::DoughertyCollisionOperator = DoughertyCollisionOperator(),
+        n_sub::Int = 1
+    ) where {FT}
     sub_dt = FT(dt) / FT(n_sub)
     k1 = similar(pool.f)
     k2 = similar(pool.f)
     for _ in 1:n_sub
-        compute_dougherty_collisions!(k1, pool, basis, grid, mgr; op=op, accumulate=false)
+        compute_dougherty_collisions!(k1, pool, basis, grid, mgr; op = op, accumulate = false)
         f_orig = copy(pool.f)
         pool.f .+= sub_dt .* k1
-        compute_dougherty_collisions!(k2, pool, basis, grid, mgr; op=op, accumulate=false)
+        compute_dougherty_collisions!(k2, pool, basis, grid, mgr; op = op, accumulate = false)
         pool.f .= FT(0.5) .* f_orig .+ FT(0.5) .* (pool.f .+ sub_dt .* k2)
     end
     return nothing
 end
 
 function dougherty_collision_step!(
-    pool::PhaseSpacePool3D3V,
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid3D3V{FT},
-    mgr::Union{BlockManager, Integer},
-    dt::Real;
-    op::DoughertyCollisionOperator = DoughertyCollisionOperator(),
-    n_sub::Int = 1
-) where {FT}
+        pool::PhaseSpacePool3D3V,
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid3D3V{FT},
+        mgr::Union{BlockManager, Integer},
+        dt::Real;
+        op::DoughertyCollisionOperator = DoughertyCollisionOperator(),
+        n_sub::Int = 1
+    ) where {FT}
     sub_dt = FT(dt) / FT(n_sub)
     k1 = similar(pool.f)
     k2 = similar(pool.f)
     for _ in 1:n_sub
-        compute_dougherty_collisions!(k1, pool, basis, grid, mgr; op=op, accumulate=false)
+        compute_dougherty_collisions!(k1, pool, basis, grid, mgr; op = op, accumulate = false)
         f_orig = copy(pool.f)
         pool.f .+= sub_dt .* k1
-        compute_dougherty_collisions!(k2, pool, basis, grid, mgr; op=op, accumulate=false)
+        compute_dougherty_collisions!(k2, pool, basis, grid, mgr; op = op, accumulate = false)
         pool.f .= FT(0.5) .* f_orig .+ FT(0.5) .* (pool.f .+ sub_dt .* k2)
     end
     return nothing
@@ -846,23 +846,23 @@ Second-order Strang operator splitting coupling collisionless Vlasov-hybrid kine
 3. Half-step collisions: Δt / 2
 """
 function strang_collision_step_1d!(
-    pool::PhaseSpacePool1D3V,
-    fields::HybridFields1D,
-    basis::GLLBasis4,
-    grid::PhaseGrid1D3V,
-    mgr::BlockManager,
-    dt::Real;
-    op::DoughertyCollisionOperator = DoughertyCollisionOperator(),
-    kwargs...
-)
+        pool::PhaseSpacePool1D3V,
+        fields::HybridFields1D,
+        basis::GLLBasis4,
+        grid::PhaseGrid1D3V,
+        mgr::BlockManager,
+        dt::Real;
+        op::DoughertyCollisionOperator = DoughertyCollisionOperator(),
+        kwargs...
+    )
     # 1. Half-step collisions
-    dougherty_collision_step!(pool, basis, grid, mgr, 0.5 * dt; op=op)
+    dougherty_collision_step!(pool, basis, grid, mgr, 0.5 * dt; op = op)
 
     # 2. Full-step Vlasov-Hybrid
-    ssp_rk2_lowstorage_hybrid_step!(pool, fields, basis, grid, mgr; dt=dt, kwargs...)
+    ssp_rk2_lowstorage_hybrid_step!(pool, fields, basis, grid, mgr; dt = dt, kwargs...)
 
     # 3. Half-step collisions
-    dougherty_collision_step!(pool, basis, grid, mgr, 0.5 * dt; op=op)
+    dougherty_collision_step!(pool, basis, grid, mgr, 0.5 * dt; op = op)
 
     return nothing
 end
@@ -873,18 +873,18 @@ end
 Second-order Strang operator splitting for 2D3V Vlasov-hybrid kinetics and Dougherty collisions.
 """
 function strang_collision_step_2d!(
-    pool::PhaseSpacePool2D3V,
-    fields::HybridFields2D,
-    basis::GLLBasis4,
-    grid::PhaseGrid2D3V,
-    mgr::BlockManager,
-    dt::Real;
-    op::DoughertyCollisionOperator = DoughertyCollisionOperator(),
-    kwargs...
-)
-    dougherty_collision_step!(pool, basis, grid, mgr, 0.5 * dt; op=op)
-    ssp_rk2_lowstorage_hybrid_step_2d!(pool, fields, basis, grid, mgr; dt=dt, kwargs...)
-    dougherty_collision_step!(pool, basis, grid, mgr, 0.5 * dt; op=op)
+        pool::PhaseSpacePool2D3V,
+        fields::HybridFields2D,
+        basis::GLLBasis4,
+        grid::PhaseGrid2D3V,
+        mgr::BlockManager,
+        dt::Real;
+        op::DoughertyCollisionOperator = DoughertyCollisionOperator(),
+        kwargs...
+    )
+    dougherty_collision_step!(pool, basis, grid, mgr, 0.5 * dt; op = op)
+    ssp_rk2_lowstorage_hybrid_step_2d!(pool, fields, basis, grid, mgr; dt = dt, kwargs...)
+    dougherty_collision_step!(pool, basis, grid, mgr, 0.5 * dt; op = op)
     return nothing
 end
 
@@ -894,18 +894,18 @@ end
 Second-order Strang operator splitting for 3D3V Vlasov-hybrid kinetics and Dougherty collisions.
 """
 function strang_collision_step_3d!(
-    pool::PhaseSpacePool3D3V,
-    fields::HybridFields3D,
-    basis::GLLBasis4,
-    grid::PhaseGrid3D3V,
-    mgr::BlockManager,
-    dt::Real;
-    op::DoughertyCollisionOperator = DoughertyCollisionOperator(),
-    kwargs...
-)
-    dougherty_collision_step!(pool, basis, grid, mgr, 0.5 * dt; op=op)
-    ssp_rk2_lowstorage_hybrid_step_3d!(pool, fields, basis, grid, mgr; dt=dt, kwargs...)
-    dougherty_collision_step!(pool, basis, grid, mgr, 0.5 * dt; op=op)
+        pool::PhaseSpacePool3D3V,
+        fields::HybridFields3D,
+        basis::GLLBasis4,
+        grid::PhaseGrid3D3V,
+        mgr::BlockManager,
+        dt::Real;
+        op::DoughertyCollisionOperator = DoughertyCollisionOperator(),
+        kwargs...
+    )
+    dougherty_collision_step!(pool, basis, grid, mgr, 0.5 * dt; op = op)
+    ssp_rk2_lowstorage_hybrid_step_3d!(pool, fields, basis, grid, mgr; dt = dt, kwargs...)
+    dougherty_collision_step!(pool, basis, grid, mgr, 0.5 * dt; op = op)
     return nothing
 end
 
@@ -920,13 +920,13 @@ Verify the discrete Boltzmann H-theorem under collisions:
 Returns NamedTuple `(S_init, S_final, delta_S, is_monotonic)` where `delta_S = S_final - S_init >= 0`.
 """
 function verify_h_theorem(
-    f_init::AbstractArray{FT, 5},
-    f_final::AbstractArray{FT, 5},
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid1D3V{FT},
-    mgr::Union{BlockManager, Integer};
-    epsilon::Real = 1e-12
-) where {FT}
+        f_init::AbstractArray{FT, 5},
+        f_final::AbstractArray{FT, 5},
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid1D3V{FT},
+        mgr::Union{BlockManager, Integer};
+        epsilon::Real = 1.0e-12
+    ) where {FT}
     w = basis.w
     dx_half = grid.dx * FT(0.5)
     vol_factor = (grid.dv[1] * grid.dv[2] * grid.dv[3]) * FT(0.125)
@@ -952,7 +952,7 @@ function verify_h_theorem(
     end
 
     delta_S = S_final - S_init
-    is_monotonic = delta_S >= -FT(1e-12)
+    is_monotonic = delta_S >= -FT(1.0e-12)
 
     return (S_init = S_init, S_final = S_final, delta_S = delta_S, is_monotonic = is_monotonic)
 end
@@ -965,11 +965,11 @@ Useful for validating bi-Maxwellian relaxation towards isotropy:
 dT_x/dt = -2 ν_coll (T_x - T_iso).
 """
 function measure_temperature_relaxation(
-    pool::PhaseSpacePool1D3V,
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid1D3V{FT},
-    mgr::Union{BlockManager, Integer}
-) where {FT}
+        pool::PhaseSpacePool1D3V,
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid1D3V{FT},
+        mgr::Union{BlockManager, Integer}
+    ) where {FT}
     f_arr = Array(pool.f)
     coords = Array(pool.block_coords)
     w = basis.w

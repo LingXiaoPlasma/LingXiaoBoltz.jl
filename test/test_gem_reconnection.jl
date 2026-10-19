@@ -74,7 +74,7 @@ include(joinpath(@__DIR__, "..", "examples", "gem_reconnection.jl"))
 
         # Check for Hall quadrupole generation: out-of-plane Bz field develops
         max_Bz = maximum(abs, sim.fields.Bz)
-        @test max_Bz > 1e-4
+        @test max_Bz > 1.0e-4
 
         # Test VTK field and VDF exports
         temp_dir = mktempdir()

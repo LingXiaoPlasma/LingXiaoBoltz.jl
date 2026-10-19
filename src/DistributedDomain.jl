@@ -5,12 +5,12 @@ using StaticArrays
 using ..Grids2D: PhaseGrid2D3V, HybridFields2D
 
 export DomainPartition2D, HaloBuffer2D,
-       create_domain_partition_2d, allocate_halo_buffer_2d,
-       pack_halo_buffers!, unpack_halo_buffers!, exchange_halos!,
-       measure_phase_space_throughput,
-       SimulatedMPIComm, SimulatedMPIRequest, simulated_waitall!,
-       nonblocking_exchange_halos!, overlap_halo_exchange!,
-       mpi_exchange_halos!, mpi_waitall!
+    create_domain_partition_2d, allocate_halo_buffer_2d,
+    pack_halo_buffers!, unpack_halo_buffers!, exchange_halos!,
+    measure_phase_space_throughput,
+    SimulatedMPIComm, SimulatedMPIRequest, simulated_waitall!,
+    nonblocking_exchange_halos!, overlap_halo_exchange!,
+    mpi_exchange_halos!, mpi_waitall!
 
 """
     DomainPartition2D
@@ -55,9 +55,9 @@ end
 Create a 2D Cartesian spatial partition for rank `rank` (0 to Px*Py - 1).
 """
 function create_domain_partition_2d(
-    rank::Int, Px::Int, Py::Int, Nx::Int, Ny::Int;
-    periodic_x::Bool = true, periodic_y::Bool = true
-)
+        rank::Int, Px::Int, Py::Int, Nx::Int, Ny::Int;
+        periodic_x::Bool = true, periodic_y::Bool = true
+    )
     n_ranks = Px * Py
     rx = rank % Px
     ry = rank ÷ Px
@@ -102,8 +102,8 @@ function allocate_halo_buffer_2d(backend, partition::DomainPartition2D; n_fields
     Nx_loc = length(partition.ix_range)
 
     # Left / Right boundaries: 4 GLL nodes in y, Ny_loc elements, n_fields
-    s_left  = KernelAbstractions.zeros(backend, Float64, 4, Ny_loc, n_fields)
-    r_left  = KernelAbstractions.zeros(backend, Float64, 4, Ny_loc, n_fields)
+    s_left = KernelAbstractions.zeros(backend, Float64, 4, Ny_loc, n_fields)
+    r_left = KernelAbstractions.zeros(backend, Float64, 4, Ny_loc, n_fields)
     s_right = KernelAbstractions.zeros(backend, Float64, 4, Ny_loc, n_fields)
     r_right = KernelAbstractions.zeros(backend, Float64, 4, Ny_loc, n_fields)
 
@@ -128,10 +128,10 @@ function pack_halo_buffers!(halo::HaloBuffer2D, fields::HybridFields2D, partitio
     # Pack Left Face (ix = 1, ax = 1)
     for f_idx in 1:6
         arr = f_idx == 1 ? fields.Bx :
-              f_idx == 2 ? fields.By :
-              f_idx == 3 ? fields.Bz :
-              f_idx == 4 ? fields.Ex :
-              f_idx == 5 ? fields.Ey : fields.Ez
+            f_idx == 2 ? fields.By :
+            f_idx == 3 ? fields.Bz :
+            f_idx == 4 ? fields.Ex :
+            f_idx == 5 ? fields.Ey : fields.Ez
 
         for iy in 1:Ny_loc, ay in 1:4
             halo.send_left[ay, iy, f_idx] = arr[1, ay, 1, iy]
@@ -168,10 +168,10 @@ function unpack_halo_buffers!(fields::HybridFields2D, halo::HaloBuffer2D, partit
 
     for f_idx in 1:6
         arr = f_idx == 1 ? fields.Bx :
-              f_idx == 2 ? fields.By :
-              f_idx == 3 ? fields.Bz :
-              f_idx == 4 ? fields.Ex :
-              f_idx == 5 ? fields.Ey : fields.Ez
+            f_idx == 2 ? fields.By :
+            f_idx == 3 ? fields.Bz :
+            f_idx == 4 ? fields.Ex :
+            f_idx == 5 ? fields.Ey : fields.Ez
 
         if partition.neighbors[1] != -1
             for iy in 1:Ny_loc, ay in 1:4
@@ -207,7 +207,7 @@ Compute sustained phase-space simulation throughput in Million Degrees of Freedo
 """
 function measure_phase_space_throughput(n_dofs::Integer, n_steps::Integer, elapsed_seconds::Real)
     elapsed_seconds <= 0.0 && return 0.0
-    return (Float64(n_dofs) * Float64(n_steps)) / (elapsed_seconds * 1e6)
+    return (Float64(n_dofs) * Float64(n_steps)) / (elapsed_seconds * 1.0e6)
 end
 
 """
@@ -258,11 +258,11 @@ Initiate non-blocking halo exchange across subdomain boundaries using `Simulated
 Returns a vector of `SimulatedMPIRequest` handles allowing concurrent overlapping with interior DG volume evaluations.
 """
 function nonblocking_exchange_halos!(
-    halo::HaloBuffer2D,
-    partition::DomainPartition2D,
-    comm::SimulatedMPIComm;
-    tag_base::Int = 100
-)
+        halo::HaloBuffer2D,
+        partition::DomainPartition2D,
+        comm::SimulatedMPIComm;
+        tag_base::Int = 100
+    )
     requests = SimulatedMPIRequest[]
     left_r, right_r, bot_r, top_r = partition.neighbors
     my_rank = partition.rank
@@ -272,11 +272,13 @@ function nonblocking_exchange_halos!(
         tag_send = tag_base + my_rank * 10 + 1
         let tag_recv = tag_base + left_r * 10 + 2
             comm.mailbox[(left_r, tag_send)] = copy(halo.send_left)
-            req_recv = SimulatedMPIRequest(false, () -> begin
-                if haskey(comm.mailbox, (my_rank, tag_recv))
-                    copyto!(halo.recv_left, comm.mailbox[(my_rank, tag_recv)])
+            req_recv = SimulatedMPIRequest(
+                false, () -> begin
+                    if haskey(comm.mailbox, (my_rank, tag_recv))
+                        copyto!(halo.recv_left, comm.mailbox[(my_rank, tag_recv)])
+                    end
                 end
-            end)
+            )
             push!(requests, req_recv)
         end
     end
@@ -286,11 +288,13 @@ function nonblocking_exchange_halos!(
         tag_send = tag_base + my_rank * 10 + 2
         let tag_recv = tag_base + right_r * 10 + 1
             comm.mailbox[(right_r, tag_send)] = copy(halo.send_right)
-            req_recv = SimulatedMPIRequest(false, () -> begin
-                if haskey(comm.mailbox, (my_rank, tag_recv))
-                    copyto!(halo.recv_right, comm.mailbox[(my_rank, tag_recv)])
+            req_recv = SimulatedMPIRequest(
+                false, () -> begin
+                    if haskey(comm.mailbox, (my_rank, tag_recv))
+                        copyto!(halo.recv_right, comm.mailbox[(my_rank, tag_recv)])
+                    end
                 end
-            end)
+            )
             push!(requests, req_recv)
         end
     end
@@ -300,11 +304,13 @@ function nonblocking_exchange_halos!(
         tag_send = tag_base + my_rank * 10 + 3
         let tag_recv = tag_base + bot_r * 10 + 4
             comm.mailbox[(bot_r, tag_send)] = copy(halo.send_bottom)
-            req_recv = SimulatedMPIRequest(false, () -> begin
-                if haskey(comm.mailbox, (my_rank, tag_recv))
-                    copyto!(halo.recv_bottom, comm.mailbox[(my_rank, tag_recv)])
+            req_recv = SimulatedMPIRequest(
+                false, () -> begin
+                    if haskey(comm.mailbox, (my_rank, tag_recv))
+                        copyto!(halo.recv_bottom, comm.mailbox[(my_rank, tag_recv)])
+                    end
                 end
-            end)
+            )
             push!(requests, req_recv)
         end
     end
@@ -314,11 +320,13 @@ function nonblocking_exchange_halos!(
         tag_send = tag_base + my_rank * 10 + 4
         let tag_recv = tag_base + top_r * 10 + 3
             comm.mailbox[(top_r, tag_send)] = copy(halo.send_top)
-            req_recv = SimulatedMPIRequest(false, () -> begin
-                if haskey(comm.mailbox, (my_rank, tag_recv))
-                    copyto!(halo.recv_top, comm.mailbox[(my_rank, tag_recv)])
+            req_recv = SimulatedMPIRequest(
+                false, () -> begin
+                    if haskey(comm.mailbox, (my_rank, tag_recv))
+                        copyto!(halo.recv_top, comm.mailbox[(my_rank, tag_recv)])
+                    end
                 end
-            end)
+            )
             push!(requests, req_recv)
         end
     end
@@ -335,11 +343,11 @@ Execute communication-computation overlap:
 3. Waits for all boundary transfers to complete (`simulated_waitall!`)
 """
 function overlap_halo_exchange!(
-    halo::HaloBuffer2D,
-    partition::DomainPartition2D,
-    comm::SimulatedMPIComm,
-    inner_work_fn::Function
-)
+        halo::HaloBuffer2D,
+        partition::DomainPartition2D,
+        comm::SimulatedMPIComm,
+        inner_work_fn::Function
+    )
     requests = nonblocking_exchange_halos!(halo, partition, comm)
     inner_result = inner_work_fn()
     simulated_waitall!(requests)

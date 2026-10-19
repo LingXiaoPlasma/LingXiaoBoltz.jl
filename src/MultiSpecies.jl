@@ -12,9 +12,9 @@ using ..FieldSolver2D: solve_fields_subcycled_2d!, compute_ohm_electric_field_2d
 using ..TimeIntegration: ssp_rk2_lowstorage_vlasov_step!, ssp_rk2_lowstorage_hybrid_step_2d!
 
 export IonSpecies, Proton, Alpha, Oxygen,
-       MultiSpeciesState1D, MultiSpeciesState2D,
-       compute_multispecies_moments_1d!, compute_multispecies_moments_2d!,
-       step_multispecies_1d!, step_multispecies_2d!
+    MultiSpeciesState1D, MultiSpeciesState2D,
+    compute_multispecies_moments_1d!, compute_multispecies_moments_2d!,
+    step_multispecies_1d!, step_multispecies_2d!
 
 """
     IonSpecies{FT}
@@ -52,14 +52,14 @@ struct MultiSpeciesState1D{FT, VP <: AbstractVector, VM <: AbstractVector, VA <:
 end
 
 function MultiSpeciesState1D(
-    species::Vector{IonSpecies{FT}},
-    pools::AbstractVector,
-    mgrs::AbstractVector,
-    n_s::AbstractVector,
-    ux_s::AbstractVector,
-    uy_s::AbstractVector,
-    uz_s::AbstractVector
-) where {FT}
+        species::Vector{IonSpecies{FT}},
+        pools::AbstractVector,
+        mgrs::AbstractVector,
+        n_s::AbstractVector,
+        ux_s::AbstractVector,
+        uy_s::AbstractVector,
+        uz_s::AbstractVector
+    ) where {FT}
     return MultiSpeciesState1D{FT, typeof(pools), typeof(mgrs), typeof(n_s)}(
         species, pools, mgrs, n_s, ux_s, uy_s, uz_s
     )
@@ -80,13 +80,13 @@ struct MultiSpeciesState2D{FT, VP <: AbstractVector, VA <: AbstractVector}
 end
 
 function MultiSpeciesState2D(
-    species::Vector{IonSpecies{FT}},
-    pools::AbstractVector,
-    n_s::AbstractVector,
-    ux_s::AbstractVector,
-    uy_s::AbstractVector,
-    uz_s::AbstractVector
-) where {FT}
+        species::Vector{IonSpecies{FT}},
+        pools::AbstractVector,
+        n_s::AbstractVector,
+        ux_s::AbstractVector,
+        uy_s::AbstractVector,
+        uz_s::AbstractVector
+    ) where {FT}
     return MultiSpeciesState2D{FT, typeof(pools), typeof(n_s)}(
         species, pools, n_s, ux_s, uy_s, uz_s
     )
@@ -100,11 +100,11 @@ quasineutral electron density n_e = sum(Z_s * n_s) and total ion current J_i = s
 storing effective ion velocity u_eff = J_i / (e * n_e) in fields.
 """
 function compute_multispecies_moments_1d!(
-    fields::HybridFields1D,
-    state::MultiSpeciesState1D{FT},
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid1D3V{FT}
-) where {FT}
+        fields::HybridFields1D,
+        state::MultiSpeciesState1D{FT},
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid1D3V{FT}
+    ) where {FT}
     fill!(fields.n, zero(FT))
     fill!(fields.ux, zero(FT))
     fill!(fields.uy, zero(FT))
@@ -127,7 +127,7 @@ function compute_multispecies_moments_1d!(
         Zs = sp.charge
         @inbounds for i in eachindex(fields.n)
             n_val = ns[i]
-            fields.n[i]  += Zs * n_val
+            fields.n[i] += Zs * n_val
             fields.ux[i] += Zs * n_val * uxs[i]
             fields.uy[i] += Zs * n_val * uys[i]
             fields.uz[i] += Zs * n_val * uzs[i]
@@ -135,7 +135,7 @@ function compute_multispecies_moments_1d!(
     end
 
     @inbounds for i in eachindex(fields.n)
-        ne = max(fields.n[i], FT(1e-6))
+        ne = max(fields.n[i], FT(1.0e-6))
         fields.ux[i] /= ne
         fields.uy[i] /= ne
         fields.uz[i] /= ne
@@ -150,11 +150,11 @@ end
 Compute composite electron density n_e and total ion current J_i across multiple species in 2D3V.
 """
 function compute_multispecies_moments_2d!(
-    fields::HybridFields2D,
-    state::MultiSpeciesState2D{FT},
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid2D3V{FT}
-) where {FT}
+        fields::HybridFields2D,
+        state::MultiSpeciesState2D{FT},
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid2D3V{FT}
+    ) where {FT}
     fill!(fields.n, zero(FT))
     fill!(fields.ux, zero(FT))
     fill!(fields.uy, zero(FT))
@@ -177,7 +177,7 @@ function compute_multispecies_moments_2d!(
         Zs = sp.charge
         @inbounds for i in eachindex(fields.n)
             n_val = ns[i]
-            fields.n[i]  += Zs * n_val
+            fields.n[i] += Zs * n_val
             fields.ux[i] += Zs * n_val * uxs[i]
             fields.uy[i] += Zs * n_val * uys[i]
             fields.uz[i] += Zs * n_val * uzs[i]
@@ -185,7 +185,7 @@ function compute_multispecies_moments_2d!(
     end
 
     @inbounds for i in eachindex(fields.n)
-        ne = max(fields.n[i], FT(1e-6))
+        ne = max(fields.n[i], FT(1.0e-6))
         fields.ux[i] /= ne
         fields.uy[i] /= ne
         fields.uz[i] /= ne
@@ -204,16 +204,16 @@ Advance a multi-ion species 1D3V hybrid plasma by time step dt:
 4. Recompute composite moments
 """
 function step_multispecies_1d!(
-    state::MultiSpeciesState1D{FT},
-    fields::HybridFields1D,
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid1D3V{FT},
-    dt::Real;
-    N_sub_fields::Int = 4,
-    gamma_e::Real = 5/3,
-    T_e::Real = 0.5,
-    eta::Real = 0.0
-) where {FT}
+        state::MultiSpeciesState1D{FT},
+        fields::HybridFields1D,
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid1D3V{FT},
+        dt::Real;
+        N_sub_fields::Int = 4,
+        gamma_e::Real = 5 / 3,
+        T_e::Real = 0.5,
+        eta::Real = 0.0
+    ) where {FT}
     Δt = FT(dt)
 
     solve_fields_subcycled!(
@@ -253,16 +253,16 @@ end
 Advance a multi-ion species 2D3V hybrid plasma by time step dt.
 """
 function step_multispecies_2d!(
-    state::MultiSpeciesState2D{FT},
-    fields::HybridFields2D,
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid2D3V{FT},
-    dt::Real;
-    N_sub_fields::Int = 4,
-    gamma_e::Real = 5/3,
-    T_e::Real = 0.5,
-    eta::Real = 0.0
-) where {FT}
+        state::MultiSpeciesState2D{FT},
+        fields::HybridFields2D,
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid2D3V{FT},
+        dt::Real;
+        N_sub_fields::Int = 4,
+        gamma_e::Real = 5 / 3,
+        T_e::Real = 0.5,
+        eta::Real = 0.0
+    ) where {FT}
     Δt = FT(dt)
 
     solve_fields_subcycled_2d!(

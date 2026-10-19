@@ -18,21 +18,22 @@ Configure and initialize a high-level `Simulation` for kinetic Landau damping in
 electrostatic Vlasov-Poisson system.
 """
 function setup_landau_damping(;
-    Nx::Integer = 24,
-    Nv::NTuple{3, Integer} = (48, 1, 1),
-    k::Real = 0.5,
-    alpha::Real = 0.05,
-    vth::Real = 1.0,
-    stepper::Symbol = :poisson_rk2,
-    cfl::Real = 0.25,
-    FT::Type = Float64
-)
+        Nx::Integer = 24,
+        Nv::NTuple{3, Integer} = (48, 1, 1),
+        k::Real = 0.5,
+        alpha::Real = 0.05,
+        vth::Real = 1.0,
+        stepper::Symbol = :poisson_rk2,
+        cfl::Real = 0.25,
+        FT::Type = Float64
+    )
     backend = CPU()
     L = FT(2π / k)
     x_bounds = (zero(FT), L)
     v_bounds = ((-6.0, 6.0), (-1.0, 1.0), (-1.0, 1.0))
 
-    sim = Simulation(backend;
+    sim = Simulation(
+        backend;
         dim = 1,
         Nx = Nx,
         Nv = Nv,
@@ -91,10 +92,10 @@ Default parameters advance to t = 10.0, capturing multiple Langmuir oscillations
 demonstrating exponential decay matching theoretical rate gamma_L = 0.1533.
 """
 function run_demo_landau_damping(;
-    n_steps::Integer = 250,
-    dt::Real = 0.04,
-    kwargs...
-)
+        n_steps::Integer = 250,
+        dt::Real = 0.04,
+        kwargs...
+    )
     sim = setup_landau_damping(; kwargs...)
     (; grid, basis, fields, pool, mgr) = sim
     (; ξ) = basis
@@ -169,12 +170,12 @@ function run_demo_landau_damping(;
         E_final = E_final,
         gamma_theory = gamma_theory,
         omega_theory = omega_theory,
-        t_final = sim.t
+        t_final = sim.t,
     )
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__
     println("Running Kinetic Landau Damping Demonstration...")
     res = run_demo_landau_damping()
-    println("Done! Propagated to t = $(round(res.t_final, digits=3)). Initial |Ex| = $(round(res.E_history[1], digits=4)), Final |Ex| = $(round(res.E_history[end], digits=4)).")
+    println("Done! Propagated to t = $(round(res.t_final, digits = 3)). Initial |Ex| = $(round(res.E_history[1], digits = 4)), Final |Ex| = $(round(res.E_history[end], digits = 4)).")
 end

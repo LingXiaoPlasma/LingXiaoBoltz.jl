@@ -11,7 +11,8 @@ using KernelAbstractions: CPU
 
     @compile_workload begin
         # 1. 1D3V Core Kinetic & Hybrid Pipeline
-        grid1, pool1, fields1, mgr1 = create_dense_grid_1d3v(backend;
+        grid1, pool1, fields1, mgr1 = create_dense_grid_1d3v(
+            backend;
             Nx = 2,
             Nv = (1, 1, 1),
             x_bounds = (0.0, 1.0),
@@ -38,7 +39,8 @@ using KernelAbstractions: CPU
         imex_ark2_hybrid_step_1d!(pool1, fields1, basis, grid1, mgr1; dt = 0.01, n_sub = 2)
 
         # 2. 2D3V Core Kinetic & Hybrid Pipeline
-        grid2, pool2, fields2, mgr2 = create_dense_grid_2d3v(backend;
+        grid2, pool2, fields2, mgr2 = create_dense_grid_2d3v(
+            backend;
             Nx = 2,
             Ny = 2,
             Nv = (1, 1, 1),
@@ -65,7 +67,8 @@ using KernelAbstractions: CPU
         imex_ark2_hybrid_step_2d!(pool2, fields2, basis, grid2, mgr2; dt = 0.01, n_sub = 2)
 
         # 3. 3D3V Core Kinetic Reductions
-        grid3, pool3, fields3, mgr3 = create_dense_grid_3d3v(backend;
+        grid3, pool3, fields3, mgr3 = create_dense_grid_3d3v(
+            backend;
             Nx = 1,
             Ny = 1,
             Nz = 1,
@@ -82,7 +85,8 @@ using KernelAbstractions: CPU
         zhang_shu_limiter_3d!(pool3, basis, mgr3.n_active)
 
         # 4. Simulation Engine Warmup (1-step execution)
-        sim1 = Simulation(backend;
+        sim1 = Simulation(
+            backend;
             dim = 1,
             Nx = 2,
             Nv = (1, 1, 1),

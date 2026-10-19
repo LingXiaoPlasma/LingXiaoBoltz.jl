@@ -11,7 +11,7 @@ using VlasovDG
     p = Maxwellian("p+", n0, T_eV)
     e = Maxwellian("e-", n0, T_eV)
 
-    mu0 = 4π * 1e-7
+    mu0 = 4π * 1.0e-7
     mp = 1.67262192369e-27
     q_e = 1.602176634e-19
 

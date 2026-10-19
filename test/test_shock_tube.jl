@@ -15,7 +15,8 @@ using VlasovDG
     Bx = B0 * cos(theta_Bn)
     Bz0 = B0 * sin(theta_Bn)
 
-    grid, pool, fields, mgr = create_dense_grid_1d3v(backend;
+    grid, pool, fields, mgr = create_dense_grid_1d3v(
+        backend;
         Nx = Nx,
         Nv = (6, 6, 4),
         x_bounds = (0.0, L),
@@ -52,7 +53,7 @@ using VlasovDG
     end
 
     compute_moments!(fields, pool, basis, grid, mgr.n_active)
-    compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te=0.1, eta=0.01, periodic=false)
+    compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te = 0.1, eta = 0.01, periodic = false)
 
     # Boundary condition: Inflow from left, wall at right
     bc = BoundaryCondition1D(
@@ -70,7 +71,8 @@ using VlasovDG
     n_steps = 50 # Evolve for t = 1.0
     for step in 1:n_steps
         apply_boundary_conditions!(fields, pool, basis, grid, bc)
-        ssp_rk3_hybrid_step!(pool, fields, basis, grid, mgr;
+        ssp_rk3_hybrid_step!(
+            pool, fields, basis, grid, mgr;
             dt = dt,
             n_sub = 4,
             Te = 0.1,
@@ -90,7 +92,7 @@ using VlasovDG
     @test max_Bz > Bz0 # Magnetic field compression
 
     # 3. Diagnostic VDF slice extraction: Extract 2D distribution f(vx, vy) at cell 1 (upstream)
-    vdf = extract_vdf_slice_vx_vy(pool, basis, grid, 1; nvx=6, nvy=6)
+    vdf = extract_vdf_slice_vx_vy(pool, basis, grid, 1; nvx = 6, nvy = 6)
     @test size(vdf.slice) == (24, 24)
     @test maximum(vdf.slice) > 0.0
 

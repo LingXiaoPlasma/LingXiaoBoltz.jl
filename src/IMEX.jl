@@ -16,20 +16,20 @@ using ..Diagnostics: compute_total_mass
 using ..TimeIntegration: ssp_rk3_vlasov_step!
 
 export ARKTableau,
-       ars222,
-       ars443,
-       imex_spatial_advection_rhs_1d!,
-       imex_velocity_acceleration_rhs_1d!,
-       imex_spatial_advection_rhs_2d!,
-       imex_velocity_acceleration_rhs_2d!,
-       solve_implicit_velocity_stage_1d!,
-       solve_implicit_velocity_stage_2d!,
-       imex_ark2_vlasov_step_1d!,
-       imex_ark2_hybrid_step_1d!,
-       imex_ark3_vlasov_step_1d!,
-       imex_ark2_vlasov_step_2d!,
-       imex_ark2_hybrid_step_2d!,
-       verify_imex_super_cfl_stability_1d
+    ars222,
+    ars443,
+    imex_spatial_advection_rhs_1d!,
+    imex_velocity_acceleration_rhs_1d!,
+    imex_spatial_advection_rhs_2d!,
+    imex_velocity_acceleration_rhs_2d!,
+    solve_implicit_velocity_stage_1d!,
+    solve_implicit_velocity_stage_2d!,
+    imex_ark2_vlasov_step_1d!,
+    imex_ark2_hybrid_step_1d!,
+    imex_ark3_vlasov_step_1d!,
+    imex_ark2_vlasov_step_2d!,
+    imex_ark2_hybrid_step_2d!,
+    verify_imex_super_cfl_stability_1d
 
 # ==============================================================================
 # 1. IMEX Additive Runge-Kutta Tableaux
@@ -79,8 +79,10 @@ function ars222(; FT::Type = Float64)
     b_imp = [0.0, FT(1.0 - γ), γ]
     c_imp = [0.0, γ, 1.0]
 
-    return ARKTableau{FT}(3, 2, Matrix{FT}(A_exp), Vector{FT}(b_exp), Vector{FT}(c_exp),
-                          Matrix{FT}(A_imp), Vector{FT}(b_imp), Vector{FT}(c_imp), true)
+    return ARKTableau{FT}(
+        3, 2, Matrix{FT}(A_exp), Vector{FT}(b_exp), Vector{FT}(c_exp),
+        Matrix{FT}(A_imp), Vector{FT}(b_imp), Vector{FT}(c_imp), true
+    )
 end
 
 """
@@ -133,13 +135,13 @@ F_exp(f) = - v_x ∂f/∂x
 using degree-4 SBP differentiation and upwind numerical surface fluxes.
 """
 function imex_spatial_advection_rhs_1d!(
-    rhs::AbstractArray{FT, 5},
-    f_arr::AbstractArray{FT, 5},
-    pool::PhaseSpacePool1D3V{<:AbstractArray{FT, 5}},
-    grid::PhaseGrid1D3V{FT},
-    basis::GLLBasis4{FT},
-    n_active::Integer
-) where {FT}
+        rhs::AbstractArray{FT, 5},
+        f_arr::AbstractArray{FT, 5},
+        pool::PhaseSpacePool1D3V{<:AbstractArray{FT, 5}},
+        grid::PhaseGrid1D3V{FT},
+        basis::GLLBasis4{FT},
+        n_active::Integer
+    ) where {FT}
     Dw = basis.D_weak
     winv = basis.w_inv
     ξ = basis.ξ
@@ -183,14 +185,14 @@ F_imp(f) = - q/m (E(x) + v x B(x)) · ∇_v f
 using degree-4 SBP differentiation and upwind numerical surface fluxes in velocity space.
 """
 function imex_velocity_acceleration_rhs_1d!(
-    rhs::AbstractArray{FT, 5},
-    f_arr::AbstractArray{FT, 5},
-    fields::HybridFields1D,
-    pool::PhaseSpacePool1D3V{<:AbstractArray{FT, 5}},
-    grid::PhaseGrid1D3V{FT},
-    basis::GLLBasis4{FT},
-    n_active::Integer
-) where {FT}
+        rhs::AbstractArray{FT, 5},
+        f_arr::AbstractArray{FT, 5},
+        fields::HybridFields1D,
+        pool::PhaseSpacePool1D3V{<:AbstractArray{FT, 5}},
+        grid::PhaseGrid1D3V{FT},
+        basis::GLLBasis4{FT},
+        n_active::Integer
+    ) where {FT}
     Dw = basis.D_weak
     winv = basis.w_inv
     ξ = basis.ξ
@@ -200,7 +202,7 @@ function imex_velocity_acceleration_rhs_1d!(
     fill!(rhs, zero(FT))
 
     for b in 1:n_active
-        ix  = coords[1, b]
+        ix = coords[1, b]
         ivx = coords[2, b]
         ivy = coords[3, b]
         ivz = coords[4, b]
@@ -255,8 +257,8 @@ function imex_velocity_acceleration_rhs_1d!(
 
             rhs[β, γ, δ, α, b] = -(
                 FT(2) * grid.dv_inv[1] * Lvx +
-                FT(2) * grid.dv_inv[2] * Lvy +
-                FT(2) * grid.dv_inv[3] * Lvz
+                    FT(2) * grid.dv_inv[2] * Lvy +
+                    FT(2) * grid.dv_inv[3] * Lvz
             )
         end
     end
@@ -274,13 +276,13 @@ Evaluate explicit 2D spatial advection operator:
 F_exp(f) = - (v_x ∂f/∂x + v_y ∂f/∂y)
 """
 function imex_spatial_advection_rhs_2d!(
-    rhs::AbstractArray{FT, 6},
-    f_arr::AbstractArray{FT, 6},
-    pool::PhaseSpacePool2D3V,
-    grid::PhaseGrid2D3V{FT},
-    basis::GLLBasis4{FT},
-    n_active::Integer
-) where {FT}
+        rhs::AbstractArray{FT, 6},
+        f_arr::AbstractArray{FT, 6},
+        pool::PhaseSpacePool2D3V,
+        grid::PhaseGrid2D3V{FT},
+        basis::GLLBasis4{FT},
+        n_active::Integer
+    ) where {FT}
     Dw = basis.D_weak
     winv = basis.w_inv
     ξ = basis.ξ
@@ -337,14 +339,14 @@ end
 Evaluate implicit velocity Lorentz acceleration operator on 2D3V phase-space grids.
 """
 function imex_velocity_acceleration_rhs_2d!(
-    rhs::AbstractArray{FT, 6},
-    f_arr::AbstractArray{FT, 6},
-    fields::HybridFields2D,
-    pool::PhaseSpacePool2D3V,
-    grid::PhaseGrid2D3V{FT},
-    basis::GLLBasis4{FT},
-    n_active::Integer
-) where {FT}
+        rhs::AbstractArray{FT, 6},
+        f_arr::AbstractArray{FT, 6},
+        fields::HybridFields2D,
+        pool::PhaseSpacePool2D3V,
+        grid::PhaseGrid2D3V{FT},
+        basis::GLLBasis4{FT},
+        n_active::Integer
+    ) where {FT}
     Dw = basis.D_weak
     winv = basis.w_inv
     ξ = basis.ξ
@@ -354,8 +356,8 @@ function imex_velocity_acceleration_rhs_2d!(
     fill!(rhs, zero(FT))
 
     for b in 1:n_active
-        ix  = coords[1, b]
-        iy  = coords[2, b]
+        ix = coords[1, b]
+        iy = coords[2, b]
         ivx = coords[3, b]
         ivy = coords[4, b]
         ivz = coords[5, b]
@@ -410,8 +412,8 @@ function imex_velocity_acceleration_rhs_2d!(
 
             rhs[β, γ, δ, ax, ay, b] = -(
                 FT(2) * grid.dv_inv[1] * Lvx +
-                FT(2) * grid.dv_inv[2] * Lvy +
-                FT(2) * grid.dv_inv[3] * Lvz
+                    FT(2) * grid.dv_inv[2] * Lvy +
+                    FT(2) * grid.dv_inv[3] * Lvz
             )
         end
     end
@@ -428,21 +430,21 @@ end
 Construct the local 64x64 linear matrix `A_b = I - c_dt * L_b` for velocity block `b` at spatial node `(α, ix)`.
 """
 function build_local_velocity_matrix_64(
-    b::Int,
-    α::Int,
-    fields::HybridFields1D,
-    pool::PhaseSpacePool1D3V{<:AbstractArray{FT, 5}},
-    grid::PhaseGrid1D3V{FT},
-    basis::GLLBasis4{FT},
-    c_dt::Real
-) where {FT}
+        b::Int,
+        α::Int,
+        fields::HybridFields1D,
+        pool::PhaseSpacePool1D3V{<:AbstractArray{FT, 5}},
+        grid::PhaseGrid1D3V{FT},
+        basis::GLLBasis4{FT},
+        c_dt::Real
+    ) where {FT}
     Dw = basis.D_weak
     winv = basis.w_inv
     ξ = basis.ξ
     coords = pool.block_coords
     neighbors = pool.neighbors
 
-    ix  = coords[1, b]
+    ix = coords[1, b]
     ivx = coords[2, b]
     ivy = coords[3, b]
     ivz = coords[4, b]
@@ -514,16 +516,16 @@ Solve the implicit stage equation `(I - c_dt * F_imp) f_stage = f_star` at all s
 via small-matrix LU inversion of local 64x64 velocity blocks combined with Gauss-Seidel interface sweeps.
 """
 function solve_implicit_velocity_stage_1d!(
-    f_stage::AbstractArray{FT, 5},
-    f_star::AbstractArray{FT, 5},
-    fields::HybridFields1D,
-    pool::PhaseSpacePool1D3V{<:AbstractArray{FT, 5}},
-    grid::PhaseGrid1D3V{FT},
-    basis::GLLBasis4{FT},
-    mgr::BlockManager,
-    c_dt::Real;
-    n_sweeps::Int = 3
-) where {FT}
+        f_stage::AbstractArray{FT, 5},
+        f_star::AbstractArray{FT, 5},
+        fields::HybridFields1D,
+        pool::PhaseSpacePool1D3V{<:AbstractArray{FT, 5}},
+        grid::PhaseGrid1D3V{FT},
+        basis::GLLBasis4{FT},
+        mgr::BlockManager,
+        c_dt::Real;
+        n_sweeps::Int = 3
+    ) where {FT}
     n_act = mgr.n_active
     winv = basis.w_inv
     ξ = basis.ξ
@@ -550,7 +552,7 @@ function solve_implicit_velocity_stage_1d!(
     # Gauss-Seidel interface sweeps across velocity block boundaries
     for sweep in 1:n_sweeps
         for b in 1:n_act
-            ix  = coords[1, b]
+            ix = coords[1, b]
             ivx = coords[2, b]
             ivy = coords[3, b]
             ivz = coords[4, b]
@@ -632,16 +634,16 @@ end
 Solve implicit stage equation `(I - c_dt * F_imp) f_stage = f_star` on 2D3V grids.
 """
 function solve_implicit_velocity_stage_2d!(
-    f_stage::AbstractArray{FT, 6},
-    f_star::AbstractArray{FT, 6},
-    fields::HybridFields2D,
-    pool::PhaseSpacePool2D3V,
-    grid::PhaseGrid2D3V{FT},
-    basis::GLLBasis4{FT},
-    mgr::BlockManager,
-    c_dt::Real;
-    n_sweeps::Int = 3
-) where {FT}
+        f_stage::AbstractArray{FT, 6},
+        f_star::AbstractArray{FT, 6},
+        fields::HybridFields2D,
+        pool::PhaseSpacePool2D3V,
+        grid::PhaseGrid2D3V{FT},
+        basis::GLLBasis4{FT},
+        mgr::BlockManager,
+        c_dt::Real;
+        n_sweeps::Int = 3
+    ) where {FT}
     n_act = mgr.n_active
     winv = basis.w_inv
     ξ = basis.ξ
@@ -657,8 +659,8 @@ function solve_implicit_velocity_stage_2d!(
     lu_cache = Vector{Any}(undef, 16 * n_act)
     for b in 1:n_act, ay in 1:4, ax in 1:4
         idx = ax + 4 * (ay - 1) + 16 * (b - 1)
-        ix  = coords[1, b]
-        iy  = coords[2, b]
+        ix = coords[1, b]
+        iy = coords[2, b]
         ivx = coords[3, b]
         ivy = coords[4, b]
         ivz = coords[5, b]
@@ -690,20 +692,32 @@ function solve_implicit_velocity_stage_2d!(
                 A[row, col] += FT(c_dt) * FT(2) * grid.dv_inv[3] * basis.D_weak[δ, m] * az_acc
             end
 
-            if β == 4 && ax_acc > zero(FT); A[row, row] += FT(c_dt) * FT(2) * grid.dv_inv[1] * ax_acc * winv[4]; end
-            if β == 1 && ax_acc < zero(FT); A[row, row] -= FT(c_dt) * FT(2) * grid.dv_inv[1] * ax_acc * winv[1]; end
-            if γ == 4 && ay_acc > zero(FT); A[row, row] += FT(c_dt) * FT(2) * grid.dv_inv[2] * ay_acc * winv[4]; end
-            if γ == 1 && ay_acc < zero(FT); A[row, row] -= FT(c_dt) * FT(2) * grid.dv_inv[2] * ay_acc * winv[1]; end
-            if δ == 4 && az_acc > zero(FT); A[row, row] += FT(c_dt) * FT(2) * grid.dv_inv[3] * az_acc * winv[4]; end
-            if δ == 1 && az_acc < zero(FT); A[row, row] -= FT(c_dt) * FT(2) * grid.dv_inv[3] * az_acc * winv[1]; end
+            if β == 4 && ax_acc > zero(FT)
+                A[row, row] += FT(c_dt) * FT(2) * grid.dv_inv[1] * ax_acc * winv[4]
+            end
+            if β == 1 && ax_acc < zero(FT)
+                A[row, row] -= FT(c_dt) * FT(2) * grid.dv_inv[1] * ax_acc * winv[1]
+            end
+            if γ == 4 && ay_acc > zero(FT)
+                A[row, row] += FT(c_dt) * FT(2) * grid.dv_inv[2] * ay_acc * winv[4]
+            end
+            if γ == 1 && ay_acc < zero(FT)
+                A[row, row] -= FT(c_dt) * FT(2) * grid.dv_inv[2] * ay_acc * winv[1]
+            end
+            if δ == 4 && az_acc > zero(FT)
+                A[row, row] += FT(c_dt) * FT(2) * grid.dv_inv[3] * az_acc * winv[4]
+            end
+            if δ == 1 && az_acc < zero(FT)
+                A[row, row] -= FT(c_dt) * FT(2) * grid.dv_inv[3] * az_acc * winv[1]
+            end
         end
         lu_cache[idx] = factorize(A)
     end
 
     for sweep in 1:n_sweeps
         for b in 1:n_act
-            ix  = coords[1, b]
-            iy  = coords[2, b]
+            ix = coords[1, b]
+            iy = coords[2, b]
             ivx = coords[3, b]
             ivy = coords[4, b]
             ivz = coords[5, b]
@@ -727,14 +741,26 @@ function solve_implicit_velocity_stage_2d!(
                     ay_acc = grid.qm * (ey + vz * bx - vx * bz)
                     az_acc = grid.qm * (ez + vx * by - vy * bx)
 
-                    if β == 4 && ax_acc < zero(FT); nb = neighbors[5, b]; fp = nb == 0 ? zero(FT) : f_stage[1, γ, δ, ax, ay, nb]; val -= FT(c_dt) * FT(2) * grid.dv_inv[1] * ax_acc * fp * winv[4]; end
-                    if β == 1 && ax_acc > zero(FT); nb = neighbors[6, b]; fm = nb == 0 ? zero(FT) : f_stage[4, γ, δ, ax, ay, nb]; val += FT(c_dt) * FT(2) * grid.dv_inv[1] * ax_acc * fm * winv[1]; end
+                    if β == 4 && ax_acc < zero(FT)
+                        nb = neighbors[5, b]; fp = nb == 0 ? zero(FT) : f_stage[1, γ, δ, ax, ay, nb]; val -= FT(c_dt) * FT(2) * grid.dv_inv[1] * ax_acc * fp * winv[4]
+                    end
+                    if β == 1 && ax_acc > zero(FT)
+                        nb = neighbors[6, b]; fm = nb == 0 ? zero(FT) : f_stage[4, γ, δ, ax, ay, nb]; val += FT(c_dt) * FT(2) * grid.dv_inv[1] * ax_acc * fm * winv[1]
+                    end
 
-                    if γ == 4 && ay_acc < zero(FT); nb = neighbors[7, b]; fp = nb == 0 ? zero(FT) : f_stage[β, 1, δ, ax, ay, nb]; val -= FT(c_dt) * FT(2) * grid.dv_inv[2] * ay_acc * fp * winv[4]; end
-                    if γ == 1 && ay_acc > zero(FT); nb = neighbors[8, b]; fm = nb == 0 ? zero(FT) : f_stage[β, 4, δ, ax, ay, nb]; val += FT(c_dt) * FT(2) * grid.dv_inv[2] * ay_acc * fm * winv[1]; end
+                    if γ == 4 && ay_acc < zero(FT)
+                        nb = neighbors[7, b]; fp = nb == 0 ? zero(FT) : f_stage[β, 1, δ, ax, ay, nb]; val -= FT(c_dt) * FT(2) * grid.dv_inv[2] * ay_acc * fp * winv[4]
+                    end
+                    if γ == 1 && ay_acc > zero(FT)
+                        nb = neighbors[8, b]; fm = nb == 0 ? zero(FT) : f_stage[β, 4, δ, ax, ay, nb]; val += FT(c_dt) * FT(2) * grid.dv_inv[2] * ay_acc * fm * winv[1]
+                    end
 
-                    if δ == 4 && az_acc < zero(FT); nb = neighbors[9, b]; fp = nb == 0 ? zero(FT) : f_stage[β, γ, 1, ax, ay, nb]; val -= FT(c_dt) * FT(2) * grid.dv_inv[3] * az_acc * fp * winv[4]; end
-                    if δ == 1 && az_acc > zero(FT); nb = neighbors[10, b]; fm = nb == 0 ? zero(FT) : f_stage[β, γ, 4, ax, ay, nb]; val += FT(c_dt) * FT(2) * grid.dv_inv[3] * az_acc * fm * winv[1]; end
+                    if δ == 4 && az_acc < zero(FT)
+                        nb = neighbors[9, b]; fp = nb == 0 ? zero(FT) : f_stage[β, γ, 1, ax, ay, nb]; val -= FT(c_dt) * FT(2) * grid.dv_inv[3] * az_acc * fp * winv[4]
+                    end
+                    if δ == 1 && az_acc > zero(FT)
+                        nb = neighbors[10, b]; fm = nb == 0 ? zero(FT) : f_stage[β, γ, 4, ax, ay, nb]; val += FT(c_dt) * FT(2) * grid.dv_inv[3] * az_acc * fm * winv[1]
+                    end
 
                     b_rhs[row] = val
                 end
@@ -763,14 +789,14 @@ is solved implicitly via local small-matrix velocity inversions, remaining uncon
 stable for super-CFL time steps (Ω_ci Δt > 10).
 """
 function imex_ark2_vlasov_step_1d!(
-    pool::PhaseSpacePool1D3V{<:AbstractArray{FT, 5}},
-    fields::HybridFields1D,
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid1D3V{FT},
-    mgr::BlockManager;
-    dt::Real,
-    tableau::ARKTableau{FT} = ars222(FT=FT)
-) where {FT}
+        pool::PhaseSpacePool1D3V{<:AbstractArray{FT, 5}},
+        fields::HybridFields1D,
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid1D3V{FT},
+        mgr::BlockManager;
+        dt::Real,
+        tableau::ARKTableau{FT} = ars222(FT = FT)
+    ) where {FT}
     n_act = mgr.n_active
     γ = tableau.A_imp[2, 2]
     δ = tableau.A_exp[3, 1]
@@ -818,33 +844,33 @@ Full 1D3V Coupled Hybrid IMEX step:
 5. Final moments and Ohm's law update
 """
 function imex_ark2_hybrid_step_1d!(
-    pool::PhaseSpacePool1D3V{<:AbstractArray{FT, 5}},
-    fields::HybridFields1D,
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid1D3V{FT},
-    mgr::BlockManager;
-    dt::Real,
-    n_sub::Int = 5,
-    Te::Real = 0.0,
-    eta::Real = 0.0,
-    tableau::ARKTableau{FT} = ars222(FT=FT)
-) where {FT}
+        pool::PhaseSpacePool1D3V{<:AbstractArray{FT, 5}},
+        fields::HybridFields1D,
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid1D3V{FT},
+        mgr::BlockManager;
+        dt::Real,
+        n_sub::Int = 5,
+        Te::Real = 0.0,
+        eta::Real = 0.0,
+        tableau::ARKTableau{FT} = ars222(FT = FT)
+    ) where {FT}
     # 1. Macroscopic moments and Ohm's law
     compute_moments!(fields, pool, basis, grid, mgr.n_active)
-    compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te=Te, eta=eta)
+    compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te = Te, eta = eta)
 
     # 2. IMEX kinetic Vlasov step
-    imex_ark2_vlasov_step_1d!(pool, fields, basis, grid, mgr; dt=dt, tableau=tableau)
+    imex_ark2_vlasov_step_1d!(pool, fields, basis, grid, mgr; dt = dt, tableau = tableau)
 
     # 3. Positivity limiting
     zhang_shu_limiter!(pool, basis, mgr.n_active)
 
     # 4. Faraday subcycling for magnetic field
-    solve_fields_subcycled!(fields, basis, grid.dx_inv, dt; n_sub=n_sub, Te=Te, eta=eta)
+    solve_fields_subcycled!(fields, basis, grid.dx_inv, dt; n_sub = n_sub, Te = Te, eta = eta)
 
     # 5. Final moment update
     compute_moments!(fields, pool, basis, grid, mgr.n_active)
-    compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te=Te, eta=eta)
+    compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te = Te, eta = eta)
 
     return nothing
 end
@@ -855,14 +881,14 @@ end
 3rd-order IMEX step using ARS(4,4,3) tableau.
 """
 function imex_ark3_vlasov_step_1d!(
-    pool::PhaseSpacePool1D3V{<:AbstractArray{FT, 5}},
-    fields::HybridFields1D,
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid1D3V{FT},
-    mgr::BlockManager;
-    dt::Real
-) where {FT}
-    tab = ars443(FT=FT)
+        pool::PhaseSpacePool1D3V{<:AbstractArray{FT, 5}},
+        fields::HybridFields1D,
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid1D3V{FT},
+        mgr::BlockManager;
+        dt::Real
+    ) where {FT}
+    tab = ars443(FT = FT)
     # Generic multi-stage execution
     s = tab.s
     dt_ft = FT(dt)
@@ -879,7 +905,7 @@ function imex_ark3_vlasov_step_1d!(
             copyto!(f_stage, f_n)
         else
             f_star .= f_n
-            for j in 1:(i-1)
+            for j in 1:(i - 1)
                 if tab.A_exp[i, j] != zero(FT)
                     f_star .+= (dt_ft * tab.A_exp[i, j]) .* k_exp[j]
                 end
@@ -920,14 +946,14 @@ end
 Advance 2D3V kinetic distribution `pool.f` by one time step `dt` using ARS(2,2,2) IMEX scheme.
 """
 function imex_ark2_vlasov_step_2d!(
-    pool::PhaseSpacePool2D3V,
-    fields::HybridFields2D,
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid2D3V{FT},
-    mgr::BlockManager;
-    dt::Real,
-    tableau::ARKTableau{FT} = ars222(FT=FT)
-) where {FT}
+        pool::PhaseSpacePool2D3V,
+        fields::HybridFields2D,
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid2D3V{FT},
+        mgr::BlockManager;
+        dt::Real,
+        tableau::ARKTableau{FT} = ars222(FT = FT)
+    ) where {FT}
     n_act = mgr.n_active
     γ = tableau.A_imp[2, 2]
     δ = tableau.A_exp[3, 1]
@@ -966,27 +992,27 @@ end
 Coupled 2D3V hybrid IMEX step.
 """
 function imex_ark2_hybrid_step_2d!(
-    pool::PhaseSpacePool2D3V,
-    fields::HybridFields2D,
-    basis::GLLBasis4{FT},
-    grid::PhaseGrid2D3V{FT},
-    mgr::BlockManager;
-    dt::Real,
-    n_sub::Int = 5,
-    Te::Real = 0.0,
-    eta::Real = 0.0,
-    tableau::ARKTableau{FT} = ars222(FT=FT)
-) where {FT}
+        pool::PhaseSpacePool2D3V,
+        fields::HybridFields2D,
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid2D3V{FT},
+        mgr::BlockManager;
+        dt::Real,
+        n_sub::Int = 5,
+        Te::Real = 0.0,
+        eta::Real = 0.0,
+        tableau::ARKTableau{FT} = ars222(FT = FT)
+    ) where {FT}
     compute_moments_2d!(fields, pool, basis, grid, mgr.n_active)
-    compute_ohm_electric_field_2d!(fields, basis, grid.dx_inv, grid.dy_inv; Te=Te, eta=eta)
+    compute_ohm_electric_field_2d!(fields, basis, grid.dx_inv, grid.dy_inv; Te = Te, eta = eta)
 
-    imex_ark2_vlasov_step_2d!(pool, fields, basis, grid, mgr; dt=dt, tableau=tableau)
+    imex_ark2_vlasov_step_2d!(pool, fields, basis, grid, mgr; dt = dt, tableau = tableau)
     zhang_shu_limiter_2d!(pool, basis, mgr.n_active)
 
-    solve_fields_subcycled_2d!(fields, basis, grid, dt; n_sub=n_sub, Te=Te, eta=eta)
+    solve_fields_subcycled_2d!(fields, basis, grid, dt; n_sub = n_sub, Te = Te, eta = eta)
 
     compute_moments_2d!(fields, pool, basis, grid, mgr.n_active)
-    compute_ohm_electric_field_2d!(fields, basis, grid.dx_inv, grid.dy_inv; Te=Te, eta=eta)
+    compute_ohm_electric_field_2d!(fields, basis, grid.dx_inv, grid.dy_inv; Te = Te, eta = eta)
 
     return nothing
 end
@@ -999,7 +1025,8 @@ Audit unconditional stability of IMEX-ARK2 stepper under stiff gyro-kinetics at 
 """
 function verify_imex_super_cfl_stability_1d(super_cfl_factor::Real = 10.0)
     backend = CPU()
-    grid, pool, fields, mgr = create_dense_grid_1d3v(backend;
+    grid, pool, fields, mgr = create_dense_grid_1d3v(
+        backend;
         Nx = 1,
         Nv = (1, 1, 1),
         x_bounds = (0.0, 1.0),
@@ -1036,7 +1063,7 @@ function verify_imex_super_cfl_stability_1d(super_cfl_factor::Real = 10.0)
     fields_zero = deepcopy(fields)
     fields_zero.By .= 0.0; fields_zero.Bz .= 0.0; fields_zero.Ex .= 0.0; fields_zero.Ey .= 0.0; fields_zero.Ez .= 0.0
     grid_zero = PhaseGrid1D3V(grid.xmin, grid.dx, grid.dx_inv, grid.vmin, grid.dv, grid.dv_inv, grid.qm, 0.0)
-    imex_ark2_vlasov_step_1d!(pool, fields_zero, basis, grid_zero, mgr; dt=0.05)
+    imex_ark2_vlasov_step_1d!(pool, fields_zero, basis, grid_zero, mgr; dt = 0.05)
     mass_stream = compute_total_mass(pool, basis, grid_zero, mgr)
     copyto!(pool.f, f_orig)
     mass_orig = compute_total_mass(pool, basis, grid, mgr)
@@ -1044,13 +1071,13 @@ function verify_imex_super_cfl_stability_1d(super_cfl_factor::Real = 10.0)
 
     # 2. Super-CFL IMEX step
     copyto!(pool.f, f_orig)
-    imex_ark2_vlasov_step_1d!(pool, fields, basis, grid, mgr; dt=dt_super)
+    imex_ark2_vlasov_step_1d!(pool, fields, basis, grid, mgr; dt = dt_super)
     max_f = maximum(abs, pool.f)
     is_stable = isfinite(max_f) && max_f < 5.0 && all(isfinite, pool.f)
 
     # 3. Explicit comparison step
     copyto!(pool.f, f_orig)
-    ssp_rk3_vlasov_step!(pool, fields, basis, grid, mgr; dt=dt_super, use_limiter=false)
+    ssp_rk3_vlasov_step!(pool, fields, basis, grid, mgr; dt = dt_super, use_limiter = false)
     explicit_max_f = maximum(abs, pool.f)
     explicit_unstable = !isfinite(explicit_max_f) || explicit_max_f > 10.0
 
@@ -1059,7 +1086,7 @@ function verify_imex_super_cfl_stability_1d(super_cfl_factor::Real = 10.0)
         max_f = max_f,
         explicit_unstable = explicit_unstable,
         spatial_mass_err = spatial_mass_err,
-        Omega_dt = Omega_ci * dt_super
+        Omega_dt = Omega_ci * dt_super,
     )
 end
 

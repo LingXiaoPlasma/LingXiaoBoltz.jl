@@ -157,4 +157,3 @@ println("\n" * "="^75)
 println("Figure generation pipeline completed successfully!")
 println("All 11 figures generated in $(FIGURES_DIR)")
 println("="^75)
-

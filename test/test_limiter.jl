@@ -5,7 +5,8 @@ using VlasovDG
 @testset "Zhang-Shu Positivity Limiter" begin
     backend = CPU()
     basis = gll_basis4(Float64)
-    grid, pool, fields, mgr = create_dense_grid_1d3v(backend;
+    grid, pool, fields, mgr = create_dense_grid_1d3v(
+        backend;
         Nx = 1,
         Nv = (1, 1, 1),
         x_bounds = (0.0, 1.0),
@@ -22,7 +23,7 @@ using VlasovDG
     end
     f_orig = copy(pool.f)
     zhang_shu_limiter!(pool, basis, 1)
-    @test pool.f ≈ f_orig atol=1e-14
+    @test pool.f ≈ f_orig atol = 1.0e-14
 
     # 2. Gibbs undershoot: dip below zero with positive average
     # Create a profile where f dips to -0.5 at one node, but average is positive
@@ -32,7 +33,7 @@ using VlasovDG
     # Compute original integral over the element
     integral_before = sum(
         w[β] * w[γ] * w[δ] * w[α] * pool.f[β, γ, δ, α, 1]
-        for α in 1:4, δ in 1:4, γ in 1:4, β in 1:4
+            for α in 1:4, δ in 1:4, γ in 1:4, β in 1:4
     )
     @test minimum(pool.f) < 0.0
 
@@ -44,7 +45,7 @@ using VlasovDG
     # Exact conservation of element integral
     integral_after = sum(
         w[β] * w[γ] * w[δ] * w[α] * pool.f[β, γ, δ, α, 1]
-        for α in 1:4, δ in 1:4, γ in 1:4, β in 1:4
+            for α in 1:4, δ in 1:4, γ in 1:4, β in 1:4
     )
-    @test integral_after ≈ integral_before atol=1e-14
+    @test integral_after ≈ integral_before atol = 1.0e-14
 end

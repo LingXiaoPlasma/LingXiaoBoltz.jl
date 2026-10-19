@@ -5,7 +5,8 @@ using VlasovDG
 @testset "Free-Stream Preservation (f = const)" begin
     backend = CPU()
     for FT in (Float64, Float32)
-        grid, pool, fields, mgr = create_dense_grid_1d3v(backend;
+        grid, pool, fields, mgr = create_dense_grid_1d3v(
+            backend;
             Nx = 4,
             Nv = (2, 2, 2),
             x_bounds = (0.0, 4.0),
@@ -31,7 +32,7 @@ using VlasovDG
         vlasov_dg_rhs!(pool, fields, basis, grid, mgr.n_active)
         KernelAbstractions.synchronize(backend)
 
-        tol = FT == Float64 ? 5e-14 : 1e-5
+        tol = FT == Float64 ? 5.0e-14 : 1.0e-5
         max_rhs = maximum(abs, pool.rhs)
         @test max_rhs < tol
     end

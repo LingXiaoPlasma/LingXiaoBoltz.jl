@@ -8,7 +8,8 @@ using VlasovDG
     basis = gll_basis4(FT)
 
     @testset "Zero RHS Allocation in Low-Storage Mode" begin
-        grid, pool, fields, mgr = create_dense_grid_1d3v(backend;
+        grid, pool, fields, mgr = create_dense_grid_1d3v(
+            backend;
             Nx = 4, Nv = (4, 4, 4),
             x_bounds = (0.0, 1.0),
             v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0)),
@@ -22,7 +23,8 @@ using VlasovDG
     end
 
     @testset "Constant Preservation & Mass Conservation" begin
-        sim = Simulation(backend;
+        sim = Simulation(
+            backend;
             Nx = 4, Nv = (4, 4, 4),
             x_bounds = (0.0, 2.0),
             v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0)),
@@ -47,12 +49,13 @@ using VlasovDG
         end
 
         m1 = compute_total_mass(sim.pool, sim.basis, sim.grid, sim.mgr)
-        @test isapprox(m1, m0; atol = 1e-12, rtol = 1e-12)
-        @test maximum(abs.(sim.pool.f .- 1.0)) < 1e-12
+        @test isapprox(m1, m0; atol = 1.0e-12, rtol = 1.0e-12)
+        @test maximum(abs.(sim.pool.f .- 1.0)) < 1.0e-12
     end
 
     @testset "Positivity Preservation under Pure Vlasov Advection" begin
-        grid, pool, fields, mgr = create_dense_grid_1d3v(backend;
+        grid, pool, fields, mgr = create_dense_grid_1d3v(
+            backend;
             Nx = 8, Nv = (4, 4, 4),
             x_bounds = (0.0, 2.0),
             v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0)),
@@ -82,15 +85,16 @@ using VlasovDG
         end
 
         # Positivity strictly preserved
-        @test minimum(pool.f) >= -1e-14
+        @test minimum(pool.f) >= -1.0e-14
 
         # Mass strictly conserved by DG + Zhang-Shu limiter
         m1 = compute_total_mass(pool, basis, grid, mgr)
-        @test isapprox(m1, m0; atol = 1e-12, rtol = 1e-12)
+        @test isapprox(m1, m0; atol = 1.0e-12, rtol = 1.0e-12)
     end
 
     @testset "Sparse Grid Compatibility in Low-Storage Mode" begin
-        sim_sparse = Simulation(backend;
+        sim_sparse = Simulation(
+            backend;
             Nx = 4, Nv = (4, 4, 4),
             x_bounds = (0.0, 2.0),
             v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0)),
@@ -111,6 +115,6 @@ using VlasovDG
         @test sim_sparse.step == 1
         @test sim_sparse.t > 0.0
         @test all(isfinite, sim_sparse.pool.f)
-        @test minimum(sim_sparse.pool.f) >= -1e-14
+        @test minimum(sim_sparse.pool.f) >= -1.0e-14
     end
 end
