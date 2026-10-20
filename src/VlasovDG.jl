@@ -70,19 +70,25 @@ export compute_moments_3d!, compute_moments_3d_kernel!
 
 include("FieldSolver.jl")
 using .FieldSolver
-export solve_fields_subcycled!, compute_ohm_electric_field!,
+export solve_fields_subcycled!, compute_ohm_electric_field!, cgl_pressure_divergence_1d!,
     spatial_derivative_gll!, faraday_rhs!,
     solve_poisson_1d!
 
 include("FieldSolver2D.jl")
 using .FieldSolver2D
 export spatial_derivative_gll_2d_x!, spatial_derivative_gll_2d_y!,
-    compute_ohm_electric_field_2d!, faraday_glm_rhs_2d!, solve_fields_subcycled_2d!
+    compute_ohm_electric_field_2d!, cgl_pressure_divergence_2d!,
+    faraday_glm_rhs_2d!, solve_fields_subcycled_2d!
 
 include("FieldSolver3D.jl")
 using .FieldSolver3D
 export spatial_derivative_gll_3d_x!, spatial_derivative_gll_3d_y!, spatial_derivative_gll_3d_z!,
-    compute_ohm_electric_field_3d!, faraday_glm_rhs_3d!, solve_fields_subcycled_3d!
+    compute_ohm_electric_field_3d!, cgl_pressure_divergence_3d!,
+    faraday_glm_rhs_3d!, solve_fields_subcycled_3d!
+
+include("ElectronClosure.jl")
+using .ElectronClosure
+export initialize_electron_pressure!, advance_electron_pressure_cgl!, cgl_pressure_available
 
 include("Boundaries.jl")
 using .Boundaries

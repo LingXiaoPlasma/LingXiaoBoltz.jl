@@ -18,7 +18,8 @@ using ..TimeIntegration: ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, ssp_rk2_low
     ssp_rk3_hybrid_step_3d!, ssp_rk2_lowstorage_hybrid_step_3d!
 using ..SpatialAMR: QuadtreeGrid2D, AMRFields2D, create_quadtree_2d, allocate_amr_fields_2d,
     adapt_grid!, step_amr_fields!
-using ..Workspace: StepWorkspace, create_step_workspace, empty_step_workspace
+using ..Workspace: StepWorkspace, create_step_workspace, empty_step_workspace, validate_electron_model
+using ..ElectronClosure: initialize_electron_pressure!
 import ..IO: save_checkpoint, load_checkpoint, write_vtk_fields, write_vtk_vdf
 
 export Simulation, step!, run_simulation!,
@@ -173,8 +174,11 @@ function Simulation(
         periodic_y::Bool = true,
         periodic_z::Bool = true,
         periodic_v::Bool = false,
-        P::Int = 4
+        P::Int = 4,
+        Te::Real = 0.0,
+        electron_model::Symbol = :isothermal
     )
+    validate_electron_model(electron_model)
     basis = gll_basis(Val(P), FT)
     actual_dim = dim === nothing ? ((Nz !== nothing || z_bounds !== nothing) ? 3 : ((Ny !== nothing || y_bounds !== nothing) ? 2 : 1)) : dim
 
@@ -203,7 +207,8 @@ function Simulation(
             periodic_z = periodic_z,
             periodic_v = periodic_v,
             low_storage = low_storage,
-            P = P
+            P = P,
+            electron_model = electron_model
         )
         grid, pool, fields, mgr = res.grid, res.pool, res.fields, res.mgr
     elseif actual_dim == 2 && amr
@@ -257,7 +262,8 @@ function Simulation(
             periodic_y = periodic_y,
             periodic_v = periodic_v,
             low_storage = low_storage,
-            P = P
+            P = P,
+            electron_model = electron_model
         )
         grid, pool, fields, mgr = res.grid, res.pool, res.fields, res.mgr
     elseif sparse
@@ -296,13 +302,17 @@ function Simulation(
             periodic_x = periodic_x,
             periodic_v = periodic_v,
             low_storage = low_storage,
-            P = P
+            P = P,
+            electron_model = electron_model
         )
     end
 
+    initialize_electron_pressure!(fields, Te)
+    meta = Dict{String, Any}("Te" => Float64(Te), "electron_model" => electron_model)
+
     return Simulation{FT, FTF, typeof(grid), typeof(basis), typeof(fields), typeof(pool), typeof(mgr), typeof(backend)}(
         grid, basis, fields, pool, mgr, backend,
-        zero(FT), 0, zero(FT), FT(cfl), 1, stepper, Dict{String, Any}()
+        zero(FT), 0, zero(FT), FT(cfl), 1, stepper, meta
     )
 end
 
@@ -318,6 +328,8 @@ function step!(
         n_sub = 5,
         apply_limiter = true,
         boundary_cond = nothing,
+        Te = get(sim.metadata, "Te", 0.0),
+        electron_model = get(sim.metadata, "electron_model", :isothermal),
         kwargs...
     )
     if sim.grid isa QuadtreeGrid2D
@@ -345,6 +357,8 @@ function step!(
                 use_limiter = apply_limiter,
                 bcs = boundary_cond,
                 timer = sim.timer,
+                Te = Te,
+                electron_model = electron_model,
                 work = sim.work,
                 kwargs...
             )
@@ -356,6 +370,8 @@ function step!(
                 use_limiter = apply_limiter,
                 bcs = boundary_cond,
                 timer = sim.timer,
+                Te = Te,
+                electron_model = electron_model,
                 work = sim.work,
                 kwargs...
             )
@@ -369,6 +385,8 @@ function step!(
                 bcs = boundary_cond,
                 use_limiter = apply_limiter,
                 timer = sim.timer,
+                Te = Te,
+                electron_model = electron_model,
                 work = sim.work,
                 kwargs...
             )
@@ -380,6 +398,8 @@ function step!(
                 bcs = boundary_cond,
                 use_limiter = apply_limiter,
                 timer = sim.timer,
+                Te = Te,
+                electron_model = electron_model,
                 work = sim.work,
                 kwargs...
             )
@@ -391,6 +411,8 @@ function step!(
                 dt = actual_dt,
                 use_limiter = apply_limiter,
                 timer = sim.timer,
+                Te = Te,
+                electron_model = electron_model,
                 work = sim.work,
                 kwargs...
             )
@@ -401,6 +423,8 @@ function step!(
                 use_limiter = apply_limiter,
                 bc = boundary_cond,
                 timer = sim.timer,
+                Te = Te,
+                electron_model = electron_model,
                 work = sim.work,
                 kwargs...
             )
@@ -412,6 +436,8 @@ function step!(
                 use_limiter = apply_limiter,
                 bc = boundary_cond,
                 timer = sim.timer,
+                Te = Te,
+                electron_model = electron_model,
                 work = sim.work,
                 kwargs...
             )
@@ -423,6 +449,8 @@ function step!(
                 use_limiter = apply_limiter,
                 bc = boundary_cond,
                 timer = sim.timer,
+                Te = Te,
+                electron_model = electron_model,
                 work = sim.work,
                 kwargs...
             )

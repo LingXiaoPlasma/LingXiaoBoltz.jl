@@ -3,9 +3,9 @@ module FieldSolver
 using KernelAbstractions
 using ..BasisGLL
 using ..Grids
-using ..Workspace: StepWorkspace
+using ..Workspace: StepWorkspace, validate_electron_model
 
-export solve_fields_subcycled!, compute_ohm_electric_field!,
+export solve_fields_subcycled!, compute_ohm_electric_field!, cgl_pressure_divergence_1d!,
     spatial_derivative_gll!, faraday_rhs!,
     solve_poisson_1d!
 
@@ -67,10 +67,95 @@ function spatial_derivative_gll!(
 end
 
 """
+    cgl_pressure_divergence_1d!(Ppx, Ppy, Ppz, fields, basis, dx_inv; B0_arr=nothing, periodic=true, work=nothing)
+
+Discretise `∇·P_e` for the double-adiabatic (CGL) electron pressure tensor
+
+```math
+P_e = P_e\\perp I + (P_e\\parallel - P_e\\perp) b\\otimes b, \\qquad b = B/|B|
+```
+
+using the existing SBP derivative operators.  The three outputs are the Cartesian components
+of `∇·P_e`; `b·(∇·P_e) = ∂_s P_∥ - (P_∥ - P_⊥) b·∇ln B` holds for the continuum expansion
+and is verified by `test/test_electron_closure.jl`.
+"""
+function cgl_pressure_divergence_1d!(
+        Ppx, Ppy, Ppz,
+        fields::HybridFields1D,
+        basis::GLLBasis,
+        dx_inv::Real;
+        B0_arr::Union{Nothing, AbstractArray{<:Real, 3}} = nothing,
+        periodic::Bool = true,
+        work::Union{Nothing, StepWorkspace} = nothing
+    )
+    P = length(basis.ξ)
+    Nx = size(fields.By, 2)
+    Ppar, Pperp = fields.Pe_par, fields.Pe_perp
+    Ppar === nothing && throw(ArgumentError(
+        "electron_model = :cgl requires fields.Pe_par/Pe_perp; allocate the grid with electron_model = :cgl"
+    ))
+    if work === nothing
+        dPperp = similar(fields.By)
+        D = similar(fields.By)
+        dD = similar(fields.By)
+        dbx = similar(fields.By)
+        dby = similar(fields.By)
+        dbz = similar(fields.By)
+    else
+        dPperp = work.d_dx
+        D = work.d_dy
+        dD = work.d_dz
+        dbx = work.d_extra[1]
+        dby = work.d_extra[2]
+        dbz = work.d_extra[3]
+    end
+
+    # Store b in the outputs (scratch) and the pressure anisotropy in D.
+    for ix in 1:Nx, α in 1:P
+        b0x = B0_arr === nothing ? zero(eltype(fields.By)) : eltype(fields.By)(B0_arr[α, ix, 1])
+        b0y = B0_arr === nothing ? zero(eltype(fields.By)) : eltype(fields.By)(B0_arr[α, ix, 2])
+        b0z = B0_arr === nothing ? zero(eltype(fields.By)) : eltype(fields.By)(B0_arr[α, ix, 3])
+        bx = fields.Bx + b0x
+        by = fields.By[α, ix] + b0y
+        bz = fields.Bz[α, ix] + b0z
+        Bmag = sqrt(bx * bx + by * by + bz * bz)
+        invB = inv(max(Bmag, floatmin(eltype(fields.By))))
+        Ppx[α, ix] = bx * invB
+        Ppy[α, ix] = by * invB
+        Ppz[α, ix] = bz * invB
+        D[α, ix] = Ppar[α, ix] - Pperp[α, ix]
+    end
+
+    spatial_derivative_gll!(dPperp, Pperp, basis, dx_inv; periodic = periodic)
+    spatial_derivative_gll!(dD, D, basis, dx_inv; periodic = periodic)
+    spatial_derivative_gll!(dbx, Ppx, basis, dx_inv; periodic = periodic)
+    spatial_derivative_gll!(dby, Ppy, basis, dx_inv; periodic = periodic)
+    spatial_derivative_gll!(dbz, Ppz, basis, dx_inv; periodic = periodic)
+
+    for ix in 1:Nx, α in 1:P
+        bx = Ppx[α, ix]
+        by = Ppy[α, ix]
+        bz = Ppz[α, ix]
+        Dv = D[α, ix]
+        divb = dbx[α, ix]                    # variation along x only
+        bsD = bx * dD[α, ix]
+        Ppx[α, ix] = dPperp[α, ix] + bx * bsD + Dv * (divb * bx + bx * dbx[α, ix])
+        Ppy[α, ix] = by * bsD + Dv * (divb * by + bx * dby[α, ix])
+        Ppz[α, ix] = bz * bsD + Dv * (divb * bz + bx * dbz[α, ix])
+    end
+    return nothing
+end
+
+"""
     compute_ohm_electric_field!(fields, basis, dx_inv; Te=0.0, eta=0.0, n_floor=1e-4, periodic=true)
 
 Compute electric field E = (Ex, Ey, Ez) from Generalized Ohm's Law:
 E = -u_i × B + (J × B) / n - ∇Pe / n + η J
+
+`electron_model` selects the electron pressure closure:
+- `:isothermal` (default) uses `Pe = n Te`, i.e. `-Te ∇n / n`;
+- `:pe` differentiates the `fields.Pe` array directly;
+- `:cgl` uses the double-adiabatic tensor `(Pe_par, Pe_perp)`.
 """
 function compute_ohm_electric_field!(
         fields::HybridFields1D{FTF},
@@ -81,10 +166,13 @@ function compute_ohm_electric_field!(
         n_floor::Real = 1.0e-4,
         periodic::Bool = true,
         B0_arr::Union{Nothing, AbstractArray{<:Real, 3}} = nothing,
+        electron_model::Symbol = :isothermal,
         work::Union{Nothing, StepWorkspace} = nothing
     ) where {FTF}
+    validate_electron_model(electron_model)
     Nx = size(fields.By, 2)
-    if work === nothing
+    cgl = electron_model === :cgl
+    if work === nothing || cgl
         dBy_dx = similar(fields.By)
         dBz_dx = similar(fields.Bz)
         dn_dx = similar(fields.n)
@@ -97,15 +185,29 @@ function compute_ohm_electric_field!(
     # Current density: J = ∇ × B1 = (0, -∂Bz/∂x, ∂By/∂x)
     spatial_derivative_gll!(dBy_dx, fields.By, basis, dx_inv; periodic = periodic)
     spatial_derivative_gll!(dBz_dx, fields.Bz, basis, dx_inv; periodic = periodic)
-    if Te > 0.0
-        spatial_derivative_gll!(dn_dx, fields.n, basis, dx_inv; periodic = periodic)
+    if electron_model === :isothermal
+        if Te > 0.0
+            spatial_derivative_gll!(dn_dx, fields.n, basis, dx_inv; periodic = periodic)
+        end
+    elseif electron_model === :pe
+        spatial_derivative_gll!(dn_dx, fields.Pe, basis, dx_inv; periodic = periodic)
     end
 
+    P = length(basis.ξ)
     floor_val = FTF(n_floor)
     Te_val = FTF(Te)
     eta_val = FTF(eta)
 
-    P = length(basis.ξ)
+    # The CGL divergence borrows the shared derivative slots, so it is evaluated after
+    # the current density and into its own outputs.
+    pdiv = cgl ? (similar(fields.n), similar(fields.n), similar(fields.n)) : nothing
+    if cgl
+        cgl_pressure_divergence_1d!(
+            pdiv[1], pdiv[2], pdiv[3], fields, basis, dx_inv;
+            B0_arr = B0_arr, periodic = periodic, work = work
+        )
+    end
+
     for ix in 1:Nx, α in 1:P
         n_safe = max(fields.n[α, ix], floor_val)
         inv_n = inv(n_safe)
@@ -137,15 +239,27 @@ function compute_ohm_electric_field!(
         hall_z = (-jy * Bx) * inv_n
 
         # Electron pressure: - ∇Pe / n = - Te (∇n / n)
-        pe_x = Te_val > 0.0 ? -Te_val * dn_dx[α, ix] * inv_n : zero(FTF)
+        if cgl
+            pe_x = -pdiv[1][α, ix] * inv_n
+            pe_y = -pdiv[2][α, ix] * inv_n
+            pe_z = -pdiv[3][α, ix] * inv_n
+        elseif electron_model === :pe
+            pe_x = -dn_dx[α, ix] * inv_n
+            pe_y = zero(FTF)
+            pe_z = zero(FTF)
+        else
+            pe_x = Te_val > 0.0 ? -Te_val * dn_dx[α, ix] * inv_n : zero(FTF)
+            pe_y = zero(FTF)
+            pe_z = zero(FTF)
+        end
 
         # Resistivity: η J
         res_y = eta_val * jy
         res_z = eta_val * jz
 
         fields.Ex[α, ix] = vxB_x + hall_x + pe_x
-        fields.Ey[α, ix] = vxB_y + hall_y + res_y
-        fields.Ez[α, ix] = vxB_z + hall_z + res_z
+        fields.Ey[α, ix] = vxB_y + hall_y + res_y + pe_y
+        fields.Ez[α, ix] = vxB_z + hall_z + res_z + pe_z
     end
 
     return nothing
@@ -190,6 +304,7 @@ function solve_fields_subcycled!(
         n_floor::Real = 1.0e-4,
         periodic::Bool = true,
         B0_arr::Union{Nothing, AbstractArray{<:Real, 3}} = nothing,
+        electron_model::Symbol = :isothermal,
         work::Union{Nothing, StepWorkspace} = nothing
     ) where {FTF}
     dt_sub = FTF(dt_macro / n_sub)
@@ -211,26 +326,26 @@ function solve_fields_subcycled!(
         copyto!(Bz0, fields.Bz)
 
         # SSP-RK3 Stage 1
-        compute_ohm_electric_field!(fields, basis, dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, B0_arr = B0_arr, work = work)
+        compute_ohm_electric_field!(fields, basis, dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, B0_arr = B0_arr, work = work, electron_model = electron_model)
         faraday_rhs!(dBy, dBz, fields.Ez, fields.Ey, basis, dx_inv; periodic = periodic)
         fields.By .= By0 .+ dt_sub .* dBy
         fields.Bz .= Bz0 .+ dt_sub .* dBz
 
         # SSP-RK3 Stage 2
-        compute_ohm_electric_field!(fields, basis, dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, B0_arr = B0_arr, work = work)
+        compute_ohm_electric_field!(fields, basis, dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, B0_arr = B0_arr, work = work, electron_model = electron_model)
         faraday_rhs!(dBy, dBz, fields.Ez, fields.Ey, basis, dx_inv; periodic = periodic)
         fields.By .= FTF(0.75) .* By0 .+ FTF(0.25) .* (fields.By .+ dt_sub .* dBy)
         fields.Bz .= FTF(0.75) .* Bz0 .+ FTF(0.25) .* (fields.Bz .+ dt_sub .* dBz)
 
         # SSP-RK3 Stage 3
-        compute_ohm_electric_field!(fields, basis, dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, B0_arr = B0_arr, work = work)
+        compute_ohm_electric_field!(fields, basis, dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, B0_arr = B0_arr, work = work, electron_model = electron_model)
         faraday_rhs!(dBy, dBz, fields.Ez, fields.Ey, basis, dx_inv; periodic = periodic)
         fields.By .= FTF(1 / 3) .* By0 .+ FTF(2 / 3) .* (fields.By .+ dt_sub .* dBy)
         fields.Bz .= FTF(1 / 3) .* Bz0 .+ FTF(2 / 3) .* (fields.Bz .+ dt_sub .* dBz)
     end
 
     # Update final electric fields after B is updated
-    compute_ohm_electric_field!(fields, basis, dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, B0_arr = B0_arr, work = work)
+    compute_ohm_electric_field!(fields, basis, dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, B0_arr = B0_arr, work = work, electron_model = electron_model)
 
     return nothing
 end

@@ -52,6 +52,10 @@ function save_checkpoint(
         "uz" => Array(fields.uz),
         "Pe" => Array(fields.Pe)
     )
+    if fields.Pe_par !== nothing
+        fields_dict["Pe_par"] = Array(fields.Pe_par)
+        fields_dict["Pe_perp"] = Array(fields.Pe_perp)
+    end
 
     pool_dict = Dict{String, Any}(
         "n_active" => n_active,
@@ -106,6 +110,10 @@ function save_checkpoint(
         "uz" => Array(fields.uz),
         "Pe" => Array(fields.Pe)
     )
+    if fields.Pe_par !== nothing
+        fields_dict["Pe_par"] = Array(fields.Pe_par)
+        fields_dict["Pe_perp"] = Array(fields.Pe_perp)
+    end
 
     pool_dict = Dict{String, Any}(
         "n_active" => n_active,
@@ -164,7 +172,10 @@ function load_checkpoint(filepath::AbstractString; backend = CPU(), MaxBlocks = 
         Nz = size(fields_dict["Bx"], 6)
         FTF = eltype(fields_dict["Bx"])
 
-        fields = allocate_fields_3d(backend, Nx, Ny, Nz; FTF = FTF)
+        fields = allocate_fields_3d(
+            backend, Nx, Ny, Nz; FTF = FTF,
+            electron_model = haskey(fields_dict, "Pe_par") ? :cgl : :isothermal
+        )
         copyto!(fields.Bx, fields_dict["Bx"])
         copyto!(fields.By, fields_dict["By"])
         copyto!(fields.Bz, fields_dict["Bz"])
@@ -177,6 +188,10 @@ function load_checkpoint(filepath::AbstractString; backend = CPU(), MaxBlocks = 
         copyto!(fields.uy, fields_dict["uy"])
         copyto!(fields.uz, fields_dict["uz"])
         copyto!(fields.Pe, fields_dict["Pe"])
+        if fields.Pe_par !== nothing && haskey(fields_dict, "Pe_par")
+            copyto!(fields.Pe_par, fields_dict["Pe_par"])
+            copyto!(fields.Pe_perp, fields_dict["Pe_perp"])
+        end
 
         f_dev = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, 4, capacity)
         f0_dev = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, 4, capacity)
@@ -205,7 +220,10 @@ function load_checkpoint(filepath::AbstractString; backend = CPU(), MaxBlocks = 
         Ny = size(fields_dict["Bx"], 4)
         FTF = eltype(fields_dict["Bx"])
 
-        fields = allocate_fields_2d(backend, Nx, Ny; FTF = FTF)
+        fields = allocate_fields_2d(
+            backend, Nx, Ny; FTF = FTF,
+            electron_model = haskey(fields_dict, "Pe_par") ? :cgl : :isothermal
+        )
         copyto!(fields.Bx, fields_dict["Bx"])
         copyto!(fields.By, fields_dict["By"])
         copyto!(fields.Bz, fields_dict["Bz"])
@@ -218,6 +236,10 @@ function load_checkpoint(filepath::AbstractString; backend = CPU(), MaxBlocks = 
         copyto!(fields.uy, fields_dict["uy"])
         copyto!(fields.uz, fields_dict["uz"])
         copyto!(fields.Pe, fields_dict["Pe"])
+        if fields.Pe_par !== nothing && haskey(fields_dict, "Pe_par")
+            copyto!(fields.Pe_par, fields_dict["Pe_par"])
+            copyto!(fields.Pe_perp, fields_dict["Pe_perp"])
+        end
 
         f_dev = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, capacity)
         f0_dev = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, capacity)
@@ -242,7 +264,10 @@ function load_checkpoint(filepath::AbstractString; backend = CPU(), MaxBlocks = 
         Nx = size(fields_dict["By"], 2)
         FTF = eltype(fields_dict["By"])
 
-        fields = allocate_fields_1d(backend, Nx; FTF = FTF, Bx = FTF(fields_dict["Bx"]))
+        fields = allocate_fields_1d(
+            backend, Nx; FTF = FTF, Bx = FTF(fields_dict["Bx"]),
+            electron_model = haskey(fields_dict, "Pe_par") ? :cgl : :isothermal
+        )
         copyto!(fields.By, fields_dict["By"])
         copyto!(fields.Bz, fields_dict["Bz"])
         copyto!(fields.Ex, fields_dict["Ex"])
@@ -253,6 +278,10 @@ function load_checkpoint(filepath::AbstractString; backend = CPU(), MaxBlocks = 
         copyto!(fields.uy, fields_dict["uy"])
         copyto!(fields.uz, fields_dict["uz"])
         copyto!(fields.Pe, fields_dict["Pe"])
+        if fields.Pe_par !== nothing && haskey(fields_dict, "Pe_par")
+            copyto!(fields.Pe_par, fields_dict["Pe_par"])
+            copyto!(fields.Pe_perp, fields_dict["Pe_perp"])
+        end
 
         f_dev = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, capacity)
         f0_dev = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, capacity)
@@ -961,6 +990,10 @@ function save_checkpoint(
         "uz" => Array(fields.uz),
         "Pe" => Array(fields.Pe)
     )
+    if fields.Pe_par !== nothing
+        fields_dict["Pe_par"] = Array(fields.Pe_par)
+        fields_dict["Pe_perp"] = Array(fields.Pe_perp)
+    end
 
     pool_dict = Dict{String, Any}(
         "n_active" => n_active,

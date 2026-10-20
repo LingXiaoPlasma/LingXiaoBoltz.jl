@@ -42,8 +42,15 @@ struct HybridFields1D{FTF, A <: AbstractMatrix{FTF}}
     uy::A
     uz::A
     Pe::A
+    Pe_par::Union{Nothing, A}   # CGL parallel electron pressure (nothing = isothermal)
+    Pe_perp::Union{Nothing, A}  # CGL perpendicular electron pressure
 end
 Adapt.@adapt_structure HybridFields1D
+
+# Backwards-compatible constructor: the pre-M44 eleven-argument form leaves the
+# anisotropic pressure arrays unallocated (isothermal closure).
+HybridFields1D(Bx, By::A, Bz, Ex, Ey, Ez, n, ux, uy, uz, Pe) where {A} =
+    HybridFields1D{eltype(Pe), A}(Bx, By, Bz, Ex, Ey, Ez, n, ux, uy, uz, Pe, nothing, nothing)
 
 """
     PhaseSpacePool1D3V{A5 <: AbstractArray{<:AbstractFloat, 5}, AI <: AbstractMatrix{Int32}}
@@ -83,7 +90,12 @@ end
 
 Allocate electromagnetic fields and moment arrays for `Nx` spatial elements on `backend`.
 """
-function allocate_fields_1d(backend, Nx::Int; FTF::Type = Float64, Bx::Real = 1.0, P::Int = 4)
+function allocate_fields_1d(
+        backend, Nx::Int;
+        FTF::Type = Float64, Bx::Real = 1.0, P::Int = 4,
+        electron_model::Symbol = :isothermal
+    )
+    anisotropic = electron_model !== :isothermal
     By = KernelAbstractions.zeros(backend, FTF, P, Nx)
     Bz = KernelAbstractions.zeros(backend, FTF, P, Nx)
     Ex = KernelAbstractions.zeros(backend, FTF, P, Nx)
@@ -94,8 +106,10 @@ function allocate_fields_1d(backend, Nx::Int; FTF::Type = Float64, Bx::Real = 1.
     uy = KernelAbstractions.zeros(backend, FTF, P, Nx)
     uz = KernelAbstractions.zeros(backend, FTF, P, Nx)
     Pe = KernelAbstractions.zeros(backend, FTF, P, Nx)
+    Pe_par = anisotropic ? KernelAbstractions.zeros(backend, FTF, P, Nx) : nothing
+    Pe_perp = anisotropic ? KernelAbstractions.zeros(backend, FTF, P, Nx) : nothing
 
-    return HybridFields1D{FTF, typeof(By)}(FTF(Bx), By, Bz, Ex, Ey, Ez, n, ux, uy, uz, Pe)
+    return HybridFields1D{FTF, typeof(By)}(FTF(Bx), By, Bz, Ex, Ey, Ez, n, ux, uy, uz, Pe, Pe_par, Pe_perp)
 end
 
 """
@@ -118,7 +132,8 @@ function create_dense_grid_1d3v(
         periodic_x::Bool = true,
         periodic_v::Bool = false,
         low_storage::Bool = false,
-        P::Int = 4
+        P::Int = 4,
+        electron_model::Symbol = :isothermal
     )
     P >= 2 || throw(ArgumentError("P must be at least 2, got $P"))
     nvx, nvy, nvz = Nv isa Int ? (Nv, Nv, Nv) : Nv
@@ -238,7 +253,7 @@ function create_dense_grid_1d3v(
     KernelAbstractions.copyto!(backend, neighbors, neighbors_host)
 
     pool = PhaseSpacePool1D3V(f, f0, rhs, block_coords, neighbors, f_bc_left, f_bc_right)
-    fields = allocate_fields_1d(backend, Nx; FTF = FTF, Bx = Bx, P = P)
+    fields = allocate_fields_1d(backend, Nx; FTF = FTF, Bx = Bx, P = P, electron_model = electron_model)
 
     # Empty free list for dense grid
     free_list = KernelAbstractions.zeros(backend, Int32, 0)

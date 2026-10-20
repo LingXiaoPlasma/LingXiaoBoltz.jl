@@ -4,11 +4,12 @@ using StaticArrays
 using KernelAbstractions
 using ..BasisGLL
 using ..Grids2D
-using ..Workspace: StepWorkspace
+using ..Workspace: StepWorkspace, validate_electron_model
 
 export spatial_derivative_gll_2d_x!,
     spatial_derivative_gll_2d_y!,
     compute_ohm_electric_field_2d!,
+    cgl_pressure_divergence_2d!,
     faraday_glm_rhs_2d!,
     solve_fields_subcycled_2d!
 
@@ -113,11 +114,96 @@ function spatial_derivative_gll_2d_y!(
 end
 
 """
+    cgl_pressure_divergence_2d!(Ppx, Ppy, Ppz, fields, basis, dx_inv, dy_inv; B0x=nothing, B0y=nothing, B0z=nothing, periodic=true, work=nothing)
+
+Discretise `∇·P_e` for the CGL pressure tensor in 2D (no z variation).
+"""
+function cgl_pressure_divergence_2d!(
+        Ppx, Ppy, Ppz,
+        fields::HybridFields2D,
+        basis::GLLBasis,
+        dx_inv::Real,
+        dy_inv::Real;
+        B0x::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+        B0y::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+        B0z::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+        periodic::Bool = true,
+        work::Union{Nothing, StepWorkspace} = nothing
+    )
+    Ppar, Pperp = fields.Pe_par, fields.Pe_perp
+    Ppar === nothing && throw(ArgumentError(
+        "electron_model = :cgl requires fields.Pe_par/Pe_perp; allocate the grid with electron_model = :cgl"
+    ))
+    if work === nothing
+        dPperp_x = similar(fields.Bz); dPperp_y = similar(fields.Bz)
+        dD_x = similar(fields.Bz); dD_y = similar(fields.Bz)
+        dbx_dx = similar(fields.Bz); dbx_dy = similar(fields.Bz)
+        dby_dx = similar(fields.Bz); dby_dy = similar(fields.Bz)
+        dbz_dx = similar(fields.Bz); dbz_dy = similar(fields.Bz)
+        D = similar(fields.Bz)
+    else
+        dPperp_x = work.d_dx; dPperp_y = work.d_dy
+        dD_x = work.d_dz; dD_y = work.d_extra[1]
+        dbx_dx = work.d_extra[2]; dbx_dy = work.d_extra[3]
+        dby_dx = work.d_extra[4]; dby_dy = work.d_extra[5]
+        dbz_dx = work.d_extra[6]; dbz_dy = work.d_extra[7]
+        D = work.d_extra[8]
+    end
+
+    Nx, Ny = size(fields.Bx, 3), size(fields.Bx, 4)
+    P = length(basis.ξ)
+
+    # b stored in the outputs as scratch; anisotropy in D.
+    for iy in 1:Ny, ix in 1:Nx, ay in 1:P, ax in 1:P
+        b0x = B0x === nothing ? zero(eltype(fields.Bx)) : eltype(fields.Bx)(B0x[ax, ay, ix, iy])
+        b0y = B0y === nothing ? zero(eltype(fields.Bx)) : eltype(fields.Bx)(B0y[ax, ay, ix, iy])
+        b0z = B0z === nothing ? zero(eltype(fields.Bx)) : eltype(fields.Bx)(B0z[ax, ay, ix, iy])
+        bx = fields.Bx[ax, ay, ix, iy] + b0x
+        by = fields.By[ax, ay, ix, iy] + b0y
+        bz = fields.Bz[ax, ay, ix, iy] + b0z
+        invB = inv(max(sqrt(bx * bx + by * by + bz * bz), floatmin(eltype(fields.Bx))))
+        Ppx[ax, ay, ix, iy] = bx * invB
+        Ppy[ax, ay, ix, iy] = by * invB
+        Ppz[ax, ay, ix, iy] = bz * invB
+        D[ax, ay, ix, iy] = Ppar[ax, ay, ix, iy] - Pperp[ax, ay, ix, iy]
+    end
+
+    spatial_derivative_gll_2d_x!(dPperp_x, Pperp, basis, dx_inv; periodic = periodic)
+    spatial_derivative_gll_2d_y!(dPperp_y, Pperp, basis, dy_inv; periodic = periodic)
+    spatial_derivative_gll_2d_x!(dD_x, D, basis, dx_inv; periodic = periodic)
+    spatial_derivative_gll_2d_y!(dD_y, D, basis, dy_inv; periodic = periodic)
+    spatial_derivative_gll_2d_x!(dbx_dx, Ppx, basis, dx_inv; periodic = periodic)
+    spatial_derivative_gll_2d_y!(dbx_dy, Ppx, basis, dy_inv; periodic = periodic)
+    spatial_derivative_gll_2d_x!(dby_dx, Ppy, basis, dx_inv; periodic = periodic)
+    spatial_derivative_gll_2d_y!(dby_dy, Ppy, basis, dy_inv; periodic = periodic)
+    spatial_derivative_gll_2d_x!(dbz_dx, Ppz, basis, dx_inv; periodic = periodic)
+    spatial_derivative_gll_2d_y!(dbz_dy, Ppz, basis, dy_inv; periodic = periodic)
+
+    for iy in 1:Ny, ix in 1:Nx, ay in 1:P, ax in 1:P
+        bx = Ppx[ax, ay, ix, iy]
+        by = Ppy[ax, ay, ix, iy]
+        bz = Ppz[ax, ay, ix, iy]
+        Dv = D[ax, ay, ix, iy]
+        divb = dbx_dx[ax, ay, ix, iy] + dby_dy[ax, ay, ix, iy]
+        bsD = bx * dD_x[ax, ay, ix, iy] + by * dD_y[ax, ay, ix, iy]
+        bdbx = bx * dbx_dx[ax, ay, ix, iy] + by * dbx_dy[ax, ay, ix, iy]
+        bdby = bx * dby_dx[ax, ay, ix, iy] + by * dby_dy[ax, ay, ix, iy]
+        bdbz = bx * dbz_dx[ax, ay, ix, iy] + by * dbz_dy[ax, ay, ix, iy]
+        Ppx[ax, ay, ix, iy] = dPperp_x[ax, ay, ix, iy] + bx * bsD + Dv * (divb * bx + bdbx)
+        Ppy[ax, ay, ix, iy] = dPperp_y[ax, ay, ix, iy] + by * bsD + Dv * (divb * by + bdby)
+        Ppz[ax, ay, ix, iy] = bz * bsD + Dv * (divb * bz + bdbz)
+    end
+    return nothing
+end
+
+"""
     compute_ohm_electric_field_2d!(fields, basis, dx_inv, dy_inv; Te=0.0, eta=0.0, n_floor=1e-4, periodic=true)
 
 Compute 2D Generalized Ohm's Law:
 E = - u_i × B + (J × B) / n - ∇P_e / n + η J
 with 2D curl: J = ∇ × B = (∂Bz/∂y, -∂Bz/∂x, ∂By/∂x - ∂Bx/∂y).
+
+`electron_model` selects the pressure closure (`:isothermal`, `:pe`, `:cgl`).
 """
 function compute_ohm_electric_field_2d!(
         fields::HybridFields2D{FTF},
@@ -131,9 +217,12 @@ function compute_ohm_electric_field_2d!(
         B0x::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
         B0y::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
         B0z::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+        electron_model::Symbol = :isothermal,
         work::Union{Nothing, StepWorkspace} = nothing
     ) where {FTF}
-    if work === nothing
+    validate_electron_model(electron_model)
+    cgl = electron_model === :cgl
+    if work === nothing || cgl
         dBz_dy = similar(fields.Bz)
         dBz_dx = similar(fields.Bz)
         dBy_dx = similar(fields.By)
@@ -154,9 +243,14 @@ function compute_ohm_electric_field_2d!(
     spatial_derivative_gll_2d_x!(dBy_dx, fields.By, basis, dx_inv; periodic = periodic)
     spatial_derivative_gll_2d_y!(dBx_dy, fields.Bx, basis, dy_inv; periodic = periodic)
 
-    if Te > 0.0
-        spatial_derivative_gll_2d_x!(dn_dx, fields.n, basis, dx_inv; periodic = periodic)
-        spatial_derivative_gll_2d_y!(dn_dy, fields.n, basis, dy_inv; periodic = periodic)
+    if electron_model === :isothermal
+        if Te > 0.0
+            spatial_derivative_gll_2d_x!(dn_dx, fields.n, basis, dx_inv; periodic = periodic)
+            spatial_derivative_gll_2d_y!(dn_dy, fields.n, basis, dy_inv; periodic = periodic)
+        end
+    elseif electron_model === :pe
+        spatial_derivative_gll_2d_x!(dn_dx, fields.Pe, basis, dx_inv; periodic = periodic)
+        spatial_derivative_gll_2d_y!(dn_dy, fields.Pe, basis, dy_inv; periodic = periodic)
     end
 
     Nx, Ny = size(fields.Bx, 3), size(fields.Bx, 4)
@@ -165,6 +259,14 @@ function compute_ohm_electric_field_2d!(
     eta_val = FTF(eta)
 
     P = length(basis.ξ)
+
+    pdiv = cgl ? (similar(fields.Bz), similar(fields.Bz), similar(fields.Bz)) : nothing
+    if cgl
+        cgl_pressure_divergence_2d!(
+            pdiv[1], pdiv[2], pdiv[3], fields, basis, dx_inv, dy_inv;
+            B0x = B0x, B0y = B0y, B0z = B0z, periodic = periodic, work = work
+        )
+    end
     for iy in 1:Ny, ix in 1:Nx, ay in 1:P, ax in 1:P
         n_val = fields.n[ax, ay, ix, iy]
         w_hall = n_val > zero(FTF) ? FTF(n_val / (n_val^2 + floor_val)) : zero(FTF)
@@ -197,9 +299,20 @@ function compute_ohm_electric_field_2d!(
         hall_y = (jz * bx - jx * bz) * w_hall
         hall_z = (jx * by - jy * bx) * w_hall
 
-        # 3. Electron pressure gradient: - ∇Pe / n = - Te ∇n * w_hall
-        pe_x = Te_val > 0.0 ? -Te_val * dn_dx[ax, ay, ix, iy] * w_hall : zero(FTF)
-        pe_y = Te_val > 0.0 ? -Te_val * dn_dy[ax, ay, ix, iy] * w_hall : zero(FTF)
+        # 3. Electron pressure gradient: - ∇Pe / n
+        if cgl
+            pe_x = -pdiv[1][ax, ay, ix, iy] * w_hall
+            pe_y = -pdiv[2][ax, ay, ix, iy] * w_hall
+            pe_z = -pdiv[3][ax, ay, ix, iy] * w_hall
+        elseif electron_model === :pe
+            pe_x = -dn_dx[ax, ay, ix, iy] * w_hall
+            pe_y = -dn_dy[ax, ay, ix, iy] * w_hall
+            pe_z = zero(FTF)
+        else
+            pe_x = Te_val > 0.0 ? -Te_val * dn_dx[ax, ay, ix, iy] * w_hall : zero(FTF)
+            pe_y = Te_val > 0.0 ? -Te_val * dn_dy[ax, ay, ix, iy] * w_hall : zero(FTF)
+            pe_z = zero(FTF)
+        end
 
         # 4. Resistive term: η J
         res_x = eta_val * jx
@@ -208,7 +321,7 @@ function compute_ohm_electric_field_2d!(
 
         fields.Ex[ax, ay, ix, iy] = vxB_x + hall_x + pe_x + res_x
         fields.Ey[ax, ay, ix, iy] = vxB_y + hall_y + pe_y + res_y
-        fields.Ez[ax, ay, ix, iy] = vxB_z + hall_z + res_z
+        fields.Ez[ax, ay, ix, iy] = vxB_z + hall_z + res_z + pe_z
     end
 
     return nothing
@@ -294,6 +407,7 @@ function solve_fields_subcycled_2d!(
         B0y::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
         B0z::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
         post_stage_callback!::F = nothing,
+        electron_model::Symbol = :isothermal,
         work::Union{Nothing, StepWorkspace} = nothing
     ) where {FTF, F}
     dt_sub = FTF(dt_macro / n_sub)
@@ -323,7 +437,7 @@ function solve_fields_subcycled_2d!(
         compute_ohm_electric_field_2d!(
             fields, basis, grid.dx_inv, grid.dy_inv;
             Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-            B0x = B0x, B0y = B0y, B0z = B0z, work = work
+            B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model
         )
         if post_stage_callback! !== nothing
             post_stage_callback!(fields)
@@ -341,7 +455,7 @@ function solve_fields_subcycled_2d!(
         compute_ohm_electric_field_2d!(
             fields, basis, grid.dx_inv, grid.dy_inv;
             Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-            B0x = B0x, B0y = B0y, B0z = B0z, work = work
+            B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model
         )
         if post_stage_callback! !== nothing
             post_stage_callback!(fields)
@@ -359,7 +473,7 @@ function solve_fields_subcycled_2d!(
         compute_ohm_electric_field_2d!(
             fields, basis, grid.dx_inv, grid.dy_inv;
             Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-            B0x = B0x, B0y = B0y, B0z = B0z, work = work
+            B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model
         )
         if post_stage_callback! !== nothing
             post_stage_callback!(fields)
@@ -378,7 +492,7 @@ function solve_fields_subcycled_2d!(
     compute_ohm_electric_field_2d!(
         fields, basis, grid.dx_inv, grid.dy_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-        B0x = B0x, B0y = B0y, B0z = B0z, work = work
+        B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model
     )
     if post_stage_callback! !== nothing
         post_stage_callback!(fields)

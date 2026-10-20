@@ -54,8 +54,15 @@ struct HybridFields3D{FTF, A <: AbstractArray{FTF, 6}}
     uy::A
     uz::A
     Pe::A
+    Pe_par::Union{Nothing, A}   # CGL parallel electron pressure (nothing = isothermal)
+    Pe_perp::Union{Nothing, A}  # CGL perpendicular electron pressure
 end
 Adapt.@adapt_structure HybridFields3D
+
+# Backwards-compatible constructor: the pre-M44 twelve-argument form leaves the
+# anisotropic pressure arrays unallocated (isothermal closure).
+HybridFields3D(Bx, By::A, Bz, psi, Ex, Ey, Ez, n, ux, uy, uz, Pe) where {A} =
+    HybridFields3D{eltype(Pe), A}(Bx, By, Bz, psi, Ex, Ey, Ez, n, ux, uy, uz, Pe, nothing, nothing)
 
 """
     PhaseSpacePool3D3V
@@ -88,7 +95,12 @@ Adapt.@adapt_structure PhaseSpacePool3D3V
 
 Allocate all macroscopic 3D electromagnetic fields and moments on target backend.
 """
-function allocate_fields_3d(backend, Nx::Integer, Ny::Integer, Nz::Integer; FTF::Type = Float64, P::Int = 4)
+function allocate_fields_3d(
+        backend, Nx::Integer, Ny::Integer, Nz::Integer;
+        FTF::Type = Float64, P::Int = 4,
+        electron_model::Symbol = :isothermal
+    )
+    anisotropic = electron_model !== :isothermal
     Bx = KernelAbstractions.zeros(backend, FTF, P, P, P, Nx, Ny, Nz)
     By = KernelAbstractions.zeros(backend, FTF, P, P, P, Nx, Ny, Nz)
     Bz = KernelAbstractions.zeros(backend, FTF, P, P, P, Nx, Ny, Nz)
@@ -101,8 +113,10 @@ function allocate_fields_3d(backend, Nx::Integer, Ny::Integer, Nz::Integer; FTF:
     uy = KernelAbstractions.zeros(backend, FTF, P, P, P, Nx, Ny, Nz)
     uz = KernelAbstractions.zeros(backend, FTF, P, P, P, Nx, Ny, Nz)
     Pe = KernelAbstractions.zeros(backend, FTF, P, P, P, Nx, Ny, Nz)
+    Pe_par = anisotropic ? KernelAbstractions.zeros(backend, FTF, P, P, P, Nx, Ny, Nz) : nothing
+    Pe_perp = anisotropic ? KernelAbstractions.zeros(backend, FTF, P, P, P, Nx, Ny, Nz) : nothing
 
-    return HybridFields3D(Bx, By, Bz, psi, Ex, Ey, Ez, n, ux, uy, uz, Pe)
+    return HybridFields3D(Bx, By, Bz, psi, Ex, Ey, Ez, n, ux, uy, uz, Pe, Pe_par, Pe_perp)
 end
 
 """
@@ -130,7 +144,8 @@ function create_dense_grid_3d3v(
         periodic_z::Bool = true,
         periodic_v::Bool = false,
         low_storage::Bool = false,
-        P::Int = 4
+        P::Int = 4,
+        electron_model::Symbol = :isothermal
     )
     P >= 2 || throw(ArgumentError("P must be at least 2, got $P"))
     nvx, nvy, nvz = Nv isa Integer ? (Nv, Nv, Nv) : Nv
@@ -234,7 +249,7 @@ function create_dense_grid_3d3v(
         f, f0, rhs, block_coords, neighbors,
         f_bc_x_left, f_bc_x_right, f_bc_y_left, f_bc_y_right, f_bc_z_left, f_bc_z_right
     )
-    fields = allocate_fields_3d(backend, Nx, Ny, Nz; FTF = FTF, P = P)
+    fields = allocate_fields_3d(backend, Nx, Ny, Nz; FTF = FTF, P = P, electron_model = electron_model)
     free_list = KernelAbstractions.zeros(backend, Int32, 0)
     mgr = BlockManager(total_blocks, total_blocks, free_list)
 

@@ -5,7 +5,29 @@ using ..Grids: HybridFields1D, PhaseSpacePool1D3V
 using ..Grids2D: HybridFields2D, PhaseSpacePool2D3V
 using ..Grids3D: HybridFields3D, PhaseSpacePool3D3V
 
-export StepWorkspace, create_step_workspace, empty_step_workspace, collision_workspace!
+export StepWorkspace, create_step_workspace, empty_step_workspace, collision_workspace!,
+    validate_electron_model
+
+"""
+    validate_electron_model(model::Symbol)
+
+Check that `model` names a supported electron-pressure closure.
+
+Supported models are `:isothermal` (default, `Pe = n Te`), `:pe` (differentiate the
+`fields.Pe` array) and `:cgl` (double-adiabatic tensor `Pe_par`/`Pe_perp`).
+`:inertial` is reserved but not implemented; it fails loudly rather than silently
+degrading to the isothermal closure.
+"""
+@inline function validate_electron_model(model::Symbol)
+    model in (:isothermal, :pe, :cgl) && return nothing
+    if model === :inertial
+        throw(ArgumentError(
+            "electron_model = :inertial is not available yet; use :cgl. " *
+                "The electron-inertia term is deferred (see plans/PHASE11_PLAN.md, M44 risk register)."
+        ))
+    end
+    throw(ArgumentError("unknown electron_model = :$model (use :isothermal, :pe or :cgl)"))
+end
 
 """
     StepWorkspace{FT, A, F}
@@ -33,7 +55,9 @@ mutable struct StepWorkspace{FT, A, F}
     d_dx::A
     d_dy::A
     d_dz::A
-    d_extra::NTuple{9, A}
+    # 12 shared SBP derivative slots; 1-9 are used by the isothermal Faraday/GLM/Ohm
+    # kernels, 10-12 are reserved for the CGL pressure-tensor divergence.
+    d_extra::NTuple{12, A}
     R_raw::Union{Nothing, F}
     coll_bufs::Union{Nothing, NTuple{3, F}}
     A_solve::Union{Nothing, Matrix{FT}}
@@ -59,7 +83,7 @@ function create_step_workspace(backend, fields, pool)
         (make(), make(), make(), make()),
         (make(), make(), make(), make()),
         make(), make(), make(),
-        ntuple(_ -> make(), 9),
+        ntuple(_ -> make(), 12),
         nothing, nothing,
         nothing
     )
@@ -75,7 +99,7 @@ function empty_step_workspace(FT::Type = Float64)
     e = Vector{FT}()
     return StepWorkspace{FT, Vector{FT}, Array{FT, 5}}(
         (e, e, e), (e, e, e, e), (e, e, e, e),
-        e, e, e, ntuple(_ -> e, 9), nothing, nothing, nothing
+        e, e, e, ntuple(_ -> e, 12), nothing, nothing, nothing
     )
 end
 

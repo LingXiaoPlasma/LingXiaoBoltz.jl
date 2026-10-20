@@ -302,6 +302,9 @@ function compute_energy_partition(
     E_mag = 0.0
     E_elec = 0.0
     total_mass = 0.0
+    E_pe_par = 0.0
+    E_pe_perp = 0.0
+    has_cgl = fields.Pe_par !== nothing
     Bx_const = grid.Bx
 
     for ix in 1:Nx, α in 1:4
@@ -311,6 +314,11 @@ function compute_energy_partition(
         E_mag += 0.5 * wt * B_sq
         E_elec += 0.5 * wt * E_sq
         total_mass += wt * fields.n[α, ix]
+        if has_cgl
+            # Energy of an anisotropic bi-Maxwellian: (1/2) P_par + P_perp per unit volume.
+            E_pe_par += 0.5 * wt * fields.Pe_par[α, ix]
+            E_pe_perp += wt * fields.Pe_perp[α, ix]
+        end
     end
 
     # 2. Ion kinetic energy: ½ ∫ v² f d³v dx
@@ -334,10 +342,14 @@ function compute_energy_partition(
         end
     end
 
-    E_fluid = (Te > 0.0) ? (Float64(Te) / (Float64(gamma_e) - 1.0)) * total_mass : 0.0
+    E_fluid = has_cgl ? (E_pe_par + E_pe_perp) :
+        ((Te > 0.0) ? (Float64(Te) / (Float64(gamma_e) - 1.0)) * total_mass : 0.0)
     E_tot = E_kin + E_mag + E_elec + E_fluid
 
-    return (E_tot = E_tot, E_kin = E_kin, E_mag = E_mag, E_elec = E_elec, E_fluid = E_fluid)
+    return (
+        E_tot = E_tot, E_kin = E_kin, E_mag = E_mag, E_elec = E_elec, E_fluid = E_fluid,
+        E_pe_par = E_pe_par, E_pe_perp = E_pe_perp,
+    )
 end
 
 function compute_energy_partition(
@@ -358,6 +370,9 @@ function compute_energy_partition(
     E_mag = 0.0
     E_elec = 0.0
     total_mass = 0.0
+    E_pe_par = 0.0
+    E_pe_perp = 0.0
+    has_cgl = fields.Pe_par !== nothing
 
     for iy in 1:Ny, ix in 1:Nx, αy in 1:4, αx in 1:4
         wt = w[αx] * w[αy] * dxy_factor
@@ -366,6 +381,10 @@ function compute_energy_partition(
         E_mag += 0.5 * wt * B_sq
         E_elec += 0.5 * wt * E_sq
         total_mass += wt * fields.n[αx, αy, ix, iy]
+        if has_cgl
+            E_pe_par += 0.5 * wt * fields.Pe_par[αx, αy, ix, iy]
+            E_pe_perp += wt * fields.Pe_perp[αx, αy, ix, iy]
+        end
     end
 
     E_kin = 0.0
@@ -388,10 +407,14 @@ function compute_energy_partition(
         end
     end
 
-    E_fluid = (Te > 0.0) ? (Float64(Te) / (Float64(gamma_e) - 1.0)) * total_mass : 0.0
+    E_fluid = has_cgl ? (E_pe_par + E_pe_perp) :
+        ((Te > 0.0) ? (Float64(Te) / (Float64(gamma_e) - 1.0)) * total_mass : 0.0)
     E_tot = E_kin + E_mag + E_elec + E_fluid
 
-    return (E_tot = E_tot, E_kin = E_kin, E_mag = E_mag, E_elec = E_elec, E_fluid = E_fluid)
+    return (
+        E_tot = E_tot, E_kin = E_kin, E_mag = E_mag, E_elec = E_elec, E_fluid = E_fluid,
+        E_pe_par = E_pe_par, E_pe_perp = E_pe_perp,
+    )
 end
 
 function compute_energy_partition(
@@ -412,6 +435,9 @@ function compute_energy_partition(
     E_mag = 0.0
     E_elec = 0.0
     total_mass = 0.0
+    E_pe_par = 0.0
+    E_pe_perp = 0.0
+    has_cgl = fields.Pe_par !== nothing
 
     for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx, αz in 1:4, αy in 1:4, αx in 1:4
         wt = w[αx] * w[αy] * w[αz] * dxyz_factor
@@ -420,6 +446,10 @@ function compute_energy_partition(
         E_mag += 0.5 * wt * B_sq
         E_elec += 0.5 * wt * E_sq
         total_mass += wt * fields.n[αx, αy, αz, ix, iy, iz]
+        if has_cgl
+            E_pe_par += 0.5 * wt * fields.Pe_par[αx, αy, αz, ix, iy, iz]
+            E_pe_perp += wt * fields.Pe_perp[αx, αy, αz, ix, iy, iz]
+        end
     end
 
     E_kin = 0.0
@@ -442,10 +472,14 @@ function compute_energy_partition(
         end
     end
 
-    E_fluid = (Te > 0.0) ? (Float64(Te) / (Float64(gamma_e) - 1.0)) * total_mass : 0.0
+    E_fluid = has_cgl ? (E_pe_par + E_pe_perp) :
+        ((Te > 0.0) ? (Float64(Te) / (Float64(gamma_e) - 1.0)) * total_mass : 0.0)
     E_tot = E_kin + E_mag + E_elec + E_fluid
 
-    return (E_tot = E_tot, E_kin = E_kin, E_mag = E_mag, E_elec = E_elec, E_fluid = E_fluid)
+    return (
+        E_tot = E_tot, E_kin = E_kin, E_mag = E_mag, E_elec = E_elec, E_fluid = E_fluid,
+        E_pe_par = E_pe_par, E_pe_perp = E_pe_perp,
+    )
 end
 
 function compute_energy_partition(sim::Simulation; Te::Union{Nothing, Real} = nothing, gamma_e::Real = 5 / 3)
@@ -561,7 +595,12 @@ mutable struct ConservationCallback <: AbstractCallback
     times::Vector{Float64}
     mass_history::Vector{Float64}
     momentum_history::Vector{SVector{3, Float64}}
-    energy_history::Vector{NamedTuple{(:E_tot, :E_kin, :E_mag, :E_elec, :E_fluid), NTuple{5, Float64}}}
+    energy_history::Vector{
+        @NamedTuple{
+            E_tot::Float64, E_kin::Float64, E_mag::Float64, E_elec::Float64, E_fluid::Float64,
+            E_pe_par::Float64, E_pe_perp::Float64,
+        },
+    }
     mass_drift::Vector{Float64}
     energy_drift::Vector{Float64}
     verbose::Bool
@@ -575,7 +614,7 @@ function ConservationCallback(; interval::Int = 10, dt_interval::Real = 0.0, ver
         Float64[],
         Float64[],
         SVector{3, Float64}[],
-        NamedTuple{(:E_tot, :E_kin, :E_mag, :E_elec, :E_fluid), NTuple{5, Float64}}[],
+        eltype(fieldtype(ConservationCallback, :energy_history))[],
         Float64[],
         Float64[],
         verbose

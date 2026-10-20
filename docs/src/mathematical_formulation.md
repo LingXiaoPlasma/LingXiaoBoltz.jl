@@ -53,6 +53,50 @@ where:
 - $P_e = n_e k_B T_e$ is the electron scalar pressure (assuming isothermal or adiabatic electrons, $P_e \propto n_e^\gamma$).
 - $\mathbf{J} = \frac{1}{\mu_0} \nabla \times \mathbf{B}$ is the total electric current.
 
+### 3.1 Electron pressure closures (`electron_model`)
+
+The closure is selected when the grid is allocated (`Simulation(...; electron_model = ...)`)
+and is carried through every stepper as a keyword argument.
+
+| `electron_model` | Pressure term in Ohm's law | Storage |
+| :--- | :--- | :--- |
+| `:isothermal` (default) | $-\dfrac{T_e}{n}\nabla n$ | scalar `Te`, no extra arrays |
+| `:pe` | $-\dfrac{1}{n}\nabla P_e$ | `fields.Pe` array |
+| `:cgl` | $-\dfrac{1}{n}\nabla\cdot\mathbf{P}_e$ | `fields.Pe_par`, `fields.Pe_perp` |
+| `:inertial` | reserved (raises `ArgumentError`) | — |
+
+For `:cgl` the electron pressure is the double-adiabatic tensor
+
+$$\mathbf{P}_e = P_{e\perp}\,\mathbf{I} + (P_{e\parallel} - P_{e\perp})\,\mathbf{b}\otimes\mathbf{b},
+\qquad \mathbf{b} = \mathbf{B}/\lvert\mathbf{B}\rvert,$$
+
+advanced by advecting its adiabatic invariants with the electron flow
+$\mathbf{u}_e = \mathbf{u}_i - \mathbf{J}/n$:
+
+$$\frac{D}{Dt}\!\left(\frac{P_{e\parallel} B^2}{n^3}\right) = 0, \qquad
+\frac{D}{Dt}\!\left(\frac{P_{e\perp}}{n B}\right) = 0, \qquad
+\frac{D}{Dt} = \partial_t + \mathbf{u}_e\cdot\nabla .$$
+
+The divergence is expanded with the existing SBP derivatives,
+
+$$\nabla\cdot\mathbf{P}_e = \nabla P_{e\perp} + \mathbf{b}\,\partial_s(P_{e\parallel}-P_{e\perp})
++ (P_{e\parallel}-P_{e\perp})\bigl[(\nabla\cdot\mathbf{b})\,\mathbf{b} + (\mathbf{b}\cdot\nabla)\mathbf{b}\bigr],$$
+
+so that its parallel projection reproduces the mirror-force identity
+
+$$\mathbf{b}\cdot(\nabla\cdot\mathbf{P}_e) = \partial_s P_{e\parallel}
+- (P_{e\parallel}-P_{e\perp})\,\mathbf{b}\cdot\nabla\ln B .$$
+
+Both invariants are advected with `n_sub` sub-steps per macro step and the pressures are
+clamped at zero, which keeps `min P_par, P_perp >= 0` under refinement.  The energy
+partition (`compute_energy_partition`) then reports
+
+$$E_{pe,\parallel} = \tfrac12\int P_{e\parallel}\,dV, \qquad
+E_{pe,\perp} = \int P_{e\perp}\,dV, \qquad E_\text{fluid} = E_{pe,\parallel} + E_{pe,\perp},$$
+
+replacing the scalar $T_e/(\gamma_e-1)\int n\,dV$ term.  With `:isothermal` both new terms
+are exactly zero and the previous energy accounting is unchanged.
+
 ---
 
 ## 4. Hyperbolic Dedner GLM Divergence Cleaning

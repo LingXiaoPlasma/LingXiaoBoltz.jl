@@ -162,6 +162,10 @@ using VlasovDG
         include("test_allocations.jl")
     end
 
+    @testset "Electron Closure" begin
+        include("test_electron_closure.jl")
+    end
+
     @testset "Aqua QA" begin
         include("test_aqua.jl")
     end

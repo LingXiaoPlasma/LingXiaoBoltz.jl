@@ -4,12 +4,13 @@ using StaticArrays
 using KernelAbstractions
 using ..BasisGLL
 using ..Grids3D
-using ..Workspace: StepWorkspace
+using ..Workspace: StepWorkspace, validate_electron_model
 
 export spatial_derivative_gll_3d_x!,
     spatial_derivative_gll_3d_y!,
     spatial_derivative_gll_3d_z!,
     compute_ohm_electric_field_3d!,
+    cgl_pressure_divergence_3d!,
     faraday_glm_rhs_3d!,
     solve_fields_subcycled_3d!
 
@@ -162,6 +163,96 @@ function spatial_derivative_gll_3d_z!(
 end
 
 """
+    cgl_pressure_divergence_3d!(Ppx, Ppy, Ppz, fields, basis, dx_inv, dy_inv, dz_inv; B0x=nothing, B0y=nothing, B0z=nothing, periodic=true, work=nothing)
+
+Discretise `∇·P_e` for the CGL pressure tensor in 3D.  Fifteen SBP derivative slots are
+required (`work.d_dx/d_dy/d_dz` plus `work.d_extra[1:12]`).
+"""
+function cgl_pressure_divergence_3d!(
+        Ppx, Ppy, Ppz,
+        fields::HybridFields3D,
+        basis::GLLBasis,
+        dx_inv::Real,
+        dy_inv::Real,
+        dz_inv::Real;
+        B0x::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
+        B0y::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
+        B0z::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
+        periodic::Bool = true,
+        work::Union{Nothing, StepWorkspace} = nothing
+    )
+    Ppar, Pperp = fields.Pe_par, fields.Pe_perp
+    Ppar === nothing && throw(ArgumentError(
+        "electron_model = :cgl requires fields.Pe_par/Pe_perp; allocate the grid with electron_model = :cgl"
+    ))
+    if work === nothing
+        dPperp_x = similar(fields.Bz); dPperp_y = similar(fields.Bz); dPperp_z = similar(fields.Bz)
+        dPpar_x = similar(fields.Bz); dPpar_y = similar(fields.Bz); dPpar_z = similar(fields.Bz)
+        dbx_dx = similar(fields.Bz); dbx_dy = similar(fields.Bz); dbx_dz = similar(fields.Bz)
+        dby_dx = similar(fields.Bz); dby_dy = similar(fields.Bz); dby_dz = similar(fields.Bz)
+        dbz_dx = similar(fields.Bz); dbz_dy = similar(fields.Bz); dbz_dz = similar(fields.Bz)
+    else
+        dPperp_x = work.d_dx; dPperp_y = work.d_dy; dPperp_z = work.d_dz
+        dPpar_x = work.d_extra[1]; dPpar_y = work.d_extra[2]; dPpar_z = work.d_extra[3]
+        dbx_dx = work.d_extra[4]; dbx_dy = work.d_extra[5]; dbx_dz = work.d_extra[6]
+        dby_dx = work.d_extra[7]; dby_dy = work.d_extra[8]; dby_dz = work.d_extra[9]
+        dbz_dx = work.d_extra[10]; dbz_dy = work.d_extra[11]; dbz_dz = work.d_extra[12]
+    end
+
+    Nx, Ny, Nz = size(fields.Bx, 4), size(fields.Bx, 5), size(fields.Bx, 6)
+    P = length(basis.ξ)
+
+    # b stored in the outputs as scratch.
+    for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx, az in 1:P, ay in 1:P, ax in 1:P
+        b0x = B0x === nothing ? zero(eltype(fields.Bx)) : eltype(fields.Bx)(B0x[ax, ay, az, ix, iy, iz])
+        b0y = B0y === nothing ? zero(eltype(fields.Bx)) : eltype(fields.Bx)(B0y[ax, ay, az, ix, iy, iz])
+        b0z = B0z === nothing ? zero(eltype(fields.Bx)) : eltype(fields.Bx)(B0z[ax, ay, az, ix, iy, iz])
+        bx = fields.Bx[ax, ay, az, ix, iy, iz] + b0x
+        by = fields.By[ax, ay, az, ix, iy, iz] + b0y
+        bz = fields.Bz[ax, ay, az, ix, iy, iz] + b0z
+        invB = inv(max(sqrt(bx * bx + by * by + bz * bz), floatmin(eltype(fields.Bx))))
+        Ppx[ax, ay, az, ix, iy, iz] = bx * invB
+        Ppy[ax, ay, az, ix, iy, iz] = by * invB
+        Ppz[ax, ay, az, ix, iy, iz] = bz * invB
+    end
+
+    spatial_derivative_gll_3d_x!(dPperp_x, Pperp, basis, dx_inv; periodic = periodic)
+    spatial_derivative_gll_3d_y!(dPperp_y, Pperp, basis, dy_inv; periodic = periodic)
+    spatial_derivative_gll_3d_z!(dPperp_z, Pperp, basis, dz_inv; periodic = periodic)
+    spatial_derivative_gll_3d_x!(dPpar_x, Ppar, basis, dx_inv; periodic = periodic)
+    spatial_derivative_gll_3d_y!(dPpar_y, Ppar, basis, dy_inv; periodic = periodic)
+    spatial_derivative_gll_3d_z!(dPpar_z, Ppar, basis, dz_inv; periodic = periodic)
+    spatial_derivative_gll_3d_x!(dbx_dx, Ppx, basis, dx_inv; periodic = periodic)
+    spatial_derivative_gll_3d_y!(dbx_dy, Ppx, basis, dy_inv; periodic = periodic)
+    spatial_derivative_gll_3d_z!(dbx_dz, Ppx, basis, dz_inv; periodic = periodic)
+    spatial_derivative_gll_3d_x!(dby_dx, Ppy, basis, dx_inv; periodic = periodic)
+    spatial_derivative_gll_3d_y!(dby_dy, Ppy, basis, dy_inv; periodic = periodic)
+    spatial_derivative_gll_3d_z!(dby_dz, Ppy, basis, dz_inv; periodic = periodic)
+    spatial_derivative_gll_3d_x!(dbz_dx, Ppz, basis, dx_inv; periodic = periodic)
+    spatial_derivative_gll_3d_y!(dbz_dy, Ppz, basis, dy_inv; periodic = periodic)
+    spatial_derivative_gll_3d_z!(dbz_dz, Ppz, basis, dz_inv; periodic = periodic)
+
+    for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx, az in 1:P, ay in 1:P, ax in 1:P
+        bx = Ppx[ax, ay, az, ix, iy, iz]
+        by = Ppy[ax, ay, az, ix, iy, iz]
+        bz = Ppz[ax, ay, az, ix, iy, iz]
+        Dv = Ppar[ax, ay, az, ix, iy, iz] - Pperp[ax, ay, az, ix, iy, iz]
+        divb = dbx_dx[ax, ay, az, ix, iy, iz] + dby_dy[ax, ay, az, ix, iy, iz] + dbz_dz[ax, ay, az, ix, iy, iz]
+        dD_x = dPpar_x[ax, ay, az, ix, iy, iz] - dPperp_x[ax, ay, az, ix, iy, iz]
+        dD_y = dPpar_y[ax, ay, az, ix, iy, iz] - dPperp_y[ax, ay, az, ix, iy, iz]
+        dD_z = dPpar_z[ax, ay, az, ix, iy, iz] - dPperp_z[ax, ay, az, ix, iy, iz]
+        bsD = bx * dD_x + by * dD_y + bz * dD_z
+        bdbx = bx * dbx_dx[ax, ay, az, ix, iy, iz] + by * dbx_dy[ax, ay, az, ix, iy, iz] + bz * dbx_dz[ax, ay, az, ix, iy, iz]
+        bdby = bx * dby_dx[ax, ay, az, ix, iy, iz] + by * dby_dy[ax, ay, az, ix, iy, iz] + bz * dby_dz[ax, ay, az, ix, iy, iz]
+        bdbz = bx * dbz_dx[ax, ay, az, ix, iy, iz] + by * dbz_dy[ax, ay, az, ix, iy, iz] + bz * dbz_dz[ax, ay, az, ix, iy, iz]
+        Ppx[ax, ay, az, ix, iy, iz] = dPperp_x[ax, ay, az, ix, iy, iz] + bx * bsD + Dv * (divb * bx + bdbx)
+        Ppy[ax, ay, az, ix, iy, iz] = dPperp_y[ax, ay, az, ix, iy, iz] + by * bsD + Dv * (divb * by + bdby)
+        Ppz[ax, ay, az, ix, iy, iz] = dPperp_z[ax, ay, az, ix, iy, iz] + bz * bsD + Dv * (divb * bz + bdbz)
+    end
+    return nothing
+end
+
+"""
     compute_ohm_electric_field_3d!(fields, basis, dx_inv, dy_inv, dz_inv; Te=0.0, eta=0.0, n_floor=1e-4, periodic=true, B0x=nothing, B0y=nothing, B0z=nothing)
 
 Compute 3D Generalized Ohm's Law:
@@ -181,9 +272,12 @@ function compute_ohm_electric_field_3d!(
         B0x::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
         B0y::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
         B0z::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
+        electron_model::Symbol = :isothermal,
         work::Union{Nothing, StepWorkspace} = nothing
     ) where {FTF}
-    if work === nothing
+    validate_electron_model(electron_model)
+    cgl = electron_model === :cgl
+    if work === nothing || cgl
         dBz_dy = similar(fields.Bz)
         dBy_dz = similar(fields.By)
         dBx_dz = similar(fields.Bx)
@@ -212,10 +306,16 @@ function compute_ohm_electric_field_3d!(
     spatial_derivative_gll_3d_x!(dBy_dx, fields.By, basis, dx_inv; periodic = periodic)
     spatial_derivative_gll_3d_y!(dBx_dy, fields.Bx, basis, dy_inv; periodic = periodic)
 
-    if Te > 0.0
-        spatial_derivative_gll_3d_x!(dn_dx, fields.n, basis, dx_inv; periodic = periodic)
-        spatial_derivative_gll_3d_y!(dn_dy, fields.n, basis, dy_inv; periodic = periodic)
-        spatial_derivative_gll_3d_z!(dn_dz, fields.n, basis, dz_inv; periodic = periodic)
+    if electron_model === :isothermal
+        if Te > 0.0
+            spatial_derivative_gll_3d_x!(dn_dx, fields.n, basis, dx_inv; periodic = periodic)
+            spatial_derivative_gll_3d_y!(dn_dy, fields.n, basis, dy_inv; periodic = periodic)
+            spatial_derivative_gll_3d_z!(dn_dz, fields.n, basis, dz_inv; periodic = periodic)
+        end
+    elseif electron_model === :pe
+        spatial_derivative_gll_3d_x!(dn_dx, fields.Pe, basis, dx_inv; periodic = periodic)
+        spatial_derivative_gll_3d_y!(dn_dy, fields.Pe, basis, dy_inv; periodic = periodic)
+        spatial_derivative_gll_3d_z!(dn_dz, fields.Pe, basis, dz_inv; periodic = periodic)
     end
 
     Nx, Ny, Nz = size(fields.Bx, 4), size(fields.Bx, 5), size(fields.Bx, 6)
@@ -224,6 +324,14 @@ function compute_ohm_electric_field_3d!(
     eta_val = FTF(eta)
 
     P = length(basis.ξ)
+
+    pdiv = cgl ? (similar(fields.Bz), similar(fields.Bz), similar(fields.Bz)) : nothing
+    if cgl
+        cgl_pressure_divergence_3d!(
+            pdiv[1], pdiv[2], pdiv[3], fields, basis, dx_inv, dy_inv, dz_inv;
+            B0x = B0x, B0y = B0y, B0z = B0z, periodic = periodic, work = work
+        )
+    end
     for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx, az in 1:P, ay in 1:P, ax in 1:P
         n_val = fields.n[ax, ay, az, ix, iy, iz]
         # Regularized Hall weighting: w_hall = n / (n^2 + n_floor) which behaves as 1/n for n >> n_floor and -> 0 for n -> 0
@@ -257,10 +365,20 @@ function compute_ohm_electric_field_3d!(
         hall_y = (jz * bx - jx * bz) * w_hall
         hall_z = (jx * by - jy * bx) * w_hall
 
-        # 3. Electron pressure gradient: - ∇Pe / n = - Te ∇n * w_hall
-        pe_x = Te_val > 0.0 ? -Te_val * dn_dx[ax, ay, az, ix, iy, iz] * w_hall : zero(FTF)
-        pe_y = Te_val > 0.0 ? -Te_val * dn_dy[ax, ay, az, ix, iy, iz] * w_hall : zero(FTF)
-        pe_z = Te_val > 0.0 ? -Te_val * dn_dz[ax, ay, az, ix, iy, iz] * w_hall : zero(FTF)
+        # 3. Electron pressure gradient: - ∇Pe / n
+        if cgl
+            pe_x = -pdiv[1][ax, ay, az, ix, iy, iz] * w_hall
+            pe_y = -pdiv[2][ax, ay, az, ix, iy, iz] * w_hall
+            pe_z = -pdiv[3][ax, ay, az, ix, iy, iz] * w_hall
+        elseif electron_model === :pe
+            pe_x = -dn_dx[ax, ay, az, ix, iy, iz] * w_hall
+            pe_y = -dn_dy[ax, ay, az, ix, iy, iz] * w_hall
+            pe_z = -dn_dz[ax, ay, az, ix, iy, iz] * w_hall
+        else
+            pe_x = Te_val > 0.0 ? -Te_val * dn_dx[ax, ay, az, ix, iy, iz] * w_hall : zero(FTF)
+            pe_y = Te_val > 0.0 ? -Te_val * dn_dy[ax, ay, az, ix, iy, iz] * w_hall : zero(FTF)
+            pe_z = Te_val > 0.0 ? -Te_val * dn_dz[ax, ay, az, ix, iy, iz] * w_hall : zero(FTF)
+        end
 
         # 4. Resistive term: η J
         res_x = eta_val * jx
@@ -368,6 +486,7 @@ function solve_fields_subcycled_3d!(
         B0y::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
         B0z::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
         post_stage_callback!::F = nothing,
+        electron_model::Symbol = :isothermal,
         work::Union{Nothing, StepWorkspace} = nothing
     ) where {FTF, F}
     dt_sub = FTF(dt_macro / n_sub)
@@ -397,7 +516,7 @@ function solve_fields_subcycled_3d!(
         compute_ohm_electric_field_3d!(
             fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
             Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-            B0x = B0x, B0y = B0y, B0z = B0z, work = work
+            B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model
         )
         if post_stage_callback! !== nothing
             post_stage_callback!(fields)
@@ -415,7 +534,7 @@ function solve_fields_subcycled_3d!(
         compute_ohm_electric_field_3d!(
             fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
             Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-            B0x = B0x, B0y = B0y, B0z = B0z, work = work
+            B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model
         )
         if post_stage_callback! !== nothing
             post_stage_callback!(fields)
@@ -433,7 +552,7 @@ function solve_fields_subcycled_3d!(
         compute_ohm_electric_field_3d!(
             fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
             Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-            B0x = B0x, B0y = B0y, B0z = B0z, work = work
+            B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model
         )
         if post_stage_callback! !== nothing
             post_stage_callback!(fields)
@@ -452,7 +571,7 @@ function solve_fields_subcycled_3d!(
     compute_ohm_electric_field_3d!(
         fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-        B0x = B0x, B0y = B0y, B0z = B0z, work = work
+        B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model
     )
     if post_stage_callback! !== nothing
         post_stage_callback!(fields)
