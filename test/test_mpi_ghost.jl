@@ -241,6 +241,28 @@ end
         # Vector form (momenta) reduces elementwise through the scalar method.
         pv = global_reduce([1.0, 2.0, 3.0], GHOST_COMM)
         @test pv ≈ [GHOST_NRANKS * 1.0, GHOST_NRANKS * 2.0, GHOST_NRANKS * 3.0]
+
+        # Slice 3: domain totals must be conserved, not just the local sums.  The local
+        # mass moves between ranks through the inter-rank face, so only the reduced value
+        # is meaningful.
+        sim.pool.f .= 0.1 * (GHOST_RANK + 1)
+        mass_a = global_reduce(
+            compute_total_mass(sim.pool, sim.basis, sim.grid, sim.mgr), GHOST_COMM
+        )
+        mom_a = global_reduce(
+            compute_total_momentum(sim.pool, sim.basis, sim.grid, sim.mgr), GHOST_COMM
+        )
+        for _ in 1:3
+            step!(sim; dt = 1.0e-5, halo_begin = begin_fn, halo_wait = wait_fn)
+        end
+        mass_b = global_reduce(
+            compute_total_mass(sim.pool, sim.basis, sim.grid, sim.mgr), GHOST_COMM
+        )
+        mom_b = global_reduce(
+            compute_total_momentum(sim.pool, sim.basis, sim.grid, sim.mgr), GHOST_COMM
+        )
+        @test isapprox(mass_b, mass_a; rtol = 1.0e-12)
+        @test isapprox(mom_b, mom_a; rtol = 1.0e-10, atol = 1.0e-10)
     elseif GHOST_HAS_MPI
         @info "MPI ghost exchange skipped" GHOST_RANK GHOST_NRANKS
     else
