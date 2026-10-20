@@ -3,6 +3,7 @@ module FieldSolver
 using KernelAbstractions
 using ..BasisGLL
 using ..Grids
+using ..Workspace: StepWorkspace
 
 export solve_fields_subcycled!, compute_ohm_electric_field!,
     spatial_derivative_gll!, faraday_rhs!,
@@ -79,12 +80,19 @@ function compute_ohm_electric_field!(
         eta::Real = 0.0,
         n_floor::Real = 1.0e-4,
         periodic::Bool = true,
-        B0_arr::Union{Nothing, AbstractArray{<:Real, 3}} = nothing
+        B0_arr::Union{Nothing, AbstractArray{<:Real, 3}} = nothing,
+        work::Union{Nothing, StepWorkspace} = nothing
     ) where {FTF}
     Nx = size(fields.By, 2)
-    dBy_dx = similar(fields.By)
-    dBz_dx = similar(fields.Bz)
-    dn_dx = similar(fields.n)
+    if work === nothing
+        dBy_dx = similar(fields.By)
+        dBz_dx = similar(fields.Bz)
+        dn_dx = similar(fields.n)
+    else
+        dBy_dx = work.d_dx
+        dBz_dx = work.d_dy
+        dn_dx = work.d_dz
+    end
 
     # Current density: J = ∇ × B1 = (0, -∂Bz/∂x, ∂By/∂x)
     spatial_derivative_gll!(dBy_dx, fields.By, basis, dx_inv; periodic = periodic)
@@ -181,40 +189,48 @@ function solve_fields_subcycled!(
         eta::Real = 0.0,
         n_floor::Real = 1.0e-4,
         periodic::Bool = true,
-        B0_arr::Union{Nothing, AbstractArray{<:Real, 3}} = nothing
+        B0_arr::Union{Nothing, AbstractArray{<:Real, 3}} = nothing,
+        work::Union{Nothing, StepWorkspace} = nothing
     ) where {FTF}
     dt_sub = FTF(dt_macro / n_sub)
 
-    By0 = similar(fields.By)
-    Bz0 = similar(fields.Bz)
-    dBy = similar(fields.By)
-    dBz = similar(fields.Bz)
+    if work === nothing
+        By0 = similar(fields.By)
+        Bz0 = similar(fields.Bz)
+        dBy = similar(fields.By)
+        dBz = similar(fields.Bz)
+    else
+        By0 = work.B_old[2]
+        Bz0 = work.B_old[3]
+        dBy = work.dRHS[2]
+        dBz = work.dRHS[3]
+    end
 
     for _ in 1:n_sub
         copyto!(By0, fields.By)
         copyto!(Bz0, fields.Bz)
 
         # SSP-RK3 Stage 1
-        compute_ohm_electric_field!(fields, basis, dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, B0_arr = B0_arr)
+        compute_ohm_electric_field!(fields, basis, dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, B0_arr = B0_arr, work = work)
         faraday_rhs!(dBy, dBz, fields.Ez, fields.Ey, basis, dx_inv; periodic = periodic)
         fields.By .= By0 .+ dt_sub .* dBy
         fields.Bz .= Bz0 .+ dt_sub .* dBz
 
         # SSP-RK3 Stage 2
-        compute_ohm_electric_field!(fields, basis, dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, B0_arr = B0_arr)
+        compute_ohm_electric_field!(fields, basis, dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, B0_arr = B0_arr, work = work)
         faraday_rhs!(dBy, dBz, fields.Ez, fields.Ey, basis, dx_inv; periodic = periodic)
         fields.By .= FTF(0.75) .* By0 .+ FTF(0.25) .* (fields.By .+ dt_sub .* dBy)
         fields.Bz .= FTF(0.75) .* Bz0 .+ FTF(0.25) .* (fields.Bz .+ dt_sub .* dBz)
 
         # SSP-RK3 Stage 3
-        compute_ohm_electric_field!(fields, basis, dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, B0_arr = B0_arr)
+        compute_ohm_electric_field!(fields, basis, dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, B0_arr = B0_arr, work = work)
         faraday_rhs!(dBy, dBz, fields.Ez, fields.Ey, basis, dx_inv; periodic = periodic)
         fields.By .= FTF(1 / 3) .* By0 .+ FTF(2 / 3) .* (fields.By .+ dt_sub .* dBy)
         fields.Bz .= FTF(1 / 3) .* Bz0 .+ FTF(2 / 3) .* (fields.Bz .+ dt_sub .* dBz)
     end
 
     # Update final electric fields after B is updated
-    compute_ohm_electric_field!(fields, basis, dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, B0_arr = B0_arr)
+    compute_ohm_electric_field!(fields, basis, dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, B0_arr = B0_arr, work = work)
 
     return nothing
 end

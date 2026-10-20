@@ -18,6 +18,7 @@ using ..TimeIntegration: ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, ssp_rk2_low
     ssp_rk3_hybrid_step_3d!, ssp_rk2_lowstorage_hybrid_step_3d!
 using ..SpatialAMR: QuadtreeGrid2D, AMRFields2D, create_quadtree_2d, allocate_amr_fields_2d,
     adapt_grid!, step_amr_fields!
+using ..Workspace: StepWorkspace, create_step_workspace, empty_step_workspace
 import ..IO: save_checkpoint, load_checkpoint, write_vtk_fields, write_vtk_vdf
 
 export Simulation, step!, run_simulation!,
@@ -42,13 +43,14 @@ end
 High-level simulation state container bundling mathematical grid, basis, macroscopic fields,
 phase-space block pool, active block manager, and hierarchical performance timer.
 """
-mutable struct Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend}
+mutable struct Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend, Work}
     grid::Grid
     basis::Basis
     fields::Fields
     pool::Pool
     mgr::Mgr
     backend::Backend
+    work::Work
     t::FT
     step::Int
     dt::FT
@@ -60,14 +62,34 @@ mutable struct Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend}
 end
 
 
-# Outer constructor with 13 arguments (defaults timer to TimerOutput())
+# Outer constructor with 14 arguments (defaults timer to TimerOutput())
+function Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend, Work}(
+        grid, basis, fields, pool, mgr, backend, work::Work,
+        t, step, dt, cfl, n_subcycles, stepper::Symbol,
+        metadata::Dict{String, Any} = Dict{String, Any}()
+    ) where {FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend, Work}
+    return Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend, Work}(
+        grid, basis, fields, pool, mgr, backend, work,
+        t, step, dt, cfl, n_subcycles, stepper, metadata, TimerOutput()
+    )
+end
+
+"""
+    Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend}(grid, basis, fields, pool,
+        mgr, backend, t, step, dt, cfl, n_subcycles, [stepper], [metadata])
+
+Backwards-compatible constructors that derive `Work` from the discretisation and build a
+fresh [`StepWorkspace`](@ref).  Passing the nine `Simulation` type parameters explicitly is
+therefore still valid.
+"""
 function Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend}(
         grid, basis, fields, pool, mgr, backend,
         t, step, dt, cfl, n_subcycles, stepper::Symbol,
         metadata::Dict{String, Any} = Dict{String, Any}()
     ) where {FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend}
-    return Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend}(
-        grid, basis, fields, pool, mgr, backend,
+    work = create_step_workspace(backend, fields, pool)
+    return Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend, typeof(work)}(
+        grid, basis, fields, pool, mgr, backend, work,
         t, step, dt, cfl, n_subcycles, stepper, metadata, TimerOutput()
     )
 end
@@ -77,8 +99,9 @@ function Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend}(
         grid, basis, fields, pool, mgr, backend,
         t, step, dt, cfl, n_subcycles, metadata::Dict{String, Any} = Dict{String, Any}()
     ) where {FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend}
-    return Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend}(
-        grid, basis, fields, pool, mgr, backend,
+    work = create_step_workspace(backend, fields, pool)
+    return Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend, typeof(work)}(
+        grid, basis, fields, pool, mgr, backend, work,
         t, step, dt, cfl, n_subcycles, :ssprk3, metadata, TimerOutput()
     )
 end
@@ -89,8 +112,9 @@ function Simulation(loaded::NamedTuple, backend = CPU())
     FTF = loaded.fields isa HybridFields2D ? eltype(loaded.fields.Bx) : eltype(loaded.fields.By)
     stepper = hasproperty(loaded, :stepper) ? loaded.stepper : :ssprk3
     timer = hasproperty(loaded, :timer) ? loaded.timer : TimerOutput()
-    return Simulation{FT, FTF, typeof(loaded.grid), typeof(loaded.basis), typeof(loaded.fields), typeof(loaded.pool), typeof(loaded.mgr), typeof(backend)}(
-        loaded.grid, loaded.basis, loaded.fields, loaded.pool, loaded.mgr, backend,
+    work = create_step_workspace(backend, loaded.fields, loaded.pool)
+    return Simulation{FT, FTF, typeof(loaded.grid), typeof(loaded.basis), typeof(loaded.fields), typeof(loaded.pool), typeof(loaded.mgr), typeof(backend), typeof(work)}(
+        loaded.grid, loaded.basis, loaded.fields, loaded.pool, loaded.mgr, backend, work,
         loaded.t, loaded.step, loaded.dt, loaded.cfl, loaded.n_subcycles, stepper, loaded.metadata, timer
     )
 end
@@ -208,8 +232,9 @@ function Simulation(
         )
         grid, pool, fields, mgr = tree, res.pool, amr_fields, res.mgr
         meta = Dict{String, Any}("amr" => true, "adapt_interval" => Int(adapt_interval))
-        return Simulation{FT, FTF, typeof(grid), typeof(basis), typeof(fields), typeof(pool), typeof(mgr), typeof(backend)}(
-            grid, basis, fields, pool, mgr, backend,
+        work = empty_step_workspace(FTF)
+        return Simulation{FT, FTF, typeof(grid), typeof(basis), typeof(fields), typeof(pool), typeof(mgr), typeof(backend), typeof(work)}(
+            grid, basis, fields, pool, mgr, backend, work,
             zero(FT), 0, zero(FT), FT(cfl), 1, stepper, meta
         )
     elseif actual_dim == 2
@@ -320,6 +345,7 @@ function step!(
                 use_limiter = apply_limiter,
                 bcs = boundary_cond,
                 timer = sim.timer,
+                work = sim.work,
                 kwargs...
             )
         else
@@ -330,6 +356,7 @@ function step!(
                 use_limiter = apply_limiter,
                 bcs = boundary_cond,
                 timer = sim.timer,
+                work = sim.work,
                 kwargs...
             )
         end
@@ -342,6 +369,7 @@ function step!(
                 bcs = boundary_cond,
                 use_limiter = apply_limiter,
                 timer = sim.timer,
+                work = sim.work,
                 kwargs...
             )
         else
@@ -352,6 +380,7 @@ function step!(
                 bcs = boundary_cond,
                 use_limiter = apply_limiter,
                 timer = sim.timer,
+                work = sim.work,
                 kwargs...
             )
         end
@@ -362,6 +391,7 @@ function step!(
                 dt = actual_dt,
                 use_limiter = apply_limiter,
                 timer = sim.timer,
+                work = sim.work,
                 kwargs...
             )
         elseif sim.stepper == :vlasov_rk3
@@ -371,6 +401,7 @@ function step!(
                 use_limiter = apply_limiter,
                 bc = boundary_cond,
                 timer = sim.timer,
+                work = sim.work,
                 kwargs...
             )
         elseif sim.stepper == :lowstorage_rk2
@@ -381,6 +412,7 @@ function step!(
                 use_limiter = apply_limiter,
                 bc = boundary_cond,
                 timer = sim.timer,
+                work = sim.work,
                 kwargs...
             )
         else
@@ -391,6 +423,7 @@ function step!(
                 use_limiter = apply_limiter,
                 bc = boundary_cond,
                 timer = sim.timer,
+                work = sim.work,
                 kwargs...
             )
         end

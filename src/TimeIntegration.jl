@@ -17,14 +17,9 @@ using ..KernelsVlasov3D
 using ..KernelsMoments3D
 using ..FieldSolver3D
 using ..Obstacles
+using ..Workspace: StepWorkspace
 
 using TimerOutputs: TimerOutputs, TimerOutput, @timeit
-
-export ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, compute_vlasov_dt,
-    ssp_rk2_lowstorage_vlasov_step!, ssp_rk2_lowstorage_hybrid_step!,
-    ssp_rk2_lowstorage_poisson_step!,
-    ssp_rk3_hybrid_step_2d!, ssp_rk2_lowstorage_hybrid_step_2d!,
-    ssp_rk3_hybrid_step_3d!, ssp_rk2_lowstorage_hybrid_step_3d!
 
 macro optional_timeit(to, label, expr)
     return quote
@@ -37,6 +32,97 @@ macro optional_timeit(to, label, expr)
     end
 end
 
+export ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, compute_vlasov_dt,
+    ssp_rk2_lowstorage_vlasov_step!, ssp_rk2_lowstorage_hybrid_step!,
+    ssp_rk2_lowstorage_poisson_step!,
+    ssp_rk3_hybrid_step_2d!, ssp_rk2_lowstorage_hybrid_step_2d!,
+    ssp_rk3_hybrid_step_3d!, ssp_rk2_lowstorage_hybrid_step_3d!
+
+# ---------------------------------------------------------------------------
+# Allocation-free helpers replacing the per-step closures of the hybrid steppers
+# ---------------------------------------------------------------------------
+
+@inline function _update_B_tot!(Bx_tot, By_tot, Bz_tot, fields, B0x, B0y, B0z)
+    if B0x === nothing
+        copyto!(Bx_tot, fields.Bx)
+    else
+        @. Bx_tot = fields.Bx + B0x
+    end
+    if B0y === nothing
+        copyto!(By_tot, fields.By)
+    else
+        @. By_tot = fields.By + B0y
+    end
+    if B0z === nothing
+        copyto!(Bz_tot, fields.Bz)
+    else
+        @. Bz_tot = fields.Bz + B0z
+    end
+    return nothing
+end
+
+@inline function _apply_bc_and_obstacles_2d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
+    if bcs !== nothing
+        @optional_timeit timer "Boundary Conditions" apply_domain_boundaries_2d!(fields, pool, basis, grid, bcs, n_active)
+    end
+    if obstacle !== nothing
+        @optional_timeit timer "Obstacle Masking" begin
+            apply_obstacle_particles_2d!(pool, obstacle, grid, basis, n_active)
+            apply_obstacle_fields_2d!(fields, obstacle, grid, basis)
+        end
+    end
+    return nothing
+end
+
+@inline function _apply_bc_and_obstacles_3d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
+    if bcs !== nothing
+        @optional_timeit timer "Boundary Conditions" apply_domain_boundaries_3d!(fields, pool, basis, grid, bcs, n_active)
+    end
+    if obstacle !== nothing
+        @optional_timeit timer "Obstacle Masking" begin
+            apply_obstacle_particles_3d!(pool, obstacle, grid, basis, n_active)
+            apply_obstacle_fields_3d!(fields, obstacle, grid, basis)
+        end
+    end
+    return nothing
+end
+
+"""
+    PostStage2D / PostStage3D
+
+Immutable (isbits) post-subcycle callbacks applying the immersed obstacle mask and the
+outer field boundary conditions.  They replace the allocating closures previously created
+inside every hybrid time step.
+"""
+struct PostStage2D{O, B, G, Ba}
+    obstacle::O
+    bcs::B
+    grid::G
+    basis::Ba
+end
+
+function (p::PostStage2D)(fields)
+    if p.obstacle !== nothing
+        apply_obstacle_fields_2d!(fields, p.obstacle, p.grid, p.basis)
+    end
+    if p.bcs !== nothing
+        apply_domain_boundaries_2d_fields!(fields, p.bcs)
+    end
+    return nothing
+end
+
+struct PostStage3D{O, G, Ba}
+    obstacle::O
+    grid::G
+    basis::Ba
+end
+
+function (p::PostStage3D)(fields)
+    if p.obstacle !== nothing
+        apply_obstacle_fields_3d!(fields, p.obstacle, p.grid, p.basis)
+    end
+    return nothing
+end
 
 """
     compute_vlasov_dt(grid, fields, basis; c_cfl=0.3, p=3)
@@ -164,7 +250,8 @@ function ssp_rk3_vlasov_step!(
         dt::Real,
         use_limiter::Bool = true,
         bc::Union{Nothing, BoundaryCondition1D} = nothing,
-        timer::Union{Nothing, TimerOutput} = nothing
+        timer::Union{Nothing, TimerOutput} = nothing,
+        work::Union{Nothing, StepWorkspace} = nothing
     ) where {A5, FT}
     backend = get_backend(pool.f)
     n_active = mgr.n_active
@@ -229,7 +316,8 @@ function ssp_rk3_hybrid_step!(
         use_limiter::Bool = true,
         periodic::Bool = true,
         bc::Union{Nothing, BoundaryCondition1D} = nothing,
-        timer::Union{Nothing, TimerOutput} = nothing
+        timer::Union{Nothing, TimerOutput} = nothing,
+        work::Union{Nothing, StepWorkspace} = nothing
     ) where {FTF, FT}
     backend = get_backend(pool.f)
     n_active = mgr.n_active
@@ -237,28 +325,35 @@ function ssp_rk3_hybrid_step!(
 
     # Store initial step state for convex combinations
     copyto!(pool.f0, pool.f)
-    By0 = copy(fields.By)
-    Bz0 = copy(fields.Bz)
+    if work === nothing
+        By0 = copy(fields.By)
+        Bz0 = copy(fields.Bz)
+    else
+        By0 = work.B_old[2]
+        Bz0 = work.B_old[3]
+        copyto!(By0, fields.By)
+        copyto!(Bz0, fields.Bz)
+    end
 
     # Stage 1:
     if bc !== nothing
         @optional_timeit timer "Boundary Conditions" apply_boundary_conditions!(fields, pool, basis, grid, bc)
     end
     @optional_timeit timer "Moment Reductions" compute_moments!(fields, pool, basis, grid, n_active; n_floor = n_floor)
-    @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic)
+    @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, work = work)
     @optional_timeit timer "Vlasov DG RHS" vlasov_dg_rhs!(pool, fields, basis, grid, n_active)
     pool.f .= pool.f0 .+ Δt .* pool.rhs
     if use_limiter
         @optional_timeit timer "Positivity Limiter" zhang_shu_limiter!(pool, basis, n_active)
     end
-    @optional_timeit timer "Faraday Subcycling" solve_fields_subcycled!(fields, basis, grid.dx_inv, dt; n_sub = n_sub, Te = Te, eta = eta, n_floor = n_floor, periodic = periodic)
+    @optional_timeit timer "Faraday Subcycling" solve_fields_subcycled!(fields, basis, grid.dx_inv, dt; n_sub = n_sub, Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, work = work)
 
     # Stage 2:
     if bc !== nothing
         @optional_timeit timer "Boundary Conditions" apply_boundary_conditions!(fields, pool, basis, grid, bc)
     end
     @optional_timeit timer "Moment Reductions" compute_moments!(fields, pool, basis, grid, n_active; n_floor = n_floor)
-    @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic)
+    @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, work = work)
     @optional_timeit timer "Vlasov DG RHS" vlasov_dg_rhs!(pool, fields, basis, grid, n_active)
     pool.f .= FT(0.75) .* pool.f0 .+ FT(0.25) .* (pool.f .+ Δt .* pool.rhs)
     if use_limiter
@@ -266,14 +361,14 @@ function ssp_rk3_hybrid_step!(
     end
     fields.By .= FTF(0.75) .* By0 .+ FTF(0.25) .* fields.By
     fields.Bz .= FTF(0.75) .* Bz0 .+ FTF(0.25) .* fields.Bz
-    @optional_timeit timer "Faraday Subcycling" solve_fields_subcycled!(fields, basis, grid.dx_inv, dt * 0.25; n_sub = max(1, round(Int, n_sub / 4)), Te = Te, eta = eta, n_floor = n_floor, periodic = periodic)
+    @optional_timeit timer "Faraday Subcycling" solve_fields_subcycled!(fields, basis, grid.dx_inv, dt * 0.25; n_sub = max(1, round(Int, n_sub / 4)), Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, work = work)
 
     # Stage 3:
     if bc !== nothing
         @optional_timeit timer "Boundary Conditions" apply_boundary_conditions!(fields, pool, basis, grid, bc)
     end
     @optional_timeit timer "Moment Reductions" compute_moments!(fields, pool, basis, grid, n_active; n_floor = n_floor)
-    @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic)
+    @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, work = work)
     @optional_timeit timer "Vlasov DG RHS" vlasov_dg_rhs!(pool, fields, basis, grid, n_active)
     pool.f .= FT(1 / 3) .* pool.f0 .+ FT(2 / 3) .* (pool.f .+ Δt .* pool.rhs)
     if use_limiter
@@ -281,14 +376,14 @@ function ssp_rk3_hybrid_step!(
     end
     fields.By .= FTF(1 / 3) .* By0 .+ FTF(2 / 3) .* fields.By
     fields.Bz .= FTF(1 / 3) .* Bz0 .+ FTF(2 / 3) .* fields.Bz
-    @optional_timeit timer "Faraday Subcycling" solve_fields_subcycled!(fields, basis, grid.dx_inv, dt * (2 / 3); n_sub = max(1, round(Int, n_sub * 2 / 3)), Te = Te, eta = eta, n_floor = n_floor, periodic = periodic)
+    @optional_timeit timer "Faraday Subcycling" solve_fields_subcycled!(fields, basis, grid.dx_inv, dt * (2 / 3); n_sub = max(1, round(Int, n_sub * 2 / 3)), Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, work = work)
 
     # Final moment update for diagnostics
     if bc !== nothing
         @optional_timeit timer "Boundary Conditions" apply_boundary_conditions!(fields, pool, basis, grid, bc)
     end
     @optional_timeit timer "Moment Reductions" compute_moments!(fields, pool, basis, grid, n_active; n_floor = n_floor)
-    @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic)
+    @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, work = work)
 
     KernelAbstractions.synchronize(backend)
     return nothing
@@ -310,7 +405,8 @@ function ssp_rk2_lowstorage_vlasov_step!(
         dt::Real,
         use_limiter::Bool = true,
         bc::Union{Nothing, BoundaryCondition1D} = nothing,
-        timer::Union{Nothing, TimerOutput} = nothing
+        timer::Union{Nothing, TimerOutput} = nothing,
+        work::Union{Nothing, StepWorkspace} = nothing
     ) where {A5, FT}
     backend = get_backend(pool.f)
     n_active = mgr.n_active
@@ -366,35 +462,43 @@ function ssp_rk2_lowstorage_hybrid_step!(
         use_limiter::Bool = true,
         periodic::Bool = true,
         bc::Union{Nothing, BoundaryCondition1D} = nothing,
-        timer::Union{Nothing, TimerOutput} = nothing
+        timer::Union{Nothing, TimerOutput} = nothing,
+        work::Union{Nothing, StepWorkspace} = nothing
     ) where {FTF, FT}
     backend = get_backend(pool.f)
     n_active = mgr.n_active
     Δt = FT(dt)
 
     copyto!(pool.f0, pool.f)
-    By0 = copy(fields.By)
-    Bz0 = copy(fields.Bz)
+    if work === nothing
+        By0 = copy(fields.By)
+        Bz0 = copy(fields.Bz)
+    else
+        By0 = work.B_old[2]
+        Bz0 = work.B_old[3]
+        copyto!(By0, fields.By)
+        copyto!(Bz0, fields.Bz)
+    end
 
     # Stage 1:
     if bc !== nothing
         @optional_timeit timer "Boundary Conditions" apply_boundary_conditions!(fields, pool, basis, grid, bc)
     end
     @optional_timeit timer "Moment Reductions" compute_moments!(fields, pool, basis, grid, n_active; n_floor = n_floor)
-    @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic)
+    @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, work = work)
 
     @optional_timeit timer "Vlasov DG RHS" vlasov_dg_stage_update!(pool.f, pool.f0, pool.f0, one(FT), zero(FT), Δt, pool, fields, basis, grid, n_active)
     if use_limiter
         @optional_timeit timer "Positivity Limiter" zhang_shu_limiter!(pool.f, basis, n_active)
     end
-    @optional_timeit timer "Faraday Subcycling" solve_fields_subcycled!(fields, basis, grid.dx_inv, dt; n_sub = n_sub, Te = Te, eta = eta, n_floor = n_floor, periodic = periodic)
+    @optional_timeit timer "Faraday Subcycling" solve_fields_subcycled!(fields, basis, grid.dx_inv, dt; n_sub = n_sub, Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, work = work)
 
     # Stage 2:
     if bc !== nothing
         @optional_timeit timer "Boundary Conditions" apply_boundary_conditions!(fields, pool, basis, grid, bc)
     end
     @optional_timeit timer "Moment Reductions" compute_moments!(fields, pool, basis, grid, n_active; n_floor = n_floor)
-    @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic)
+    @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, work = work)
 
     @optional_timeit timer "Vlasov DG RHS" vlasov_dg_stage_update!(pool.f0, pool.f, pool.f0, FT(0.5), FT(0.5), FT(0.5) * Δt, pool, fields, basis, grid, n_active)
     if use_limiter
@@ -404,7 +508,7 @@ function ssp_rk2_lowstorage_hybrid_step!(
     # Convex combination for magnetic fields
     fields.By .= FTF(0.5) .* By0 .+ FTF(0.5) .* fields.By
     fields.Bz .= FTF(0.5) .* Bz0 .+ FTF(0.5) .* fields.Bz
-    @optional_timeit timer "Faraday Subcycling" solve_fields_subcycled!(fields, basis, grid.dx_inv, dt * 0.5; n_sub = max(1, round(Int, n_sub * 0.5)), Te = Te, eta = eta, n_floor = n_floor, periodic = periodic)
+    @optional_timeit timer "Faraday Subcycling" solve_fields_subcycled!(fields, basis, grid.dx_inv, dt * 0.5; n_sub = max(1, round(Int, n_sub * 0.5)), Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, work = work)
 
     copyto!(pool.f, pool.f0)
 
@@ -413,7 +517,7 @@ function ssp_rk2_lowstorage_hybrid_step!(
         @optional_timeit timer "Boundary Conditions" apply_boundary_conditions!(fields, pool, basis, grid, bc)
     end
     @optional_timeit timer "Moment Reductions" compute_moments!(fields, pool, basis, grid, n_active; n_floor = n_floor)
-    @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic)
+    @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, work = work)
 
     KernelAbstractions.synchronize(backend)
     return nothing
@@ -436,6 +540,7 @@ function ssp_rk2_lowstorage_poisson_step!(
         n0::Real = 1.0,
         use_limiter::Bool = true,
         timer::Union{Nothing, TimerOutput} = nothing,
+        work::Union{Nothing, StepWorkspace} = nothing,
         kwargs...
     ) where {FTF, FT}
     backend = get_backend(pool.f)
@@ -495,73 +600,59 @@ function ssp_rk2_lowstorage_hybrid_step_2d!(
         obstacle::Union{Nothing, SphericalObstacle} = nothing,
         bcs::Union{Nothing, DomainBoundaries2D} = nothing,
         use_limiter::Bool = true,
-        timer::Union{Nothing, TimerOutput} = nothing
+        timer::Union{Nothing, TimerOutput} = nothing,
+        work::Union{Nothing, StepWorkspace} = nothing
     ) where {FTF, FT}
     backend = get_backend(pool.f)
     n_active = mgr.n_active
     Δt = FT(dt)
 
     copyto!(pool.f0, pool.f)
-    Bx0 = copy(fields.Bx)
-    By0 = copy(fields.By)
-    Bz0 = copy(fields.Bz)
-    psi0 = copy(fields.psi)
+    if work === nothing
+        Bx0 = copy(fields.Bx)
+        By0 = copy(fields.By)
+        Bz0 = copy(fields.Bz)
+        psi0 = copy(fields.psi)
+    else
+        Bx0 = work.B_old[1]
+        By0 = work.B_old[2]
+        Bz0 = work.B_old[3]
+        psi0 = work.B_old[4]
+        copyto!(Bx0, fields.Bx)
+        copyto!(By0, fields.By)
+        copyto!(Bz0, fields.Bz)
+        copyto!(psi0, fields.psi)
+    end
 
     has_B0 = (B0x !== nothing) || (B0y !== nothing) || (B0z !== nothing)
-    Bx_tot = has_B0 ? similar(fields.Bx) : fields.Bx
-    By_tot = has_B0 ? similar(fields.By) : fields.By
-    Bz_tot = has_B0 ? similar(fields.Bz) : fields.Bz
-
-    update_B_tot! = () -> begin
-        if has_B0
-            if B0x !== nothing
-                @. Bx_tot = fields.Bx + B0x
-            else
-                copyto!(Bx_tot, fields.Bx)
-            end
-            if B0y !== nothing
-                @. By_tot = fields.By + B0y
-            else
-                copyto!(By_tot, fields.By)
-            end
-            if B0z !== nothing
-                @. Bz_tot = fields.Bz + B0z
-            else
-                copyto!(Bz_tot, fields.Bz)
-            end
+    if has_B0
+        if work === nothing
+            Bx_tot = similar(fields.Bx)
+            By_tot = similar(fields.By)
+            Bz_tot = similar(fields.Bz)
+        else
+            Bx_tot, By_tot, Bz_tot = work.B_tot
         end
+    else
+        Bx_tot = fields.Bx
+        By_tot = fields.By
+        Bz_tot = fields.Bz
     end
 
-    apply_bc_and_obstacles! = () -> begin
-        if bcs !== nothing
-            @optional_timeit timer "Boundary Conditions" apply_domain_boundaries_2d!(fields, pool, basis, grid, bcs, n_active)
-        end
-        if obstacle !== nothing
-            @optional_timeit timer "Obstacle Masking" begin
-                apply_obstacle_particles_2d!(pool, obstacle, grid, basis, n_active)
-                apply_obstacle_fields_2d!(fields, obstacle, grid, basis)
-            end
-        end
-    end
-    post_stage_fields! = (flds) -> begin
-        if obstacle !== nothing
-            apply_obstacle_fields_2d!(flds, obstacle, grid, basis)
-        end
-        if bcs !== nothing
-            apply_domain_boundaries_2d_fields!(flds, bcs)
-        end
-    end
+    post_stage = PostStage2D(obstacle, bcs, grid, basis)
 
     # Stage 1:
-    apply_bc_and_obstacles!()
+    _apply_bc_and_obstacles_2d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
     @optional_timeit timer "Moment Reductions" compute_moments_2d!(fields, pool, basis, grid, n_active; n_floor = n_floor)
     @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field_2d!(
         fields, basis, grid.dx_inv, grid.dy_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-        B0x = B0x, B0y = B0y, B0z = B0z
+        B0x = B0x, B0y = B0y, B0z = B0z, work = work
     )
-    post_stage_fields!(fields)
-    update_B_tot!()
+    post_stage(fields)
+    if has_B0
+        _update_B_tot!(Bx_tot, By_tot, Bz_tot, fields, B0x, B0y, B0z)
+    end
     @optional_timeit timer "Vlasov DG RHS" vlasov_dg_stage_update_2d!(
         pool.f, pool.f0, pool.f0, one(FT), zero(FT), Δt, pool, fields, basis, grid, n_active;
         Bx = Bx_tot, By = By_tot, Bz = Bz_tot
@@ -571,19 +662,21 @@ function ssp_rk2_lowstorage_hybrid_step_2d!(
     end
     @optional_timeit timer "Faraday Subcycling" solve_fields_subcycled_2d!(
         fields, basis, grid, dt; n_sub = n_sub, Te = Te, eta = eta, n_floor = n_floor,
-        periodic = periodic, B0x = B0x, B0y = B0y, B0z = B0z, post_stage_callback! = post_stage_fields!
+        periodic = periodic, B0x = B0x, B0y = B0y, B0z = B0z, post_stage_callback! = post_stage, work = work
     )
 
     # Stage 2:
-    apply_bc_and_obstacles!()
+    _apply_bc_and_obstacles_2d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
     @optional_timeit timer "Moment Reductions" compute_moments_2d!(fields, pool, basis, grid, n_active; n_floor = n_floor)
     @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field_2d!(
         fields, basis, grid.dx_inv, grid.dy_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-        B0x = B0x, B0y = B0y, B0z = B0z
+        B0x = B0x, B0y = B0y, B0z = B0z, work = work
     )
-    post_stage_fields!(fields)
-    update_B_tot!()
+    post_stage(fields)
+    if has_B0
+        _update_B_tot!(Bx_tot, By_tot, Bz_tot, fields, B0x, B0y, B0z)
+    end
     @optional_timeit timer "Vlasov DG RHS" vlasov_dg_stage_update_2d!(
         pool.f0, pool.f, pool.f0, FT(0.5), FT(0.5), FT(0.5) * Δt, pool, fields, basis, grid, n_active;
         Bx = Bx_tot, By = By_tot, Bz = Bz_tot
@@ -601,20 +694,20 @@ function ssp_rk2_lowstorage_hybrid_step_2d!(
     @optional_timeit timer "Faraday Subcycling" solve_fields_subcycled_2d!(
         fields, basis, grid, dt * 0.5; n_sub = max(1, round(Int, n_sub * 0.5)),
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-        B0x = B0x, B0y = B0y, B0z = B0z, post_stage_callback! = post_stage_fields!
+        B0x = B0x, B0y = B0y, B0z = B0z, post_stage_callback! = post_stage, work = work
     )
 
     copyto!(pool.f, pool.f0)
 
     # Final moment update for diagnostics
-    apply_bc_and_obstacles!()
+    _apply_bc_and_obstacles_2d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
     @optional_timeit timer "Moment Reductions" compute_moments_2d!(fields, pool, basis, grid, n_active; n_floor = n_floor)
     @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field_2d!(
         fields, basis, grid.dx_inv, grid.dy_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-        B0x = B0x, B0y = B0y, B0z = B0z
+        B0x = B0x, B0y = B0y, B0z = B0z, work = work
     )
-    post_stage_fields!(fields)
+    post_stage(fields)
 
     KernelAbstractions.synchronize(backend)
     return nothing
@@ -644,73 +737,59 @@ function ssp_rk3_hybrid_step_2d!(
         obstacle::Union{Nothing, SphericalObstacle} = nothing,
         bcs::Union{Nothing, DomainBoundaries2D} = nothing,
         use_limiter::Bool = true,
-        timer::Union{Nothing, TimerOutput} = nothing
+        timer::Union{Nothing, TimerOutput} = nothing,
+        work::Union{Nothing, StepWorkspace} = nothing
     ) where {FTF, FT}
     backend = get_backend(pool.f)
     n_active = mgr.n_active
     Δt = FT(dt)
 
     copyto!(pool.f0, pool.f)
-    Bx0 = copy(fields.Bx)
-    By0 = copy(fields.By)
-    Bz0 = copy(fields.Bz)
-    psi0 = copy(fields.psi)
+    if work === nothing
+        Bx0 = copy(fields.Bx)
+        By0 = copy(fields.By)
+        Bz0 = copy(fields.Bz)
+        psi0 = copy(fields.psi)
+    else
+        Bx0 = work.B_old[1]
+        By0 = work.B_old[2]
+        Bz0 = work.B_old[3]
+        psi0 = work.B_old[4]
+        copyto!(Bx0, fields.Bx)
+        copyto!(By0, fields.By)
+        copyto!(Bz0, fields.Bz)
+        copyto!(psi0, fields.psi)
+    end
 
     has_B0 = (B0x !== nothing) || (B0y !== nothing) || (B0z !== nothing)
-    Bx_tot = has_B0 ? similar(fields.Bx) : fields.Bx
-    By_tot = has_B0 ? similar(fields.By) : fields.By
-    Bz_tot = has_B0 ? similar(fields.Bz) : fields.Bz
-
-    update_B_tot! = () -> begin
-        if has_B0
-            if B0x !== nothing
-                @. Bx_tot = fields.Bx + B0x
-            else
-                copyto!(Bx_tot, fields.Bx)
-            end
-            if B0y !== nothing
-                @. By_tot = fields.By + B0y
-            else
-                copyto!(By_tot, fields.By)
-            end
-            if B0z !== nothing
-                @. Bz_tot = fields.Bz + B0z
-            else
-                copyto!(Bz_tot, fields.Bz)
-            end
+    if has_B0
+        if work === nothing
+            Bx_tot = similar(fields.Bx)
+            By_tot = similar(fields.By)
+            Bz_tot = similar(fields.Bz)
+        else
+            Bx_tot, By_tot, Bz_tot = work.B_tot
         end
+    else
+        Bx_tot = fields.Bx
+        By_tot = fields.By
+        Bz_tot = fields.Bz
     end
 
-    apply_bc_and_obstacles! = () -> begin
-        if bcs !== nothing
-            @optional_timeit timer "Boundary Conditions" apply_domain_boundaries_2d!(fields, pool, basis, grid, bcs, n_active)
-        end
-        if obstacle !== nothing
-            @optional_timeit timer "Obstacle Masking" begin
-                apply_obstacle_particles_2d!(pool, obstacle, grid, basis, n_active)
-                apply_obstacle_fields_2d!(fields, obstacle, grid, basis)
-            end
-        end
-    end
-    post_stage_fields! = (flds) -> begin
-        if obstacle !== nothing
-            apply_obstacle_fields_2d!(flds, obstacle, grid, basis)
-        end
-        if bcs !== nothing
-            apply_domain_boundaries_2d_fields!(flds, bcs)
-        end
-    end
+    post_stage = PostStage2D(obstacle, bcs, grid, basis)
 
     # Stage 1: f^(1) = f^n + dt * L(f^n)
-    apply_bc_and_obstacles!()
+    _apply_bc_and_obstacles_2d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
     @optional_timeit timer "Moment Reductions" compute_moments_2d!(fields, pool, basis, grid, n_active; n_floor = n_floor)
     @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field_2d!(
         fields, basis, grid.dx_inv, grid.dy_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-        B0x = B0x, B0y = B0y, B0z = B0z
+        B0x = B0x, B0y = B0y, B0z = B0z, work = work
     )
-    post_stage_fields!(fields)
-    update_B_tot!()
+    post_stage(fields)
+    if has_B0
+        _update_B_tot!(Bx_tot, By_tot, Bz_tot, fields, B0x, B0y, B0z)
+    end
     @optional_timeit timer "Vlasov DG RHS" vlasov_dg_stage_update_2d!(
         pool.f, pool.f0, pool.f0, one(FT), zero(FT), Δt,
         pool, fields, basis, grid, n_active;
@@ -722,19 +801,21 @@ function ssp_rk3_hybrid_step_2d!(
     @optional_timeit timer "Faraday Subcycling" solve_fields_subcycled_2d!(
         fields, basis, grid, dt;
         n_sub = n_sub, Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-        B0x = B0x, B0y = B0y, B0z = B0z, post_stage_callback! = post_stage_fields!
+        B0x = B0x, B0y = B0y, B0z = B0z, post_stage_callback! = post_stage, work = work
     )
 
     # Stage 2: f^(2) = 3/4 f^n + 1/4 (f^(1) + dt * L(f^(1)))
-    apply_bc_and_obstacles!()
+    _apply_bc_and_obstacles_2d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
     @optional_timeit timer "Moment Reductions" compute_moments_2d!(fields, pool, basis, grid, n_active; n_floor = n_floor)
     @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field_2d!(
         fields, basis, grid.dx_inv, grid.dy_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-        B0x = B0x, B0y = B0y, B0z = B0z
+        B0x = B0x, B0y = B0y, B0z = B0z, work = work
     )
-    post_stage_fields!(fields)
-    update_B_tot!()
+    post_stage(fields)
+    if has_B0
+        _update_B_tot!(Bx_tot, By_tot, Bz_tot, fields, B0x, B0y, B0z)
+    end
     @optional_timeit timer "Vlasov DG RHS" vlasov_dg_stage_update_2d!(
         pool.f, pool.f, pool.f0, FT(0.75), FT(0.25), FT(0.25) * Δt,
         pool, fields, basis, grid, n_active;
@@ -751,19 +832,21 @@ function ssp_rk3_hybrid_step_2d!(
         fields, basis, grid, dt * 0.25;
         n_sub = max(1, round(Int, n_sub * 0.25)),
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-        B0x = B0x, B0y = B0y, B0z = B0z, post_stage_callback! = post_stage_fields!
+        B0x = B0x, B0y = B0y, B0z = B0z, post_stage_callback! = post_stage, work = work
     )
 
     # Stage 3: f^(n+1) = 1/3 f^n + 2/3 (f^(2) + dt * L(f^(2)))
-    apply_bc_and_obstacles!()
+    _apply_bc_and_obstacles_2d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
     @optional_timeit timer "Moment Reductions" compute_moments_2d!(fields, pool, basis, grid, n_active; n_floor = n_floor)
     @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field_2d!(
         fields, basis, grid.dx_inv, grid.dy_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-        B0x = B0x, B0y = B0y, B0z = B0z
+        B0x = B0x, B0y = B0y, B0z = B0z, work = work
     )
-    post_stage_fields!(fields)
-    update_B_tot!()
+    post_stage(fields)
+    if has_B0
+        _update_B_tot!(Bx_tot, By_tot, Bz_tot, fields, B0x, B0y, B0z)
+    end
     @optional_timeit timer "Vlasov DG RHS" vlasov_dg_stage_update_2d!(
         pool.f, pool.f, pool.f0, FT(1 / 3), FT(2 / 3), FT(2 / 3) * Δt,
         pool, fields, basis, grid, n_active;
@@ -780,18 +863,18 @@ function ssp_rk3_hybrid_step_2d!(
         fields, basis, grid, dt * (2 / 3);
         n_sub = max(1, round(Int, n_sub * (2 / 3))),
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-        B0x = B0x, B0y = B0y, B0z = B0z, post_stage_callback! = post_stage_fields!
+        B0x = B0x, B0y = B0y, B0z = B0z, post_stage_callback! = post_stage, work = work
     )
 
     # Final moment update for diagnostics
-    apply_bc_and_obstacles!()
+    _apply_bc_and_obstacles_2d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
     @optional_timeit timer "Moment Reductions" compute_moments_2d!(fields, pool, basis, grid, n_active; n_floor = n_floor)
     @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field_2d!(
         fields, basis, grid.dx_inv, grid.dy_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-        B0x = B0x, B0y = B0y, B0z = B0z
+        B0x = B0x, B0y = B0y, B0z = B0z, work = work
     )
-    post_stage_fields!(fields)
+    post_stage(fields)
 
     KernelAbstractions.synchronize(backend)
     return nothing
@@ -838,68 +921,59 @@ function ssp_rk3_hybrid_step_3d!(
         obstacle::Union{Nothing, SphericalObstacle} = nothing,
         bcs::Union{Nothing, DomainBoundaries3D} = nothing,
         use_limiter::Bool = true,
-        timer::Union{Nothing, TimerOutput} = nothing
+        timer::Union{Nothing, TimerOutput} = nothing,
+        work::Union{Nothing, StepWorkspace} = nothing
     ) where {FTF, FT}
     backend = get_backend(pool.f)
     n_active = mgr.n_active
     Δt = FT(dt)
 
     copyto!(pool.f0, pool.f)
-    Bx0 = copy(fields.Bx)
-    By0 = copy(fields.By)
-    Bz0 = copy(fields.Bz)
-    psi0 = copy(fields.psi)
+    if work === nothing
+        Bx0 = copy(fields.Bx)
+        By0 = copy(fields.By)
+        Bz0 = copy(fields.Bz)
+        psi0 = copy(fields.psi)
+    else
+        Bx0 = work.B_old[1]
+        By0 = work.B_old[2]
+        Bz0 = work.B_old[3]
+        psi0 = work.B_old[4]
+        copyto!(Bx0, fields.Bx)
+        copyto!(By0, fields.By)
+        copyto!(Bz0, fields.Bz)
+        copyto!(psi0, fields.psi)
+    end
 
     has_B0 = (B0x !== nothing) || (B0y !== nothing) || (B0z !== nothing)
-    Bx_tot = has_B0 ? similar(fields.Bx) : fields.Bx
-    By_tot = has_B0 ? similar(fields.By) : fields.By
-    Bz_tot = has_B0 ? similar(fields.Bz) : fields.Bz
-
-    update_B_tot! = () -> begin
-        if has_B0
-            if B0x !== nothing
-                @. Bx_tot = fields.Bx + B0x
-            else
-                copyto!(Bx_tot, fields.Bx)
-            end
-            if B0y !== nothing
-                @. By_tot = fields.By + B0y
-            else
-                copyto!(By_tot, fields.By)
-            end
-            if B0z !== nothing
-                @. Bz_tot = fields.Bz + B0z
-            else
-                copyto!(Bz_tot, fields.Bz)
-            end
+    if has_B0
+        if work === nothing
+            Bx_tot = similar(fields.Bx)
+            By_tot = similar(fields.By)
+            Bz_tot = similar(fields.Bz)
+        else
+            Bx_tot, By_tot, Bz_tot = work.B_tot
         end
+    else
+        Bx_tot = fields.Bx
+        By_tot = fields.By
+        Bz_tot = fields.Bz
     end
 
-    apply_bc_and_obstacles! = () -> begin
-        if bcs !== nothing
-            @optional_timeit timer "Boundary Conditions" apply_domain_boundaries_3d!(fields, pool, basis, grid, bcs, n_active)
-        end
-        if obstacle !== nothing
-            @optional_timeit timer "Obstacle Masking" begin
-                apply_obstacle_particles_3d!(pool, obstacle, grid, basis, n_active)
-                apply_obstacle_fields_3d!(fields, obstacle, grid, basis)
-            end
-        end
-    end
-    post_stage_obstacle! = obstacle === nothing ? nothing : (flds -> apply_obstacle_fields_3d!(flds, obstacle, grid, basis))
+    post_stage = PostStage3D(obstacle, grid, basis)
 
     # Stage 1: f^(1) = f^n + dt * L(f^n)
-    apply_bc_and_obstacles!()
+    _apply_bc_and_obstacles_3d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
     @optional_timeit timer "Moment Reductions" compute_moments_3d!(fields, pool, basis, grid, n_active; n_floor = n_floor)
     @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field_3d!(
         fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-        B0x = B0x, B0y = B0y, B0z = B0z
+        B0x = B0x, B0y = B0y, B0z = B0z, work = work
     )
-    if post_stage_obstacle! !== nothing
-        post_stage_obstacle!(fields)
+    post_stage(fields)
+    if has_B0
+        _update_B_tot!(Bx_tot, By_tot, Bz_tot, fields, B0x, B0y, B0z)
     end
-    update_B_tot!()
     @optional_timeit timer "Vlasov DG RHS" vlasov_dg_stage_update_3d!(
         pool.f, pool.f0, pool.f0, one(FT), zero(FT), Δt,
         pool, fields, basis, grid, n_active;
@@ -911,21 +985,21 @@ function ssp_rk3_hybrid_step_3d!(
     @optional_timeit timer "Faraday Subcycling" solve_fields_subcycled_3d!(
         fields, basis, grid, dt;
         n_sub = n_sub, Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-        B0x = B0x, B0y = B0y, B0z = B0z, post_stage_callback! = post_stage_obstacle!
+        B0x = B0x, B0y = B0y, B0z = B0z, post_stage_callback! = post_stage, work = work
     )
 
     # Stage 2: f^(2) = 3/4 f^n + 1/4 (f^(1) + dt * L(f^(1)))
-    apply_bc_and_obstacles!()
+    _apply_bc_and_obstacles_3d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
     @optional_timeit timer "Moment Reductions" compute_moments_3d!(fields, pool, basis, grid, n_active; n_floor = n_floor)
     @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field_3d!(
         fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-        B0x = B0x, B0y = B0y, B0z = B0z
+        B0x = B0x, B0y = B0y, B0z = B0z, work = work
     )
-    if post_stage_obstacle! !== nothing
-        post_stage_obstacle!(fields)
+    post_stage(fields)
+    if has_B0
+        _update_B_tot!(Bx_tot, By_tot, Bz_tot, fields, B0x, B0y, B0z)
     end
-    update_B_tot!()
     @optional_timeit timer "Vlasov DG RHS" vlasov_dg_stage_update_3d!(
         pool.f, pool.f, pool.f0, FT(0.75), FT(0.25), FT(0.25) * Δt,
         pool, fields, basis, grid, n_active;
@@ -942,21 +1016,21 @@ function ssp_rk3_hybrid_step_3d!(
         fields, basis, grid, dt * 0.25;
         n_sub = max(1, round(Int, n_sub * 0.25)),
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-        B0x = B0x, B0y = B0y, B0z = B0z, post_stage_callback! = post_stage_obstacle!
+        B0x = B0x, B0y = B0y, B0z = B0z, post_stage_callback! = post_stage, work = work
     )
 
     # Stage 3: f^(n+1) = 1/3 f^n + 2/3 (f^(2) + dt * L(f^(2)))
-    apply_bc_and_obstacles!()
+    _apply_bc_and_obstacles_3d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
     @optional_timeit timer "Moment Reductions" compute_moments_3d!(fields, pool, basis, grid, n_active; n_floor = n_floor)
     @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field_3d!(
         fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-        B0x = B0x, B0y = B0y, B0z = B0z
+        B0x = B0x, B0y = B0y, B0z = B0z, work = work
     )
-    if post_stage_obstacle! !== nothing
-        post_stage_obstacle!(fields)
+    post_stage(fields)
+    if has_B0
+        _update_B_tot!(Bx_tot, By_tot, Bz_tot, fields, B0x, B0y, B0z)
     end
-    update_B_tot!()
     @optional_timeit timer "Vlasov DG RHS" vlasov_dg_stage_update_3d!(
         pool.f, pool.f, pool.f0, FT(1 / 3), FT(2 / 3), FT(2 / 3) * Δt,
         pool, fields, basis, grid, n_active;
@@ -973,20 +1047,18 @@ function ssp_rk3_hybrid_step_3d!(
         fields, basis, grid, dt * (2 / 3);
         n_sub = max(1, round(Int, n_sub * (2 / 3))),
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-        B0x = B0x, B0y = B0y, B0z = B0z, post_stage_callback! = post_stage_obstacle!
+        B0x = B0x, B0y = B0y, B0z = B0z, post_stage_callback! = post_stage, work = work
     )
 
     # Final boundary + obstacle + moment update for diagnostics
-    apply_bc_and_obstacles!()
+    _apply_bc_and_obstacles_3d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
     @optional_timeit timer "Moment Reductions" compute_moments_3d!(fields, pool, basis, grid, n_active; n_floor = n_floor)
     @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field_3d!(
         fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-        B0x = B0x, B0y = B0y, B0z = B0z
+        B0x = B0x, B0y = B0y, B0z = B0z, work = work
     )
-    if post_stage_obstacle! !== nothing
-        post_stage_obstacle!(fields)
-    end
+    post_stage(fields)
 
     KernelAbstractions.synchronize(backend)
     return nothing
@@ -1016,68 +1088,59 @@ function ssp_rk2_lowstorage_hybrid_step_3d!(
         obstacle::Union{Nothing, SphericalObstacle} = nothing,
         bcs::Union{Nothing, DomainBoundaries3D} = nothing,
         use_limiter::Bool = true,
-        timer::Union{Nothing, TimerOutput} = nothing
+        timer::Union{Nothing, TimerOutput} = nothing,
+        work::Union{Nothing, StepWorkspace} = nothing
     ) where {FTF, FT}
     backend = get_backend(pool.f)
     n_active = mgr.n_active
     Δt = FT(dt)
 
     copyto!(pool.f0, pool.f)
-    Bx0 = copy(fields.Bx)
-    By0 = copy(fields.By)
-    Bz0 = copy(fields.Bz)
-    psi0 = copy(fields.psi)
+    if work === nothing
+        Bx0 = copy(fields.Bx)
+        By0 = copy(fields.By)
+        Bz0 = copy(fields.Bz)
+        psi0 = copy(fields.psi)
+    else
+        Bx0 = work.B_old[1]
+        By0 = work.B_old[2]
+        Bz0 = work.B_old[3]
+        psi0 = work.B_old[4]
+        copyto!(Bx0, fields.Bx)
+        copyto!(By0, fields.By)
+        copyto!(Bz0, fields.Bz)
+        copyto!(psi0, fields.psi)
+    end
 
     has_B0 = (B0x !== nothing) || (B0y !== nothing) || (B0z !== nothing)
-    Bx_tot = has_B0 ? similar(fields.Bx) : fields.Bx
-    By_tot = has_B0 ? similar(fields.By) : fields.By
-    Bz_tot = has_B0 ? similar(fields.Bz) : fields.Bz
-
-    update_B_tot! = () -> begin
-        if has_B0
-            if B0x !== nothing
-                @. Bx_tot = fields.Bx + B0x
-            else
-                copyto!(Bx_tot, fields.Bx)
-            end
-            if B0y !== nothing
-                @. By_tot = fields.By + B0y
-            else
-                copyto!(By_tot, fields.By)
-            end
-            if B0z !== nothing
-                @. Bz_tot = fields.Bz + B0z
-            else
-                copyto!(Bz_tot, fields.Bz)
-            end
+    if has_B0
+        if work === nothing
+            Bx_tot = similar(fields.Bx)
+            By_tot = similar(fields.By)
+            Bz_tot = similar(fields.Bz)
+        else
+            Bx_tot, By_tot, Bz_tot = work.B_tot
         end
+    else
+        Bx_tot = fields.Bx
+        By_tot = fields.By
+        Bz_tot = fields.Bz
     end
 
-    apply_bc_and_obstacles! = () -> begin
-        if bcs !== nothing
-            @optional_timeit timer "Boundary Conditions" apply_domain_boundaries_3d!(fields, pool, basis, grid, bcs, n_active)
-        end
-        if obstacle !== nothing
-            @optional_timeit timer "Obstacle Masking" begin
-                apply_obstacle_particles_3d!(pool, obstacle, grid, basis, n_active)
-                apply_obstacle_fields_3d!(fields, obstacle, grid, basis)
-            end
-        end
-    end
-    post_stage_obstacle! = obstacle === nothing ? nothing : (flds -> apply_obstacle_fields_3d!(flds, obstacle, grid, basis))
+    post_stage = PostStage3D(obstacle, grid, basis)
 
     # Stage 1:
-    apply_bc_and_obstacles!()
+    _apply_bc_and_obstacles_3d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
     @optional_timeit timer "Moment Reductions" compute_moments_3d!(fields, pool, basis, grid, n_active; n_floor = n_floor)
     @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field_3d!(
         fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-        B0x = B0x, B0y = B0y, B0z = B0z
+        B0x = B0x, B0y = B0y, B0z = B0z, work = work
     )
-    if post_stage_obstacle! !== nothing
-        post_stage_obstacle!(fields)
+    post_stage(fields)
+    if has_B0
+        _update_B_tot!(Bx_tot, By_tot, Bz_tot, fields, B0x, B0y, B0z)
     end
-    update_B_tot!()
     @optional_timeit timer "Vlasov DG RHS" vlasov_dg_stage_update_3d!(
         pool.f, pool.f0, pool.f0, one(FT), zero(FT), Δt,
         pool, fields, basis, grid, n_active;
@@ -1089,21 +1152,21 @@ function ssp_rk2_lowstorage_hybrid_step_3d!(
     @optional_timeit timer "Faraday Subcycling" solve_fields_subcycled_3d!(
         fields, basis, grid, dt;
         n_sub = n_sub, Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-        B0x = B0x, B0y = B0y, B0z = B0z, post_stage_callback! = post_stage_obstacle!
+        B0x = B0x, B0y = B0y, B0z = B0z, post_stage_callback! = post_stage, work = work
     )
 
     # Stage 2:
-    apply_bc_and_obstacles!()
+    _apply_bc_and_obstacles_3d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
     @optional_timeit timer "Moment Reductions" compute_moments_3d!(fields, pool, basis, grid, n_active; n_floor = n_floor)
     @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field_3d!(
         fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-        B0x = B0x, B0y = B0y, B0z = B0z
+        B0x = B0x, B0y = B0y, B0z = B0z, work = work
     )
-    if post_stage_obstacle! !== nothing
-        post_stage_obstacle!(fields)
+    post_stage(fields)
+    if has_B0
+        _update_B_tot!(Bx_tot, By_tot, Bz_tot, fields, B0x, B0y, B0z)
     end
-    update_B_tot!()
     @optional_timeit timer "Vlasov DG RHS" vlasov_dg_stage_update_3d!(
         pool.f0, pool.f, pool.f0, FT(0.5), FT(0.5), FT(0.5) * Δt,
         pool, fields, basis, grid, n_active;
@@ -1123,22 +1186,20 @@ function ssp_rk2_lowstorage_hybrid_step_3d!(
         fields, basis, grid, dt * 0.5;
         n_sub = max(1, round(Int, n_sub * 0.5)),
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-        B0x = B0x, B0y = B0y, B0z = B0z, post_stage_callback! = post_stage_obstacle!
+        B0x = B0x, B0y = B0y, B0z = B0z, post_stage_callback! = post_stage, work = work
     )
 
     copyto!(pool.f, pool.f0)
 
     # Final moment update for diagnostics
-    apply_bc_and_obstacles!()
+    _apply_bc_and_obstacles_3d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
     @optional_timeit timer "Moment Reductions" compute_moments_3d!(fields, pool, basis, grid, n_active; n_floor = n_floor)
     @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field_3d!(
         fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-        B0x = B0x, B0y = B0y, B0z = B0z
+        B0x = B0x, B0y = B0y, B0z = B0z, work = work
     )
-    if post_stage_obstacle! !== nothing
-        post_stage_obstacle!(fields)
-    end
+    post_stage(fields)
 
     KernelAbstractions.synchronize(backend)
     return nothing

@@ -4,6 +4,7 @@ using StaticArrays
 using KernelAbstractions
 using ..BasisGLL
 using ..Grids2D
+using ..Workspace: StepWorkspace
 
 export spatial_derivative_gll_2d_x!,
     spatial_derivative_gll_2d_y!,
@@ -129,20 +130,30 @@ function compute_ohm_electric_field_2d!(
         periodic::Bool = true,
         B0x::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
         B0y::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
-        B0z::Union{Nothing, AbstractArray{<:Real, 4}} = nothing
+        B0z::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+        work::Union{Nothing, StepWorkspace} = nothing
     ) where {FTF}
-    dBz_dy = similar(fields.Bz)
-    dBz_dx = similar(fields.Bz)
-    dBy_dx = similar(fields.By)
-    dBx_dy = similar(fields.Bx)
+    if work === nothing
+        dBz_dy = similar(fields.Bz)
+        dBz_dx = similar(fields.Bz)
+        dBy_dx = similar(fields.By)
+        dBx_dy = similar(fields.Bx)
+        dn_dx = similar(fields.n)
+        dn_dy = similar(fields.n)
+    else
+        dBz_dy = work.d_dx
+        dBz_dx = work.d_dy
+        dBy_dx = work.d_dz
+        dBx_dy = work.d_extra[1]
+        dn_dx = work.d_extra[2]
+        dn_dy = work.d_extra[3]
+    end
 
     spatial_derivative_gll_2d_y!(dBz_dy, fields.Bz, basis, dy_inv; periodic = periodic)
     spatial_derivative_gll_2d_x!(dBz_dx, fields.Bz, basis, dx_inv; periodic = periodic)
     spatial_derivative_gll_2d_x!(dBy_dx, fields.By, basis, dx_inv; periodic = periodic)
     spatial_derivative_gll_2d_y!(dBx_dy, fields.Bx, basis, dy_inv; periodic = periodic)
 
-    dn_dx = Te > 0.0 ? similar(fields.n) : nothing
-    dn_dy = Te > 0.0 ? similar(fields.n) : nothing
     if Te > 0.0
         spatial_derivative_gll_2d_x!(dn_dx, fields.n, basis, dx_inv; periodic = periodic)
         spatial_derivative_gll_2d_y!(dn_dy, fields.n, basis, dy_inv; periodic = periodic)
@@ -220,17 +231,28 @@ function faraday_glm_rhs_2d!(
         fields::HybridFields2D{FTF},
         basis::GLLBasis,
         grid::PhaseGrid2D3V;
-        periodic::Bool = true
+        periodic::Bool = true,
+        work::Union{Nothing, StepWorkspace} = nothing
     ) where {FTF}
-    dEz_dy = similar(fields.Ez)
-    dEz_dx = similar(fields.Ez)
-    dEx_dy = similar(fields.Ex)
-    dEy_dx = similar(fields.Ey)
-
-    dpsi_dx = similar(fields.psi)
-    dpsi_dy = similar(fields.psi)
-    dBx_dx = similar(fields.Bx)
-    dBy_dy = similar(fields.By)
+    if work === nothing
+        dEz_dy = similar(fields.Ez)
+        dEz_dx = similar(fields.Ez)
+        dEx_dy = similar(fields.Ex)
+        dEy_dx = similar(fields.Ey)
+        dpsi_dx = similar(fields.psi)
+        dpsi_dy = similar(fields.psi)
+        dBx_dx = similar(fields.Bx)
+        dBy_dy = similar(fields.By)
+    else
+        dEz_dy = work.d_dx
+        dEz_dx = work.d_dy
+        dEx_dy = work.d_dz
+        dEy_dx = work.d_extra[1]
+        dpsi_dx = work.d_extra[2]
+        dpsi_dy = work.d_extra[3]
+        dBx_dx = work.d_extra[4]
+        dBy_dy = work.d_extra[5]
+    end
 
     spatial_derivative_gll_2d_y!(dEz_dy, fields.Ez, basis, grid.dy_inv; periodic = periodic)
     spatial_derivative_gll_2d_x!(dEz_dx, fields.Ez, basis, grid.dx_inv; periodic = periodic)
@@ -271,19 +293,25 @@ function solve_fields_subcycled_2d!(
         B0x::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
         B0y::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
         B0z::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
-        post_stage_callback! = nothing
-    ) where {FTF}
+        post_stage_callback!::F = nothing,
+        work::Union{Nothing, StepWorkspace} = nothing
+    ) where {FTF, F}
     dt_sub = FTF(dt_macro / n_sub)
 
-    Bx0 = similar(fields.Bx)
-    By0 = similar(fields.By)
-    Bz0 = similar(fields.Bz)
-    psi0 = similar(fields.psi)
+    if work === nothing
+        Bx0 = similar(fields.Bx)
+        By0 = similar(fields.By)
+        Bz0 = similar(fields.Bz)
+        psi0 = similar(fields.psi)
 
-    dBx = similar(fields.Bx)
-    dBy = similar(fields.By)
-    dBz = similar(fields.Bz)
-    dpsi = similar(fields.psi)
+        dBx = similar(fields.Bx)
+        dBy = similar(fields.By)
+        dBz = similar(fields.Bz)
+        dpsi = similar(fields.psi)
+    else
+        Bx0, By0, Bz0, psi0 = work.B_old
+        dBx, dBy, dBz, dpsi = work.dRHS
+    end
 
     for _ in 1:n_sub
         copyto!(Bx0, fields.Bx)
@@ -295,12 +323,12 @@ function solve_fields_subcycled_2d!(
         compute_ohm_electric_field_2d!(
             fields, basis, grid.dx_inv, grid.dy_inv;
             Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-            B0x = B0x, B0y = B0y, B0z = B0z
+            B0x = B0x, B0y = B0y, B0z = B0z, work = work
         )
         if post_stage_callback! !== nothing
             post_stage_callback!(fields)
         end
-        faraday_glm_rhs_2d!(dBx, dBy, dBz, dpsi, fields, basis, grid; periodic = periodic)
+        faraday_glm_rhs_2d!(dBx, dBy, dBz, dpsi, fields, basis, grid; periodic = periodic, work = work)
         @. fields.Bx = Bx0 + dt_sub * dBx
         @. fields.By = By0 + dt_sub * dBy
         @. fields.Bz = Bz0 + dt_sub * dBz
@@ -313,12 +341,12 @@ function solve_fields_subcycled_2d!(
         compute_ohm_electric_field_2d!(
             fields, basis, grid.dx_inv, grid.dy_inv;
             Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-            B0x = B0x, B0y = B0y, B0z = B0z
+            B0x = B0x, B0y = B0y, B0z = B0z, work = work
         )
         if post_stage_callback! !== nothing
             post_stage_callback!(fields)
         end
-        faraday_glm_rhs_2d!(dBx, dBy, dBz, dpsi, fields, basis, grid; periodic = periodic)
+        faraday_glm_rhs_2d!(dBx, dBy, dBz, dpsi, fields, basis, grid; periodic = periodic, work = work)
         @. fields.Bx = FTF(0.75) * Bx0 + FTF(0.25) * (fields.Bx + dt_sub * dBx)
         @. fields.By = FTF(0.75) * By0 + FTF(0.25) * (fields.By + dt_sub * dBy)
         @. fields.Bz = FTF(0.75) * Bz0 + FTF(0.25) * (fields.Bz + dt_sub * dBz)
@@ -331,12 +359,12 @@ function solve_fields_subcycled_2d!(
         compute_ohm_electric_field_2d!(
             fields, basis, grid.dx_inv, grid.dy_inv;
             Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-            B0x = B0x, B0y = B0y, B0z = B0z
+            B0x = B0x, B0y = B0y, B0z = B0z, work = work
         )
         if post_stage_callback! !== nothing
             post_stage_callback!(fields)
         end
-        faraday_glm_rhs_2d!(dBx, dBy, dBz, dpsi, fields, basis, grid; periodic = periodic)
+        faraday_glm_rhs_2d!(dBx, dBy, dBz, dpsi, fields, basis, grid; periodic = periodic, work = work)
         @. fields.Bx = FTF(1 / 3) * Bx0 + FTF(2 / 3) * (fields.Bx + dt_sub * dBx)
         @. fields.By = FTF(1 / 3) * By0 + FTF(2 / 3) * (fields.By + dt_sub * dBy)
         @. fields.Bz = FTF(1 / 3) * Bz0 + FTF(2 / 3) * (fields.Bz + dt_sub * dBz)
@@ -350,7 +378,7 @@ function solve_fields_subcycled_2d!(
     compute_ohm_electric_field_2d!(
         fields, basis, grid.dx_inv, grid.dy_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-        B0x = B0x, B0y = B0y, B0z = B0z
+        B0x = B0x, B0y = B0y, B0z = B0z, work = work
     )
     if post_stage_callback! !== nothing
         post_stage_callback!(fields)

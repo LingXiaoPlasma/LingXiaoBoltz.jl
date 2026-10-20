@@ -1,0 +1,108 @@
+module Workspace
+
+using KernelAbstractions
+using ..Grids: HybridFields1D, PhaseSpacePool1D3V
+using ..Grids2D: HybridFields2D, PhaseSpacePool2D3V
+using ..Grids3D: HybridFields3D, PhaseSpacePool3D3V
+
+export StepWorkspace, create_step_workspace, empty_step_workspace, collision_workspace!
+
+"""
+    StepWorkspace{FT, A, F}
+
+Pre-allocated scratch storage owned by a [`Simulation`](@ref) and threaded through the
+time steppers and field solvers.  Every buffer that used to be created with `similar`/`copy`
+inside the per-step hot path lives here, so that one `step!` performs no field-sized heap
+allocation.
+
+Field-sized buffers (element type `A`) are grouped as
+
+- `B_tot`: total magnetic field used by the Ohm solver when a background field is split off,
+- `B_old`: snapshots of `(Bx, By, Bz, psi)` for the SSP-RK convex combinations,
+- `dRHS`: Faraday/GLM right-hand sides `(dBx, dBy, dBz, dpsi)`,
+- `d_dx`, `d_dy`, `d_dz` plus `d_extra`: twelve SBP derivative scratch slots.  The Ohm and
+  Faraday solvers are evaluated sequentially, so they share this pool.
+
+`R_raw` (the collision projection target, shaped like `pool.f`) is allocated lazily by
+[`collision_workspace!`](@ref) because it is as large as the distribution function itself.
+"""
+mutable struct StepWorkspace{FT, A, F}
+    B_tot::NTuple{3, A}
+    B_old::NTuple{4, A}
+    dRHS::NTuple{4, A}
+    d_dx::A
+    d_dy::A
+    d_dz::A
+    d_extra::NTuple{9, A}
+    R_raw::Union{Nothing, F}
+    coll_bufs::Union{Nothing, NTuple{3, F}}
+    A_solve::Union{Nothing, Matrix{FT}}
+end
+
+_work_proto(fields::HybridFields1D) = fields.By
+_work_proto(fields::HybridFields2D) = fields.Bx
+_work_proto(fields::HybridFields3D) = fields.Bx
+
+"""
+    create_step_workspace(backend, fields, pool) -> StepWorkspace
+
+Allocate the workspace buffers for the discretisation described by `fields` and `pool`.
+Allocates on `backend`, i.e. device arrays when `fields` holds device arrays.
+"""
+function create_step_workspace(backend, fields, pool)
+    FT = eltype(pool.f)
+    proto = _work_proto(fields)
+    make() = similar(proto)
+
+    return StepWorkspace{FT, typeof(proto), typeof(pool.f)}(
+        (make(), make(), make()),
+        (make(), make(), make(), make()),
+        (make(), make(), make(), make()),
+        make(), make(), make(),
+        ntuple(_ -> make(), 9),
+        nothing, nothing,
+        nothing
+    )
+end
+
+"""
+    empty_step_workspace(FT) -> StepWorkspace
+
+Workspace with empty buffers, used by code paths (e.g. spatial AMR) that never touch the
+dense-grid scratch storage.
+"""
+function empty_step_workspace(FT::Type = Float64)
+    e = Vector{FT}()
+    return StepWorkspace{FT, Vector{FT}, Array{FT, 5}}(
+        (e, e, e), (e, e, e, e), (e, e, e, e),
+        e, e, e, ntuple(_ -> e, 9), nothing, nothing, nothing
+    )
+end
+
+"""
+    collision_workspace!(work::StepWorkspace, pool, n_active) -> (R_raw, k1, k2, f_orig, A_solve)
+
+Return the collision buffers, allocating them on first use (and reallocating when the number
+of active blocks changes).  The buffers are host arrays with the same layout as `pool.f`
+restricted to `n_active` blocks, matching the host-side collision driver.
+"""
+function collision_workspace!(work::StepWorkspace{FT}, pool, n_active::Integer) where {FT}
+    dims = (size(pool.f)[1:(ndims(pool.f) - 1)]..., Int(n_active))
+    R = work.R_raw
+    B = work.coll_bufs
+    if R === nothing || size(R) != dims
+        R = similar(pool.f, dims)
+        B = (similar(pool.f, dims), similar(pool.f, dims), similar(pool.f, dims))
+        work.R_raw = R
+        B = (similar(pool.f), similar(pool.f), similar(pool.f))
+        work.coll_bufs = B
+    end
+    A = work.A_solve
+    if A === nothing
+        A = Matrix{FT}(undef, 5, 5)
+        work.A_solve = A
+    end
+    return R, B[1], B[2], B[3], A
+end
+
+end # module Workspace

@@ -158,6 +158,10 @@ using VlasovDG
         include("test_gpu_backend.jl")
     end
 
+    @testset "Allocation-Free Hot Path" begin
+        include("test_allocations.jl")
+    end
+
     @testset "Aqua QA" begin
         include("test_aqua.jl")
     end

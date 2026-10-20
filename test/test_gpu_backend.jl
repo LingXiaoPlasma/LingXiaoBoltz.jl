@@ -9,16 +9,18 @@ using KernelAbstractions
 # the CPU-only CI matrix stays green.
 # ==============================================================================
 
-cuda_available = false
-if Base.find_package("CUDA") !== nothing
+function _cuda_available()
+    Base.find_package("CUDA") === nothing && return false
     try
         @eval import CUDA
-        cuda_available = CUDA.functional()
+        return CUDA.functional()
     catch err
         @warn "CUDA.jl is present but could not be loaded; skipping device tests" exception = err
-        cuda_available = false
+        return false
     end
 end
+
+cuda_available = _cuda_available()
 
 @testset "CUDA Backend Services" begin
     if !cuda_available

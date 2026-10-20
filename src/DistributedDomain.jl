@@ -33,12 +33,14 @@ struct DomainPartition2D
 end
 
 """
-    HaloBuffer2D{A <: AbstractArray}
+    HaloBuffer{FT, A <: AbstractArray{FT, 3}}
 
 Contiguous halo exchange buffers for non-blocking inter-rank transfers and GPU-Direct RDMA:
-- Stores 4-node GLL face values for electromagnetic fields and moments
+- Stores `P`-node GLL face values for electromagnetic fields and moments
+
+`HaloBuffer2D` is kept as an alias for the element-type-parametric buffer.
 """
-struct HaloBuffer2D{A <: AbstractArray{Float64, 3}}
+struct HaloBuffer{FT, A <: AbstractArray{FT, 3}}
     send_left::A
     recv_left::A
     send_right::A
@@ -48,6 +50,8 @@ struct HaloBuffer2D{A <: AbstractArray{Float64, 3}}
     send_top::A
     recv_top::A
 end
+
+const HaloBuffer2D = HaloBuffer
 
 """
     create_domain_partition_2d(rank, Px, Py, Nx, Ny; periodic_x=true, periodic_y=true)
@@ -97,52 +101,93 @@ end
 
 Allocate contiguous device memory for spatial halo communication.
 """
-function allocate_halo_buffer_2d(backend, partition::DomainPartition2D; n_fields::Int = 6)
+function allocate_halo_buffer_2d(backend, partition::DomainPartition2D; n_fields::Int = 6, FT::Type = Float64, P::Int = 4)
     Ny_loc = length(partition.iy_range)
     Nx_loc = length(partition.ix_range)
 
-    # Left / Right boundaries: 4 GLL nodes in y, Ny_loc elements, n_fields
-    s_left = KernelAbstractions.zeros(backend, Float64, 4, Ny_loc, n_fields)
-    r_left = KernelAbstractions.zeros(backend, Float64, 4, Ny_loc, n_fields)
-    s_right = KernelAbstractions.zeros(backend, Float64, 4, Ny_loc, n_fields)
-    r_right = KernelAbstractions.zeros(backend, Float64, 4, Ny_loc, n_fields)
+    # Left / Right boundaries: P GLL nodes in y, Ny_loc elements, n_fields
+    s_left = KernelAbstractions.zeros(backend, FT, P, Ny_loc, n_fields)
+    r_left = KernelAbstractions.zeros(backend, FT, P, Ny_loc, n_fields)
+    s_right = KernelAbstractions.zeros(backend, FT, P, Ny_loc, n_fields)
+    r_right = KernelAbstractions.zeros(backend, FT, P, Ny_loc, n_fields)
 
-    # Bottom / Top boundaries: 4 GLL nodes in x, Nx_loc elements, n_fields
-    s_bot = KernelAbstractions.zeros(backend, Float64, 4, Nx_loc, n_fields)
-    r_bot = KernelAbstractions.zeros(backend, Float64, 4, Nx_loc, n_fields)
-    s_top = KernelAbstractions.zeros(backend, Float64, 4, Nx_loc, n_fields)
-    r_top = KernelAbstractions.zeros(backend, Float64, 4, Nx_loc, n_fields)
+    # Bottom / Top boundaries: P GLL nodes in x, Nx_loc elements, n_fields
+    s_bot = KernelAbstractions.zeros(backend, FT, P, Nx_loc, n_fields)
+    r_bot = KernelAbstractions.zeros(backend, FT, P, Nx_loc, n_fields)
+    s_top = KernelAbstractions.zeros(backend, FT, P, Nx_loc, n_fields)
+    r_top = KernelAbstractions.zeros(backend, FT, P, Nx_loc, n_fields)
 
-    return HaloBuffer2D(s_left, r_left, s_right, r_right, s_bot, r_bot, s_top, r_top)
+    return HaloBuffer(s_left, r_left, s_right, r_right, s_bot, r_bot, s_top, r_top)
+end
+
+# Backend-agnostic packing of the x- and y-normal faces of one field array.
+@kernel function _pack_x_faces_kernel!(send_left, send_right, @Const(arr), f_idx)
+    ay, iy = @index(Global, NTuple)
+    P = size(arr, 1)
+    send_left[ay, iy, f_idx] = arr[1, ay, 1, iy]
+    send_right[ay, iy, f_idx] = arr[P, ay, size(arr, 3), iy]
+end
+
+@kernel function _pack_y_faces_kernel!(send_bottom, send_top, @Const(arr), f_idx)
+    ax, ix = @index(Global, NTuple)
+    P = size(arr, 2)
+    send_bottom[ax, ix, f_idx] = arr[ax, 1, ix, 1]
+    send_top[ax, ix, f_idx] = arr[ax, P, ix, size(arr, 4)]
+end
+
+# Unpack the received neighbour faces back into the boundary nodes of one field array.
+@kernel function _unpack_x_faces_kernel!(arr, @Const(recv_left), @Const(recv_right), f_idx, has_left::Bool, has_right::Bool)
+    ay, iy = @index(Global, NTuple)
+    P = size(arr, 1)
+    ix = size(arr, 3)
+    if has_left
+        arr[1, ay, 1, iy] = arr[1, ay, 1, iy] + 0.5 * (recv_left[ay, iy, f_idx] - arr[1, ay, 1, iy])
+    end
+    if has_right
+        arr[P, ay, ix, iy] = arr[P, ay, ix, iy] + 0.5 * (recv_right[ay, iy, f_idx] - arr[P, ay, ix, iy])
+    end
+end
+
+@kernel function _unpack_y_faces_kernel!(arr, @Const(recv_bottom), @Const(recv_top), f_idx, has_bottom::Bool, has_top::Bool)
+    ax, ix = @index(Global, NTuple)
+    P = size(arr, 2)
+    iy = size(arr, 4)
+    if has_bottom
+        arr[ax, 1, ix, 1] = arr[ax, 1, ix, 1] + 0.5 * (recv_bottom[ax, ix, f_idx] - arr[ax, 1, ix, 1])
+    end
+    if has_top
+        arr[ax, P, ix, iy] = arr[ax, P, ix, iy] + 0.5 * (recv_top[ax, ix, f_idx] - arr[ax, P, ix, iy])
+    end
+end
+
+@inline function _field_array_2d(fields::HybridFields2D, f_idx::Int)
+    return f_idx == 1 ? fields.Bx :
+        f_idx == 2 ? fields.By :
+        f_idx == 3 ? fields.Bz :
+        f_idx == 4 ? fields.Ex :
+        f_idx == 5 ? fields.Ey : fields.Ez
 end
 
 """
     pack_halo_buffers!(halo::HaloBuffer2D, fields::HybridFields2D, partition::DomainPartition2D)
 
-Pack spatial boundary nodal values into contiguous halo send buffers.
+Pack spatial boundary nodal values into contiguous halo send buffers using KernelAbstractions
+kernels, so the same code runs on host and device arrays.
 """
 function pack_halo_buffers!(halo::HaloBuffer2D, fields::HybridFields2D, partition::DomainPartition2D)
+    backend = get_backend(halo.send_left)
     Ny_loc = length(partition.iy_range)
     Nx_loc = length(partition.ix_range)
 
-    # Pack Left Face (ix = 1, ax = 1)
+    pack_x! = _pack_x_faces_kernel!(backend, (4, 8))
+    pack_y! = _pack_y_faces_kernel!(backend, (4, 8))
+
     for f_idx in 1:6
-        arr = f_idx == 1 ? fields.Bx :
-            f_idx == 2 ? fields.By :
-            f_idx == 3 ? fields.Bz :
-            f_idx == 4 ? fields.Ex :
-            f_idx == 5 ? fields.Ey : fields.Ez
-
-        for iy in 1:Ny_loc, ay in 1:4
-            halo.send_left[ay, iy, f_idx] = arr[1, ay, 1, iy]
-            halo.send_right[ay, iy, f_idx] = arr[4, ay, Nx_loc, iy]
-        end
-
-        for ix in 1:Nx_loc, ax in 1:4
-            halo.send_bottom[ax, ix, f_idx] = arr[ax, 1, ix, 1]
-            halo.send_top[ax, ix, f_idx] = arr[ax, 4, ix, Ny_loc]
-        end
+        arr = _field_array_2d(fields, f_idx)
+        pack_x!(halo.send_left, halo.send_right, arr, f_idx; ndrange = (4, Ny_loc))
+        pack_y!(halo.send_bottom, halo.send_top, arr, f_idx; ndrange = (4, Nx_loc))
     end
+    KernelAbstractions.synchronize(backend)
     return nothing
 end
 
@@ -163,40 +208,24 @@ end
 Unpack received halo values from boundary buffers into ghost nodes or boundary state.
 """
 function unpack_halo_buffers!(fields::HybridFields2D, halo::HaloBuffer2D, partition::DomainPartition2D)
+    backend = get_backend(halo.recv_left)
     Ny_loc = length(partition.iy_range)
     Nx_loc = length(partition.ix_range)
 
+    has_left = partition.neighbors[1] != -1
+    has_right = partition.neighbors[2] != -1
+    has_bottom = partition.neighbors[3] != -1
+    has_top = partition.neighbors[4] != -1
+
+    unpack_x! = _unpack_x_faces_kernel!(backend, (4, 8))
+    unpack_y! = _unpack_y_faces_kernel!(backend, (4, 8))
+
     for f_idx in 1:6
-        arr = f_idx == 1 ? fields.Bx :
-            f_idx == 2 ? fields.By :
-            f_idx == 3 ? fields.Bz :
-            f_idx == 4 ? fields.Ex :
-            f_idx == 5 ? fields.Ey : fields.Ez
-
-        if partition.neighbors[1] != -1
-            for iy in 1:Ny_loc, ay in 1:4
-                arr[1, ay, 1, iy] = 0.5 * (arr[1, ay, 1, iy] + halo.recv_left[ay, iy, f_idx])
-            end
-        end
-
-        if partition.neighbors[2] != -1
-            for iy in 1:Ny_loc, ay in 1:4
-                arr[4, ay, Nx_loc, iy] = 0.5 * (arr[4, ay, Nx_loc, iy] + halo.recv_right[ay, iy, f_idx])
-            end
-        end
-
-        if partition.neighbors[3] != -1
-            for ix in 1:Nx_loc, ax in 1:4
-                arr[ax, 1, ix, 1] = 0.5 * (arr[ax, 1, ix, 1] + halo.recv_bottom[ax, ix, f_idx])
-            end
-        end
-
-        if partition.neighbors[4] != -1
-            for ix in 1:Nx_loc, ax in 1:4
-                arr[ax, 4, ix, Ny_loc] = 0.5 * (arr[ax, 4, ix, Ny_loc] + halo.recv_top[ax, ix, f_idx])
-            end
-        end
+        arr = _field_array_2d(fields, f_idx)
+        unpack_x!(arr, halo.recv_left, halo.recv_right, f_idx, has_left, has_right; ndrange = (size(arr, 1), Ny_loc))
+        unpack_y!(arr, halo.recv_bottom, halo.recv_top, f_idx, has_bottom, has_top; ndrange = (size(arr, 2), Nx_loc))
     end
+    KernelAbstractions.synchronize(backend)
     return nothing
 end
 

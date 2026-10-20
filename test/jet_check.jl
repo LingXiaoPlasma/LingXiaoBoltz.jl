@@ -11,6 +11,7 @@
 # ==============================================================================
 
 using VlasovDG
+using KernelAbstractions
 using JET
 
 # Entry points that must remain inference-clean. Each is called through a
@@ -33,7 +34,7 @@ function main()
     println("JET reports for VlasovDG: ", n_reports)
 
     sim = _check_simulation_construction()
-    @JET.@test_opt _check_step(sim)
+    JET.@test_opt _check_step(sim)
     return n_reports
 end
 

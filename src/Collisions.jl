@@ -9,6 +9,7 @@ using ..Grids3D: PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V
 using ..TimeIntegration: ssp_rk2_lowstorage_hybrid_step!,
     ssp_rk2_lowstorage_hybrid_step_2d!,
     ssp_rk2_lowstorage_hybrid_step_3d!
+using ..Workspace: StepWorkspace, collision_workspace!
 
 export DoughertyCollisionOperator,
     compute_dougherty_collisions!,
@@ -62,7 +63,8 @@ function compute_dougherty_collisions!(
         grid::PhaseGrid1D3V{FT},
         mgr::Union{BlockManager, Integer};
         op::DoughertyCollisionOperator = DoughertyCollisionOperator(),
-        accumulate::Bool = false
+        accumulate::Bool = false,
+        work::Union{Nothing, StepWorkspace} = nothing
     ) where {FT}
     n_act = _n_active(mgr)
     if n_act == 0 || op.nu == 0.0
@@ -100,7 +102,12 @@ function compute_dougherty_collisions!(
     end
 
     # Scratch buffer for unprojected and projected RHS
-    R_raw = zeros(FT, 4, 4, 4, 4, n_act)
+    if work === nothing
+        R_raw = zeros(FT, 4, 4, 4, 4, n_act)
+        A_ws = Matrix{Float64}(undef, 5, 5)
+    else
+        R_raw, _, _, _, A_ws = collision_workspace!(work, pool, n_act)
+    end
 
     # Process each spatial cell ix and local GLL node α
     for ix in 1:Nx
@@ -231,7 +238,7 @@ function compute_dougherty_collisions!(
 
                 # Assemble 5x5 Gram matrix A with local Maxwellian weights
                 norm_M = n_val / ((2π * vth2)^1.5)
-                A_mat = zeros(Float64, 5, 5)
+                A_mat = fill!(A_ws, 0.0)
 
                 for b in active_b_ix
                     ivx, ivy, ivz = coords[2, b], coords[3, b], coords[4, b]
@@ -310,7 +317,8 @@ function compute_dougherty_collisions!(
         grid::PhaseGrid2D3V{FT},
         mgr::Union{BlockManager, Integer};
         op::DoughertyCollisionOperator = DoughertyCollisionOperator(),
-        accumulate::Bool = false
+        accumulate::Bool = false,
+        work::Union{Nothing, StepWorkspace} = nothing
     ) where {FT}
     n_act = _n_active(mgr)
     if n_act == 0 || op.nu == 0.0
@@ -347,7 +355,12 @@ function compute_dougherty_collisions!(
         push!(blocks_by_spatial[ix, iy], b)
     end
 
-    R_raw = zeros(FT, 4, 4, 4, 4, 4, n_act)
+    if work === nothing
+        R_raw = zeros(FT, 4, 4, 4, 4, 4, n_act)
+        A_ws = Matrix{Float64}(undef, 5, 5)
+    else
+        R_raw, _, _, _, A_ws = collision_workspace!(work, pool, n_act)
+    end
 
     for iy in 1:Ny, ix in 1:Nx
         active_b_cell = blocks_by_spatial[ix, iy]
@@ -465,7 +478,7 @@ function compute_dougherty_collisions!(
 
                 b_vec = SVector{5, Float64}(Float64(b1), Float64(b2), Float64(b3), Float64(b4), Float64(b5))
                 norm_M = n_val / ((2π * vth2)^1.5)
-                A_mat = zeros(Float64, 5, 5)
+                A_mat = fill!(A_ws, 0.0)
 
                 for b in active_b_cell
                     ivx, ivy, ivz = coords[3, b], coords[4, b], coords[5, b]
@@ -541,7 +554,8 @@ function compute_dougherty_collisions!(
         grid::PhaseGrid3D3V{FT},
         mgr::Union{BlockManager, Integer};
         op::DoughertyCollisionOperator = DoughertyCollisionOperator(),
-        accumulate::Bool = false
+        accumulate::Bool = false,
+        work::Union{Nothing, StepWorkspace} = nothing
     ) where {FT}
     n_act = _n_active(mgr)
     if n_act == 0 || op.nu == 0.0
@@ -579,7 +593,12 @@ function compute_dougherty_collisions!(
         push!(blocks_by_spatial[ix, iy, iz], b)
     end
 
-    R_raw = zeros(FT, 4, 4, 4, 4, 4, 4, n_act)
+    if work === nothing
+        R_raw = zeros(FT, 4, 4, 4, 4, 4, 4, n_act)
+        A_ws = Matrix{Float64}(undef, 5, 5)
+    else
+        R_raw, _, _, _, A_ws = collision_workspace!(work, pool, n_act)
+    end
 
     for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx
         active_b_cell = blocks_by_spatial[ix, iy, iz]
@@ -697,7 +716,7 @@ function compute_dougherty_collisions!(
 
                 b_vec = SVector{5, Float64}(Float64(b1), Float64(b2), Float64(b3), Float64(b4), Float64(b5))
                 norm_M = n_val / ((2π * vth2)^1.5)
-                A_mat = zeros(Float64, 5, 5)
+                A_mat = fill!(A_ws, 0.0)
 
                 for b in active_b_cell
                     ivx, ivy, ivz = coords[4, b], coords[5, b], coords[6, b]
@@ -774,16 +793,22 @@ function dougherty_collision_step!(
         mgr::Union{BlockManager, Integer},
         dt::Real;
         op::DoughertyCollisionOperator = DoughertyCollisionOperator(),
-        n_sub::Int = 1
+        n_sub::Int = 1,
+        work::Union{Nothing, StepWorkspace} = nothing
     ) where {A5, FT}
     sub_dt = FT(dt) / FT(n_sub)
-    k1 = similar(pool.f)
-    k2 = similar(pool.f)
+    if work === nothing
+        k1 = similar(pool.f)
+        k2 = similar(pool.f)
+        f_orig = similar(pool.f)
+    else
+        _, k1, k2, f_orig, _ = collision_workspace!(work, pool, _n_active(mgr))
+    end
     for _ in 1:n_sub
-        compute_dougherty_collisions!(k1, pool, basis, grid, mgr; op = op, accumulate = false)
-        f_orig = copy(pool.f)
+        compute_dougherty_collisions!(k1, pool, basis, grid, mgr; op = op, accumulate = false, work = work)
+        copyto!(f_orig, pool.f)
         pool.f .+= sub_dt .* k1
-        compute_dougherty_collisions!(k2, pool, basis, grid, mgr; op = op, accumulate = false)
+        compute_dougherty_collisions!(k2, pool, basis, grid, mgr; op = op, accumulate = false, work = work)
         pool.f .= FT(0.5) .* f_orig .+ FT(0.5) .* (pool.f .+ sub_dt .* k2)
     end
     return nothing
@@ -796,16 +821,22 @@ function dougherty_collision_step!(
         mgr::Union{BlockManager, Integer},
         dt::Real;
         op::DoughertyCollisionOperator = DoughertyCollisionOperator(),
-        n_sub::Int = 1
+        n_sub::Int = 1,
+        work::Union{Nothing, StepWorkspace} = nothing
     ) where {FT}
     sub_dt = FT(dt) / FT(n_sub)
-    k1 = similar(pool.f)
-    k2 = similar(pool.f)
+    if work === nothing
+        k1 = similar(pool.f)
+        k2 = similar(pool.f)
+        f_orig = similar(pool.f)
+    else
+        _, k1, k2, f_orig, _ = collision_workspace!(work, pool, _n_active(mgr))
+    end
     for _ in 1:n_sub
-        compute_dougherty_collisions!(k1, pool, basis, grid, mgr; op = op, accumulate = false)
-        f_orig = copy(pool.f)
+        compute_dougherty_collisions!(k1, pool, basis, grid, mgr; op = op, accumulate = false, work = work)
+        copyto!(f_orig, pool.f)
         pool.f .+= sub_dt .* k1
-        compute_dougherty_collisions!(k2, pool, basis, grid, mgr; op = op, accumulate = false)
+        compute_dougherty_collisions!(k2, pool, basis, grid, mgr; op = op, accumulate = false, work = work)
         pool.f .= FT(0.5) .* f_orig .+ FT(0.5) .* (pool.f .+ sub_dt .* k2)
     end
     return nothing
@@ -818,16 +849,22 @@ function dougherty_collision_step!(
         mgr::Union{BlockManager, Integer},
         dt::Real;
         op::DoughertyCollisionOperator = DoughertyCollisionOperator(),
-        n_sub::Int = 1
+        n_sub::Int = 1,
+        work::Union{Nothing, StepWorkspace} = nothing
     ) where {FT}
     sub_dt = FT(dt) / FT(n_sub)
-    k1 = similar(pool.f)
-    k2 = similar(pool.f)
+    if work === nothing
+        k1 = similar(pool.f)
+        k2 = similar(pool.f)
+        f_orig = similar(pool.f)
+    else
+        _, k1, k2, f_orig, _ = collision_workspace!(work, pool, _n_active(mgr))
+    end
     for _ in 1:n_sub
-        compute_dougherty_collisions!(k1, pool, basis, grid, mgr; op = op, accumulate = false)
-        f_orig = copy(pool.f)
+        compute_dougherty_collisions!(k1, pool, basis, grid, mgr; op = op, accumulate = false, work = work)
+        copyto!(f_orig, pool.f)
         pool.f .+= sub_dt .* k1
-        compute_dougherty_collisions!(k2, pool, basis, grid, mgr; op = op, accumulate = false)
+        compute_dougherty_collisions!(k2, pool, basis, grid, mgr; op = op, accumulate = false, work = work)
         pool.f .= FT(0.5) .* f_orig .+ FT(0.5) .* (pool.f .+ sub_dt .* k2)
     end
     return nothing
@@ -853,16 +890,17 @@ function strang_collision_step_1d!(
         mgr::BlockManager,
         dt::Real;
         op::DoughertyCollisionOperator = DoughertyCollisionOperator(),
+        work::Union{Nothing, StepWorkspace} = nothing,
         kwargs...
     )
     # 1. Half-step collisions
-    dougherty_collision_step!(pool, basis, grid, mgr, 0.5 * dt; op = op)
+    dougherty_collision_step!(pool, basis, grid, mgr, 0.5 * dt; op = op, work = work)
 
     # 2. Full-step Vlasov-Hybrid
-    ssp_rk2_lowstorage_hybrid_step!(pool, fields, basis, grid, mgr; dt = dt, kwargs...)
+    ssp_rk2_lowstorage_hybrid_step!(pool, fields, basis, grid, mgr; dt = dt, work = work, kwargs...)
 
     # 3. Half-step collisions
-    dougherty_collision_step!(pool, basis, grid, mgr, 0.5 * dt; op = op)
+    dougherty_collision_step!(pool, basis, grid, mgr, 0.5 * dt; op = op, work = work)
 
     return nothing
 end
@@ -880,11 +918,12 @@ function strang_collision_step_2d!(
         mgr::BlockManager,
         dt::Real;
         op::DoughertyCollisionOperator = DoughertyCollisionOperator(),
+        work::Union{Nothing, StepWorkspace} = nothing,
         kwargs...
     )
-    dougherty_collision_step!(pool, basis, grid, mgr, 0.5 * dt; op = op)
-    ssp_rk2_lowstorage_hybrid_step_2d!(pool, fields, basis, grid, mgr; dt = dt, kwargs...)
-    dougherty_collision_step!(pool, basis, grid, mgr, 0.5 * dt; op = op)
+    dougherty_collision_step!(pool, basis, grid, mgr, 0.5 * dt; op = op, work = work)
+    ssp_rk2_lowstorage_hybrid_step_2d!(pool, fields, basis, grid, mgr; dt = dt, work = work, kwargs...)
+    dougherty_collision_step!(pool, basis, grid, mgr, 0.5 * dt; op = op, work = work)
     return nothing
 end
 
@@ -901,11 +940,12 @@ function strang_collision_step_3d!(
         mgr::BlockManager,
         dt::Real;
         op::DoughertyCollisionOperator = DoughertyCollisionOperator(),
+        work::Union{Nothing, StepWorkspace} = nothing,
         kwargs...
     )
-    dougherty_collision_step!(pool, basis, grid, mgr, 0.5 * dt; op = op)
-    ssp_rk2_lowstorage_hybrid_step_3d!(pool, fields, basis, grid, mgr; dt = dt, kwargs...)
-    dougherty_collision_step!(pool, basis, grid, mgr, 0.5 * dt; op = op)
+    dougherty_collision_step!(pool, basis, grid, mgr, 0.5 * dt; op = op, work = work)
+    ssp_rk2_lowstorage_hybrid_step_3d!(pool, fields, basis, grid, mgr; dt = dt, work = work, kwargs...)
+    dougherty_collision_step!(pool, basis, grid, mgr, 0.5 * dt; op = op, work = work)
     return nothing
 end
 

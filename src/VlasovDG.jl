@@ -28,6 +28,10 @@ using .Grids3D
 export PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V,
     create_dense_grid_3d3v, allocate_fields_3d
 
+include("Workspace.jl")
+using .Workspace
+export StepWorkspace, create_step_workspace, collision_workspace!
+
 include("BackendServices.jl")
 using .BackendServices
 export device_workspace, pinned_buffer, stage_to_host!, device_synchronize, device_kind

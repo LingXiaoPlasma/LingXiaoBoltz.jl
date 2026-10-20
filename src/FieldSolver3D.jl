@@ -4,6 +4,7 @@ using StaticArrays
 using KernelAbstractions
 using ..BasisGLL
 using ..Grids3D
+using ..Workspace: StepWorkspace
 
 export spatial_derivative_gll_3d_x!,
     spatial_derivative_gll_3d_y!,
@@ -179,14 +180,30 @@ function compute_ohm_electric_field_3d!(
         periodic::Bool = true,
         B0x::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
         B0y::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
-        B0z::Union{Nothing, AbstractArray{<:Real, 6}} = nothing
+        B0z::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
+        work::Union{Nothing, StepWorkspace} = nothing
     ) where {FTF}
-    dBz_dy = similar(fields.Bz)
-    dBy_dz = similar(fields.By)
-    dBx_dz = similar(fields.Bx)
-    dBz_dx = similar(fields.Bz)
-    dBy_dx = similar(fields.By)
-    dBx_dy = similar(fields.Bx)
+    if work === nothing
+        dBz_dy = similar(fields.Bz)
+        dBy_dz = similar(fields.By)
+        dBx_dz = similar(fields.Bx)
+        dBz_dx = similar(fields.Bz)
+        dBy_dx = similar(fields.By)
+        dBx_dy = similar(fields.Bx)
+        dn_dx = similar(fields.n)
+        dn_dy = similar(fields.n)
+        dn_dz = similar(fields.n)
+    else
+        dBz_dy = work.d_dx
+        dBy_dz = work.d_dy
+        dBx_dz = work.d_dz
+        dBz_dx = work.d_extra[1]
+        dBy_dx = work.d_extra[2]
+        dBx_dy = work.d_extra[3]
+        dn_dx = work.d_extra[4]
+        dn_dy = work.d_extra[5]
+        dn_dz = work.d_extra[6]
+    end
 
     spatial_derivative_gll_3d_y!(dBz_dy, fields.Bz, basis, dy_inv; periodic = periodic)
     spatial_derivative_gll_3d_z!(dBy_dz, fields.By, basis, dz_inv; periodic = periodic)
@@ -195,9 +212,6 @@ function compute_ohm_electric_field_3d!(
     spatial_derivative_gll_3d_x!(dBy_dx, fields.By, basis, dx_inv; periodic = periodic)
     spatial_derivative_gll_3d_y!(dBx_dy, fields.Bx, basis, dy_inv; periodic = periodic)
 
-    dn_dx = Te > 0.0 ? similar(fields.n) : nothing
-    dn_dy = Te > 0.0 ? similar(fields.n) : nothing
-    dn_dz = Te > 0.0 ? similar(fields.n) : nothing
     if Te > 0.0
         spatial_derivative_gll_3d_x!(dn_dx, fields.n, basis, dx_inv; periodic = periodic)
         spatial_derivative_gll_3d_y!(dn_dy, fields.n, basis, dy_inv; periodic = periodic)
@@ -278,21 +292,36 @@ function faraday_glm_rhs_3d!(
         fields::HybridFields3D{FTF},
         basis::GLLBasis,
         grid::PhaseGrid3D3V;
-        periodic::Bool = true
+        periodic::Bool = true,
+        work::Union{Nothing, StepWorkspace} = nothing
     ) where {FTF}
-    dEz_dy = similar(fields.Ez)
-    dEy_dz = similar(fields.Ey)
-    dEx_dz = similar(fields.Ex)
-    dEz_dx = similar(fields.Ez)
-    dEy_dx = similar(fields.Ey)
-    dEx_dy = similar(fields.Ex)
-
-    dpsi_dx = similar(fields.psi)
-    dpsi_dy = similar(fields.psi)
-    dpsi_dz = similar(fields.psi)
-    dBx_dx = similar(fields.Bx)
-    dBy_dy = similar(fields.By)
-    dBz_dz = similar(fields.Bz)
+    if work === nothing
+        dEz_dy = similar(fields.Ez)
+        dEy_dz = similar(fields.Ey)
+        dEx_dz = similar(fields.Ex)
+        dEz_dx = similar(fields.Ez)
+        dEy_dx = similar(fields.Ey)
+        dEx_dy = similar(fields.Ex)
+        dpsi_dx = similar(fields.psi)
+        dpsi_dy = similar(fields.psi)
+        dpsi_dz = similar(fields.psi)
+        dBx_dx = similar(fields.Bx)
+        dBy_dy = similar(fields.By)
+        dBz_dz = similar(fields.Bz)
+    else
+        dEz_dy = work.d_dx
+        dEy_dz = work.d_dy
+        dEx_dz = work.d_dz
+        dEz_dx = work.d_extra[1]
+        dEy_dx = work.d_extra[2]
+        dEx_dy = work.d_extra[3]
+        dpsi_dx = work.d_extra[4]
+        dpsi_dy = work.d_extra[5]
+        dpsi_dz = work.d_extra[6]
+        dBx_dx = work.d_extra[7]
+        dBy_dy = work.d_extra[8]
+        dBz_dz = work.d_extra[9]
+    end
 
     spatial_derivative_gll_3d_y!(dEz_dy, fields.Ez, basis, grid.dy_inv; periodic = periodic)
     spatial_derivative_gll_3d_z!(dEy_dz, fields.Ey, basis, grid.dz_inv; periodic = periodic)
@@ -338,19 +367,25 @@ function solve_fields_subcycled_3d!(
         B0x::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
         B0y::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
         B0z::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
-        post_stage_callback! = nothing
-    ) where {FTF}
+        post_stage_callback!::F = nothing,
+        work::Union{Nothing, StepWorkspace} = nothing
+    ) where {FTF, F}
     dt_sub = FTF(dt_macro / n_sub)
 
-    Bx0 = similar(fields.Bx)
-    By0 = similar(fields.By)
-    Bz0 = similar(fields.Bz)
-    psi0 = similar(fields.psi)
+    if work === nothing
+        Bx0 = similar(fields.Bx)
+        By0 = similar(fields.By)
+        Bz0 = similar(fields.Bz)
+        psi0 = similar(fields.psi)
 
-    dBx = similar(fields.Bx)
-    dBy = similar(fields.By)
-    dBz = similar(fields.Bz)
-    dpsi = similar(fields.psi)
+        dBx = similar(fields.Bx)
+        dBy = similar(fields.By)
+        dBz = similar(fields.Bz)
+        dpsi = similar(fields.psi)
+    else
+        Bx0, By0, Bz0, psi0 = work.B_old
+        dBx, dBy, dBz, dpsi = work.dRHS
+    end
 
     for _ in 1:n_sub
         copyto!(Bx0, fields.Bx)
@@ -362,12 +397,12 @@ function solve_fields_subcycled_3d!(
         compute_ohm_electric_field_3d!(
             fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
             Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-            B0x = B0x, B0y = B0y, B0z = B0z
+            B0x = B0x, B0y = B0y, B0z = B0z, work = work
         )
         if post_stage_callback! !== nothing
             post_stage_callback!(fields)
         end
-        faraday_glm_rhs_3d!(dBx, dBy, dBz, dpsi, fields, basis, grid; periodic = periodic)
+        faraday_glm_rhs_3d!(dBx, dBy, dBz, dpsi, fields, basis, grid; periodic = periodic, work = work)
         @. fields.Bx = Bx0 + dt_sub * dBx
         @. fields.By = By0 + dt_sub * dBy
         @. fields.Bz = Bz0 + dt_sub * dBz
@@ -380,12 +415,12 @@ function solve_fields_subcycled_3d!(
         compute_ohm_electric_field_3d!(
             fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
             Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-            B0x = B0x, B0y = B0y, B0z = B0z
+            B0x = B0x, B0y = B0y, B0z = B0z, work = work
         )
         if post_stage_callback! !== nothing
             post_stage_callback!(fields)
         end
-        faraday_glm_rhs_3d!(dBx, dBy, dBz, dpsi, fields, basis, grid; periodic = periodic)
+        faraday_glm_rhs_3d!(dBx, dBy, dBz, dpsi, fields, basis, grid; periodic = periodic, work = work)
         @. fields.Bx = FTF(0.75) * Bx0 + FTF(0.25) * (fields.Bx + dt_sub * dBx)
         @. fields.By = FTF(0.75) * By0 + FTF(0.25) * (fields.By + dt_sub * dBy)
         @. fields.Bz = FTF(0.75) * Bz0 + FTF(0.25) * (fields.Bz + dt_sub * dBz)
@@ -398,12 +433,12 @@ function solve_fields_subcycled_3d!(
         compute_ohm_electric_field_3d!(
             fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
             Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-            B0x = B0x, B0y = B0y, B0z = B0z
+            B0x = B0x, B0y = B0y, B0z = B0z, work = work
         )
         if post_stage_callback! !== nothing
             post_stage_callback!(fields)
         end
-        faraday_glm_rhs_3d!(dBx, dBy, dBz, dpsi, fields, basis, grid; periodic = periodic)
+        faraday_glm_rhs_3d!(dBx, dBy, dBz, dpsi, fields, basis, grid; periodic = periodic, work = work)
         @. fields.Bx = FTF(1 / 3) * Bx0 + FTF(2 / 3) * (fields.Bx + dt_sub * dBx)
         @. fields.By = FTF(1 / 3) * By0 + FTF(2 / 3) * (fields.By + dt_sub * dBy)
         @. fields.Bz = FTF(1 / 3) * Bz0 + FTF(2 / 3) * (fields.Bz + dt_sub * dBz)
@@ -417,7 +452,7 @@ function solve_fields_subcycled_3d!(
     compute_ohm_electric_field_3d!(
         fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-        B0x = B0x, B0y = B0y, B0z = B0z
+        B0x = B0x, B0y = B0y, B0z = B0z, work = work
     )
     if post_stage_callback! !== nothing
         post_stage_callback!(fields)
