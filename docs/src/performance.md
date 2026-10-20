@@ -161,6 +161,54 @@ An absolute-zero assertion is deliberately **not** used: it would fail on launch
 does not own, and it would not detect the failure mode that actually matters (allocation scaling with
 problem size).
 
+### 5.2 Distributed step timing (2 and 4 ranks)
+
+Measured with Microsoft MPI 10.1 on one workstation (Julia 1.13, Windows, CPU backend),
+`Nv = (2,2,2)`, `P = 4`, ghost exchange through the token API
+(`benchmark/mpi_scaling.jl`). Each rank owns `NX × 4 × 4` elements of a 1D decomposition;
+`T_serial` is the same total element count run in one process without exchange.
+
+**2 ranks**
+
+| NX | T_serial (ms) | T_step (ms) | T_nowait (ms) | T_local (ms) | speedup | halo share | overlap gain |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 | 437.7 | 279.2 | 276.6 | 222.5 | 1.57× | 20.3 % | −0.9 % |
+| 8 | 1231.5 | 553.0 | 555.0 | 447.3 | 2.23× | 19.1 % | +0.4 % |
+| 12 | 1929.0 | 1242.9 | 1204.1 | 904.8 | 1.55× | 27.2 % | −3.2 % |
+
+**4 ranks**
+
+| NX | T_serial (ms) | T_step (ms) | T_nowait (ms) | T_local (ms) | speedup | halo share | overlap gain |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 | 1265.5 | 409.0 | 384.2 | 299.1 | 3.09× | 26.9 % | −6.5 % |
+| 8 | 1985.1 | 791.6 | 767.5 | 521.0 | 2.51× | 34.2 % | −3.1 % |
+| 12 | 3126.9 | 1057.2 | 1033.5 | 880.6 | 2.96× | 16.7 % | −2.3 % |
+
+Definitions: `T_step` issues the exchange at the start of the stage and waits after Ohm's law
+(deferred wait); `T_nowait` waits immediately after the send (no overlap); `T_local` disables
+the exchange entirely and is a lower bound; `halo share = (T_step − T_local)/T_step`;
+`overlap gain = (T_nowait − T_step)/T_nowait` — **positive means the deferred wait pays off**.
+
+**Result: the deferred wait does not pay off.** The gain is −6.5 % … +0.4 %, i.e. inside
+measurement noise and on the negative side in five of six configurations. The overlap window
+(moment reduction + Ohm's law) is therefore much smaller than the exchange latency, and moving
+the wait later cannot hide it. The explicit `halo_begin`/`halo_wait` token design is still the
+right *correctness* structure — a skipped wait no longer compiles — but it should not be
+presented as a performance feature.
+
+Two consequences:
+
+1. **Halo share of 17–34 % caps the speedup** at 1.6–3.1× on this hardware; the best measured
+   values are 2.23× (2 ranks, NX = 8) and 3.09× (4 ranks, NX = 4).
+2. **Non-monotonic behaviour** (2 ranks: NX = 12 slower than NX = 8; 4 ranks: NX = 8 slower
+   than NX = 4) points at cache/GC effects rather than communication, and must be separated
+   before any further tuning claim.
+
+Next diagnostic, in this order: time `mpi_ghost_exchange!` on its own (outside `step!`) to get
+the exchange latency; compare it with the moments+Ohm window. If latency ≫ window, the only
+remaining levers are *less* communication (lower-order face values, fewer exchanges per step)
+or lower latency (pinned/device-staged buffers), not better scheduling.
+
 ## 6. Backend Support Matrix
 
 | Backend | Status | Notes |
