@@ -1,0 +1,240 @@
+using Test
+using KernelAbstractions
+using StaticArrays
+using VlasovDG
+
+# ==============================================================================
+# Milestone 47 — ghost-element halos for distributed runs
+#
+# The exchange hands the neighbour element's *interior trace* to the ghost plane, so no
+# averaging takes place and the upwind flux stays single-valued.  Checks:
+#   1. buffer shapes per phase-space dimension;
+#   2. ghost-element packing/unpacking for 1D3V and 3D3V pools (exact copy, no 0.5 blend);
+#   3. the 3D static partition (ranges and six-face neighbour table);
+#   4. a real MPI exchange when MPI.jl is available (single-process self-exchange);
+#   5. `step!` accepts the halo callback and leaves the serial result unchanged.
+# ==============================================================================
+
+const GHOST_BASIS = gll_basis4(Float64)
+
+# MPI detection happens once at top level so the testsets can reference `MPI` through a
+# global lookup; when the package is absent the ghost exchange is exercised on the host.
+const GHOST_HAS_MPI = let
+    ok = false
+    try
+        @eval using MPI
+        if !MPI.Initialized()
+            MPI.Init()
+        end
+        ok = true
+    catch
+        ok = false
+    end
+    ok
+end
+const GHOST_COMM = GHOST_HAS_MPI ? MPI.COMM_WORLD : nothing
+const GHOST_RANK = GHOST_HAS_MPI ? MPI.Comm_rank(GHOST_COMM) : 0
+const GHOST_NRANKS = GHOST_HAS_MPI ? MPI.Comm_size(GHOST_COMM) : 1
+
+@testset "MPI ghosts: buffer shapes" begin
+    _, pool1, _, _ = create_dense_grid_1d3v(
+        CPU(); Nx = 2, Nv = 3, x_bounds = (0.0, 1.0),
+        v_bounds = ((-4.0, 4.0), (-4.0, 4.0), (-4.0, 4.0))
+    )
+    ex1 = create_ghost_exchange(pool1; nbr = (0, 1, -1, -1, -1, -1))
+    @test ex1.dim == 1
+    @test length(ex1.send) == 2 && length(ex1.recv) == 2
+    @test size(ex1.send[1]) == (4, 4, 4, size(pool1.f, 5))
+
+    _, pool2, _, _ = create_dense_grid_2d3v(
+        CPU(); Nx = 2, Ny = 2, Nv = 2, x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0)
+    )
+    ex2 = create_ghost_exchange(pool2; nbr = (0, 1, 0, 1, -1, -1))
+    @test ex2.dim == 2
+    @test length(ex2.send) == 4
+    @test size(ex2.send[1]) == (4, 4, 4, 4, size(pool2.f, 6))
+
+    _, pool3, _, _ = create_dense_grid_3d3v(
+        CPU(); Nx = 2, Ny = 2, Nz = 2, Nv = 2,
+        x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), z_bounds = (0.0, 1.0)
+    )
+    ex3 = create_ghost_exchange(pool3; nbr = (0, 1, 0, 1, 0, 1))
+    @test ex3.dim == 3
+    @test length(ex3.send) == 6
+    @test size(ex3.send[5]) == (4, 4, 4, 4, 4, size(pool3.f, 7))
+end
+
+@testset "MPI ghosts: 1D3V ghost element is the neighbour trace" begin
+    _, poola, _, _ = create_dense_grid_1d3v(
+        CPU(); Nx = 2, Nv = 2, x_bounds = (0.0, 1.0),
+        v_bounds = ((-4.0, 4.0), (-4.0, 4.0), (-4.0, 4.0))
+    )
+    _, poolb, _, _ = create_dense_grid_1d3v(
+        CPU(); Nx = 2, Nv = 2, x_bounds = (0.0, 1.0),
+        v_bounds = ((-4.0, 4.0), (-4.0, 4.0), (-4.0, 4.0))
+    )
+
+    poola.f .= 1.0
+    poolb.f .= 3.0
+    # Distinguish the interior nodes so a trace is recognisable.
+    for b in 1:size(poola.f, 5), β in 1:4, γ in 1:4, δ in 1:4, ax in 1:4
+        poolb.f[β, γ, δ, ax, b] = 10.0 + ax
+    end
+
+    exa = create_ghost_exchange(poola; nbr = (0, 1, -1, -1, -1, -1))
+    exb = create_ghost_exchange(poolb; nbr = (0, 1, -1, -1, -1, -1))
+
+    pack_ghost_elements!(exa, poola)
+    pack_ghost_elements!(exb, poolb)
+    # What MPI would do: A's high face goes to B's low ghost and vice versa.
+    copyto!(exb.recv[1], exa.send[2])
+    copyto!(exa.recv[2], exb.send[1])
+    unpack_ghost_elements!(poola, exa)
+    unpack_ghost_elements!(poolb, exb)
+
+    # Exact copy of the neighbour trace: no 0.5 averaging.
+    @test all(poolb.f_bc_left .== 1.0)
+    for b in 1:size(poolb.f, 5), β in 1:4, γ in 1:4, δ in 1:4
+        @test poola.f_bc_right[β, γ, δ, b] == poolb.f[β, γ, δ, 1, b]
+    end
+    @test !any(poola.f_bc_right .== 5.5)
+end
+
+@testset "MPI ghosts: 3D3V ghost planes on all three axes" begin
+    _, poola, _, _ = create_dense_grid_3d3v(
+        CPU(); Nx = 2, Ny = 2, Nz = 2, Nv = 2,
+        x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), z_bounds = (0.0, 1.0)
+    )
+    _, poolb, _, _ = create_dense_grid_3d3v(
+        CPU(); Nx = 2, Ny = 2, Nz = 2, Nv = 2,
+        x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), z_bounds = (0.0, 1.0)
+    )
+    na = size(poola.f, 7)
+    # Rank A owns the low half, rank B the high half of every axis.
+    for b in 1:na, β in 1:4, γ in 1:4, δ in 1:4
+        for az in 1:4, ay in 1:4, ax in 1:4
+            poola.f[β, γ, δ, ax, ay, az, b] = 1.0 + ax + 10ay + 100az
+            poolb.f[β, γ, δ, ax, ay, az, b] = 2.0 + ax + 10ay + 100az
+        end
+    end
+
+    exa = create_ghost_exchange(poola; nbr = (0, 1, 0, 1, 0, 1))
+    exb = create_ghost_exchange(poolb; nbr = (0, 1, 0, 1, 0, 1))
+    pack_ghost_elements!(exa, poola)
+    pack_ghost_elements!(exb, poolb)
+
+    for ax in 1:3       # x, y, z: (low, high) face pairs
+        copyto!(exb.recv[2ax - 1], exa.send[2ax])
+        copyto!(exa.recv[2ax], exb.send[2ax - 1])
+    end
+    unpack_ghost_elements!(poola, exa)
+    unpack_ghost_elements!(poolb, exb)
+
+    for b in 1:na, β in 1:4, γ in 1:4, δ in 1:4, ay in 1:4, az in 1:4
+        @test poolb.f_bc_x_left[β, γ, δ, ay, az, b] == poola.f[β, γ, δ, 4, ay, az, b]
+        @test poola.f_bc_x_right[β, γ, δ, ay, az, b] == poolb.f[β, γ, δ, 1, ay, az, b]
+    end
+    for b in 1:na, β in 1:4, γ in 1:4, δ in 1:4, ax in 1:4, az in 1:4
+        @test poolb.f_bc_y_left[β, γ, δ, ax, az, b] == poola.f[β, γ, δ, ax, 4, az, b]
+        @test poola.f_bc_y_right[β, γ, δ, ax, az, b] == poolb.f[β, γ, δ, ax, 1, az, b]
+    end
+    for b in 1:na, β in 1:4, γ in 1:4, δ in 1:4, ax in 1:4, ay in 1:4
+        @test poolb.f_bc_z_left[β, γ, δ, ax, ay, b] == poola.f[β, γ, δ, ax, ay, 4, b]
+        @test poola.f_bc_z_right[β, γ, δ, ax, ay, b] == poolb.f[β, γ, δ, ax, ay, 1, b]
+    end
+end
+
+@testset "MPI ghosts: 3D static partition" begin
+    p0 = create_domain_partition_3d(0, 2, 1, 1, 4, 2, 2)
+    p1 = create_domain_partition_3d(1, 2, 1, 1, 4, 2, 2)
+    @test p0.ix_range == 1:2
+    @test p1.ix_range == 3:4
+    @test p0.iy_range == 1:2 && p0.iz_range == 1:2
+    # With Py = Pz = 1 and periodic defaults, the y/z faces are the rank's own faces.
+    @test p0.neighbors == (1, 1, 0, 0, 0, 0)
+    @test p1.neighbors == (0, 0, 1, 1, 1, 1)
+
+    p = create_domain_partition_3d(3, 2, 2, 1, 4, 4, 2)
+    @test p.ix_range == 3:4
+    @test p.iy_range == 3:4
+    @test p.neighbors == (2, 2, 1, 1, 3, 3)    # everything wraps onto the partner rank
+
+    q = create_domain_partition_3d(
+        1, 2, 2, 1, 4, 4, 2; periodic_x = true, periodic_y = false, periodic_z = false
+    )
+    @test q.neighbors == (0, 0, -1, 3, -1, -1)
+end
+
+@testset "MPI ghosts: real MPI self-exchange" begin
+    if GHOST_HAS_MPI && GHOST_NRANKS == 1
+        # A 1×1×1 decomposition makes every face its own peer: the exchange still has to
+        # complete and must deliver the opposite trace.
+        _, pool, _, _ = create_dense_grid_3d3v(
+            CPU(); Nx = 2, Ny = 2, Nz = 2, Nv = 2,
+            x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), z_bounds = (0.0, 1.0)
+        )
+        nb = size(pool.f, 7)
+        for b in 1:nb, β in 1:4, γ in 1:4, δ in 1:4
+            for az in 1:4, ay in 1:4, ax in 1:4
+                pool.f[β, γ, δ, ax, ay, az, b] = ax + 10ay + 100az
+            end
+        end
+        part = create_domain_partition_3d(0, 1, 1, 1, 2, 2, 2)
+        @test all(n -> n == 0, part.neighbors)
+        ex = create_ghost_exchange(pool; nbr = part.neighbors)
+        VlasovDG.mpi_ghost_exchange!(ex, pool, part, GHOST_COMM)
+        for b in 1:nb, β in 1:4, γ in 1:4, δ in 1:4, ay in 1:4, az in 1:4
+            @test pool.f_bc_x_left[β, γ, δ, ay, az, b] == pool.f[β, γ, δ, 4, ay, az, b]
+        end
+    elseif GHOST_HAS_MPI && GHOST_NRANKS in (2, 4)
+        # One element per rank on a periodic Wx×Wy×1 grid.  Rank `r` fills its pool with
+        # the constant `r + 1`, so every ghost plane must equal `neighbour + 1` — a
+        # genuine cross-rank check of both the tag pairing and the periodic wrap.
+        Px, Py, Pz = GHOST_NRANKS == 4 ? (2, 2, 1) : (2, 1, 1)
+        _, pool, _, _ = create_dense_grid_3d3v(
+            CPU(); Nx = 1, Ny = 1, Nz = 1, Nv = 2,
+            x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), z_bounds = (0.0, 1.0)
+        )
+        pool.f .= Float64(GHOST_RANK + 1)
+        part = create_domain_partition_3d(GHOST_RANK, Px, Py, Pz, Px, Py, Pz)
+        @test part.n_ranks == GHOST_NRANKS
+        ex = create_ghost_exchange(pool; nbr = part.neighbors)
+        VlasovDG.mpi_ghost_exchange!(ex, pool, part, GHOST_COMM)
+
+        planes = (
+            pool.f_bc_x_left, pool.f_bc_x_right,
+            pool.f_bc_y_left, pool.f_bc_y_right,
+            pool.f_bc_z_left, pool.f_bc_z_right
+        )
+        for i in 1:6
+            nb = part.neighbors[i]
+            nb >= 0 || continue
+            @test all(planes[i] .== Float64(nb + 1))
+        end
+    elseif GHOST_HAS_MPI
+        @info "MPI ghost exchange skipped" GHOST_RANK GHOST_NRANKS
+    else
+        @info "MPI.jl not available: ghost-element exchange exercised on the host copy path"
+    end
+end
+
+@testset "MPI ghosts: halo callback is a no-op when absent" begin
+    function make_sim()
+        sim = Simulation(
+            CPU(); dim = 3, Nx = 2, Ny = 2, Nz = 2, Nv = (2, 2, 2),
+            x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), z_bounds = (0.0, 1.0),
+            v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0))
+        )
+        sim.pool.f .= 0.1
+        return sim
+    end
+
+    sim1 = make_sim()
+    dt1 = step!(sim1; dt = 1.0e-3, halo = nothing)
+    @test dt1 > 0.0
+    sim2 = make_sim()
+    dt2 = step!(sim2; dt = 1.0e-3)
+    @test dt2 == dt1
+    @test all(sim1.pool.f .== sim2.pool.f)
+    @test all(sim1.fields.Bx .== sim2.fields.Bx)
+end

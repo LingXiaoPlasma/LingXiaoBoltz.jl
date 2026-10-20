@@ -35,34 +35,34 @@ const ManagerOrInt = Union{BlockManager, Integer}
 Compute total mass by integrating macroscopic plasma density n across the spatial domain.
 Supports 1D, 2D, and 3D spatial grids with high-order GLL quadrature.
 """
-function compute_total_mass(fields::HybridFields1D, basis::GLLBasis4, grid::PhaseGrid1D3V)
+function compute_total_mass(fields::HybridFields1D, basis::GLLBasis, grid::PhaseGrid1D3V)
     Nx = size(fields.n, 2)
     w = basis.w
     dx_half = grid.dx * 0.5
     total_mass = 0.0
-    for ix in 1:Nx, α in 1:4
+    for ix in 1:Nx, α in 1:length(basis.ξ)
         total_mass += w[α] * fields.n[α, ix] * dx_half
     end
     return total_mass
 end
 
-function compute_total_mass(fields::HybridFields2D, basis::GLLBasis4, grid::PhaseGrid2D3V)
+function compute_total_mass(fields::HybridFields2D, basis::GLLBasis, grid::PhaseGrid2D3V)
     Nx, Ny = size(fields.n, 3), size(fields.n, 4)
     w = basis.w
     dxy_factor = (grid.dx * 0.5) * (grid.dy * 0.5)
     total_mass = 0.0
-    for iy in 1:Ny, ix in 1:Nx, αy in 1:4, αx in 1:4
+    for iy in 1:Ny, ix in 1:Nx, αy in 1:length(basis.ξ), αx in 1:length(basis.ξ)
         total_mass += w[αx] * w[αy] * fields.n[αx, αy, ix, iy] * dxy_factor
     end
     return total_mass
 end
 
-function compute_total_mass(fields::HybridFields3D, basis::GLLBasis4, grid::PhaseGrid3D3V)
+function compute_total_mass(fields::HybridFields3D, basis::GLLBasis, grid::PhaseGrid3D3V)
     Nx, Ny, Nz = size(fields.n, 4), size(fields.n, 5), size(fields.n, 6)
     w = basis.w
     dxyz_factor = (grid.dx * 0.5) * (grid.dy * 0.5) * (grid.dz * 0.5)
     total_mass = 0.0
-    for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx, αz in 1:4, αy in 1:4, αx in 1:4
+    for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx, αz in 1:length(basis.ξ), αy in 1:length(basis.ξ), αx in 1:length(basis.ξ)
         total_mass += w[αx] * w[αy] * w[αz] * fields.n[αx, αy, αz, ix, iy, iz] * dxyz_factor
     end
     return total_mass
@@ -74,7 +74,7 @@ end
 Compute total mass by directly integrating the kinetic distribution function f in phase space:
 ∫∫ f d³v d^d x using high-order GLL tensor-product quadrature.
 """
-function compute_total_mass(pool::PhaseSpacePool1D3V, basis::GLLBasis4, grid::PhaseGrid1D3V, mgr::ManagerOrInt)
+function compute_total_mass(pool::PhaseSpacePool1D3V, basis::GLLBasis, grid::PhaseGrid1D3V, mgr::ManagerOrInt)
     w = basis.w
     dx_half = grid.dx * 0.5
     vol_factor = (grid.dv[1] * grid.dv[2] * grid.dv[3]) * 0.125
@@ -82,7 +82,7 @@ function compute_total_mass(pool::PhaseSpacePool1D3V, basis::GLLBasis4, grid::Ph
     f_arr = Array(pool.f)
     n_act = _get_n_active(mgr)
     for b in 1:n_act
-        for α in 1:4, δ in 1:4, γ in 1:4, β in 1:4
+        for α in 1:length(basis.ξ), δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
             weight = w[β] * w[γ] * w[δ] * w[α]
             total_mass += f_arr[β, γ, δ, α, b] * weight * vol_factor * dx_half
         end
@@ -90,7 +90,7 @@ function compute_total_mass(pool::PhaseSpacePool1D3V, basis::GLLBasis4, grid::Ph
     return total_mass
 end
 
-function compute_total_mass(pool::PhaseSpacePool2D3V, basis::GLLBasis4, grid::PhaseGrid2D3V, mgr::ManagerOrInt)
+function compute_total_mass(pool::PhaseSpacePool2D3V, basis::GLLBasis, grid::PhaseGrid2D3V, mgr::ManagerOrInt)
     w = basis.w
     dxy_factor = (grid.dx * 0.5) * (grid.dy * 0.5)
     vol_factor = (grid.dv[1] * grid.dv[2] * grid.dv[3]) * 0.125
@@ -98,7 +98,7 @@ function compute_total_mass(pool::PhaseSpacePool2D3V, basis::GLLBasis4, grid::Ph
     f_arr = Array(pool.f)
     n_act = _get_n_active(mgr)
     for b in 1:n_act
-        for αy in 1:4, αx in 1:4, δ in 1:4, γ in 1:4, β in 1:4
+        for αy in 1:length(basis.ξ), αx in 1:length(basis.ξ), δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
             weight = w[β] * w[γ] * w[δ] * w[αx] * w[αy]
             total_mass += f_arr[β, γ, δ, αx, αy, b] * weight * vol_factor * dxy_factor
         end
@@ -106,7 +106,7 @@ function compute_total_mass(pool::PhaseSpacePool2D3V, basis::GLLBasis4, grid::Ph
     return total_mass
 end
 
-function compute_total_mass(pool::PhaseSpacePool3D3V, basis::GLLBasis4, grid::PhaseGrid3D3V, mgr::ManagerOrInt)
+function compute_total_mass(pool::PhaseSpacePool3D3V, basis::GLLBasis, grid::PhaseGrid3D3V, mgr::ManagerOrInt)
     w = basis.w
     dxyz_factor = (grid.dx * 0.5) * (grid.dy * 0.5) * (grid.dz * 0.5)
     vol_factor = (grid.dv[1] * grid.dv[2] * grid.dv[3]) * 0.125
@@ -114,7 +114,7 @@ function compute_total_mass(pool::PhaseSpacePool3D3V, basis::GLLBasis4, grid::Ph
     f_arr = Array(pool.f)
     n_act = _get_n_active(mgr)
     for b in 1:n_act
-        for αz in 1:4, αy in 1:4, αx in 1:4, δ in 1:4, γ in 1:4, β in 1:4
+        for αz in 1:length(basis.ξ), αy in 1:length(basis.ξ), αx in 1:length(basis.ξ), δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
             weight = w[β] * w[γ] * w[δ] * w[αx] * w[αy] * w[αz]
             total_mass += f_arr[β, γ, δ, αx, αy, αz, b] * weight * vol_factor * dxyz_factor
         end
@@ -136,12 +136,12 @@ compute_total_mass(sim::Simulation; from_kinetic::Bool = false) =
 
 Compute total plasma momentum vector P = [Px, Py, Pz] across the spatial domain.
 """
-function compute_total_momentum(fields::HybridFields1D, basis::GLLBasis4, grid::PhaseGrid1D3V)
+function compute_total_momentum(fields::HybridFields1D, basis::GLLBasis, grid::PhaseGrid1D3V)
     Nx = size(fields.n, 2)
     w = basis.w
     dx_half = grid.dx * 0.5
     Px, Py, Pz = 0.0, 0.0, 0.0
-    for ix in 1:Nx, α in 1:4
+    for ix in 1:Nx, α in 1:length(basis.ξ)
         wt = w[α] * dx_half
         n_val = fields.n[α, ix]
         Px += wt * n_val * fields.ux[α, ix]
@@ -151,12 +151,12 @@ function compute_total_momentum(fields::HybridFields1D, basis::GLLBasis4, grid::
     return SVector{3, Float64}(Px, Py, Pz)
 end
 
-function compute_total_momentum(fields::HybridFields2D, basis::GLLBasis4, grid::PhaseGrid2D3V)
+function compute_total_momentum(fields::HybridFields2D, basis::GLLBasis, grid::PhaseGrid2D3V)
     Nx, Ny = size(fields.n, 3), size(fields.n, 4)
     w = basis.w
     dxy_factor = (grid.dx * 0.5) * (grid.dy * 0.5)
     Px, Py, Pz = 0.0, 0.0, 0.0
-    for iy in 1:Ny, ix in 1:Nx, αy in 1:4, αx in 1:4
+    for iy in 1:Ny, ix in 1:Nx, αy in 1:length(basis.ξ), αx in 1:length(basis.ξ)
         wt = w[αx] * w[αy] * dxy_factor
         n_val = fields.n[αx, αy, ix, iy]
         Px += wt * n_val * fields.ux[αx, αy, ix, iy]
@@ -166,12 +166,12 @@ function compute_total_momentum(fields::HybridFields2D, basis::GLLBasis4, grid::
     return SVector{3, Float64}(Px, Py, Pz)
 end
 
-function compute_total_momentum(fields::HybridFields3D, basis::GLLBasis4, grid::PhaseGrid3D3V)
+function compute_total_momentum(fields::HybridFields3D, basis::GLLBasis, grid::PhaseGrid3D3V)
     Nx, Ny, Nz = size(fields.n, 4), size(fields.n, 5), size(fields.n, 6)
     w = basis.w
     dxyz_factor = (grid.dx * 0.5) * (grid.dy * 0.5) * (grid.dz * 0.5)
     Px, Py, Pz = 0.0, 0.0, 0.0
-    for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx, αz in 1:4, αy in 1:4, αx in 1:4
+    for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx, αz in 1:length(basis.ξ), αy in 1:length(basis.ξ), αx in 1:length(basis.ξ)
         wt = w[αx] * w[αy] * w[αz] * dxyz_factor
         n_val = fields.n[αx, αy, αz, ix, iy, iz]
         Px += wt * n_val * fields.ux[αx, αy, αz, ix, iy, iz]
@@ -187,7 +187,7 @@ end
 Compute total plasma momentum directly by integrating v * f across phase space:
 P = ∫∫ v f d³v d^d x.
 """
-function compute_total_momentum(pool::PhaseSpacePool1D3V, basis::GLLBasis4, grid::PhaseGrid1D3V, mgr::ManagerOrInt)
+function compute_total_momentum(pool::PhaseSpacePool1D3V, basis::GLLBasis, grid::PhaseGrid1D3V, mgr::ManagerOrInt)
     w = basis.w
     ξ = basis.ξ
     dx_half = grid.dx * 0.5
@@ -198,7 +198,7 @@ function compute_total_momentum(pool::PhaseSpacePool1D3V, basis::GLLBasis4, grid
     n_act = _get_n_active(mgr)
     for b in 1:n_act
         ivx, ivy, ivz = coords[2, b], coords[3, b], coords[4, b]
-        for α in 1:4, δ in 1:4, γ in 1:4, β in 1:4
+        for α in 1:length(basis.ξ), δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
             weight = w[β] * w[γ] * w[δ] * w[α] * vol_factor * dx_half
             vx = grid.vmin[1] + grid.dv[1] * ((ivx - 1) + (ξ[β] + 1) * 0.5)
             vy = grid.vmin[2] + grid.dv[2] * ((ivy - 1) + (ξ[γ] + 1) * 0.5)
@@ -212,7 +212,7 @@ function compute_total_momentum(pool::PhaseSpacePool1D3V, basis::GLLBasis4, grid
     return SVector{3, Float64}(Px, Py, Pz)
 end
 
-function compute_total_momentum(pool::PhaseSpacePool2D3V, basis::GLLBasis4, grid::PhaseGrid2D3V, mgr::ManagerOrInt)
+function compute_total_momentum(pool::PhaseSpacePool2D3V, basis::GLLBasis, grid::PhaseGrid2D3V, mgr::ManagerOrInt)
     w = basis.w
     ξ = basis.ξ
     dxy_factor = (grid.dx * 0.5) * (grid.dy * 0.5)
@@ -223,7 +223,7 @@ function compute_total_momentum(pool::PhaseSpacePool2D3V, basis::GLLBasis4, grid
     n_act = _get_n_active(mgr)
     for b in 1:n_act
         ivx, ivy, ivz = coords[3, b], coords[4, b], coords[5, b]
-        for αy in 1:4, αx in 1:4, δ in 1:4, γ in 1:4, β in 1:4
+        for αy in 1:length(basis.ξ), αx in 1:length(basis.ξ), δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
             weight = w[β] * w[γ] * w[δ] * w[αx] * w[αy] * vol_factor * dxy_factor
             vx = grid.vmin[1] + grid.dv[1] * ((ivx - 1) + (ξ[β] + 1) * 0.5)
             vy = grid.vmin[2] + grid.dv[2] * ((ivy - 1) + (ξ[γ] + 1) * 0.5)
@@ -237,7 +237,7 @@ function compute_total_momentum(pool::PhaseSpacePool2D3V, basis::GLLBasis4, grid
     return SVector{3, Float64}(Px, Py, Pz)
 end
 
-function compute_total_momentum(pool::PhaseSpacePool3D3V, basis::GLLBasis4, grid::PhaseGrid3D3V, mgr::ManagerOrInt)
+function compute_total_momentum(pool::PhaseSpacePool3D3V, basis::GLLBasis, grid::PhaseGrid3D3V, mgr::ManagerOrInt)
     w = basis.w
     ξ = basis.ξ
     dxyz_factor = (grid.dx * 0.5) * (grid.dy * 0.5) * (grid.dz * 0.5)
@@ -248,7 +248,7 @@ function compute_total_momentum(pool::PhaseSpacePool3D3V, basis::GLLBasis4, grid
     n_act = _get_n_active(mgr)
     for b in 1:n_act
         ivx, ivy, ivz = coords[4, b], coords[5, b], coords[6, b]
-        for αz in 1:4, αy in 1:4, αx in 1:4, δ in 1:4, γ in 1:4, β in 1:4
+        for αz in 1:length(basis.ξ), αy in 1:length(basis.ξ), αx in 1:length(basis.ξ), δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
             weight = w[β] * w[γ] * w[δ] * w[αx] * w[αy] * w[αz] * vol_factor * dxyz_factor
             vx = grid.vmin[1] + grid.dv[1] * ((ivx - 1) + (ξ[β] + 1) * 0.5)
             vy = grid.vmin[2] + grid.dv[2] * ((ivy - 1) + (ξ[γ] + 1) * 0.5)
@@ -286,7 +286,7 @@ Returns NamedTuple: `(E_tot, E_kin, E_mag, E_elec, E_fluid)`.
 function compute_energy_partition(
         fields::HybridFields1D,
         pool::PhaseSpacePool1D3V,
-        basis::GLLBasis4{FT},
+        basis::GLLBasis,
         grid::PhaseGrid1D3V{FT},
         mgr::ManagerOrInt;
         Te::Real = 0.0,
@@ -307,7 +307,7 @@ function compute_energy_partition(
     has_cgl = fields.Pe_par !== nothing
     Bx_const = grid.Bx
 
-    for ix in 1:Nx, α in 1:4
+    for ix in 1:Nx, α in 1:length(basis.ξ)
         wt = w[α] * dx_half
         B_sq = Bx_const^2 + fields.By[α, ix]^2 + fields.Bz[α, ix]^2
         E_sq = fields.Ex[α, ix]^2 + fields.Ey[α, ix]^2 + fields.Ez[α, ix]^2
@@ -329,7 +329,7 @@ function compute_energy_partition(
 
     for b in 1:n_act
         ivx, ivy, ivz = coords[2, b], coords[3, b], coords[4, b]
-        for α in 1:4, δ in 1:4, γ in 1:4, β in 1:4
+        for α in 1:length(basis.ξ), δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
             vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + 1) * 0.5)
             vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + 1) * 0.5)
             vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + 1) * 0.5)
@@ -355,7 +355,7 @@ end
 function compute_energy_partition(
         fields::HybridFields2D,
         pool::PhaseSpacePool2D3V,
-        basis::GLLBasis4{FT},
+        basis::GLLBasis,
         grid::PhaseGrid2D3V{FT},
         mgr::ManagerOrInt;
         Te::Real = 0.0,
@@ -374,7 +374,7 @@ function compute_energy_partition(
     E_pe_perp = 0.0
     has_cgl = fields.Pe_par !== nothing
 
-    for iy in 1:Ny, ix in 1:Nx, αy in 1:4, αx in 1:4
+    for iy in 1:Ny, ix in 1:Nx, αy in 1:length(basis.ξ), αx in 1:length(basis.ξ)
         wt = w[αx] * w[αy] * dxy_factor
         B_sq = fields.Bx[αx, αy, ix, iy]^2 + fields.By[αx, αy, ix, iy]^2 + fields.Bz[αx, αy, ix, iy]^2
         E_sq = fields.Ex[αx, αy, ix, iy]^2 + fields.Ey[αx, αy, ix, iy]^2 + fields.Ez[αx, αy, ix, iy]^2
@@ -394,7 +394,7 @@ function compute_energy_partition(
 
     for b in 1:n_act
         ivx, ivy, ivz = coords[3, b], coords[4, b], coords[5, b]
-        for αy in 1:4, αx in 1:4, δ in 1:4, γ in 1:4, β in 1:4
+        for αy in 1:length(basis.ξ), αx in 1:length(basis.ξ), δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
             vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + 1) * 0.5)
             vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + 1) * 0.5)
             vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + 1) * 0.5)
@@ -420,7 +420,7 @@ end
 function compute_energy_partition(
         fields::HybridFields3D,
         pool::PhaseSpacePool3D3V,
-        basis::GLLBasis4{FT},
+        basis::GLLBasis,
         grid::PhaseGrid3D3V{FT},
         mgr::ManagerOrInt;
         Te::Real = 0.0,
@@ -439,7 +439,7 @@ function compute_energy_partition(
     E_pe_perp = 0.0
     has_cgl = fields.Pe_par !== nothing
 
-    for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx, αz in 1:4, αy in 1:4, αx in 1:4
+    for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx, αz in 1:length(basis.ξ), αy in 1:length(basis.ξ), αx in 1:length(basis.ξ)
         wt = w[αx] * w[αy] * w[αz] * dxyz_factor
         B_sq = fields.Bx[αx, αy, αz, ix, iy, iz]^2 + fields.By[αx, αy, αz, ix, iy, iz]^2 + fields.Bz[αx, αy, αz, ix, iy, iz]^2
         E_sq = fields.Ex[αx, αy, αz, ix, iy, iz]^2 + fields.Ey[αx, αy, αz, ix, iy, iz]^2 + fields.Ez[αx, αy, αz, ix, iy, iz]^2
@@ -459,7 +459,7 @@ function compute_energy_partition(
 
     for b in 1:n_act
         ivx, ivy, ivz = coords[4, b], coords[5, b], coords[6, b]
-        for αz in 1:4, αy in 1:4, αx in 1:4, δ in 1:4, γ in 1:4, β in 1:4
+        for αz in 1:length(basis.ξ), αy in 1:length(basis.ξ), αx in 1:length(basis.ξ), δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
             vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + 1) * 0.5)
             vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + 1) * 0.5)
             vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + 1) * 0.5)
@@ -502,7 +502,7 @@ Compute kinetic Casimir invariants and entropy across the phase-space volume:
 - L2 Casimir norm: C2 = ½ ∫∫ f² d³v d^d x
 - Kinetic Entropy: S_kin = -∫∫ f ln(f + epsilon) d³v d^d x
 """
-function compute_casimir_invariants(pool::PhaseSpacePool1D3V, basis::GLLBasis4, grid::PhaseGrid1D3V, mgr::ManagerOrInt; epsilon::Real = 1.0e-12)
+function compute_casimir_invariants(pool::PhaseSpacePool1D3V, basis::GLLBasis, grid::PhaseGrid1D3V, mgr::ManagerOrInt; epsilon::Real = 1.0e-12)
     w = basis.w
     dx_half = grid.dx * 0.5
     vol_factor = (grid.dv[1] * grid.dv[2] * grid.dv[3]) * 0.125
@@ -514,7 +514,7 @@ function compute_casimir_invariants(pool::PhaseSpacePool1D3V, basis::GLLBasis4, 
     n_act = _get_n_active(mgr)
 
     for b in 1:n_act
-        for α in 1:4, δ in 1:4, γ in 1:4, β in 1:4
+        for α in 1:length(basis.ξ), δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
             weight = w[β] * w[γ] * w[δ] * w[α] * vol_factor * dx_half
             f_val = f_arr[β, γ, δ, α, b]
             C2 += 0.5 * weight * f_val^2
@@ -526,7 +526,7 @@ function compute_casimir_invariants(pool::PhaseSpacePool1D3V, basis::GLLBasis4, 
     return (C2 = C2, entropy = S_kin)
 end
 
-function compute_casimir_invariants(pool::PhaseSpacePool2D3V, basis::GLLBasis4, grid::PhaseGrid2D3V, mgr::ManagerOrInt; epsilon::Real = 1.0e-12)
+function compute_casimir_invariants(pool::PhaseSpacePool2D3V, basis::GLLBasis, grid::PhaseGrid2D3V, mgr::ManagerOrInt; epsilon::Real = 1.0e-12)
     w = basis.w
     dxy_factor = (grid.dx * 0.5) * (grid.dy * 0.5)
     vol_factor = (grid.dv[1] * grid.dv[2] * grid.dv[3]) * 0.125
@@ -538,7 +538,7 @@ function compute_casimir_invariants(pool::PhaseSpacePool2D3V, basis::GLLBasis4, 
     n_act = _get_n_active(mgr)
 
     for b in 1:n_act
-        for αy in 1:4, αx in 1:4, δ in 1:4, γ in 1:4, β in 1:4
+        for αy in 1:length(basis.ξ), αx in 1:length(basis.ξ), δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
             weight = w[β] * w[γ] * w[δ] * w[αx] * w[αy] * vol_factor * dxy_factor
             f_val = f_arr[β, γ, δ, αx, αy, b]
             C2 += 0.5 * weight * f_val^2
@@ -550,7 +550,7 @@ function compute_casimir_invariants(pool::PhaseSpacePool2D3V, basis::GLLBasis4, 
     return (C2 = C2, entropy = S_kin)
 end
 
-function compute_casimir_invariants(pool::PhaseSpacePool3D3V, basis::GLLBasis4, grid::PhaseGrid3D3V, mgr::ManagerOrInt; epsilon::Real = 1.0e-12)
+function compute_casimir_invariants(pool::PhaseSpacePool3D3V, basis::GLLBasis, grid::PhaseGrid3D3V, mgr::ManagerOrInt; epsilon::Real = 1.0e-12)
     w = basis.w
     dxyz_factor = (grid.dx * 0.5) * (grid.dy * 0.5) * (grid.dz * 0.5)
     vol_factor = (grid.dv[1] * grid.dv[2] * grid.dv[3]) * 0.125
@@ -562,7 +562,7 @@ function compute_casimir_invariants(pool::PhaseSpacePool3D3V, basis::GLLBasis4, 
     n_act = _get_n_active(mgr)
 
     for b in 1:n_act
-        for αz in 1:4, αy in 1:4, αx in 1:4, δ in 1:4, γ in 1:4, β in 1:4
+        for αz in 1:length(basis.ξ), αy in 1:length(basis.ξ), αx in 1:length(basis.ξ), δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
             weight = w[β] * w[γ] * w[δ] * w[αx] * w[αy] * w[αz] * vol_factor * dxyz_factor
             f_val = f_arr[β, γ, δ, αx, αy, αz, b]
             C2 += 0.5 * weight * f_val^2
@@ -749,7 +749,7 @@ Extract a 2D velocity distribution slice f(vx, vy) at spatial element `ix`.
 """
 function extract_vdf_slice_vx_vy(
         pool::PhaseSpacePool1D3V{A5},
-        basis::GLLBasis4,
+        basis::GLLBasis,
         grid::PhaseGrid1D3V,
         ix::Int;
         nvx::Union{Int, Nothing} = nothing,
@@ -776,10 +776,10 @@ function extract_vdf_slice_vx_vy(
             if coords[1, b] == ix
                 ivx, ivy = coords[2, b], coords[3, b]
                 if ivx <= actual_nvx && ivy <= actual_nvy
-                    for γ in 1:4, β in 1:4
-                        val = 0.25 * sum(w[δ] * dvz_half * f_arr[β, γ, δ, α, b] for δ in 1:4, α in 1:4)
-                        i_x = (ivx - 1) * 4 + β
-                        i_y = (ivy - 1) * 4 + γ
+                    for γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
+                        val = (1 / length(basis.ξ)) * sum(w[δ] * dvz_half * f_arr[β, γ, δ, α, b] for δ in 1:length(basis.ξ), α in 1:length(basis.ξ))
+                        i_x = (ivx - 1) * length(basis.ξ) + β
+                        i_y = (ivy - 1) * length(basis.ξ) + γ
                         slice_2d[i_x, i_y] += val
                         vx_coords[i_x] = grid.vmin[1] + grid.dv[1] * ((ivx - 1) + (ξ[β] + 1) * 0.5)
                         vy_coords[i_y] = grid.vmin[2] + grid.dv[2] * ((ivy - 1) + (ξ[γ] + 1) * 0.5)
@@ -793,10 +793,10 @@ function extract_vdf_slice_vx_vy(
             if coords[1, b] == ix && coords[4, b] == target_ivz
                 ivx, ivy = coords[2, b], coords[3, b]
                 if ivx <= actual_nvx && ivy <= actual_nvy
-                    for γ in 1:4, β in 1:4
-                        val = 0.25 * sum(f_arr[β, γ, 2, α, b] for α in 1:4)
-                        i_x = (ivx - 1) * 4 + β
-                        i_y = (ivy - 1) * 4 + γ
+                    for γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
+                        val = (1 / length(basis.ξ)) * sum(f_arr[β, γ, 2, α, b] for α in 1:length(basis.ξ))
+                        i_x = (ivx - 1) * length(basis.ξ) + β
+                        i_y = (ivy - 1) * length(basis.ξ) + γ
                         slice_2d[i_x, i_y] = val
                         vx_coords[i_x] = grid.vmin[1] + grid.dv[1] * ((ivx - 1) + (ξ[β] + 1) * 0.5)
                         vy_coords[i_y] = grid.vmin[2] + grid.dv[2] * ((ivy - 1) + (ξ[γ] + 1) * 0.5)
@@ -816,7 +816,7 @@ Extract a 2D phase-space slice f(x, vx) near vy ≈ 0, vz ≈ 0.
 """
 function extract_vdf_slice_x_vx(
         pool::PhaseSpacePool1D3V,
-        basis::GLLBasis4,
+        basis::GLLBasis,
         grid::PhaseGrid1D3V;
         ivy_probe::Union{Int, Nothing} = nothing,
         ivz_probe::Union{Int, Nothing} = nothing
@@ -847,7 +847,7 @@ function extract_vdf_slice_x_vx(
         ivz = coords[4, b]
 
         if ivy == target_ivy && ivz == target_ivz
-            for α in 1:4, β in 1:4
+            for α in 1:length(basis.ξ), β in 1:length(basis.ξ)
                 val = Float64(f_arr[β, 2, 2, α, b])
                 i_x = (ix - 1) * 4 + α
                 i_vx = (ivx - 1) * 4 + β
@@ -861,10 +861,10 @@ function extract_vdf_slice_x_vx(
     return (slice = slice_2d, x = x_coords, vx = vx_coords)
 end
 
-extract_vdf_slice_vx_vy(pool::PhaseSpacePool1D3V, basis::GLLBasis4, grid::PhaseGrid1D3V, mgr::BlockManager; ix::Int = 1, kwargs...) =
+extract_vdf_slice_vx_vy(pool::PhaseSpacePool1D3V, basis::GLLBasis, grid::PhaseGrid1D3V, mgr::BlockManager; ix::Int = 1, kwargs...) =
     extract_vdf_slice_vx_vy(pool, basis, grid, ix; kwargs...)
 
-extract_vdf_slice_x_vx(pool::PhaseSpacePool1D3V, basis::GLLBasis4, grid::PhaseGrid1D3V, mgr::BlockManager; kwargs...) =
+extract_vdf_slice_x_vx(pool::PhaseSpacePool1D3V, basis::GLLBasis, grid::PhaseGrid1D3V, mgr::BlockManager; kwargs...) =
     extract_vdf_slice_x_vx(pool, basis, grid; kwargs...)
 
 # ==============================================================================
@@ -872,14 +872,14 @@ extract_vdf_slice_x_vx(pool::PhaseSpacePool1D3V, basis::GLLBasis4, grid::PhaseGr
 # ==============================================================================
 
 """
-    compute_magnetosphere_standoff(fields::HybridFields2D, basis::GLLBasis4, grid::PhaseGrid2D3V; B0y=nothing, x_planet=0.0)
+    compute_magnetosphere_standoff(fields::HybridFields2D, basis::GLLBasis, grid::PhaseGrid2D3V; B0y=nothing, x_planet=0.0)
 
 Calculate subsolar bow shock position, magnetopause standoff distance, and shock density jump ratio
 along the equatorial cut ``y \\approx 0``.
 """
 function compute_magnetosphere_standoff(
         fields::HybridFields2D{FTF},
-        basis::GLLBasis4{FT},
+        basis::GLLBasis,
         grid::PhaseGrid2D3V{FT};
         B0y::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
         x_planet::Real = 0.0
@@ -893,7 +893,7 @@ function compute_magnetosphere_standoff(
     iy_eq = clamp(round(Int, (0.0 - grid.ymin) / dy + 0.5), 1, Ny)
     # Equatorial node αy closest to y = 0
     y_cell = grid.ymin + (iy_eq - 1) * dy
-    y_nodes = [y_cell + 0.5 * (ξ[ay] + 1.0) * dy for ay in 1:4]
+    y_nodes = [y_cell + 0.5 * (ξ[ay] + 1.0) * dy for ay in 1:length(basis.ξ)]
     ay_eq = argmin(abs.(y_nodes))
 
     # Extract 1D subsolar equatorial profiles from xmin to x_planet
@@ -903,7 +903,7 @@ function compute_magnetosphere_standoff(
 
     for ix in 1:Nx
         x_cell = grid.xmin + (ix - 1) * dx
-        for ax in 1:4
+        for ax in 1:length(basis.ξ)
             x_val = x_cell + 0.5 * (ξ[ax] + 1.0) * dx
             if x_val <= x_planet + 0.1 * dx
                 push!(x_coords, x_val)
@@ -994,13 +994,13 @@ function compute_magnetosphere_standoff(
 end
 
 """
-    compute_reconnection_rate(fields::HybridFields2D, basis::GLLBasis4, grid::PhaseGrid2D3V; B0x=nothing, B0y=nothing)
+    compute_reconnection_rate(fields::HybridFields2D, basis::GLLBasis, grid::PhaseGrid2D3V; B0x=nothing, B0y=nothing)
 
 Compute normalized reconnection rate ``\\mathcal{R} = E_z^* / (v_{A,\\text{in}} B_{\\text{in}})`` at the subsolar X-line.
 """
 function compute_reconnection_rate(
         fields::HybridFields2D{FTF},
-        basis::GLLBasis4{FT},
+        basis::GLLBasis,
         grid::PhaseGrid2D3V{FT};
         B0x::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
         B0y::Union{Nothing, AbstractArray{<:Real, 4}} = nothing
@@ -1013,7 +1013,7 @@ function compute_reconnection_rate(
     n_inflow = zero(Float64)
     # Sample upstream at x = xmin, y = 0
     iy_mid = Ny ÷ 2
-    for ay in 1:4, ax in 1:4
+    for ay in 1:length(basis.ξ), ax in 1:length(basis.ξ)
         bx_val = Float64(fields.Bx[ax, ay, 1, iy_mid])
         by_val = Float64(fields.By[ax, ay, 1, iy_mid])
         if B0x !== nothing
@@ -1039,13 +1039,13 @@ function compute_reconnection_rate(
 end
 
 """
-    compute_hall_quadrupole(fields::HybridFields2D, basis::GLLBasis4, grid::PhaseGrid2D3V)
+    compute_hall_quadrupole(fields::HybridFields2D, basis::GLLBasis, grid::PhaseGrid2D3V)
 
 Measure peak out-of-plane Hall magnetic field ``B_z`` amplitude and quadrupole symmetry.
 """
 function compute_hall_quadrupole(
         fields::HybridFields2D{FTF},
-        basis::GLLBasis4{FT},
+        basis::GLLBasis,
         grid::PhaseGrid2D3V{FT}
     ) where {FTF, FT}
     Bz_min = minimum(fields.Bz)
@@ -1064,7 +1064,7 @@ end
 # ==============================================================================
 
 """
-    extract_field_interpolator_2d(fields::HybridFields2D, basis::GLLBasis4, grid::PhaseGrid2D3V, field_name::Symbol; B0=nothing, method=:linear)
+    extract_field_interpolator_2d(fields::HybridFields2D, basis::GLLBasis, grid::PhaseGrid2D3V, field_name::Symbol; B0=nothing, method=:linear)
 
 Construct a high-performance 2D interpolant for macroscopic field variable `field_name` (`:n`, `:Bx`, `:By`, `:Bz`, `:Ex`, `:Ey`, `:Ez`, `:ux`, `:uy`, `:uz`, `:p`)
 over physical domain `(x, y)` using `FastInterpolations.jl`.
@@ -1072,7 +1072,7 @@ over physical domain `(x, y)` using `FastInterpolations.jl`.
 """
 function extract_field_interpolator_2d(
         fields::HybridFields2D{FTF},
-        basis::GLLBasis4{FT},
+        basis::GLLBasis,
         grid::PhaseGrid2D3V{FT},
         field_name::Symbol;
         B0::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
@@ -1105,7 +1105,7 @@ function extract_field_interpolator_2d(
     field_2d = zeros(Float64, Nx_u, Ny_u)
     count_map = zeros(Float64, Nx_u, Ny_u)
 
-    for iy in 1:Ny, ix in 1:Nx, ay in 1:4, ax in 1:4
+    for iy in 1:Ny, ix in 1:Nx, ay in 1:length(basis.ξ), ax in 1:length(basis.ξ)
         gx = (ix - 1) * 3 + ax
         gy = (iy - 1) * 3 + ay
         val = Float64(raw_field[ax, ay, ix, iy])

@@ -4,11 +4,12 @@ using StaticArrays
 using KernelAbstractions
 using ..BasisGLL
 using ..Grids3D
-using ..Workspace: StepWorkspace, validate_electron_model
+using ..Workspace: StepWorkspace, validate_electron_model, inertia_workspace!
 
 export spatial_derivative_gll_3d_x!,
     spatial_derivative_gll_3d_y!,
     spatial_derivative_gll_3d_z!,
+    fill_current_density_3d!,
     compute_ohm_electric_field_3d!,
     cgl_pressure_divergence_3d!,
     faraday_glm_rhs_3d!,
@@ -163,6 +164,35 @@ function spatial_derivative_gll_3d_z!(
 end
 
 """
+    fill_current_density_3d!(Jx, Jy, Jz, Bx, By, Bz, basis, grid; periodic=true, work=nothing)
+
+Compute `J = ∇×B` from explicit field arrays in 3D:
+`Jx = ∂y Bz - ∂z By`, `Jy = ∂z Bx - ∂x Bz`, `Jz = ∂x By - ∂y Bx`.
+
+When `work` is supplied the scratch derivative buffer is taken from the workspace, so the
+electron-inertia sub-step performs no allocation.
+"""
+function fill_current_density_3d!(
+        Jx, Jy, Jz, Bx, By, Bz,
+        basis::GLLBasis,
+        grid::PhaseGrid3D3V;
+        periodic::Bool = true,
+        work::Union{Nothing, StepWorkspace} = nothing
+    )
+    tmp = work === nothing ? similar(Jz) : work.d_extra[7]
+    spatial_derivative_gll_3d_y!(Jx, Bz, basis, grid.dy_inv; periodic = periodic)
+    spatial_derivative_gll_3d_z!(tmp, By, basis, grid.dz_inv; periodic = periodic)
+    @. Jx = Jx - tmp
+    spatial_derivative_gll_3d_z!(Jy, Bx, basis, grid.dz_inv; periodic = periodic)
+    spatial_derivative_gll_3d_x!(tmp, Bz, basis, grid.dx_inv; periodic = periodic)
+    @. Jy = Jy - tmp
+    spatial_derivative_gll_3d_x!(Jz, By, basis, grid.dx_inv; periodic = periodic)
+    spatial_derivative_gll_3d_y!(tmp, Bx, basis, grid.dy_inv; periodic = periodic)
+    @. Jz = Jz - tmp
+    return nothing
+end
+
+"""
     cgl_pressure_divergence_3d!(Ppx, Ppy, Ppz, fields, basis, dx_inv, dy_inv, dz_inv; B0x=nothing, B0y=nothing, B0z=nothing, periodic=true, work=nothing)
 
 Discretise `∇·P_e` for the CGL pressure tensor in 3D.  Fifteen SBP derivative slots are
@@ -273,10 +303,18 @@ function compute_ohm_electric_field_3d!(
         B0y::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
         B0z::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
         electron_model::Symbol = :isothermal,
-        work::Union{Nothing, StepWorkspace} = nothing
+        electron_mass::Real = 0.0,
+        dt_sub::Real = 0.0,
+        J_prev::Union{Nothing, Tuple} = nothing,
+        work::Union{Nothing, StepWorkspace} = nothing,
+        u_bulk = nothing
     ) where {FTF}
     validate_electron_model(electron_model)
+    electron_model === :inertial && !(electron_mass > 0.0) && throw(ArgumentError(
+        "electron_model = :inertial requires electron_mass > 0"
+    ))
     cgl = electron_model === :cgl
+    inertial = electron_model === :inertial && electron_mass > 0.0 && dt_sub > 0.0 && J_prev !== nothing
     if work === nothing || cgl
         dBz_dy = similar(fields.Bz)
         dBy_dz = similar(fields.By)
@@ -306,7 +344,7 @@ function compute_ohm_electric_field_3d!(
     spatial_derivative_gll_3d_x!(dBy_dx, fields.By, basis, dx_inv; periodic = periodic)
     spatial_derivative_gll_3d_y!(dBx_dy, fields.Bx, basis, dy_inv; periodic = periodic)
 
-    if electron_model === :isothermal
+    if electron_model === :isothermal || electron_model === :inertial
         if Te > 0.0
             spatial_derivative_gll_3d_x!(dn_dx, fields.n, basis, dx_inv; periodic = periodic)
             spatial_derivative_gll_3d_y!(dn_dy, fields.n, basis, dy_inv; periodic = periodic)
@@ -332,14 +370,19 @@ function compute_ohm_electric_field_3d!(
             B0x = B0x, B0y = B0y, B0z = B0z, periodic = periodic, work = work
         )
     end
+    # Motional term: mass-density-weighted bulk velocity for multi-species runs.
+    ubx = u_bulk === nothing ? fields.ux : u_bulk[1]
+    uby = u_bulk === nothing ? fields.uy : u_bulk[2]
+    ubz = u_bulk === nothing ? fields.uz : u_bulk[3]
+
     for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx, az in 1:P, ay in 1:P, ax in 1:P
         n_val = fields.n[ax, ay, az, ix, iy, iz]
         # Regularized Hall weighting: w_hall = n / (n^2 + n_floor) which behaves as 1/n for n >> n_floor and -> 0 for n -> 0
         w_hall = n_val > zero(FTF) ? FTF(n_val / (n_val^2 + floor_val)) : zero(FTF)
 
-        ux = fields.ux[ax, ay, az, ix, iy, iz]
-        uy = fields.uy[ax, ay, az, ix, iy, iz]
-        uz = fields.uz[ax, ay, az, ix, iy, iz]
+        ux = ubx[ax, ay, az, ix, iy, iz]
+        uy = uby[ax, ay, az, ix, iy, iz]
+        uz = ubz[ax, ay, az, ix, iy, iz]
 
         # Total B = B0 + B1
         b0x_val = B0x === nothing ? zero(FTF) : FTF(B0x[ax, ay, az, ix, iy, iz])
@@ -354,6 +397,22 @@ function compute_ohm_electric_field_3d!(
         jx = dBz_dy[ax, ay, az, ix, iy, iz] - dBy_dz[ax, ay, az, ix, iy, iz]
         jy = dBx_dz[ax, ay, az, ix, iy, iz] - dBz_dx[ax, ay, az, ix, iy, iz]
         jz = dBy_dx[ax, ay, az, ix, iy, iz] - dBx_dy[ax, ay, az, ix, iy, iz]
+
+        # Electron inertia: E += (m_e / n) ∂_t J (backward difference across stages).
+        e_in_x = zero(FTF)
+        e_in_y = zero(FTF)
+        e_in_z = zero(FTF)
+        if inertial
+            m_e = FTF(electron_mass)
+            dtv = FTF(dt_sub)
+            inv_n = inv(max(n_val, floor_val))
+            e_in_x = m_e * inv_n * (jx - J_prev[1][ax, ay, az, ix, iy, iz]) / dtv
+            e_in_y = m_e * inv_n * (jy - J_prev[2][ax, ay, az, ix, iy, iz]) / dtv
+            e_in_z = m_e * inv_n * (jz - J_prev[3][ax, ay, az, ix, iy, iz]) / dtv
+            J_prev[1][ax, ay, az, ix, iy, iz] = jx
+            J_prev[2][ax, ay, az, ix, iy, iz] = jy
+            J_prev[3][ax, ay, az, ix, iy, iz] = jz
+        end
 
         # 1. -u × B_tot
         vxB_x = -(uy * bz - uz * by)
@@ -385,9 +444,9 @@ function compute_ohm_electric_field_3d!(
         res_y = eta_val * jy
         res_z = eta_val * jz
 
-        fields.Ex[ax, ay, az, ix, iy, iz] = vxB_x + hall_x + pe_x + res_x
-        fields.Ey[ax, ay, az, ix, iy, iz] = vxB_y + hall_y + pe_y + res_y
-        fields.Ez[ax, ay, az, ix, iy, iz] = vxB_z + hall_z + pe_z + res_z
+        fields.Ex[ax, ay, az, ix, iy, iz] = vxB_x + hall_x + pe_x + res_x + e_in_x
+        fields.Ey[ax, ay, az, ix, iy, iz] = vxB_y + hall_y + pe_y + res_y + e_in_y
+        fields.Ez[ax, ay, az, ix, iy, iz] = vxB_z + hall_z + pe_z + res_z + e_in_z
     end
 
     return nothing
@@ -487,7 +546,9 @@ function solve_fields_subcycled_3d!(
         B0z::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
         post_stage_callback!::F = nothing,
         electron_model::Symbol = :isothermal,
-        work::Union{Nothing, StepWorkspace} = nothing
+        electron_mass::Real = 0.0,
+        work::Union{Nothing, StepWorkspace} = nothing,
+        u_bulk = nothing
     ) where {FTF, F}
     dt_sub = FTF(dt_macro / n_sub)
 
@@ -506,17 +567,30 @@ function solve_fields_subcycled_3d!(
         dBx, dBy, dBz, dpsi = work.dRHS
     end
 
+    inertial = electron_model === :inertial && electron_mass > 0.0
+    J_prev = inertial ?
+        (work === nothing ?
+            (similar(fields.Bz), similar(fields.Bz), similar(fields.Bz)) :
+            inertia_workspace!(work, fields)) : nothing
+
     for _ in 1:n_sub
         copyto!(Bx0, fields.Bx)
         copyto!(By0, fields.By)
         copyto!(Bz0, fields.Bz)
         copyto!(psi0, fields.psi)
+        if inertial
+            fill_current_density_3d!(
+                J_prev[1], J_prev[2], J_prev[3], Bx0, By0, Bz0, basis, grid;
+                periodic = periodic, work = work
+            )
+        end
 
         # Stage 1
         compute_ohm_electric_field_3d!(
             fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
             Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-            B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model
+            B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model,
+            electron_mass = electron_mass, dt_sub = dt_sub, J_prev = J_prev, u_bulk = u_bulk
         )
         if post_stage_callback! !== nothing
             post_stage_callback!(fields)
@@ -534,7 +608,8 @@ function solve_fields_subcycled_3d!(
         compute_ohm_electric_field_3d!(
             fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
             Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-            B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model
+            B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model,
+            electron_mass = electron_mass, dt_sub = dt_sub, J_prev = J_prev, u_bulk = u_bulk
         )
         if post_stage_callback! !== nothing
             post_stage_callback!(fields)
@@ -552,7 +627,8 @@ function solve_fields_subcycled_3d!(
         compute_ohm_electric_field_3d!(
             fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
             Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-            B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model
+            B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model,
+            electron_mass = electron_mass, dt_sub = dt_sub, J_prev = J_prev, u_bulk = u_bulk
         )
         if post_stage_callback! !== nothing
             post_stage_callback!(fields)
@@ -571,7 +647,8 @@ function solve_fields_subcycled_3d!(
     compute_ohm_electric_field_3d!(
         fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-        B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model
+        B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model,
+        electron_mass = electron_mass, dt_sub = dt_sub, J_prev = J_prev, u_bulk = u_bulk
     )
     if post_stage_callback! !== nothing
         post_stage_callback!(fields)

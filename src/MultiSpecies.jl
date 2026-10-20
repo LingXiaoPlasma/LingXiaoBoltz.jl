@@ -5,16 +5,27 @@ using StaticArrays
 using ..BasisGLL: GLLBasis4
 using ..Grids: PhaseGrid1D3V, HybridFields1D, PhaseSpacePool1D3V, BlockManager
 using ..Grids2D: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V
+using ..Grids3D: PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V
 using ..KernelsMoments: compute_moments!
 using ..KernelsMoments2D: compute_moments_2d!
+using ..KernelsMoments3D: compute_moments_3d!
 using ..FieldSolver: solve_fields_subcycled!, compute_ohm_electric_field!
 using ..FieldSolver2D: solve_fields_subcycled_2d!, compute_ohm_electric_field_2d!
-using ..TimeIntegration: ssp_rk2_lowstorage_vlasov_step!, ssp_rk2_lowstorage_hybrid_step_2d!
+using ..FieldSolver3D: solve_fields_subcycled_3d!, compute_ohm_electric_field_3d!
+using ..Boundaries: DomainBoundaries3D
+using ..Obstacles: SphericalObstacle
+using ..TimeIntegration: ssp_rk2_lowstorage_vlasov_step!, ssp_rk2_lowstorage_hybrid_step_2d!,
+    ssp_rk2_lowstorage_hybrid_step_3d!
+using ..Collisions: CoulombCollisionOperator, CoulombWorkspace, coulomb_collision_step!,
+    create_coulomb_workspace
 
 export IonSpecies, Proton, Alpha, Oxygen,
-    MultiSpeciesState1D, MultiSpeciesState2D,
+    MultiSpeciesState1D, MultiSpeciesState2D, MultiSpeciesState3D,
+    MultiSpeciesWorkspace, create_multispecies_workspace,
     compute_multispecies_moments_1d!, compute_multispecies_moments_2d!,
-    step_multispecies_1d!, step_multispecies_2d!
+    compute_multispecies_moments_3d!,
+    step_multispecies_1d!, step_multispecies_2d!, step_multispecies_3d!,
+    strang_coulomb_step_1d!, strang_coulomb_step_2d!, strang_coulomb_step_3d!
 
 """
     IonSpecies{FT}
@@ -93,22 +104,87 @@ function MultiSpeciesState2D(
 end
 
 """
-    compute_multispecies_moments_1d!(fields, state, basis, grid)
+    MultiSpeciesState3D{FT, VP, VM, VA}
+
+Holds multiple kinetic ion species and their allocated phase-space pools in 3D3V.
+Mirrors [`MultiSpeciesState1D`](@ref), including the per-species block managers that
+3D sparse pools need for their active-block count.
+"""
+struct MultiSpeciesState3D{FT, VP <: AbstractVector, VM <: AbstractVector, VA <: AbstractVector}
+    species::Vector{IonSpecies{FT}}
+    pools::VP
+    mgrs::VM
+    n_s::VA
+    ux_s::VA
+    uy_s::VA
+    uz_s::VA
+end
+
+function MultiSpeciesState3D(
+        species::Vector{IonSpecies{FT}},
+        pools::AbstractVector,
+        mgrs::AbstractVector,
+        n_s::AbstractVector,
+        ux_s::AbstractVector,
+        uy_s::AbstractVector,
+        uz_s::AbstractVector
+    ) where {FT}
+    return MultiSpeciesState3D{FT, typeof(pools), typeof(mgrs), typeof(n_s)}(
+        species, pools, mgrs, n_s, ux_s, uy_s, uz_s
+    )
+end
+
+"""
+    MultiSpeciesWorkspace{FT, A}
+
+Scratch space reused by the multi-species steppers.  `ubulk` holds the
+mass-density-weighted ion bulk velocity used by the motional term of the Ohm law;
+it is distinct from `fields.ux/uy/uz`, which store the *charge-weighted* velocity
+`J_i / n_e` used by the Hall term.
+"""
+struct MultiSpeciesWorkspace{FT, A}
+    ubulk::NTuple{3, A}
+end
+
+function create_multispecies_workspace(
+        fields::Union{HybridFields1D, HybridFields2D, HybridFields3D}
+    )
+    FT = eltype(fields.n)
+    # Seed with the charge-weighted velocity so the very first step is well defined;
+    # the moments update overwrites it with the mass-weighted value.
+    u = (copy(fields.ux), copy(fields.uy), copy(fields.uz))
+    return MultiSpeciesWorkspace{FT, typeof(u[1])}(u)
+end
+
+"""
+    compute_multispecies_moments_1d!(fields, state, basis, grid; ubulk=nothing)
 
 Compute individual species moments (n_s, u_s) and synthesize the composite
 quasineutral electron density n_e = sum(Z_s * n_s) and total ion current J_i = sum(Z_s * n_s * u_s),
 storing effective ion velocity u_eff = J_i / (e * n_e) in fields.
+
+When `ubulk` (a tuple of three field arrays) is supplied it receives the
+mass-density-weighted bulk velocity `sum_s m_s n_s u_s / sum_s m_s n_s`, which is the
+velocity entering `-u x B`; the charge-weighted `fields.u` remains the Hall velocity.
 """
 function compute_multispecies_moments_1d!(
         fields::HybridFields1D,
         state::MultiSpeciesState1D{FT},
         basis::GLLBasis4{FT},
-        grid::PhaseGrid1D3V{FT}
+        grid::PhaseGrid1D3V{FT};
+        ubulk = nothing
     ) where {FT}
     fill!(fields.n, zero(FT))
     fill!(fields.ux, zero(FT))
     fill!(fields.uy, zero(FT))
     fill!(fields.uz, zero(FT))
+    msum = ubulk === nothing ? nothing : similar(fields.n)
+    if ubulk !== nothing
+        msum .= zero(FT)
+        fill!(ubulk[1], zero(FT))
+        fill!(ubulk[2], zero(FT))
+        fill!(ubulk[3], zero(FT))
+    end
 
     for (s_idx, sp) in enumerate(state.species)
         pool = state.pools[s_idx]
@@ -125,12 +201,21 @@ function compute_multispecies_moments_1d!(
         compute_moments!(dummy_fields, pool, basis, grid, mgr)
 
         Zs = sp.charge
+        ms = sp.mass
         @inbounds for i in eachindex(fields.n)
             n_val = ns[i]
-            fields.n[i] += Zs * n_val
-            fields.ux[i] += Zs * n_val * uxs[i]
-            fields.uy[i] += Zs * n_val * uys[i]
-            fields.uz[i] += Zs * n_val * uzs[i]
+            zn = Zs * n_val
+            fields.n[i] += zn
+            fields.ux[i] += zn * uxs[i]
+            fields.uy[i] += zn * uys[i]
+            fields.uz[i] += zn * uzs[i]
+            if msum !== nothing
+                mn = ms * n_val
+                msum[i] += mn
+                ubulk[1][i] += mn * uxs[i]
+                ubulk[2][i] += mn * uys[i]
+                ubulk[3][i] += mn * uzs[i]
+            end
         end
     end
 
@@ -139,26 +224,41 @@ function compute_multispecies_moments_1d!(
         fields.ux[i] /= ne
         fields.uy[i] /= ne
         fields.uz[i] /= ne
+        if msum !== nothing
+            mt = max(msum[i], FT(1.0e-12))
+            ubulk[1][i] /= mt
+            ubulk[2][i] /= mt
+            ubulk[3][i] /= mt
+        end
     end
 
     return nothing
 end
 
 """
-    compute_multispecies_moments_2d!(fields, state, basis, grid)
+    compute_multispecies_moments_2d!(fields, state, basis, grid; ubulk=nothing)
 
 Compute composite electron density n_e and total ion current J_i across multiple species in 2D3V.
+`ubulk` behaves exactly as in the 1D variant.
 """
 function compute_multispecies_moments_2d!(
         fields::HybridFields2D,
         state::MultiSpeciesState2D{FT},
         basis::GLLBasis4{FT},
-        grid::PhaseGrid2D3V{FT}
+        grid::PhaseGrid2D3V{FT};
+        ubulk = nothing
     ) where {FT}
     fill!(fields.n, zero(FT))
     fill!(fields.ux, zero(FT))
     fill!(fields.uy, zero(FT))
     fill!(fields.uz, zero(FT))
+    msum = ubulk === nothing ? nothing : similar(fields.n)
+    if ubulk !== nothing
+        msum .= zero(FT)
+        fill!(ubulk[1], zero(FT))
+        fill!(ubulk[2], zero(FT))
+        fill!(ubulk[3], zero(FT))
+    end
 
     for (s_idx, sp) in enumerate(state.species)
         pool = state.pools[s_idx]
@@ -175,12 +275,21 @@ function compute_multispecies_moments_2d!(
         compute_moments_2d!(dummy_fields, pool, basis, grid)
 
         Zs = sp.charge
+        ms = sp.mass
         @inbounds for i in eachindex(fields.n)
             n_val = ns[i]
-            fields.n[i] += Zs * n_val
-            fields.ux[i] += Zs * n_val * uxs[i]
-            fields.uy[i] += Zs * n_val * uys[i]
-            fields.uz[i] += Zs * n_val * uzs[i]
+            zn = Zs * n_val
+            fields.n[i] += zn
+            fields.ux[i] += zn * uxs[i]
+            fields.uy[i] += zn * uys[i]
+            fields.uz[i] += zn * uzs[i]
+            if msum !== nothing
+                mn = ms * n_val
+                msum[i] += mn
+                ubulk[1][i] += mn * uxs[i]
+                ubulk[2][i] += mn * uys[i]
+                ubulk[3][i] += mn * uzs[i]
+            end
         end
     end
 
@@ -189,19 +298,30 @@ function compute_multispecies_moments_2d!(
         fields.ux[i] /= ne
         fields.uy[i] /= ne
         fields.uz[i] /= ne
+        if msum !== nothing
+            mt = max(msum[i], FT(1.0e-12))
+            ubulk[1][i] /= mt
+            ubulk[2][i] /= mt
+            ubulk[3][i] /= mt
+        end
     end
 
     return nothing
 end
 
 """
-    step_multispecies_1d!(state, fields, basis, grid, dt; N_sub_fields=4, gamma_e=5/3, T_e=0.5, eta=0.0)
+    step_multispecies_1d!(state, fields, basis, grid, dt; N_sub_fields=4, gamma_e=5/3, T_e=0.5, eta=0.0,
+                          coulomb=nothing, coulomb_ws=nothing)
 
 Advance a multi-ion species 1D3V hybrid plasma by time step dt:
 1. Subcycled Faraday update of B
 2. Generalized Ohm's law update of E with multi-species current
 3. Advance each ion distribution function f_s using species-specific q_s / m_s
 4. Recompute composite moments
+
+When a `CoulombCollisionOperator` is supplied the step becomes a Strang splitting
+(`coulomb_collision_step!` with `dt/2`, the Vlasov/field update, then `dt/2` of collisions);
+see [`strang_coulomb_step_1d!`](@ref).
 """
 function step_multispecies_1d!(
         state::MultiSpeciesState1D{FT},
@@ -212,21 +332,33 @@ function step_multispecies_1d!(
         N_sub_fields::Int = 4,
         gamma_e::Real = 5 / 3,
         T_e::Real = 0.5,
-        eta::Real = 0.0
+        eta::Real = 0.0,
+        coulomb::Union{Nothing, CoulombCollisionOperator} = nothing,
+        coulomb_ws::Union{Nothing, CoulombWorkspace} = nothing,
+        ws::Union{Nothing, MultiSpeciesWorkspace} = nothing
     ) where {FT}
     Δt = FT(dt)
+    mws = ws === nothing ? create_multispecies_workspace(fields) : ws
+    ubulk = mws.ubulk
+    cws = coulomb === nothing ? nothing :
+        (coulomb_ws === nothing ? create_coulomb_workspace(state) : coulomb_ws)
+    if cws !== nothing
+        coulomb_collision_step!(state, basis, grid, FT(0.5) * Δt; op = coulomb, ws = cws)
+    end
 
     solve_fields_subcycled!(
         fields, basis, grid.dx_inv, Δt;
         n_sub = N_sub_fields,
         Te = FT(T_e),
-        eta = FT(eta)
+        eta = FT(eta),
+        u_bulk = ubulk
     )
 
     compute_ohm_electric_field!(
         fields, basis, grid.dx_inv;
         Te = FT(T_e),
-        eta = FT(eta)
+        eta = FT(eta),
+        u_bulk = ubulk
     )
 
     for (s_idx, sp) in enumerate(state.species)
@@ -242,15 +374,44 @@ function step_multispecies_1d!(
         ssp_rk2_lowstorage_vlasov_step!(pool, fields, basis, sp_grid, mgr; dt = Δt)
     end
 
-    compute_multispecies_moments_1d!(fields, state, basis, grid)
+    if cws !== nothing
+        coulomb_collision_step!(state, basis, grid, FT(0.5) * Δt; op = coulomb, ws = cws)
+    end
+
+    compute_multispecies_moments_1d!(fields, state, basis, grid; ubulk = ubulk)
 
     return nothing
 end
 
 """
-    step_multispecies_2d!(state, fields, basis, grid, dt; N_sub_fields=4, gamma_e=5/3, T_e=0.5, eta=0.0)
+    strang_coulomb_step_1d!(state, fields, basis, grid, dt; op=..., ws=nothing, kwargs...)
 
-Advance a multi-ion species 2D3V hybrid plasma by time step dt.
+Strang-split 1D3V multi-species step: half a Coulomb collision step, the usual hybrid
+field/kinetic step, then the second half of the collision step.  `ws` is an optional
+[`CoulombWorkspace`](@ref) reused across calls.
+"""
+function strang_coulomb_step_1d!(
+        state::MultiSpeciesState1D{FT},
+        fields::HybridFields1D,
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid1D3V{FT},
+        dt::Real;
+        op::CoulombCollisionOperator = CoulombCollisionOperator(),
+        ws::Union{Nothing, CoulombWorkspace} = nothing,
+        kwargs...
+    ) where {FT}
+    return step_multispecies_1d!(
+        state, fields, basis, grid, dt;
+        coulomb = op, coulomb_ws = ws, kwargs...
+    )
+end
+
+"""
+    step_multispecies_2d!(state, fields, basis, grid, dt; N_sub_fields=4, gamma_e=5/3, T_e=0.5, eta=0.0,
+                          coulomb=nothing, coulomb_ws=nothing)
+
+Advance a multi-ion species 2D3V hybrid plasma by time step dt.  A `CoulombCollisionOperator`
+turns the update into a Strang splitting; see [`strang_coulomb_step_2d!`](@ref).
 """
 function step_multispecies_2d!(
         state::MultiSpeciesState2D{FT},
@@ -261,21 +422,33 @@ function step_multispecies_2d!(
         N_sub_fields::Int = 4,
         gamma_e::Real = 5 / 3,
         T_e::Real = 0.5,
-        eta::Real = 0.0
+        eta::Real = 0.0,
+        coulomb::Union{Nothing, CoulombCollisionOperator} = nothing,
+        coulomb_ws::Union{Nothing, CoulombWorkspace} = nothing,
+        ws::Union{Nothing, MultiSpeciesWorkspace} = nothing
     ) where {FT}
     Δt = FT(dt)
+    mws = ws === nothing ? create_multispecies_workspace(fields) : ws
+    ubulk = mws.ubulk
+    cws = coulomb === nothing ? nothing :
+        (coulomb_ws === nothing ? create_coulomb_workspace(state) : coulomb_ws)
+    if cws !== nothing
+        coulomb_collision_step!(state, basis, grid, FT(0.5) * Δt; op = coulomb, ws = cws)
+    end
 
     solve_fields_subcycled_2d!(
         fields, basis, grid, Δt;
         n_sub = N_sub_fields,
         Te = FT(T_e),
-        eta = FT(eta)
+        eta = FT(eta),
+        u_bulk = ubulk
     )
 
     compute_ohm_electric_field_2d!(
         fields, basis, grid.dx_inv, grid.dy_inv;
         Te = FT(T_e),
-        eta = FT(eta)
+        eta = FT(eta),
+        u_bulk = ubulk
     )
 
     for (s_idx, sp) in enumerate(state.species)
@@ -296,9 +469,222 @@ function step_multispecies_2d!(
         )
     end
 
-    compute_multispecies_moments_2d!(fields, state, basis, grid)
+    if cws !== nothing
+        coulomb_collision_step!(state, basis, grid, FT(0.5) * Δt; op = coulomb, ws = cws)
+    end
+
+    compute_multispecies_moments_2d!(fields, state, basis, grid; ubulk = ubulk)
 
     return nothing
+end
+
+"""
+    strang_coulomb_step_2d!(state, fields, basis, grid, dt; op=..., ws=nothing, kwargs...)
+
+Strang-split 2D3V multi-species step: half a Coulomb collision step, the usual hybrid
+field/kinetic step, then the second half of the collision step.
+"""
+function strang_coulomb_step_2d!(
+        state::MultiSpeciesState2D{FT},
+        fields::HybridFields2D,
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid2D3V{FT},
+        dt::Real;
+        op::CoulombCollisionOperator = CoulombCollisionOperator(),
+        ws::Union{Nothing, CoulombWorkspace} = nothing,
+        kwargs...
+    ) where {FT}
+    return step_multispecies_2d!(
+        state, fields, basis, grid, dt;
+        coulomb = op, coulomb_ws = ws, kwargs...
+    )
+end
+
+"""
+    compute_multispecies_moments_3d!(fields, state, basis, grid; ubulk=nothing)
+
+3D twin of [`compute_multispecies_moments_2d!`](@ref): fills the quasineutral electron
+density `n_e = Σ Z_s n_s`, the charge-weighted Hall velocity `J_i/n_e` in `fields.u`,
+and (when `ubulk` is given) the mass-weighted bulk velocity in `ubulk`.
+"""
+function compute_multispecies_moments_3d!(
+        fields::HybridFields3D,
+        state::MultiSpeciesState3D{FT},
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid3D3V{FT};
+        ubulk = nothing
+    ) where {FT}
+    fill!(fields.n, zero(FT))
+    fill!(fields.ux, zero(FT))
+    fill!(fields.uy, zero(FT))
+    fill!(fields.uz, zero(FT))
+    msum = ubulk === nothing ? nothing : similar(fields.n)
+    if ubulk !== nothing
+        msum .= zero(FT)
+        fill!(ubulk[1], zero(FT))
+        fill!(ubulk[2], zero(FT))
+        fill!(ubulk[3], zero(FT))
+    end
+
+    for (s_idx, sp) in enumerate(state.species)
+        pool = state.pools[s_idx]
+        nact = state.mgrs[s_idx].n_active
+        ns = state.n_s[s_idx]
+        uxs = state.ux_s[s_idx]
+        uys = state.uy_s[s_idx]
+        uzs = state.uz_s[s_idx]
+
+        dummy_fields = HybridFields3D(
+            fields.Bx, fields.By, fields.Bz, fields.psi,
+            fields.Ex, fields.Ey, fields.Ez,
+            ns, uxs, uys, uzs, fields.Pe
+        )
+        compute_moments_3d!(dummy_fields, pool, basis, grid, nact)
+
+        Zs = sp.charge
+        ms = sp.mass
+        @inbounds for i in eachindex(fields.n)
+            n_val = ns[i]
+            zn = Zs * n_val
+            fields.n[i] += zn
+            fields.ux[i] += zn * uxs[i]
+            fields.uy[i] += zn * uys[i]
+            fields.uz[i] += zn * uzs[i]
+            if msum !== nothing
+                mn = ms * n_val
+                msum[i] += mn
+                ubulk[1][i] += mn * uxs[i]
+                ubulk[2][i] += mn * uys[i]
+                ubulk[3][i] += mn * uzs[i]
+            end
+        end
+    end
+
+    @inbounds for i in eachindex(fields.n)
+        ne = max(fields.n[i], FT(1.0e-6))
+        fields.ux[i] /= ne
+        fields.uy[i] /= ne
+        fields.uz[i] /= ne
+        if msum !== nothing
+            mt = max(msum[i], FT(1.0e-12))
+            ubulk[1][i] /= mt
+            ubulk[2][i] /= mt
+            ubulk[3][i] /= mt
+        end
+    end
+
+    return nothing
+end
+
+"""
+    step_multispecies_3d!(state, fields, basis, grid, dt; N_sub_fields=4, T_e=0.5, eta=0.0,
+                          electron_model=:isothermal, coulomb=nothing, coulomb_ws=nothing,
+                          ws=nothing, bcs=nothing, obstacle=nothing, use_limiter=true)
+
+Advance a multi-ion species 3D3V hybrid plasma by one time step: subcycled Faraday update,
+composite Ohm's law (with the mass-weighted bulk velocity in the motional term), the
+per-species kinetic update, and a final composite moment reduction.  Passing a
+`CoulombCollisionOperator` turns the update into a Strang splitting.
+"""
+function step_multispecies_3d!(
+        state::MultiSpeciesState3D{FT},
+        fields::HybridFields3D,
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid3D3V{FT},
+        dt::Real;
+        N_sub_fields::Int = 4,
+        T_e::Real = 0.5,
+        eta::Real = 0.0,
+        electron_model::Symbol = :isothermal,
+        coulomb::Union{Nothing, CoulombCollisionOperator} = nothing,
+        coulomb_ws::Union{Nothing, CoulombWorkspace} = nothing,
+        ws::Union{Nothing, MultiSpeciesWorkspace} = nothing,
+        bcs::Union{Nothing, DomainBoundaries3D} = nothing,
+        obstacle::Union{Nothing, SphericalObstacle} = nothing,
+        use_limiter::Bool = true,
+        halo = nothing
+    ) where {FT}
+    Δt = FT(dt)
+    mws = ws === nothing ? create_multispecies_workspace(fields) : ws
+    ubulk = mws.ubulk
+    cws = coulomb === nothing ? nothing :
+        (coulomb_ws === nothing ? create_coulomb_workspace(state) : coulomb_ws)
+    if cws !== nothing
+        coulomb_collision_step!(state, basis, grid, FT(0.5) * Δt; op = coulomb, ws = cws)
+    end
+
+    solve_fields_subcycled_3d!(
+        fields, basis, grid, Δt;
+        n_sub = N_sub_fields,
+        Te = FT(T_e),
+        eta = FT(eta),
+        electron_model = electron_model,
+        u_bulk = ubulk
+    )
+
+    compute_ohm_electric_field_3d!(
+        fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
+        Te = FT(T_e),
+        eta = FT(eta),
+        electron_model = electron_model,
+        u_bulk = ubulk
+    )
+
+    for (s_idx, sp) in enumerate(state.species)
+        pool = state.pools[s_idx]
+        mgr = state.mgrs[s_idx]
+
+        sp_grid = PhaseGrid3D3V(
+            grid.xmin, grid.dx, grid.dx_inv,
+            grid.ymin, grid.dy, grid.dy_inv,
+            grid.zmin, grid.dz, grid.dz_inv,
+            grid.vmin, grid.dv, grid.dv_inv,
+            sp.qm, grid.ch, grid.cp
+        )
+
+        ssp_rk2_lowstorage_hybrid_step_3d!(
+            pool, fields, basis, sp_grid, mgr;
+            dt = Δt,
+            n_sub = 1,
+            Te = FT(T_e),
+            eta = FT(eta),
+            electron_model = electron_model,
+            bcs = bcs,
+            obstacle = obstacle,
+            use_limiter = use_limiter,
+            halo = halo
+        )
+    end
+
+    if cws !== nothing
+        coulomb_collision_step!(state, basis, grid, FT(0.5) * Δt; op = coulomb, ws = cws)
+    end
+
+    compute_multispecies_moments_3d!(fields, state, basis, grid; ubulk = ubulk)
+
+    return nothing
+end
+
+"""
+    strang_coulomb_step_3d!(state, fields, basis, grid, dt; op=..., ws=nothing, kwargs...)
+
+Strang-split 3D3V multi-species step: half a Coulomb collision step, the usual hybrid
+field/kinetic step, then the second half of the collision step.
+"""
+function strang_coulomb_step_3d!(
+        state::MultiSpeciesState3D{FT},
+        fields::HybridFields3D,
+        basis::GLLBasis4{FT},
+        grid::PhaseGrid3D3V{FT},
+        dt::Real;
+        op::CoulombCollisionOperator = CoulombCollisionOperator(),
+        ws::Union{Nothing, CoulombWorkspace} = nothing,
+        kwargs...
+    ) where {FT}
+    return step_multispecies_3d!(
+        state, fields, basis, grid, dt;
+        coulomb = op, coulomb_ws = ws, kwargs...
+    )
 end
 
 end # module MultiSpecies

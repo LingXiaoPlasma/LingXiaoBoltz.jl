@@ -3,7 +3,7 @@ module FieldSolver
 using KernelAbstractions
 using ..BasisGLL
 using ..Grids
-using ..Workspace: StepWorkspace, validate_electron_model
+using ..Workspace: StepWorkspace, validate_electron_model, inertia_workspace!
 
 export solve_fields_subcycled!, compute_ohm_electric_field!, cgl_pressure_divergence_1d!,
     spatial_derivative_gll!, faraday_rhs!,
@@ -147,6 +147,24 @@ function cgl_pressure_divergence_1d!(
 end
 
 """
+    fill_current_density_1d!(Jx, Jy, Jz, Bx, By, Bz, basis, dx_inv; periodic=true)
+
+Compute `J = ∇×B` from explicit field arrays for a 1D configuration (`Bx` is the constant
+background component, so `Jx = 0`).
+"""
+function fill_current_density_1d!(
+        Jx, Jy, Jz, Bx::Real, By, Bz,
+        basis::GLLBasis, dx_inv::Real;
+        periodic::Bool = true
+    )
+    fill!(Jx, zero(eltype(Jx)))
+    spatial_derivative_gll!(Jy, Bz, basis, dx_inv; periodic = periodic)
+    @. Jy = -Jy
+    spatial_derivative_gll!(Jz, By, basis, dx_inv; periodic = periodic)
+    return nothing
+end
+
+"""
     compute_ohm_electric_field!(fields, basis, dx_inv; Te=0.0, eta=0.0, n_floor=1e-4, periodic=true)
 
 Compute electric field E = (Ex, Ey, Ez) from Generalized Ohm's Law:
@@ -155,7 +173,11 @@ E = -u_i × B + (J × B) / n - ∇Pe / n + η J
 `electron_model` selects the electron pressure closure:
 - `:isothermal` (default) uses `Pe = n Te`, i.e. `-Te ∇n / n`;
 - `:pe` differentiates the `fields.Pe` array directly;
-- `:cgl` uses the double-adiabatic tensor `(Pe_par, Pe_perp)`.
+- `:cgl` uses the double-adiabatic tensor `(Pe_par, Pe_perp)`;
+- `:inertial` adds the electron-inertia correction `(m_e/n) ∂_t J` on top of the
+  isothermal pressure, with `∂_t J` discretised across the Faraday sub-steps
+  (`dt_sub`/`J_prev`).  The advective contribution `-m_e u_e·∇u_e` is quadratic in the
+  perturbation and is not retained in this sub-cycled formulation.
 """
 function compute_ohm_electric_field!(
         fields::HybridFields1D{FTF},
@@ -167,11 +189,19 @@ function compute_ohm_electric_field!(
         periodic::Bool = true,
         B0_arr::Union{Nothing, AbstractArray{<:Real, 3}} = nothing,
         electron_model::Symbol = :isothermal,
-        work::Union{Nothing, StepWorkspace} = nothing
+        electron_mass::Real = 0.0,
+        dt_sub::Real = 0.0,
+        J_prev::Union{Nothing, Tuple} = nothing,
+        work::Union{Nothing, StepWorkspace} = nothing,
+        u_bulk = nothing
     ) where {FTF}
     validate_electron_model(electron_model)
+    electron_model === :inertial && !(electron_mass > 0.0) && throw(ArgumentError(
+        "electron_model = :inertial requires electron_mass > 0"
+    ))
     Nx = size(fields.By, 2)
     cgl = electron_model === :cgl
+    inertial = electron_model === :inertial && electron_mass > 0.0 && dt_sub > 0.0 && J_prev !== nothing
     if work === nothing || cgl
         dBy_dx = similar(fields.By)
         dBz_dx = similar(fields.Bz)
@@ -185,7 +215,7 @@ function compute_ohm_electric_field!(
     # Current density: J = ∇ × B1 = (0, -∂Bz/∂x, ∂By/∂x)
     spatial_derivative_gll!(dBy_dx, fields.By, basis, dx_inv; periodic = periodic)
     spatial_derivative_gll!(dBz_dx, fields.Bz, basis, dx_inv; periodic = periodic)
-    if electron_model === :isothermal
+    if electron_model === :isothermal || electron_model === :inertial
         if Te > 0.0
             spatial_derivative_gll!(dn_dx, fields.n, basis, dx_inv; periodic = periodic)
         end
@@ -208,13 +238,19 @@ function compute_ohm_electric_field!(
         )
     end
 
+    # Motional term: the mass-density-weighted bulk velocity when supplied (multi-species
+    # runs), otherwise the single-fluid ion velocity stored in `fields`.
+    ubx = u_bulk === nothing ? fields.ux : u_bulk[1]
+    uby = u_bulk === nothing ? fields.uy : u_bulk[2]
+    ubz = u_bulk === nothing ? fields.uz : u_bulk[3]
+
     for ix in 1:Nx, α in 1:P
         n_safe = max(fields.n[α, ix], floor_val)
         inv_n = inv(n_safe)
 
-        ux = fields.ux[α, ix]
-        uy = fields.uy[α, ix]
-        uz = fields.uz[α, ix]
+        ux = ubx[α, ix]
+        uy = uby[α, ix]
+        uz = ubz[α, ix]
 
         b0x_val = B0_arr === nothing ? zero(FTF) : FTF(B0_arr[α, ix, 1])
         b0y_val = B0_arr === nothing ? zero(FTF) : FTF(B0_arr[α, ix, 2])
@@ -227,6 +263,20 @@ function compute_ohm_electric_field!(
         # J = (0, -dBz/dx, dBy/dx)
         jy = -dBz_dx[α, ix]
         jz = dBy_dx[α, ix]
+
+        # Electron inertia: E += (m_e / n) ∂_t J, with a backward difference over the
+        # current Faraday sub-step.  The buffer is advanced node by node.
+        e_in_x = zero(FTF)
+        e_in_y = zero(FTF)
+        e_in_z = zero(FTF)
+        if inertial
+            m_e = FTF(electron_mass)
+            dtv = FTF(dt_sub)
+            e_in_y = m_e * inv_n * (jy - J_prev[2][α, ix]) / dtv
+            e_in_z = m_e * inv_n * (jz - J_prev[3][α, ix]) / dtv
+            J_prev[2][α, ix] = jy
+            J_prev[3][α, ix] = jz
+        end
 
         # -u_i × B_tot
         vxB_x = -(uy * bz - uz * by)
@@ -257,9 +307,9 @@ function compute_ohm_electric_field!(
         res_y = eta_val * jy
         res_z = eta_val * jz
 
-        fields.Ex[α, ix] = vxB_x + hall_x + pe_x
-        fields.Ey[α, ix] = vxB_y + hall_y + res_y + pe_y
-        fields.Ez[α, ix] = vxB_z + hall_z + res_z + pe_z
+        fields.Ex[α, ix] = vxB_x + hall_x + pe_x + e_in_x
+        fields.Ey[α, ix] = vxB_y + hall_y + res_y + pe_y + e_in_y
+        fields.Ez[α, ix] = vxB_z + hall_z + res_z + pe_z + e_in_z
     end
 
     return nothing
@@ -305,7 +355,9 @@ function solve_fields_subcycled!(
         periodic::Bool = true,
         B0_arr::Union{Nothing, AbstractArray{<:Real, 3}} = nothing,
         electron_model::Symbol = :isothermal,
-        work::Union{Nothing, StepWorkspace} = nothing
+        electron_mass::Real = 0.0,
+        work::Union{Nothing, StepWorkspace} = nothing,
+        u_bulk = nothing
     ) where {FTF}
     dt_sub = FTF(dt_macro / n_sub)
 
@@ -321,31 +373,63 @@ function solve_fields_subcycled!(
         dBz = work.dRHS[3]
     end
 
+    inertial = electron_model === :inertial && electron_mass > 0.0
+    J_prev = inertial ?
+        (work === nothing ?
+            (similar(fields.By), similar(fields.Bz), similar(fields.By)) :
+            inertia_workspace!(work, fields)) : nothing
+
     for _ in 1:n_sub
         copyto!(By0, fields.By)
         copyto!(Bz0, fields.Bz)
+        if inertial
+            fill_current_density_1d!(
+                J_prev[1], J_prev[2], J_prev[3], fields.Bx, By0, Bz0, basis, dx_inv;
+                periodic = periodic
+            )
+        end
 
         # SSP-RK3 Stage 1
-        compute_ohm_electric_field!(fields, basis, dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, B0_arr = B0_arr, work = work, electron_model = electron_model)
+        compute_ohm_electric_field!(
+            fields, basis, dx_inv;
+            Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, B0_arr = B0_arr,
+            work = work, electron_model = electron_model,
+            electron_mass = electron_mass, dt_sub = dt_sub, J_prev = J_prev, u_bulk = u_bulk
+        )
         faraday_rhs!(dBy, dBz, fields.Ez, fields.Ey, basis, dx_inv; periodic = periodic)
         fields.By .= By0 .+ dt_sub .* dBy
         fields.Bz .= Bz0 .+ dt_sub .* dBz
 
         # SSP-RK3 Stage 2
-        compute_ohm_electric_field!(fields, basis, dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, B0_arr = B0_arr, work = work, electron_model = electron_model)
+        compute_ohm_electric_field!(
+            fields, basis, dx_inv;
+            Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, B0_arr = B0_arr,
+            work = work, electron_model = electron_model,
+            electron_mass = electron_mass, dt_sub = dt_sub, J_prev = J_prev, u_bulk = u_bulk
+        )
         faraday_rhs!(dBy, dBz, fields.Ez, fields.Ey, basis, dx_inv; periodic = periodic)
         fields.By .= FTF(0.75) .* By0 .+ FTF(0.25) .* (fields.By .+ dt_sub .* dBy)
         fields.Bz .= FTF(0.75) .* Bz0 .+ FTF(0.25) .* (fields.Bz .+ dt_sub .* dBz)
 
         # SSP-RK3 Stage 3
-        compute_ohm_electric_field!(fields, basis, dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, B0_arr = B0_arr, work = work, electron_model = electron_model)
+        compute_ohm_electric_field!(
+            fields, basis, dx_inv;
+            Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, B0_arr = B0_arr,
+            work = work, electron_model = electron_model,
+            electron_mass = electron_mass, dt_sub = dt_sub, J_prev = J_prev, u_bulk = u_bulk
+        )
         faraday_rhs!(dBy, dBz, fields.Ez, fields.Ey, basis, dx_inv; periodic = periodic)
         fields.By .= FTF(1 / 3) .* By0 .+ FTF(2 / 3) .* (fields.By .+ dt_sub .* dBy)
         fields.Bz .= FTF(1 / 3) .* Bz0 .+ FTF(2 / 3) .* (fields.Bz .+ dt_sub .* dBz)
     end
 
     # Update final electric fields after B is updated
-    compute_ohm_electric_field!(fields, basis, dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, B0_arr = B0_arr, work = work, electron_model = electron_model)
+    compute_ohm_electric_field!(
+        fields, basis, dx_inv;
+        Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, B0_arr = B0_arr,
+        work = work, electron_model = electron_model,
+        electron_mass = electron_mass, dt_sub = dt_sub, J_prev = J_prev, u_bulk = u_bulk
+    )
 
     return nothing
 end

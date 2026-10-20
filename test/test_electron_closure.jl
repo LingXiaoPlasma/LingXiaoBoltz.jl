@@ -106,7 +106,7 @@ end
             CPU(); dim = 2, Nx = 3, Ny = 3, Nv = (2, 2, 2),
             x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), electron_model = :bogus
         )
-        # `:inertial` is reserved but not implemented.
+        # `:inertial` needs a positive electron mass; without one it fails loudly.
         @test_throws ArgumentError compute_ohm_electric_field_2d!(
             sim.fields, sim.basis, sim.grid.dx_inv, sim.grid.dy_inv; electron_model = :inertial
         )
@@ -213,4 +213,91 @@ end
         @test all(isfinite, sim3.fields.Pe_par)
         @test minimum(sim3.fields.Pe_par) >= 0.0
     end
+end
+
+# ==============================================================================
+# Electron inertia (`electron_model = :inertial`)
+#
+# The inertia term adds `E_in = (m_e / n) (J - J_prev) / dt_sub` on top of the
+# isothermal Ohm law.  The discrete `J` used by the Ohm solver and by
+# `fill_current_density_2d!` is the same SBP curl, so the two checks below are exact:
+#   1. `J_prev ≡ J` gives a zero correction, i.e. the isothermal field bit for bit;
+#   2. a scaled snapshot reproduces `m_e (J - J_prev) / (n dt_sub)` node-wise.
+# ==============================================================================
+@testset "Electron inertia" begin
+    sim = Simulation(
+        CPU(); dim = 2, Nx = 8, Ny = 4, Nv = (3, 3, 3),
+        x_bounds = (0.0, 1.0), y_bounds = (0.0, 0.5), Te = 0.5
+    )
+    fields, basis, grid = sim.fields, sim.basis, sim.grid
+    step!(sim; dt = 1.0e-5)
+
+    compute_ohm_electric_field_2d!(
+        fields, basis, grid.dx_inv, grid.dy_inv; Te = 0.5, electron_model = :isothermal
+    )
+    E_iso = copy(fields.Ex)
+
+    J = (similar(fields.Bx), similar(fields.Bx), similar(fields.Bx))
+    fill_current_density_2d!(
+        J[1], J[2], J[3], fields.Bx, fields.By, fields.Bz, basis,
+        grid.dx_inv, grid.dy_inv; work = sim.work
+    )
+    J_now = map(copy, J)
+
+    # 1. Zero time derivative: the inertia term vanishes identically.
+    compute_ohm_electric_field_2d!(
+        fields, basis, grid.dx_inv, grid.dy_inv;
+        Te = 0.5, electron_model = :inertial, electron_mass = 0.05, dt_sub = 1.0e-5,
+        J_prev = J, work = sim.work
+    )
+    @test maximum(abs, fields.Ex .- E_iso) == 0.0
+
+    # 2. Half the previous current: the correction is the discrete backward difference.
+    for j in J
+        j .*= 0.5
+    end
+    m_e = 0.05
+    dt_sub = 1.0e-5
+    compute_ohm_electric_field_2d!(
+        fields, basis, grid.dx_inv, grid.dy_inv;
+        Te = 0.5, electron_model = :inertial, electron_mass = m_e, dt_sub = dt_sub,
+        J_prev = J, work = sim.work
+    )
+    dEx = fields.Ex .- E_iso
+    expected = similar(dEx)
+    @. expected = m_e * (J_now[1] - J[1]) / (max(fields.n, 1.0e-4) * dt_sub)
+    @test maximum(abs, dEx .- expected) <= 1.0e-10 * max(maximum(abs, expected), 1.0e-12)
+
+    # The whole sub-cycled step runs and reuses the workspace buffers.
+    simi = Simulation(
+        CPU(); dim = 2, Nx = 6, Ny = 4, Nv = (2, 2, 2),
+        x_bounds = (0.0, 1.0), y_bounds = (0.0, 0.5),
+        Te = 0.5, electron_model = :inertial, electron_mass = 0.02
+    )
+    for _ in 1:3
+        step!(simi; dt = 1.0e-5)
+    end
+    @test simi.metadata["electron_mass"] == 0.02
+    @test simi.work.J_prev !== nothing
+    @test all(isfinite, simi.fields.Ex)
+    @test all(isfinite, simi.fields.Bz)
+
+    # A positive mass is required; `:inertial` without it fails loudly.
+    @test_throws ArgumentError Simulation(
+        CPU(); dim = 1, Nx = 4, Nv = (2, 2, 2), x_bounds = (0.0, 1.0),
+        electron_model = :inertial
+    )
+    @test_throws ArgumentError Simulation(
+        CPU(); dim = 1, Nx = 4, Nv = (2, 2, 2), x_bounds = (0.0, 1.0),
+        electron_model = :inertial, electron_mass = -1.0
+    )
+
+    sim3 = Simulation(
+        CPU(); dim = 3, Nx = 3, Ny = 3, Nz = 3, Nv = (2, 2, 2),
+        x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), z_bounds = (0.0, 1.0),
+        Te = 0.5, electron_model = :inertial, electron_mass = 0.02
+    )
+    step!(sim3; dt = 1.0e-6)
+    @test sim3.work.J_prev !== nothing
+    @test all(isfinite, sim3.fields.Ex)
 end

@@ -6,7 +6,7 @@ using ReadVTK
 using KernelAbstractions
 using StaticArrays
 
-using ..BasisGLL: GLLBasis4, gll_basis4
+using ..BasisGLL: GLLBasis, gll_basis4
 using ..Grids: PhaseGrid1D3V, HybridFields1D, PhaseSpacePool1D3V, BlockManager,
     allocate_fields_1d
 using ..Grids2D: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V, allocate_fields_2d
@@ -25,7 +25,7 @@ Arrays on GPU/device are automatically staged to host before writing.
 function save_checkpoint(
         filepath::AbstractString,
         grid::PhaseGrid1D3V,
-        basis::GLLBasis4,
+        basis::GLLBasis,
         fields::HybridFields1D,
         pool::PhaseSpacePool1D3V,
         mgr::BlockManager;
@@ -82,7 +82,7 @@ end
 function save_checkpoint(
         filepath::AbstractString,
         grid::PhaseGrid2D3V,
-        basis::GLLBasis4,
+        basis::GLLBasis,
         fields::HybridFields2D,
         pool::PhaseSpacePool2D3V,
         mgr::BlockManager;
@@ -322,14 +322,14 @@ function load_checkpoint(filepath::AbstractString; backend = CPU(), MaxBlocks = 
 end
 
 """
-    write_vtk_fields(filepath::AbstractString, grid::PhaseGrid1D3V, basis::GLLBasis4, fields::HybridFields1D)
+    write_vtk_fields(filepath::AbstractString, grid::PhaseGrid1D3V, basis::GLLBasis, fields::HybridFields1D)
 
 Export 1D macroscopic fields along physical coordinate x at unique GLL nodes to a `.vtr` rectilinear VTK file.
 """
 function write_vtk_fields(
         filepath::AbstractString,
         grid::PhaseGrid1D3V,
-        basis::GLLBasis4,
+        basis::GLLBasis,
         fields::HybridFields1D
     )
     By_host = Array(fields.By)
@@ -363,7 +363,7 @@ function write_vtk_fields(
 
     idx = 1
     for ix in 1:Nx
-        for α in 1:4
+        for α in 1:length(basis.ξ)
             x_coord = grid.xmin + dx * ((ix - 1) + 0.5 * (ξ[α] + 1.0))
             if α == 1 && ix > 1
                 # Average shared boundary node
@@ -427,7 +427,7 @@ function write_vtk_fields(
 end
 
 """
-    write_vtk_vdf(filepath::AbstractString, grid::PhaseGrid1D3V, basis::GLLBasis4,
+    write_vtk_vdf(filepath::AbstractString, grid::PhaseGrid1D3V, basis::GLLBasis,
                   pool::PhaseSpacePool1D3V, mgr::BlockManager, ix::Int; α_spatial::Int=0)
 
 Export 3D velocity distribution function f(vx, vy, vz) at spatial element `ix` to a `.vtr` rectilinear VTK file.
@@ -436,7 +436,7 @@ If `α_spatial == 0`, average over all 4 GLL spatial nodes; otherwise use the sp
 function write_vtk_vdf(
         filepath::AbstractString,
         grid::PhaseGrid1D3V,
-        basis::GLLBasis4,
+        basis::GLLBasis,
         pool::PhaseSpacePool1D3V,
         mgr::BlockManager,
         ix::Int;
@@ -468,21 +468,21 @@ function write_vtk_vdf(
     vz_pts = zeros(Float64, Nvz_pts)
 
     for (k, ivx) in enumerate(ivx_min:ivx_max)
-        for β in 1:4
+        for β in 1:length(basis.ξ)
             v_val = grid.vmin[1] + grid.dv[1] * ((ivx - 1) + 0.5 * (ξ[β] + 1.0))
             idx = (k == 1) ? β : 4 + 3 * (k - 2) + (β - 1)
             vx_pts[idx] = v_val
         end
     end
     for (k, ivy) in enumerate(ivy_min:ivy_max)
-        for γ in 1:4
+        for γ in 1:length(basis.ξ)
             v_val = grid.vmin[2] + grid.dv[2] * ((ivy - 1) + 0.5 * (ξ[γ] + 1.0))
             idx = (k == 1) ? γ : 4 + 3 * (k - 2) + (γ - 1)
             vy_pts[idx] = v_val
         end
     end
     for (k, ivz) in enumerate(ivz_min:ivz_max)
-        for δ in 1:4
+        for δ in 1:length(basis.ξ)
             v_val = grid.vmin[3] + grid.dv[3] * ((ivz - 1) + 0.5 * (ξ[δ] + 1.0))
             idx = (k == 1) ? δ : 4 + 3 * (k - 2) + (δ - 1)
             vz_pts[idx] = v_val
@@ -502,12 +502,12 @@ function write_vtk_vdf(
         ky = ivy - ivy_min + 1
         kz = ivz - ivz_min + 1
 
-        for δ in 1:4
-            z_idx = (kz == 1) ? δ : 4 + 3 * (kz - 2) + (δ - 1)
-            for γ in 1:4
-                y_idx = (ky == 1) ? γ : 4 + 3 * (ky - 2) + (γ - 1)
-                for β in 1:4
-                    x_idx = (kx == 1) ? β : 4 + 3 * (kx - 2) + (β - 1)
+        for δ in 1:length(basis.ξ)
+            z_idx = (kz == 1) ? δ : length(basis.ξ) + (length(basis.ξ) - 1) * (kz - 2) + (δ - 1)
+            for γ in 1:length(basis.ξ)
+                y_idx = (ky == 1) ? γ : length(basis.ξ) + (length(basis.ξ) - 1) * (ky - 2) + (γ - 1)
+                for β in 1:length(basis.ξ)
+                    x_idx = (kx == 1) ? β : length(basis.ξ) + (length(basis.ξ) - 1) * (kx - 2) + (β - 1)
 
                     if α_spatial == 0
                         val = 0.25 * (
@@ -532,14 +532,14 @@ function write_vtk_vdf(
 end
 
 """
-    write_vtk_fields(filepath::AbstractString, grid::PhaseGrid2D3V, basis::GLLBasis4, fields::HybridFields2D)
+    write_vtk_fields(filepath::AbstractString, grid::PhaseGrid2D3V, basis::GLLBasis, fields::HybridFields2D)
 
 Export 2D macroscopic fields along physical coordinates (x, y) at unique GLL nodes to a 2D `.vtr` rectilinear VTK file.
 """
 function write_vtk_fields(
         filepath::AbstractString,
         grid::PhaseGrid2D3V,
-        basis::GLLBasis4,
+        basis::GLLBasis,
         fields::HybridFields2D
     )
     Bx_host = Array(fields.Bx)
@@ -567,11 +567,11 @@ function write_vtk_fields(
     x_pts = zeros(Float64, N_xpts)
     y_pts = zeros(Float64, N_ypts)
 
-    for ix in 1:Nx, ax in 1:4
+    for ix in 1:Nx, ax in 1:length(basis.ξ)
         idx = (ix == 1) ? ax : 4 + 3 * (ix - 2) + (ax - 1)
         x_pts[idx] = grid.xmin + dx * ((ix - 1) + 0.5 * (ξ[ax] + 1.0))
     end
-    for iy in 1:Ny, ay in 1:4
+    for iy in 1:Ny, ay in 1:length(basis.ξ)
         idy = (iy == 1) ? ay : 4 + 3 * (iy - 2) + (ay - 1)
         y_pts[idy] = grid.ymin + dy * ((iy - 1) + 0.5 * (ξ[ay] + 1.0))
     end
@@ -590,7 +590,7 @@ function write_vtk_fields(
     uz_pts = zeros(Float64, N_xpts, N_ypts)
     Pe_pts = zeros(Float64, N_xpts, N_ypts)
 
-    for iy in 1:Ny, ix in 1:Nx, ay in 1:4, ax in 1:4
+    for iy in 1:Ny, ix in 1:Nx, ay in 1:length(basis.ξ), ax in 1:length(basis.ξ)
         idx = (ix == 1) ? ax : 4 + 3 * (ix - 2) + (ax - 1)
         idy = (iy == 1) ? ay : 4 + 3 * (iy - 2) + (ay - 1)
 
@@ -641,7 +641,7 @@ function write_vtk_fields(
 end
 
 """
-    write_vtk_vdf(filepath::AbstractString, grid::PhaseGrid2D3V, basis::GLLBasis4,
+    write_vtk_vdf(filepath::AbstractString, grid::PhaseGrid2D3V, basis::GLLBasis,
                   pool::PhaseSpacePool2D3V, mgr::BlockManager, ix::Int, iy::Int)
 
 Export 3D velocity distribution function f(vx, vy, vz) at 2D spatial element (ix, iy) to a `.vtr` file.
@@ -649,7 +649,7 @@ Export 3D velocity distribution function f(vx, vy, vz) at 2D spatial element (ix
 function write_vtk_vdf(
         filepath::AbstractString,
         grid::PhaseGrid2D3V,
-        basis::GLLBasis4,
+        basis::GLLBasis,
         pool::PhaseSpacePool2D3V,
         mgr::BlockManager,
         ix::Int,
@@ -679,15 +679,15 @@ function write_vtk_vdf(
     vy_pts = zeros(Float64, Nvy_pts)
     vz_pts = zeros(Float64, Nvz_pts)
 
-    for (k, ivx) in enumerate(ivx_min:ivx_max), β in 1:4
+    for (k, ivx) in enumerate(ivx_min:ivx_max), β in 1:length(basis.ξ)
         idx = (k == 1) ? β : 4 + 3 * (k - 2) + (β - 1)
         vx_pts[idx] = grid.vmin[1] + grid.dv[1] * ((ivx - 1) + 0.5 * (ξ[β] + 1.0))
     end
-    for (k, ivy) in enumerate(ivy_min:ivy_max), γ in 1:4
+    for (k, ivy) in enumerate(ivy_min:ivy_max), γ in 1:length(basis.ξ)
         idx = (k == 1) ? γ : 4 + 3 * (k - 2) + (γ - 1)
         vy_pts[idx] = grid.vmin[2] + grid.dv[2] * ((ivy - 1) + 0.5 * (ξ[γ] + 1.0))
     end
-    for (k, ivz) in enumerate(ivz_min:ivz_max), δ in 1:4
+    for (k, ivz) in enumerate(ivz_min:ivz_max), δ in 1:length(basis.ξ)
         idx = (k == 1) ? δ : 4 + 3 * (k - 2) + (δ - 1)
         vz_pts[idx] = grid.vmin[3] + grid.dv[3] * ((ivz - 1) + 0.5 * (ξ[δ] + 1.0))
     end
@@ -704,14 +704,14 @@ function write_vtk_vdf(
         ky = ivy - ivy_min + 1
         kz = ivz - ivz_min + 1
 
-        for δ in 1:4
-            z_idx = (kz == 1) ? δ : 4 + 3 * (kz - 2) + (δ - 1)
-            for γ in 1:4
-                y_idx = (ky == 1) ? γ : 4 + 3 * (ky - 2) + (γ - 1)
-                for β in 1:4
-                    x_idx = (kx == 1) ? β : 4 + 3 * (kx - 2) + (β - 1)
+        for δ in 1:length(basis.ξ)
+            z_idx = (kz == 1) ? δ : length(basis.ξ) + (length(basis.ξ) - 1) * (kz - 2) + (δ - 1)
+            for γ in 1:length(basis.ξ)
+                y_idx = (ky == 1) ? γ : length(basis.ξ) + (length(basis.ξ) - 1) * (ky - 2) + (γ - 1)
+                for β in 1:length(basis.ξ)
+                    x_idx = (kx == 1) ? β : length(basis.ξ) + (length(basis.ξ) - 1) * (kx - 2) + (β - 1)
                     # Average over 16 spatial nodes
-                    val = sum(f_host[β, γ, δ, ax, ay, b] for ay in 1:4, ax in 1:4) * (1 / 16)
+                    val = sum(f_host[β, γ, δ, ax, ay, b] for ay in 1:length(basis.ξ), ax in 1:length(basis.ξ)) * (1 / length(basis.ξ)^2)
                     f_3d[x_idx, y_idx, z_idx] = max(f_3d[x_idx, y_idx, z_idx], Float64(val))
                 end
             end
@@ -724,14 +724,14 @@ function write_vtk_vdf(
 end
 
 """
-    write_vtk_fields(filepath::AbstractString, grid::PhaseGrid3D3V, basis::GLLBasis4, fields::HybridFields3D)
+    write_vtk_fields(filepath::AbstractString, grid::PhaseGrid3D3V, basis::GLLBasis, fields::HybridFields3D)
 
 Export 3D macroscopic fields along physical coordinates (x, y, z) at unique GLL nodes to a 3D `.vtr` rectilinear VTK file.
 """
 function write_vtk_fields(
         filepath::AbstractString,
         grid::PhaseGrid3D3V,
-        basis::GLLBasis4,
+        basis::GLLBasis,
         fields::HybridFields3D
     )
     Bx_host = Array(fields.Bx)
@@ -763,15 +763,15 @@ function write_vtk_fields(
     y_pts = zeros(Float64, N_ypts)
     z_pts = zeros(Float64, N_zpts)
 
-    for ix in 1:Nx, ax in 1:4
+    for ix in 1:Nx, ax in 1:length(basis.ξ)
         idx = (ix == 1) ? ax : 4 + 3 * (ix - 2) + (ax - 1)
         x_pts[idx] = grid.xmin + dx * ((ix - 1) + 0.5 * (ξ[ax] + 1.0))
     end
-    for iy in 1:Ny, ay in 1:4
+    for iy in 1:Ny, ay in 1:length(basis.ξ)
         idy = (iy == 1) ? ay : 4 + 3 * (iy - 2) + (ay - 1)
         y_pts[idy] = grid.ymin + dy * ((iy - 1) + 0.5 * (ξ[ay] + 1.0))
     end
-    for iz in 1:Nz, az in 1:4
+    for iz in 1:Nz, az in 1:length(basis.ξ)
         idz = (iz == 1) ? az : 4 + 3 * (iz - 2) + (az - 1)
         z_pts[idz] = grid.zmin + dz * ((iz - 1) + 0.5 * (ξ[az] + 1.0))
     end
@@ -789,7 +789,7 @@ function write_vtk_fields(
     uz_pts = zeros(Float64, N_xpts, N_ypts, N_zpts)
     Pe_pts = zeros(Float64, N_xpts, N_ypts, N_zpts)
 
-    for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx, az in 1:4, ay in 1:4, ax in 1:4
+    for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx, az in 1:length(basis.ξ), ay in 1:length(basis.ξ), ax in 1:length(basis.ξ)
         idx = (ix == 1) ? ax : 4 + 3 * (ix - 2) + (ax - 1)
         idy = (iy == 1) ? ay : 4 + 3 * (iy - 2) + (ay - 1)
         idz = (iz == 1) ? az : 4 + 3 * (iz - 2) + (az - 1)
@@ -881,7 +881,7 @@ function write_vtk_fields(
 end
 
 """
-    write_vtk_vdf(filepath::AbstractString, grid::PhaseGrid3D3V, basis::GLLBasis4,
+    write_vtk_vdf(filepath::AbstractString, grid::PhaseGrid3D3V, basis::GLLBasis,
                   pool::PhaseSpacePool3D3V, mgr::BlockManager, ix::Int, iy::Int, iz::Int)
 
 Export 3D velocity distribution function f(vx, vy, vz) at 3D spatial element (ix, iy, iz) to a `.vtr` file.
@@ -889,7 +889,7 @@ Export 3D velocity distribution function f(vx, vy, vz) at 3D spatial element (ix
 function write_vtk_vdf(
         filepath::AbstractString,
         grid::PhaseGrid3D3V,
-        basis::GLLBasis4,
+        basis::GLLBasis,
         pool::PhaseSpacePool3D3V,
         mgr::BlockManager,
         ix::Int,
@@ -920,15 +920,15 @@ function write_vtk_vdf(
     vy_pts = zeros(Float64, Nvy_pts)
     vz_pts = zeros(Float64, Nvz_pts)
 
-    for (k, ivx) in enumerate(ivx_min:ivx_max), β in 1:4
+    for (k, ivx) in enumerate(ivx_min:ivx_max), β in 1:length(basis.ξ)
         idx = (k == 1) ? β : 4 + 3 * (k - 2) + (β - 1)
         vx_pts[idx] = grid.vmin[1] + grid.dv[1] * ((ivx - 1) + 0.5 * (ξ[β] + 1.0))
     end
-    for (k, ivy) in enumerate(ivy_min:ivy_max), γ in 1:4
+    for (k, ivy) in enumerate(ivy_min:ivy_max), γ in 1:length(basis.ξ)
         idx = (k == 1) ? γ : 4 + 3 * (k - 2) + (γ - 1)
         vy_pts[idx] = grid.vmin[2] + grid.dv[2] * ((ivy - 1) + 0.5 * (ξ[γ] + 1.0))
     end
-    for (k, ivz) in enumerate(ivz_min:ivz_max), δ in 1:4
+    for (k, ivz) in enumerate(ivz_min:ivz_max), δ in 1:length(basis.ξ)
         idx = (k == 1) ? δ : 4 + 3 * (k - 2) + (δ - 1)
         vz_pts[idx] = grid.vmin[3] + grid.dv[3] * ((ivz - 1) + 0.5 * (ξ[δ] + 1.0))
     end
@@ -944,7 +944,7 @@ function write_vtk_vdf(
         ky = ivy - ivy_min + 1
         kz = ivz - ivz_min + 1
 
-        for δ in 1:4, γ in 1:4, β in 1:4
+        for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
             idx_x = (kx == 1) ? β : 4 + 3 * (kx - 2) + (β - 1)
             idx_y = (ky == 1) ? γ : 4 + 3 * (ky - 2) + (γ - 1)
             idx_z = (kz == 1) ? δ : 4 + 3 * (kz - 2) + (δ - 1)
@@ -962,7 +962,7 @@ end
 function save_checkpoint(
         filepath::AbstractString,
         grid::PhaseGrid3D3V,
-        basis::GLLBasis4,
+        basis::GLLBasis,
         fields::HybridFields3D,
         pool::PhaseSpacePool3D3V,
         mgr::BlockManager;

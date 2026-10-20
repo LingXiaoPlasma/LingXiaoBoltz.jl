@@ -6,7 +6,7 @@ using ..Grids2D: HybridFields2D, PhaseSpacePool2D3V
 using ..Grids3D: HybridFields3D, PhaseSpacePool3D3V
 
 export StepWorkspace, create_step_workspace, empty_step_workspace, collision_workspace!,
-    validate_electron_model
+    inertia_workspace!, validate_electron_model
 
 """
     validate_electron_model(model::Symbol)
@@ -14,19 +14,12 @@ export StepWorkspace, create_step_workspace, empty_step_workspace, collision_wor
 Check that `model` names a supported electron-pressure closure.
 
 Supported models are `:isothermal` (default, `Pe = n Te`), `:pe` (differentiate the
-`fields.Pe` array) and `:cgl` (double-adiabatic tensor `Pe_par`/`Pe_perp`).
-`:inertial` is reserved but not implemented; it fails loudly rather than silently
-degrading to the isothermal closure.
+`fields.Pe` array), `:cgl` (double-adiabatic tensor `Pe_par`/`Pe_perp`) and `:inertial`
+(isothermal pressure plus the `(m_e/n) ∂_t J` electron-inertia correction).
 """
 @inline function validate_electron_model(model::Symbol)
-    model in (:isothermal, :pe, :cgl) && return nothing
-    if model === :inertial
-        throw(ArgumentError(
-            "electron_model = :inertial is not available yet; use :cgl. " *
-                "The electron-inertia term is deferred (see plans/PHASE11_PLAN.md, M44 risk register)."
-        ))
-    end
-    throw(ArgumentError("unknown electron_model = :$model (use :isothermal, :pe or :cgl)"))
+    model in (:isothermal, :pe, :cgl, :inertial) && return nothing
+    throw(ArgumentError("unknown electron_model = :$model (use :isothermal, :pe, :cgl or :inertial)"))
 end
 
 """
@@ -61,6 +54,7 @@ mutable struct StepWorkspace{FT, A, F}
     R_raw::Union{Nothing, F}
     coll_bufs::Union{Nothing, NTuple{3, F}}
     A_solve::Union{Nothing, Matrix{FT}}
+    J_prev::Union{Nothing, NTuple{3, A}}   # current density at the previous sub-step (inertia)
 end
 
 _work_proto(fields::HybridFields1D) = fields.By
@@ -85,7 +79,7 @@ function create_step_workspace(backend, fields, pool)
         make(), make(), make(),
         ntuple(_ -> make(), 12),
         nothing, nothing,
-        nothing
+        nothing, nothing
     )
 end
 
@@ -99,8 +93,26 @@ function empty_step_workspace(FT::Type = Float64)
     e = Vector{FT}()
     return StepWorkspace{FT, Vector{FT}, Array{FT, 5}}(
         (e, e, e), (e, e, e, e), (e, e, e, e),
-        e, e, e, ntuple(_ -> e, 12), nothing, nothing, nothing
+        e, e, e, ntuple(_ -> e, 12), nothing, nothing, nothing, nothing
     )
+end
+
+"""
+    inertia_workspace!(work::StepWorkspace, fields) -> (Jx, Jy, Jz)
+
+Return the three current-density buffers used by the electron-inertia term
+`E_inertia = (m_e/n) ∂_t J`, allocating them on first use.
+"""
+function inertia_workspace!(work::StepWorkspace{FT}, fields) where {FT}
+    J = work.J_prev
+    if J === nothing || size(J[1]) != size(fields.By)
+        J = (similar(fields.By), similar(fields.By), similar(fields.By))
+        for j in J
+            fill!(j, zero(FT))
+        end
+        work.J_prev = J
+    end
+    return J
 end
 
 """

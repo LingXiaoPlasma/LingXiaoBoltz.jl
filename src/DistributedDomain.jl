@@ -4,13 +4,15 @@ using KernelAbstractions
 using StaticArrays
 using ..Grids2D: PhaseGrid2D3V, HybridFields2D
 
-export DomainPartition2D, HaloBuffer2D,
-    create_domain_partition_2d, allocate_halo_buffer_2d,
+export DomainPartition2D, DomainPartition3D, HaloBuffer2D,
+    create_domain_partition_2d, create_domain_partition_3d, allocate_halo_buffer_2d,
     pack_halo_buffers!, unpack_halo_buffers!, exchange_halos!,
     measure_phase_space_throughput,
     SimulatedMPIComm, SimulatedMPIRequest, simulated_waitall!,
     nonblocking_exchange_halos!, overlap_halo_exchange!,
-    mpi_exchange_halos!, mpi_waitall!
+    mpi_exchange_halos!, mpi_waitall!,
+    GhostExchange, create_ghost_exchange, pack_ghost_elements!, unpack_ghost_elements!,
+    DistributedHaloExchange, halo_exchange!, mpi_ghost_exchange!
 
 """
     DomainPartition2D
@@ -136,15 +138,18 @@ end
 end
 
 # Unpack the received neighbour faces back into the boundary nodes of one field array.
+# The received values are the neighbour's *interior trace* on the shared face, so they
+# replace the boundary node outright: averaging the two sides would destroy both the
+# single-valued trace and the discrete conservation of the DG face fluxes.
 @kernel function _unpack_x_faces_kernel!(arr, @Const(recv_left), @Const(recv_right), f_idx, has_left::Bool, has_right::Bool)
     ay, iy = @index(Global, NTuple)
     P = size(arr, 1)
     ix = size(arr, 3)
     if has_left
-        arr[1, ay, 1, iy] = arr[1, ay, 1, iy] + 0.5 * (recv_left[ay, iy, f_idx] - arr[1, ay, 1, iy])
+        arr[1, ay, 1, iy] = recv_left[ay, iy, f_idx]
     end
     if has_right
-        arr[P, ay, ix, iy] = arr[P, ay, ix, iy] + 0.5 * (recv_right[ay, iy, f_idx] - arr[P, ay, ix, iy])
+        arr[P, ay, ix, iy] = recv_right[ay, iy, f_idx]
     end
 end
 
@@ -153,10 +158,10 @@ end
     P = size(arr, 2)
     iy = size(arr, 4)
     if has_bottom
-        arr[ax, 1, ix, 1] = arr[ax, 1, ix, 1] + 0.5 * (recv_bottom[ax, ix, f_idx] - arr[ax, 1, ix, 1])
+        arr[ax, 1, ix, 1] = recv_bottom[ax, ix, f_idx]
     end
     if has_top
-        arr[ax, P, ix, iy] = arr[ax, P, ix, iy] + 0.5 * (recv_top[ax, ix, f_idx] - arr[ax, P, ix, iy])
+        arr[ax, P, ix, iy] = recv_top[ax, ix, f_idx]
     end
 end
 
@@ -403,5 +408,191 @@ mpi_exchange_halos!(halo::HaloBuffer2D, partition::DomainPartition2D, comm::Simu
     nonblocking_exchange_halos!(halo, partition, comm; tag_base = tag_base)
 
 mpi_waitall!(requests::Vector{SimulatedMPIRequest}) = simulated_waitall!(requests)
+
+# ===========================================================================
+# Ghost-element exchange of the distribution function
+#
+# The DG face fluxes only need the *exterior trace*, i.e. the neighbour element's
+# interior nodal value on the shared face.  Each rank therefore sends the plane
+# `f[:, :, :, face_node, ...]` of the element touching the interface and copies the
+# received plane straight into its own `f_bc_*` ghost buffer.  No averaging takes
+# place: the ghost state is a genuine element interior trace, which keeps the
+# upwind flux single-valued and the scheme conservative.
+# ===========================================================================
+
+"""
+    DomainPartition3D
+
+Static Cartesian decomposition of a 3D spatial domain over `Px * Py * Pz` ranks.
+`neighbors` is ordered `(x-, x+, y-, y+, z-, z+)`, with `-1` marking a physical face.
+"""
+struct DomainPartition3D
+    rank::Int
+    n_ranks::Int
+    Px::Int
+    Py::Int
+    Pz::Int
+    ix_range::UnitRange{Int}
+    iy_range::UnitRange{Int}
+    iz_range::UnitRange{Int}
+    neighbors::NTuple{6, Int}
+end
+
+"""
+    create_domain_partition_3d(rank, Px, Py, Pz, Nx, Ny, Nz; periodic_x=true, periodic_y=true, periodic_z=true)
+
+Even static decomposition of an `Nx × Ny × Nz` element grid over `rank` of `Px × Py × Pz`.
+"""
+function create_domain_partition_3d(
+        rank::Int, Px::Int, Py::Int, Pz::Int, Nx::Int, Ny::Int, Nz::Int;
+        periodic_x::Bool = true, periodic_y::Bool = true, periodic_z::Bool = true
+    )
+    n_ranks = Px * Py * Pz
+    rx = rank % Px
+    ry = (rank ÷ Px) % Py
+    rz = rank ÷ (Px * Py)
+
+    cx = max(1, Nx ÷ Px)
+    cy = max(1, Ny ÷ Py)
+    cz = max(1, Nz ÷ Pz)
+
+    ix_start = rx * cx + 1
+    ix_end = (rx == Px - 1) ? Nx : (rx + 1) * cx
+    iy_start = ry * cy + 1
+    iy_end = (ry == Py - 1) ? Ny : (ry + 1) * cy
+    iz_start = rz * cz + 1
+    iz_end = (rz == Pz - 1) ? Nz : (rz + 1) * cz
+
+    xm = rx == 0 ? (periodic_x ? Px - 1 : -1) : rx - 1
+    xp = rx == Px - 1 ? (periodic_x ? 0 : -1) : rx + 1
+    ym = ry == 0 ? (periodic_y ? Py - 1 : -1) : ry - 1
+    yp = ry == Py - 1 ? (periodic_y ? 0 : -1) : ry + 1
+    zm = rz == 0 ? (periodic_z ? Pz - 1 : -1) : rz - 1
+    zp = rz == Pz - 1 ? (periodic_z ? 0 : -1) : rz + 1
+
+    rank_of(rx_, ry_, rz_) = rx_ + Px * ry_ + Px * Py * rz_
+    neighbors = (
+        xm < 0 ? -1 : rank_of(xm, ry, rz),
+        xp < 0 ? -1 : rank_of(xp, ry, rz),
+        ym < 0 ? -1 : rank_of(rx, ym, rz),
+        yp < 0 ? -1 : rank_of(rx, yp, rz),
+        zm < 0 ? -1 : rank_of(rx, ry, zm),
+        zp < 0 ? -1 : rank_of(rx, ry, zp)
+    )
+    return DomainPartition3D(
+        rank, n_ranks, Px, Py, Pz,
+        ix_start:ix_end, iy_start:iy_end, iz_start:iz_end,
+        neighbors
+    )
+end
+
+"""
+    GhostExchange{A}
+
+Host-staged ghost-element buffers for one phase-space pool.  `send[2a-1]`/`send[2a]`
+hold the low/high interior trace planes of spatial axis `a` (1 = x, 2 = y, 3 = z) and
+`recv` receives the neighbour planes.
+"""
+struct GhostExchange{A}
+    dim::Int
+    nbr::NTuple{6, Int}
+    send::Vector{A}
+    recv::Vector{A}
+end
+
+"""
+    create_ghost_exchange(pool; nbr=(-1, -1, -1, -1, -1, -1))
+
+Allocate the ghost-element buffers for `pool` (1D3V, 2D3V or 3D3V).  `nbr` follows the
+`(x-, x+, y-, y+, z-, z+)` ordering; `-1` marks a face that is not exchanged.
+"""
+function create_ghost_exchange(
+        pool; nbr::NTuple{6, Int} = (-1, -1, -1, -1, -1, -1)
+    )
+    f = pool.f
+    dim = ndims(f) - 4
+    1 <= dim <= 3 || throw(ArgumentError("unsupported pool rank $(ndims(f))"))
+    P = size(f, 1)
+    nb = size(f, ndims(f))
+    # The ghost plane keeps the three velocity-node dimensions, the `dim - 1` transverse
+    # spatial node dimensions and the block index — the same layout as `f_bc_*`.
+    mk() = zeros(eltype(f), ntuple(_ -> P, 3 + dim - 1)..., nb)
+    send = [mk() for _ in 1:(2 * dim)]
+    recv = [mk() for _ in 1:(2 * dim)]
+    return GhostExchange(dim, nbr, send, recv)
+end
+
+"""
+    pack_ghost_elements!(ex, pool)
+
+Copy the interior trace planes of `pool.f` into the send buffers.
+"""
+function pack_ghost_elements!(ex::GhostExchange, pool)
+    f = pool.f
+    for ax in 1:(ex.dim)
+        pos = 3 + ax          # node index of spatial axis `ax` inside `f`
+        n = size(f, pos)
+        copyto!(ex.send[2ax - 1], selectdim(f, pos, 1))
+        copyto!(ex.send[2ax], selectdim(f, pos, n))
+    end
+    return nothing
+end
+
+@inline _ghost_planes(::Val{1}, pool) = (pool.f_bc_left, pool.f_bc_right)
+@inline _ghost_planes(::Val{2}, pool) = (
+    pool.f_bc_x_left, pool.f_bc_x_right, pool.f_bc_y_left, pool.f_bc_y_right
+)
+@inline _ghost_planes(::Val{3}, pool) = (
+    pool.f_bc_x_left, pool.f_bc_x_right,
+    pool.f_bc_y_left, pool.f_bc_y_right,
+    pool.f_bc_z_left, pool.f_bc_z_right
+)
+
+"""
+    unpack_ghost_elements!(pool, ex)
+
+Write the received neighbour traces into the ghost planes of `pool`.  A face without a
+neighbour (`nbr == -1`) keeps whatever the physical boundary conditions produced.
+"""
+function unpack_ghost_elements!(pool, ex::GhostExchange)
+    planes = _ghost_planes(Val(ex.dim), pool)
+    for i in 1:(2 * ex.dim)
+        ex.nbr[i] >= 0 && copyto!(planes[i], ex.recv[i])
+    end
+    return nothing
+end
+
+"""
+    DistributedHaloExchange(partition, exchange, comm)
+
+Callback handed to the time steppers.  `halo_exchange!` packs the ghost elements, runs the
+non-blocking MPI exchange and unpacks the received traces; the MPI implementation lives in
+`ext/VlasovDGMPIExt.jl`.
+"""
+struct DistributedHaloExchange{P, E, C, PL}
+    partition::P
+    exchange::E
+    comm::C
+    pool::PL
+end
+
+"""
+    halo_exchange!(halo)
+
+Apply one inter-rank ghost exchange.  `nothing` is a no-op, which keeps the serial path
+bit-identical.
+"""
+@inline halo_exchange!(::Nothing) = nothing
+@inline halo_exchange!(h::DistributedHaloExchange) =
+    mpi_ghost_exchange!(h.exchange, h.pool, h.partition, h.comm)
+
+"""
+    mpi_ghost_exchange!(exchange, pool, partition, comm)
+
+Interface function overloaded when `MPI.jl` is loaded: packs the ghost elements, launches
+`MPI.Irecv!`/`MPI.Isend` for every active face, waits for completion and unpacks the
+received traces into `pool`.
+"""
+function mpi_ghost_exchange! end
 
 end # module DistributedDomain

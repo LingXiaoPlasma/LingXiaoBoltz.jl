@@ -62,7 +62,15 @@ export ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, compute_vlasov_dt,
     return nothing
 end
 
-@inline function _apply_bc_and_obstacles_2d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
+# Inter-rank ghost exchange hook.  `nothing` compiles to a no-op, so the serial path is
+# untouched; a distributed run passes a callable (see `DistributedHaloExchange`).
+@inline _apply_halo!(::Nothing) = nothing
+@inline _apply_halo!(halo) = halo()
+
+@inline function _apply_bc_and_obstacles_2d!(
+        fields, pool, basis, grid, n_active, bcs, obstacle, timer, halo = nothing
+    )
+    _apply_halo!(halo)
     if bcs !== nothing
         @optional_timeit timer "Boundary Conditions" apply_domain_boundaries_2d!(fields, pool, basis, grid, bcs, n_active)
     end
@@ -75,7 +83,10 @@ end
     return nothing
 end
 
-@inline function _apply_bc_and_obstacles_3d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
+@inline function _apply_bc_and_obstacles_3d!(
+        fields, pool, basis, grid, n_active, bcs, obstacle, timer, halo = nothing
+    )
+    _apply_halo!(halo)
     if bcs !== nothing
         @optional_timeit timer "Boundary Conditions" apply_domain_boundaries_3d!(fields, pool, basis, grid, bcs, n_active)
     end
@@ -254,6 +265,7 @@ function ssp_rk3_vlasov_step!(
         timer::Union{Nothing, TimerOutput} = nothing,
         Te::Real = 0.0,
         electron_model::Symbol = :isothermal,
+        electron_mass::Real = 0.0,
         work::Union{Nothing, StepWorkspace} = nothing
     ) where {A5, FT}
     backend = get_backend(pool.f)
@@ -315,6 +327,7 @@ function ssp_rk3_hybrid_step!(
         n_sub::Int = 5,
         Te::Real = 0.0,
         electron_model::Symbol = :isothermal,
+        electron_mass::Real = 0.0,
         eta::Real = 0.0,
         n_floor::Real = 1.0e-4,
         use_limiter::Bool = true,
@@ -344,20 +357,20 @@ function ssp_rk3_hybrid_step!(
         @optional_timeit timer "Boundary Conditions" apply_boundary_conditions!(fields, pool, basis, grid, bc)
     end
     @optional_timeit timer "Moment Reductions" compute_moments!(fields, pool, basis, grid, n_active; n_floor = n_floor)
-    @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, work = work, electron_model = electron_model)
+    @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, work = work, electron_model = electron_model, electron_mass = electron_mass)
     @optional_timeit timer "Vlasov DG RHS" vlasov_dg_rhs!(pool, fields, basis, grid, n_active)
     pool.f .= pool.f0 .+ Δt .* pool.rhs
     if use_limiter
         @optional_timeit timer "Positivity Limiter" zhang_shu_limiter!(pool, basis, n_active)
     end
-    @optional_timeit timer "Faraday Subcycling" solve_fields_subcycled!(fields, basis, grid.dx_inv, dt; n_sub = n_sub, Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, work = work, electron_model = electron_model)
+    @optional_timeit timer "Faraday Subcycling" solve_fields_subcycled!(fields, basis, grid.dx_inv, dt; n_sub = n_sub, Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, work = work, electron_model = electron_model, electron_mass = electron_mass)
 
     # Stage 2:
     if bc !== nothing
         @optional_timeit timer "Boundary Conditions" apply_boundary_conditions!(fields, pool, basis, grid, bc)
     end
     @optional_timeit timer "Moment Reductions" compute_moments!(fields, pool, basis, grid, n_active; n_floor = n_floor)
-    @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, work = work, electron_model = electron_model)
+    @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, work = work, electron_model = electron_model, electron_mass = electron_mass)
     @optional_timeit timer "Vlasov DG RHS" vlasov_dg_rhs!(pool, fields, basis, grid, n_active)
     pool.f .= FT(0.75) .* pool.f0 .+ FT(0.25) .* (pool.f .+ Δt .* pool.rhs)
     if use_limiter
@@ -365,14 +378,14 @@ function ssp_rk3_hybrid_step!(
     end
     fields.By .= FTF(0.75) .* By0 .+ FTF(0.25) .* fields.By
     fields.Bz .= FTF(0.75) .* Bz0 .+ FTF(0.25) .* fields.Bz
-    @optional_timeit timer "Faraday Subcycling" solve_fields_subcycled!(fields, basis, grid.dx_inv, dt * 0.25; n_sub = max(1, round(Int, n_sub / 4)), Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, work = work, electron_model = electron_model)
+    @optional_timeit timer "Faraday Subcycling" solve_fields_subcycled!(fields, basis, grid.dx_inv, dt * 0.25; n_sub = max(1, round(Int, n_sub / 4)), Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, work = work, electron_model = electron_model, electron_mass = electron_mass)
 
     # Stage 3:
     if bc !== nothing
         @optional_timeit timer "Boundary Conditions" apply_boundary_conditions!(fields, pool, basis, grid, bc)
     end
     @optional_timeit timer "Moment Reductions" compute_moments!(fields, pool, basis, grid, n_active; n_floor = n_floor)
-    @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, work = work, electron_model = electron_model)
+    @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, work = work, electron_model = electron_model, electron_mass = electron_mass)
     @optional_timeit timer "Vlasov DG RHS" vlasov_dg_rhs!(pool, fields, basis, grid, n_active)
     pool.f .= FT(1 / 3) .* pool.f0 .+ FT(2 / 3) .* (pool.f .+ Δt .* pool.rhs)
     if use_limiter
@@ -380,14 +393,14 @@ function ssp_rk3_hybrid_step!(
     end
     fields.By .= FTF(1 / 3) .* By0 .+ FTF(2 / 3) .* fields.By
     fields.Bz .= FTF(1 / 3) .* Bz0 .+ FTF(2 / 3) .* fields.Bz
-    @optional_timeit timer "Faraday Subcycling" solve_fields_subcycled!(fields, basis, grid.dx_inv, dt * (2 / 3); n_sub = max(1, round(Int, n_sub * 2 / 3)), Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, work = work, electron_model = electron_model)
+    @optional_timeit timer "Faraday Subcycling" solve_fields_subcycled!(fields, basis, grid.dx_inv, dt * (2 / 3); n_sub = max(1, round(Int, n_sub * 2 / 3)), Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, work = work, electron_model = electron_model, electron_mass = electron_mass)
 
     # Final moment update for diagnostics
     if bc !== nothing
         @optional_timeit timer "Boundary Conditions" apply_boundary_conditions!(fields, pool, basis, grid, bc)
     end
     @optional_timeit timer "Moment Reductions" compute_moments!(fields, pool, basis, grid, n_active; n_floor = n_floor)
-    @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, work = work, electron_model = electron_model)
+    @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, work = work, electron_model = electron_model, electron_mass = electron_mass)
 
     if electron_model === :cgl
         advance_electron_pressure_cgl!(fields, basis, grid, dt; n_sub = n_sub, periodic = periodic)
@@ -416,6 +429,7 @@ function ssp_rk2_lowstorage_vlasov_step!(
         timer::Union{Nothing, TimerOutput} = nothing,
         Te::Real = 0.0,
         electron_model::Symbol = :isothermal,
+        electron_mass::Real = 0.0,
         work::Union{Nothing, StepWorkspace} = nothing
     ) where {A5, FT}
     backend = get_backend(pool.f)
@@ -468,6 +482,7 @@ function ssp_rk2_lowstorage_hybrid_step!(
         n_sub::Int = 5,
         Te::Real = 0.0,
         electron_model::Symbol = :isothermal,
+        electron_mass::Real = 0.0,
         eta::Real = 0.0,
         n_floor::Real = 1.0e-4,
         use_limiter::Bool = true,
@@ -496,20 +511,20 @@ function ssp_rk2_lowstorage_hybrid_step!(
         @optional_timeit timer "Boundary Conditions" apply_boundary_conditions!(fields, pool, basis, grid, bc)
     end
     @optional_timeit timer "Moment Reductions" compute_moments!(fields, pool, basis, grid, n_active; n_floor = n_floor)
-    @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, work = work, electron_model = electron_model)
+    @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, work = work, electron_model = electron_model, electron_mass = electron_mass)
 
     @optional_timeit timer "Vlasov DG RHS" vlasov_dg_stage_update!(pool.f, pool.f0, pool.f0, one(FT), zero(FT), Δt, pool, fields, basis, grid, n_active)
     if use_limiter
         @optional_timeit timer "Positivity Limiter" zhang_shu_limiter!(pool.f, basis, n_active)
     end
-    @optional_timeit timer "Faraday Subcycling" solve_fields_subcycled!(fields, basis, grid.dx_inv, dt; n_sub = n_sub, Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, work = work, electron_model = electron_model)
+    @optional_timeit timer "Faraday Subcycling" solve_fields_subcycled!(fields, basis, grid.dx_inv, dt; n_sub = n_sub, Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, work = work, electron_model = electron_model, electron_mass = electron_mass)
 
     # Stage 2:
     if bc !== nothing
         @optional_timeit timer "Boundary Conditions" apply_boundary_conditions!(fields, pool, basis, grid, bc)
     end
     @optional_timeit timer "Moment Reductions" compute_moments!(fields, pool, basis, grid, n_active; n_floor = n_floor)
-    @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, work = work, electron_model = electron_model)
+    @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, work = work, electron_model = electron_model, electron_mass = electron_mass)
 
     @optional_timeit timer "Vlasov DG RHS" vlasov_dg_stage_update!(pool.f0, pool.f, pool.f0, FT(0.5), FT(0.5), FT(0.5) * Δt, pool, fields, basis, grid, n_active)
     if use_limiter
@@ -519,7 +534,7 @@ function ssp_rk2_lowstorage_hybrid_step!(
     # Convex combination for magnetic fields
     fields.By .= FTF(0.5) .* By0 .+ FTF(0.5) .* fields.By
     fields.Bz .= FTF(0.5) .* Bz0 .+ FTF(0.5) .* fields.Bz
-    @optional_timeit timer "Faraday Subcycling" solve_fields_subcycled!(fields, basis, grid.dx_inv, dt * 0.5; n_sub = max(1, round(Int, n_sub * 0.5)), Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, work = work, electron_model = electron_model)
+    @optional_timeit timer "Faraday Subcycling" solve_fields_subcycled!(fields, basis, grid.dx_inv, dt * 0.5; n_sub = max(1, round(Int, n_sub * 0.5)), Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, work = work, electron_model = electron_model, electron_mass = electron_mass)
 
     copyto!(pool.f, pool.f0)
 
@@ -528,7 +543,7 @@ function ssp_rk2_lowstorage_hybrid_step!(
         @optional_timeit timer "Boundary Conditions" apply_boundary_conditions!(fields, pool, basis, grid, bc)
     end
     @optional_timeit timer "Moment Reductions" compute_moments!(fields, pool, basis, grid, n_active; n_floor = n_floor)
-    @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, work = work, electron_model = electron_model)
+    @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, work = work, electron_model = electron_model, electron_mass = electron_mass)
 
     if electron_model === :cgl
         advance_electron_pressure_cgl!(fields, basis, grid, dt; n_sub = n_sub, periodic = periodic)
@@ -557,6 +572,7 @@ function ssp_rk2_lowstorage_poisson_step!(
         timer::Union{Nothing, TimerOutput} = nothing,
         Te::Real = 0.0,
         electron_model::Symbol = :isothermal,
+        electron_mass::Real = 0.0,
         work::Union{Nothing, StepWorkspace} = nothing,
         kwargs...
     ) where {FTF, FT}
@@ -609,6 +625,7 @@ function ssp_rk2_lowstorage_hybrid_step_2d!(
         n_sub::Int = 5,
         Te::Real = 0.0,
         electron_model::Symbol = :isothermal,
+        electron_mass::Real = 0.0,
         eta::Real = 0.0,
         n_floor::Real = 1.0e-4,
         periodic::Bool = true,
@@ -617,6 +634,7 @@ function ssp_rk2_lowstorage_hybrid_step_2d!(
         B0z::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
         obstacle::Union{Nothing, SphericalObstacle} = nothing,
         bcs::Union{Nothing, DomainBoundaries2D} = nothing,
+        halo = nothing,
         use_limiter::Bool = true,
         timer::Union{Nothing, TimerOutput} = nothing,
         work::Union{Nothing, StepWorkspace} = nothing
@@ -660,12 +678,12 @@ function ssp_rk2_lowstorage_hybrid_step_2d!(
     post_stage = PostStage2D(obstacle, bcs, grid, basis)
 
     # Stage 1:
-    _apply_bc_and_obstacles_2d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
+    _apply_bc_and_obstacles_2d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer, halo)
     @optional_timeit timer "Moment Reductions" compute_moments_2d!(fields, pool, basis, grid, n_active; n_floor = n_floor)
     @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field_2d!(
         fields, basis, grid.dx_inv, grid.dy_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-        B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model
+        B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model, electron_mass = electron_mass
     )
     post_stage(fields)
     if has_B0
@@ -684,12 +702,12 @@ function ssp_rk2_lowstorage_hybrid_step_2d!(
     )
 
     # Stage 2:
-    _apply_bc_and_obstacles_2d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
+    _apply_bc_and_obstacles_2d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer, halo)
     @optional_timeit timer "Moment Reductions" compute_moments_2d!(fields, pool, basis, grid, n_active; n_floor = n_floor)
     @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field_2d!(
         fields, basis, grid.dx_inv, grid.dy_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-        B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model
+        B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model, electron_mass = electron_mass
     )
     post_stage(fields)
     if has_B0
@@ -713,18 +731,18 @@ function ssp_rk2_lowstorage_hybrid_step_2d!(
         fields, basis, grid, dt * 0.5; n_sub = max(1, round(Int, n_sub * 0.5)),
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
         B0x = B0x, B0y = B0y, B0z = B0z, post_stage_callback! = post_stage, work = work,
-        electron_model = electron_model
+        electron_model = electron_model, electron_mass = electron_mass
     )
 
     copyto!(pool.f, pool.f0)
 
     # Final moment update for diagnostics
-    _apply_bc_and_obstacles_2d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
+    _apply_bc_and_obstacles_2d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer, halo)
     @optional_timeit timer "Moment Reductions" compute_moments_2d!(fields, pool, basis, grid, n_active; n_floor = n_floor)
     @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field_2d!(
         fields, basis, grid.dx_inv, grid.dy_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-        B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model
+        B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model, electron_mass = electron_mass
     )
     post_stage(fields)
     if electron_model === :cgl
@@ -754,6 +772,7 @@ function ssp_rk3_hybrid_step_2d!(
         n_sub::Int = 5,
         Te::Real = 0.0,
         electron_model::Symbol = :isothermal,
+        electron_mass::Real = 0.0,
         eta::Real = 0.0,
         n_floor::Real = 1.0e-4,
         periodic::Bool = true,
@@ -762,6 +781,7 @@ function ssp_rk3_hybrid_step_2d!(
         B0z::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
         obstacle::Union{Nothing, SphericalObstacle} = nothing,
         bcs::Union{Nothing, DomainBoundaries2D} = nothing,
+        halo = nothing,
         use_limiter::Bool = true,
         timer::Union{Nothing, TimerOutput} = nothing,
         work::Union{Nothing, StepWorkspace} = nothing
@@ -805,12 +825,12 @@ function ssp_rk3_hybrid_step_2d!(
     post_stage = PostStage2D(obstacle, bcs, grid, basis)
 
     # Stage 1: f^(1) = f^n + dt * L(f^n)
-    _apply_bc_and_obstacles_2d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
+    _apply_bc_and_obstacles_2d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer, halo)
     @optional_timeit timer "Moment Reductions" compute_moments_2d!(fields, pool, basis, grid, n_active; n_floor = n_floor)
     @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field_2d!(
         fields, basis, grid.dx_inv, grid.dy_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-        B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model
+        B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model, electron_mass = electron_mass
     )
     post_stage(fields)
     if has_B0
@@ -828,16 +848,16 @@ function ssp_rk3_hybrid_step_2d!(
         fields, basis, grid, dt;
         n_sub = n_sub, Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
         B0x = B0x, B0y = B0y, B0z = B0z, post_stage_callback! = post_stage, work = work,
-        electron_model = electron_model
+        electron_model = electron_model, electron_mass = electron_mass
     )
 
     # Stage 2: f^(2) = 3/4 f^n + 1/4 (f^(1) + dt * L(f^(1)))
-    _apply_bc_and_obstacles_2d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
+    _apply_bc_and_obstacles_2d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer, halo)
     @optional_timeit timer "Moment Reductions" compute_moments_2d!(fields, pool, basis, grid, n_active; n_floor = n_floor)
     @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field_2d!(
         fields, basis, grid.dx_inv, grid.dy_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-        B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model
+        B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model, electron_mass = electron_mass
     )
     post_stage(fields)
     if has_B0
@@ -860,16 +880,16 @@ function ssp_rk3_hybrid_step_2d!(
         n_sub = max(1, round(Int, n_sub * 0.25)),
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
         B0x = B0x, B0y = B0y, B0z = B0z, post_stage_callback! = post_stage, work = work,
-        electron_model = electron_model
+        electron_model = electron_model, electron_mass = electron_mass
     )
 
     # Stage 3: f^(n+1) = 1/3 f^n + 2/3 (f^(2) + dt * L(f^(2)))
-    _apply_bc_and_obstacles_2d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
+    _apply_bc_and_obstacles_2d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer, halo)
     @optional_timeit timer "Moment Reductions" compute_moments_2d!(fields, pool, basis, grid, n_active; n_floor = n_floor)
     @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field_2d!(
         fields, basis, grid.dx_inv, grid.dy_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-        B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model
+        B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model, electron_mass = electron_mass
     )
     post_stage(fields)
     if has_B0
@@ -892,16 +912,16 @@ function ssp_rk3_hybrid_step_2d!(
         n_sub = max(1, round(Int, n_sub * (2 / 3))),
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
         B0x = B0x, B0y = B0y, B0z = B0z, post_stage_callback! = post_stage, work = work,
-        electron_model = electron_model
+        electron_model = electron_model, electron_mass = electron_mass
     )
 
     # Final moment update for diagnostics
-    _apply_bc_and_obstacles_2d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
+    _apply_bc_and_obstacles_2d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer, halo)
     @optional_timeit timer "Moment Reductions" compute_moments_2d!(fields, pool, basis, grid, n_active; n_floor = n_floor)
     @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field_2d!(
         fields, basis, grid.dx_inv, grid.dy_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-        B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model
+        B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model, electron_mass = electron_mass
     )
     post_stage(fields)
     if electron_model === :cgl
@@ -948,6 +968,7 @@ function ssp_rk3_hybrid_step_3d!(
         n_sub::Int = 5,
         Te::Real = 0.0,
         electron_model::Symbol = :isothermal,
+        electron_mass::Real = 0.0,
         eta::Real = 0.0,
         n_floor::Real = 1.0e-4,
         periodic::Bool = true,
@@ -956,6 +977,7 @@ function ssp_rk3_hybrid_step_3d!(
         B0z::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
         obstacle::Union{Nothing, SphericalObstacle} = nothing,
         bcs::Union{Nothing, DomainBoundaries3D} = nothing,
+        halo = nothing,
         use_limiter::Bool = true,
         timer::Union{Nothing, TimerOutput} = nothing,
         work::Union{Nothing, StepWorkspace} = nothing
@@ -999,12 +1021,12 @@ function ssp_rk3_hybrid_step_3d!(
     post_stage = PostStage3D(obstacle, grid, basis)
 
     # Stage 1: f^(1) = f^n + dt * L(f^n)
-    _apply_bc_and_obstacles_3d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
+    _apply_bc_and_obstacles_3d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer, halo)
     @optional_timeit timer "Moment Reductions" compute_moments_3d!(fields, pool, basis, grid, n_active; n_floor = n_floor)
     @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field_3d!(
         fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-        B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model
+        B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model, electron_mass = electron_mass
     )
     post_stage(fields)
     if has_B0
@@ -1022,16 +1044,16 @@ function ssp_rk3_hybrid_step_3d!(
         fields, basis, grid, dt;
         n_sub = n_sub, Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
         B0x = B0x, B0y = B0y, B0z = B0z, post_stage_callback! = post_stage, work = work,
-        electron_model = electron_model
+        electron_model = electron_model, electron_mass = electron_mass
     )
 
     # Stage 2: f^(2) = 3/4 f^n + 1/4 (f^(1) + dt * L(f^(1)))
-    _apply_bc_and_obstacles_3d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
+    _apply_bc_and_obstacles_3d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer, halo)
     @optional_timeit timer "Moment Reductions" compute_moments_3d!(fields, pool, basis, grid, n_active; n_floor = n_floor)
     @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field_3d!(
         fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-        B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model
+        B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model, electron_mass = electron_mass
     )
     post_stage(fields)
     if has_B0
@@ -1054,16 +1076,16 @@ function ssp_rk3_hybrid_step_3d!(
         n_sub = max(1, round(Int, n_sub * 0.25)),
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
         B0x = B0x, B0y = B0y, B0z = B0z, post_stage_callback! = post_stage, work = work,
-        electron_model = electron_model
+        electron_model = electron_model, electron_mass = electron_mass
     )
 
     # Stage 3: f^(n+1) = 1/3 f^n + 2/3 (f^(2) + dt * L(f^(2)))
-    _apply_bc_and_obstacles_3d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
+    _apply_bc_and_obstacles_3d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer, halo)
     @optional_timeit timer "Moment Reductions" compute_moments_3d!(fields, pool, basis, grid, n_active; n_floor = n_floor)
     @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field_3d!(
         fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-        B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model
+        B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model, electron_mass = electron_mass
     )
     post_stage(fields)
     if has_B0
@@ -1086,16 +1108,16 @@ function ssp_rk3_hybrid_step_3d!(
         n_sub = max(1, round(Int, n_sub * (2 / 3))),
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
         B0x = B0x, B0y = B0y, B0z = B0z, post_stage_callback! = post_stage, work = work,
-        electron_model = electron_model
+        electron_model = electron_model, electron_mass = electron_mass
     )
 
     # Final boundary + obstacle + moment update for diagnostics
-    _apply_bc_and_obstacles_3d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
+    _apply_bc_and_obstacles_3d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer, halo)
     @optional_timeit timer "Moment Reductions" compute_moments_3d!(fields, pool, basis, grid, n_active; n_floor = n_floor)
     @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field_3d!(
         fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-        B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model
+        B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model, electron_mass = electron_mass
     )
     post_stage(fields)
     if electron_model === :cgl
@@ -1125,6 +1147,7 @@ function ssp_rk2_lowstorage_hybrid_step_3d!(
         n_sub::Int = 5,
         Te::Real = 0.0,
         electron_model::Symbol = :isothermal,
+        electron_mass::Real = 0.0,
         eta::Real = 0.0,
         n_floor::Real = 1.0e-4,
         periodic::Bool = true,
@@ -1133,6 +1156,7 @@ function ssp_rk2_lowstorage_hybrid_step_3d!(
         B0z::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
         obstacle::Union{Nothing, SphericalObstacle} = nothing,
         bcs::Union{Nothing, DomainBoundaries3D} = nothing,
+        halo = nothing,
         use_limiter::Bool = true,
         timer::Union{Nothing, TimerOutput} = nothing,
         work::Union{Nothing, StepWorkspace} = nothing
@@ -1176,12 +1200,12 @@ function ssp_rk2_lowstorage_hybrid_step_3d!(
     post_stage = PostStage3D(obstacle, grid, basis)
 
     # Stage 1:
-    _apply_bc_and_obstacles_3d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
+    _apply_bc_and_obstacles_3d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer, halo)
     @optional_timeit timer "Moment Reductions" compute_moments_3d!(fields, pool, basis, grid, n_active; n_floor = n_floor)
     @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field_3d!(
         fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-        B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model
+        B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model, electron_mass = electron_mass
     )
     post_stage(fields)
     if has_B0
@@ -1199,16 +1223,16 @@ function ssp_rk2_lowstorage_hybrid_step_3d!(
         fields, basis, grid, dt;
         n_sub = n_sub, Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
         B0x = B0x, B0y = B0y, B0z = B0z, post_stage_callback! = post_stage, work = work,
-        electron_model = electron_model
+        electron_model = electron_model, electron_mass = electron_mass
     )
 
     # Stage 2:
-    _apply_bc_and_obstacles_3d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
+    _apply_bc_and_obstacles_3d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer, halo)
     @optional_timeit timer "Moment Reductions" compute_moments_3d!(fields, pool, basis, grid, n_active; n_floor = n_floor)
     @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field_3d!(
         fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-        B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model
+        B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model, electron_mass = electron_mass
     )
     post_stage(fields)
     if has_B0
@@ -1234,18 +1258,18 @@ function ssp_rk2_lowstorage_hybrid_step_3d!(
         n_sub = max(1, round(Int, n_sub * 0.5)),
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
         B0x = B0x, B0y = B0y, B0z = B0z, post_stage_callback! = post_stage, work = work,
-        electron_model = electron_model
+        electron_model = electron_model, electron_mass = electron_mass
     )
 
     copyto!(pool.f, pool.f0)
 
     # Final moment update for diagnostics
-    _apply_bc_and_obstacles_3d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
+    _apply_bc_and_obstacles_3d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer, halo)
     @optional_timeit timer "Moment Reductions" compute_moments_3d!(fields, pool, basis, grid, n_active; n_floor = n_floor)
     @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field_3d!(
         fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
-        B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model
+        B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model, electron_mass = electron_mass
     )
     post_stage(fields)
     if electron_model === :cgl

@@ -1,7 +1,7 @@
 module Obstacles
 
 using StaticArrays
-using ..BasisGLL: GLLBasis4
+using ..BasisGLL: GLLBasis
 using ..Grids2D: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V
 using ..Grids3D: PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V
 
@@ -108,7 +108,7 @@ function apply_obstacle_particles_2d!(
         pool::PhaseSpacePool2D3V,
         obs::SphericalObstacle{FT},
         grid::PhaseGrid2D3V{FT},
-        basis::GLLBasis4{FT},
+        basis::GLLBasis,
         n_active::Integer
     ) where {FT}
     block_coords = pool.block_coords
@@ -124,23 +124,23 @@ function apply_obstacle_particles_2d!(
         x_cell = grid.xmin + (ix - 1) * dx
         y_cell = grid.ymin + (iy - 1) * dy
 
-        for ay in 1:4
+        for ay in 1:length(basis.ξ)
             y = y_cell + FT(0.5) * (ξ[ay] + one(FT)) * dy
-            for ax in 1:4
+            for ax in 1:length(basis.ξ)
                 x = x_cell + FT(0.5) * (ξ[ax] + one(FT)) * dx
 
                 if is_inside_obstacle(obs, x, y, zero(FT))
                     if obs.particle_bc == :absorbing
-                        for δ in 1:4, γ in 1:4, β in 1:4
+                        for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
                             f[β, γ, δ, ax, ay, b] = zero(FT)
                         end
                     elseif obs.particle_bc == :specular
                         # At internal core nodes, absorbed to prevent accumulation
-                        for δ in 1:4, γ in 1:4, β in 1:4
+                        for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
                             f[β, γ, δ, ax, ay, b] = zero(FT)
                         end
                     elseif obs.particle_bc == :thermal
-                        for δ in 1:4, γ in 1:4, β in 1:4
+                        for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
                             f[β, γ, δ, ax, ay, b] = zero(FT)
                         end
                     end
@@ -167,7 +167,7 @@ function apply_obstacle_fields_2d!(
         fields::HybridFields2D{FTF},
         obs::SphericalObstacle{FT},
         grid::PhaseGrid2D3V{FT},
-        basis::GLLBasis4{FT}
+        basis::GLLBasis
     ) where {FTF, FT}
     Nx, Ny = size(fields.Bx, 3), size(fields.Bx, 4)
     dx = grid.dx
@@ -181,10 +181,10 @@ function apply_obstacle_fields_2d!(
         y_cell = grid.ymin + (iy - 1) * dy
         for ix in 1:Nx
             x_cell = grid.xmin + (ix - 1) * dx
-            for ay in 1:4
+            for ay in 1:length(basis.ξ)
                 y = y_cell + FT(0.5) * (ξ[ay] + one(FT)) * dy
                 ry = y - obs.center[2]
-                for ax in 1:4
+                for ax in 1:length(basis.ξ)
                     x = x_cell + FT(0.5) * (ξ[ax] + one(FT)) * dx
                     rx = x - obs.center[1]
                     r2 = rx^2 + ry^2
@@ -225,7 +225,7 @@ function apply_obstacle_particles_3d!(
         obs::SphericalObstacle{FT},
         xmin::Real, ymin::Real, zmin::Real,
         dx::Real, dy::Real, dz::Real,
-        basis::GLLBasis4{FT},
+        basis::GLLBasis,
         n_active::Integer
     ) where {FT}
     ξ = basis.ξ
@@ -239,15 +239,15 @@ function apply_obstacle_particles_3d!(
         y_cell = FT(ymin) + (iy - 1) * FT(dy)
         z_cell = FT(zmin) + (iz - 1) * FT(dz)
 
-        for az in 1:4
+        for az in 1:length(basis.ξ)
             z = z_cell + FT(0.5) * (ξ[az] + one(FT)) * FT(dz)
-            for ay in 1:4
+            for ay in 1:length(basis.ξ)
                 y = y_cell + FT(0.5) * (ξ[ay] + one(FT)) * FT(dy)
-                for ax in 1:4
+                for ax in 1:length(basis.ξ)
                     x = x_cell + FT(0.5) * (ξ[ax] + one(FT)) * FT(dx)
 
                     if is_inside_obstacle(obs, x, y, z)
-                        for vz_idx in 1:4, vy_idx in 1:4, vx_idx in 1:4
+                        for vz_idx in 1:length(basis.ξ), vy_idx in 1:length(basis.ξ), vx_idx in 1:length(basis.ξ)
                             f[vx_idx, vy_idx, vz_idx, ax, ay, az, b] = zero(FT)
                         end
                     end
@@ -276,7 +276,7 @@ function apply_obstacle_fields_3d!(
         obs::SphericalObstacle{FT},
         xmin::Real, ymin::Real, zmin::Real,
         dx::Real, dy::Real, dz::Real,
-        basis::GLLBasis4{FT}
+        basis::GLLBasis
     ) where {FTF, FT}
     Nx = size(Bx, 4)
     Ny = size(Bx, 5)
@@ -292,13 +292,13 @@ function apply_obstacle_fields_3d!(
             y_cell = FT(ymin) + (iy - 1) * FT(dy)
             for ix in 1:Nx
                 x_cell = FT(xmin) + (ix - 1) * FT(dx)
-                for az in 1:4
+                for az in 1:length(basis.ξ)
                     z = z_cell + FT(0.5) * (ξ[az] + one(FT)) * FT(dz)
                     rz = z - obs.center[3]
-                    for ay in 1:4
+                    for ay in 1:length(basis.ξ)
                         y = y_cell + FT(0.5) * (ξ[ay] + one(FT)) * FT(dy)
                         ry = y - obs.center[2]
-                        for ax in 1:4
+                        for ax in 1:length(basis.ξ)
                             x = x_cell + FT(0.5) * (ξ[ax] + one(FT)) * FT(dx)
                             rx = x - obs.center[1]
                             r2 = rx^2 + ry^2 + rz^2
@@ -339,7 +339,7 @@ function apply_obstacle_particles_3d!(
         pool::PhaseSpacePool3D3V,
         obs::SphericalObstacle,
         grid::PhaseGrid3D3V,
-        basis::GLLBasis4,
+        basis::GLLBasis,
         n_active::Integer = size(pool.block_coords, 2)
     )
     return apply_obstacle_particles_3d!(pool.f, pool.block_coords, obs, grid.xmin, grid.ymin, grid.zmin, grid.dx, grid.dy, grid.dz, basis, n_active)
@@ -354,7 +354,7 @@ function apply_obstacle_fields_3d!(
         fields::HybridFields3D,
         obs::SphericalObstacle,
         grid::PhaseGrid3D3V,
-        basis::GLLBasis4
+        basis::GLLBasis
     )
     return apply_obstacle_fields_3d!(fields.Bx, fields.By, fields.Bz, fields.Ex, fields.Ey, fields.Ez, fields.psi, obs, grid.xmin, grid.ymin, grid.zmin, grid.dx, grid.dy, grid.dz, basis)
 end

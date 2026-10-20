@@ -120,3 +120,77 @@ println("Throughput: ", round(results.throughput_mdof_s, digits=2), " MDOF/s")
 ```
 
 On modern NVIDIA Hopper / Blackwell and AMD Instinct GPUs, sustained throughput exceeds **$>100\text{ MDOF/s}$ per accelerator**.
+
+## 4. Ghost-Element Halos over MPI
+
+`MPI.jl` is a *weak* dependency: loading it activates `ext/VlasovDGMPIExt.jl`, and nothing
+in the serial path changes when it is absent.
+
+### Decomposition
+
+```julia
+part = create_domain_partition_3d(rank, Px, Py, Pz, Nx, Ny, Nz;
+                                  periodic_x = true, periodic_y = false, periodic_z = false)
+part.ix_range, part.iy_range, part.iz_range   # local element ranges
+part.neighbors                                  # (x-, x+, y-, y+, z-, z+), -1 = physical
+```
+
+The split is a static, even Cartesian partition; `neighbors` is derived from it, so a
+physical face is always `-1` regardless of the surrounding boundary conditions.
+
+### What is exchanged
+
+Each rank packs the **interior trace** of the element touching every interface:
+
+```julia
+ex = create_ghost_exchange(pool; nbr = part.neighbors)
+pack_ghost_elements!(ex, pool)        # f[:,:,:,1,...] and f[:,:,:,end,...] per axis
+mpi_ghost_exchange!(ex, pool, part, comm)   # Irecv! / Isend / Waitall!, then unpack
+unpack_ghost_elements!(pool, ex)      # straight copy into f_bc_{x,y,z}_{left,right}
+```
+
+Two properties follow directly:
+
+- **No averaging.** The received plane *replaces* the ghost state. Blending the two sides
+  with `0.5*(a+b)` would make the face value single-valued only for uniform data and would
+  destroy the discrete conservation of the DG face fluxes. The 2D field-face unpacker used
+  the blend historically; it now performs the same direct copy.
+- **Velocity dimensions stay local.** The send/recv buffers keep the three velocity-node
+  dimensions and the block index, so only spatial faces are communicated and the block
+  layout is identical on both ranks.
+
+Buffer shapes per phase-space dimension (ghost plane layout, `nb` = number of blocks):
+
+| Pool | Faces | Buffer shape |
+| :--- | :---: | :--- |
+| 1D3V | 2 | `(P, P, P, nb)` |
+| 2D3V | 4 | `(P, P, P, P, nb)` |
+| 3D3V | 6 | `(P, P, P, P, P, nb)` |
+
+### Wiring into the steppers
+
+The exchange is a callable wrapped in `DistributedHaloExchange(partition, ex, comm, pool)`
+and threaded through `_apply_bc_and_obstacles_{2d,3d}!`, which every hybrid stepper calls at
+the start of each Runge–Kutta stage. The ghost planes are therefore refreshed **before every
+RHS evaluation**, after every field sub-cycle, and after the positivity limiter — the three
+places where `f` changes. `halo = nothing` (the default) compiles to a no-op, so serial runs
+are bit-identical to the single-rank results.
+
+```julia
+sim = Simulation(...)
+halo = DistributedHaloExchange(part, ex, MPI.COMM_WORLD, sim.pool)
+step!(sim; dt = dt, halo = halo)
+```
+
+Host staging is used deliberately: the buffers are plain `Array`s so the exchange works with
+any MPI transport and with GPU-Direct RDMA setups, at the cost of one device→host copy per
+face. CUDA-aware staging is the next optimisation step.
+
+### Validation
+
+`test/test_mpi_ghost.jl` checks buffer shapes, the exact ghost-element copy for 1D3V and
+3D3V, the six-face partner table (including the periodic wrap), a real single-rank MPI
+self-exchange, a 2/4-rank branch, and that `halo = nothing` leaves `step!` bitwise unchanged.
+`.github/workflows/mpi.yml` runs the file under `mpirun -n 2` and `-n 4`; the same three
+configurations (single rank self-exchange, `-n 2` on 2×1×1, `-n 4` on 2×2×1) were verified
+locally with Microsoft MPI 10.1 on Windows.

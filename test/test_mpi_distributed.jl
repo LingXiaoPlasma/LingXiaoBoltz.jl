@@ -72,12 +72,12 @@ end
                 @test all(isapprox.(halo.recv_right[:, :, 1], 99.0; atol = 1.0e-14))
                 @test all(isapprox.(halo.recv_right[:, :, 5], 77.2; atol = 1.0e-14))
                 unpack_halo_buffers!(fields, halo, partition)
-                @test isapprox(fields.Bx[4, 2, 4, 2], 70.5; atol = 1.0e-14)
+                @test isapprox(fields.Bx[4, 2, 4, 2], 99.0; atol = 1.0e-14)
             else
                 @test all(isapprox.(halo.recv_left[:, :, 1], 42.0; atol = 1.0e-14))
                 @test all(isapprox.(halo.recv_left[:, :, 5], -13.5; atol = 1.0e-14))
                 unpack_halo_buffers!(fields, halo, partition)
-                @test isapprox(fields.Bx[1, 2, 1, 2], 70.5; atol = 1.0e-14)
+                @test isapprox(fields.Bx[1, 2, 1, 2], 42.0; atol = 1.0e-14)
             end
         end
     else
@@ -119,7 +119,7 @@ end
         unpack_halo_buffers!(fields0, halo0, p0)
         unpack_halo_buffers!(fields1, halo1, p1)
 
-        @test isapprox(fields0.Bx[4, 2, 4, 2], 70.5; atol = 1.0e-14)
-        @test isapprox(fields1.Bx[1, 2, 1, 2], 70.5; atol = 1.0e-14)
+        @test isapprox(fields0.Bx[4, 2, 4, 2], 99.0; atol = 1.0e-14)
+        @test isapprox(fields1.Bx[1, 2, 1, 2], 42.0; atol = 1.0e-14)
     end
 end

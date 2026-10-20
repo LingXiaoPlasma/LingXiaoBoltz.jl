@@ -57,6 +57,18 @@ jobs:
         run: |
           mpirun --oversubscribe -n 2 julia --project test/test_mpi_distributed.jl
 
+      - name: Run Single-Process Ghost-Element Exchange
+        run: |
+          julia --project test/test_mpi_ghost.jl
+
+      - name: Run Multi-Process Ghost-Element Exchange (2 ranks)
+        run: |
+          mpirun --oversubscribe -n 2 julia --project test/test_mpi_ghost.jl
+
+      - name: Run Multi-Process Ghost-Element Exchange (4 ranks)
+        run: |
+          mpirun --oversubscribe -n 4 julia --project test/test_mpi_ghost.jl
+
       - name: Run Coupled Spatial AMR Test Suite
         run: |
           julia --project test/test_coupled_amr.jl

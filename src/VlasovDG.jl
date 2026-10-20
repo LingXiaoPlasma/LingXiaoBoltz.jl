@@ -77,12 +77,14 @@ export solve_fields_subcycled!, compute_ohm_electric_field!, cgl_pressure_diverg
 include("FieldSolver2D.jl")
 using .FieldSolver2D
 export spatial_derivative_gll_2d_x!, spatial_derivative_gll_2d_y!,
+    fill_current_density_2d!,
     compute_ohm_electric_field_2d!, cgl_pressure_divergence_2d!,
     faraday_glm_rhs_2d!, solve_fields_subcycled_2d!
 
 include("FieldSolver3D.jl")
 using .FieldSolver3D
 export spatial_derivative_gll_3d_x!, spatial_derivative_gll_3d_y!, spatial_derivative_gll_3d_z!,
+    fill_current_density_3d!,
     compute_ohm_electric_field_3d!, cgl_pressure_divergence_3d!,
     faraday_glm_rhs_3d!, solve_fields_subcycled_3d!
 
@@ -96,7 +98,8 @@ export BoundaryCondition1D, apply_boundary_conditions!,
     AbstractBoundaryCondition, PeriodicBoundary, OutflowBoundary,
     ConductingWallBoundary, InflowBoundary,
     DomainBoundaries2D, DomainBoundaries3D,
-    apply_domain_boundaries_2d!, apply_domain_boundaries_2d_fields!, apply_domain_boundaries_3d!
+    apply_domain_boundaries_2d!, apply_domain_boundaries_2d_fields!,
+    apply_domain_boundaries_3d!, apply_domain_boundaries_3d_fields!
 
 include("FieldSplitting.jl")
 using .FieldSplitting
@@ -186,25 +189,36 @@ export DoughertyCollisionOperator,
     strang_collision_step_1d!,
     strang_collision_step_2d!,
     strang_collision_step_3d!,
+    CoulombCollisionOperator,
+    CoulombWorkspace,
+    create_coulomb_workspace,
+    compute_coulomb_collisions!,
+    coulomb_collision_step!,
+    measure_species_moments,
     verify_h_theorem,
     measure_temperature_relaxation
 
 include("DistributedDomain.jl")
 using .DistributedDomain
-export DomainPartition2D, HaloBuffer2D,
-    create_domain_partition_2d, allocate_halo_buffer_2d,
+export DomainPartition2D, DomainPartition3D, HaloBuffer2D,
+    create_domain_partition_2d, create_domain_partition_3d, allocate_halo_buffer_2d,
     pack_halo_buffers!, unpack_halo_buffers!, exchange_halos!,
     measure_phase_space_throughput,
     SimulatedMPIComm, SimulatedMPIRequest, simulated_waitall!,
     nonblocking_exchange_halos!, overlap_halo_exchange!,
-    mpi_exchange_halos!, mpi_waitall!
+    mpi_exchange_halos!, mpi_waitall!,
+    GhostExchange, create_ghost_exchange, pack_ghost_elements!, unpack_ghost_elements!,
+    DistributedHaloExchange, halo_exchange!
 
 include("MultiSpecies.jl")
 using .MultiSpecies
 export IonSpecies, Proton, Alpha, Oxygen,
-    MultiSpeciesState1D, MultiSpeciesState2D,
+    MultiSpeciesState1D, MultiSpeciesState2D, MultiSpeciesState3D,
+    MultiSpeciesWorkspace, create_multispecies_workspace,
     compute_multispecies_moments_1d!, compute_multispecies_moments_2d!,
-    step_multispecies_1d!, step_multispecies_2d!
+    compute_multispecies_moments_3d!,
+    step_multispecies_1d!, step_multispecies_2d!, step_multispecies_3d!,
+    strang_coulomb_step_1d!, strang_coulomb_step_2d!, strang_coulomb_step_3d!
 
 include("PoissonSolvers.jl")
 using .PoissonSolvers

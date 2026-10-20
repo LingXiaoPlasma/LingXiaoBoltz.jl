@@ -12,14 +12,24 @@ export vlasov_dg_rhs_3d!, vlasov_dg_rhs_3d_kernel!,
     return vel > zero(FT) ? vel * f_L : vel * f_R
 end
 
-"""
-    vlasov_dg_rhs_3d_kernel!
+# Degree-specialized 3D3V kernels: one 6D element per workgroup, with the spatial
+# y-node and z-node loops inside the kernel.  `@localmem` sizes and the launch geometry
+# are compile-time constants, so the degree has to be substituted at parse time; see
+# KernelsVlasov.jl for the full rationale.
+macro _vlasov_3d_kernels(P)
+    P isa Integer || error("@_vlasov_3d_kernels requires an integer literal")
+    rhs_name = Symbol("vlasov_dg_rhs_3d_kernel_", P)
+    stage_name = Symbol("vlasov_dg_stage_update_3d_kernel_", P)
+    return esc(quote
+        """
+            vlasov_dg_rhs_3d_kernel!
 
-6D DG-GLL Vlasov RHS kernel for 3D3V phase-space elements (vx, vy, vz, x, y, z).
-Workgroup size: (4, 4, 4, 4) = 256 threads.
-Each workgroup processes one 6D element b, looping over the 16 pairs of spatial (ay, az) nodes.
-"""
-@kernel unsafe_indices = true function vlasov_dg_rhs_3d_kernel!(
+        6D DG-GLL Vlasov RHS kernel for 3D3V phase-space elements (vx, vy, vz, x, y, z).
+        Workgroup size: (P, P, P, P), one thread per velocity node and x-node.
+        Each workgroup processes one 6D element b, looping over the P² pairs of spatial
+        (ay, az) nodes.
+        """
+        @kernel unsafe_indices = true function $(rhs_name)(
         rhs,
         @Const(f),
         @Const(Ex),
@@ -30,7 +40,13 @@ Each workgroup processes one 6D element b, looping over the 16 pairs of spatial 
         @Const(Bz),
         @Const(block_coords),
         @Const(neighbors),
-        basis::GLLBasis4{FT},
+        @Const(f_bc_x_left),
+        @Const(f_bc_x_right),
+        @Const(f_bc_y_left),
+        @Const(f_bc_y_right),
+        @Const(f_bc_z_left),
+        @Const(f_bc_z_right),
+        basis::GLLBasis{$P, FT},
         grid::PhaseGrid3D3V{FT}
     ) where {FT}
     β, γ, δ, ax = @index(Local, NTuple)
@@ -52,9 +68,9 @@ Each workgroup processes one 6D element b, looping over the 16 pairs of spatial 
     vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
     vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
 
-    sh = @localmem FT (4, 4, 4, 4)
+    sh = @localmem FT ($P, $P, $P, $P)
 
-    for az in 1:4, ay in 1:4
+    for az in 1:$P, ay in 1:$P
         @inbounds sh[β, γ, δ, ax] = f[β, γ, δ, ax, ay, az, b]
         @synchronize
 
@@ -77,7 +93,7 @@ Each workgroup processes one 6D element b, looping over the 16 pairs of spatial 
             Lvy = zero(FT)
             Lvz = zero(FT)
 
-            for m in 1:4
+            for m in 1:$P
                 Lx += Dw[ax, m] * sh[β, γ, δ, m]
                 Lvx += Dw[β, m] * sh[m, γ, δ, ax]
                 Lvy += Dw[γ, m] * sh[β, m, δ, ax]
@@ -91,80 +107,81 @@ Each workgroup processes one 6D element b, looping over the 16 pairs of spatial 
 
             # Volume terms in y and z
             Ly = zero(FT)
-            for m in 1:4
+            for m in 1:$P
                 Ly += Dw[ay, m] * f[β, γ, δ, ax, m, az, b]
             end
             Ly *= vy
 
             Lz = zero(FT)
-            for m in 1:4
+            for m in 1:$P
                 Lz += Dw[az, m] * f[β, γ, δ, ax, ay, m, b]
             end
             Lz *= vz
 
             # 1. Surface fluxes in vx (faces 7 & 8)
-            if β == 4
+            if β == $P
                 nb = neighbors[7, b]
                 fp = nb == 0 ? zero(FT) : f[1, γ, δ, ax, ay, az, nb]
-                Lvx += upwind_flux(ax_acc, sh[4, γ, δ, ax], fp) * winv[4]
+                Lvx += upwind_flux(ax_acc, sh[$P, γ, δ, ax], fp) * winv[$P]
             elseif β == 1
                 nb = neighbors[8, b]
-                fm = nb == 0 ? zero(FT) : f[4, γ, δ, ax, ay, az, nb]
+                fm = nb == 0 ? zero(FT) : f[$P, γ, δ, ax, ay, az, nb]
                 Lvx -= upwind_flux(ax_acc, fm, sh[1, γ, δ, ax]) * winv[1]
             end
 
             # 2. Surface fluxes in vy (faces 9 & 10)
-            if γ == 4
+            if γ == $P
                 nb = neighbors[9, b]
                 fp = nb == 0 ? zero(FT) : f[β, 1, δ, ax, ay, az, nb]
-                Lvy += upwind_flux(ay_acc, sh[β, 4, δ, ax], fp) * winv[4]
+                Lvy += upwind_flux(ay_acc, sh[β, $P, δ, ax], fp) * winv[$P]
             elseif γ == 1
                 nb = neighbors[10, b]
-                fm = nb == 0 ? zero(FT) : f[β, 4, δ, ax, ay, az, nb]
+                fm = nb == 0 ? zero(FT) : f[β, $P, δ, ax, ay, az, nb]
                 Lvy -= upwind_flux(ay_acc, fm, sh[β, 1, δ, ax]) * winv[1]
             end
 
             # 3. Surface fluxes in vz (faces 11 & 12)
-            if δ == 4
+            if δ == $P
                 nb = neighbors[11, b]
                 fp = nb == 0 ? zero(FT) : f[β, γ, 1, ax, ay, az, nb]
-                Lvz += upwind_flux(az_acc, sh[β, γ, 4, ax], fp) * winv[4]
+                Lvz += upwind_flux(az_acc, sh[β, γ, $P, ax], fp) * winv[$P]
             elseif δ == 1
                 nb = neighbors[12, b]
-                fm = nb == 0 ? zero(FT) : f[β, γ, 4, ax, ay, az, nb]
+                fm = nb == 0 ? zero(FT) : f[β, γ, $P, ax, ay, az, nb]
                 Lvz -= upwind_flux(az_acc, fm, sh[β, γ, 1, ax]) * winv[1]
             end
 
-            # 4. Surface fluxes in x (faces 1 & 2)
-            if ax == 4
+            # 4. Surface fluxes in x (faces 1 & 2); the domain ghost state comes from
+            #    `f_bc_x_left/right`, filled by `apply_domain_boundaries_3d!`.
+            if ax == $P
                 nb = neighbors[1, b]
-                fp = nb == 0 ? zero(FT) : f[β, γ, δ, 1, ay, az, nb]
-                Lx += upwind_flux(vx, sh[β, γ, δ, 4], fp) * winv[4]
+                fp = nb == 0 ? f_bc_x_right[β, γ, δ, ay, az, b] : f[β, γ, δ, 1, ay, az, nb]
+                Lx += upwind_flux(vx, sh[β, γ, δ, $P], fp) * winv[$P]
             elseif ax == 1
                 nb = neighbors[2, b]
-                fm = nb == 0 ? zero(FT) : f[β, γ, δ, 4, ay, az, nb]
+                fm = nb == 0 ? f_bc_x_left[β, γ, δ, ay, az, b] : f[β, γ, δ, $P, ay, az, nb]
                 Lx -= upwind_flux(vx, fm, sh[β, γ, δ, 1]) * winv[1]
             end
 
             # 5. Surface fluxes in y (faces 3 & 4)
-            if ay == 4
+            if ay == $P
                 nb = neighbors[3, b]
-                fp = nb == 0 ? zero(FT) : f[β, γ, δ, ax, 1, az, nb]
-                Ly += upwind_flux(vy, f[β, γ, δ, ax, 4, az, b], fp) * winv[4]
+                fp = nb == 0 ? f_bc_y_right[β, γ, δ, ax, az, b] : f[β, γ, δ, ax, 1, az, nb]
+                Ly += upwind_flux(vy, f[β, γ, δ, ax, $P, az, b], fp) * winv[$P]
             elseif ay == 1
                 nb = neighbors[4, b]
-                fm = nb == 0 ? zero(FT) : f[β, γ, δ, ax, 4, az, nb]
+                fm = nb == 0 ? f_bc_y_left[β, γ, δ, ax, az, b] : f[β, γ, δ, ax, $P, az, nb]
                 Ly -= upwind_flux(vy, fm, f[β, γ, δ, ax, 1, az, b]) * winv[1]
             end
 
             # 6. Surface fluxes in z (faces 5 & 6)
-            if az == 4
+            if az == $P
                 nb = neighbors[5, b]
-                fp = nb == 0 ? zero(FT) : f[β, γ, δ, ax, ay, 1, nb]
-                Lz += upwind_flux(vz, f[β, γ, δ, ax, ay, 4, b], fp) * winv[4]
+                fp = nb == 0 ? f_bc_z_right[β, γ, δ, ax, ay, b] : f[β, γ, δ, ax, ay, 1, nb]
+                Lz += upwind_flux(vz, f[β, γ, δ, ax, ay, $P, b], fp) * winv[$P]
             elseif az == 1
                 nb = neighbors[6, b]
-                fm = nb == 0 ? zero(FT) : f[β, γ, δ, ax, ay, 4, nb]
+                fm = nb == 0 ? f_bc_z_left[β, γ, δ, ax, ay, b] : f[β, γ, δ, ax, ay, $P, nb]
                 Lz -= upwind_flux(vz, fm, f[β, γ, δ, ax, ay, 1, b]) * winv[1]
             end
 
@@ -190,15 +207,15 @@ Launch the 6D Vlasov RHS kernel across all active blocks.
 function vlasov_dg_rhs_3d!(
         pool::PhaseSpacePool3D3V,
         fields::HybridFields3D,
-        basis::GLLBasis4,
+        basis::GLLBasis{$P, FT},
         grid::PhaseGrid3D3V,
         n_active::Int;
         Bx = fields.Bx,
         By = fields.By,
         Bz = fields.Bz
-    )
+    ) where {FT}
     backend = get_backend(pool.f)
-    kernel! = vlasov_dg_rhs_3d_kernel!(backend, (4, 4, 4, 4))
+    kernel! = $(rhs_name)(backend, ($P, $P, $P, $P))
     kernel!(
         pool.rhs,
         pool.f,
@@ -210,9 +227,15 @@ function vlasov_dg_rhs_3d!(
         Bz,
         pool.block_coords,
         pool.neighbors,
+        pool.f_bc_x_left,
+        pool.f_bc_x_right,
+        pool.f_bc_y_left,
+        pool.f_bc_y_right,
+        pool.f_bc_z_left,
+        pool.f_bc_z_right,
         basis,
         grid;
-        ndrange = (4, 4, 4, 4 * n_active)
+        ndrange = ($P, $P, $P, $P * n_active)
     )
     return nothing
 end
@@ -222,7 +245,7 @@ end
 
 Fused 6D DG-GLL Vlasov kernel evaluating dest = c_base * f_base + c_src * f_src + c_dt * RHS(f_src).
 """
-@kernel unsafe_indices = true function vlasov_dg_stage_update_3d_kernel!(
+@kernel unsafe_indices = true function $(stage_name)(
         dest,
         @Const(f_src),
         @Const(f_base),
@@ -237,7 +260,13 @@ Fused 6D DG-GLL Vlasov kernel evaluating dest = c_base * f_base + c_src * f_src 
         @Const(Bz),
         @Const(block_coords),
         @Const(neighbors),
-        basis::GLLBasis4{FT},
+        @Const(f_bc_x_left),
+        @Const(f_bc_x_right),
+        @Const(f_bc_y_left),
+        @Const(f_bc_y_right),
+        @Const(f_bc_z_left),
+        @Const(f_bc_z_right),
+        basis::GLLBasis{$P, FT},
         grid::PhaseGrid3D3V{FT}
     ) where {FT}
     β, γ, δ, ax = @index(Local, NTuple)
@@ -258,9 +287,9 @@ Fused 6D DG-GLL Vlasov kernel evaluating dest = c_base * f_base + c_src * f_src 
     vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
     vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
 
-    sh = @localmem FT (4, 4, 4, 4)
+    sh = @localmem FT ($P, $P, $P, $P)
 
-    for az in 1:4, ay in 1:4
+    for az in 1:$P, ay in 1:$P
         @inbounds sh[β, γ, δ, ax] = f_src[β, γ, δ, ax, ay, az, b]
         @synchronize
 
@@ -281,7 +310,7 @@ Fused 6D DG-GLL Vlasov kernel evaluating dest = c_base * f_base + c_src * f_src 
             Lvy = zero(FT)
             Lvz = zero(FT)
 
-            for m in 1:4
+            for m in 1:$P
                 Lx += Dw[ax, m] * sh[β, γ, δ, m]
                 Lvx += Dw[β, m] * sh[m, γ, δ, ax]
                 Lvy += Dw[γ, m] * sh[β, m, δ, ax]
@@ -294,76 +323,76 @@ Fused 6D DG-GLL Vlasov kernel evaluating dest = c_base * f_base + c_src * f_src 
             Lvz *= az_acc
 
             Ly = zero(FT)
-            for m in 1:4
+            for m in 1:$P
                 Ly += Dw[ay, m] * f_src[β, γ, δ, ax, m, az, b]
             end
             Ly *= vy
 
             Lz = zero(FT)
-            for m in 1:4
+            for m in 1:$P
                 Lz += Dw[az, m] * f_src[β, γ, δ, ax, ay, m, b]
             end
             Lz *= vz
 
             # Surface fluxes in velocity
-            if β == 4
+            if β == $P
                 nb = neighbors[7, b]
                 fp = nb == 0 ? zero(FT) : f_src[1, γ, δ, ax, ay, az, nb]
-                Lvx += upwind_flux(ax_acc, sh[4, γ, δ, ax], fp) * winv[4]
+                Lvx += upwind_flux(ax_acc, sh[$P, γ, δ, ax], fp) * winv[$P]
             elseif β == 1
                 nb = neighbors[8, b]
-                fm = nb == 0 ? zero(FT) : f_src[4, γ, δ, ax, ay, az, nb]
+                fm = nb == 0 ? zero(FT) : f_src[$P, γ, δ, ax, ay, az, nb]
                 Lvx -= upwind_flux(ax_acc, fm, sh[1, γ, δ, ax]) * winv[1]
             end
 
-            if γ == 4
+            if γ == $P
                 nb = neighbors[9, b]
                 fp = nb == 0 ? zero(FT) : f_src[β, 1, δ, ax, ay, az, nb]
-                Lvy += upwind_flux(ay_acc, sh[β, 4, δ, ax], fp) * winv[4]
+                Lvy += upwind_flux(ay_acc, sh[β, $P, δ, ax], fp) * winv[$P]
             elseif γ == 1
                 nb = neighbors[10, b]
-                fm = nb == 0 ? zero(FT) : f_src[β, 4, δ, ax, ay, az, nb]
+                fm = nb == 0 ? zero(FT) : f_src[β, $P, δ, ax, ay, az, nb]
                 Lvy -= upwind_flux(ay_acc, fm, sh[β, 1, δ, ax]) * winv[1]
             end
 
-            if δ == 4
+            if δ == $P
                 nb = neighbors[11, b]
                 fp = nb == 0 ? zero(FT) : f_src[β, γ, 1, ax, ay, az, nb]
-                Lvz += upwind_flux(az_acc, sh[β, γ, 4, ax], fp) * winv[4]
+                Lvz += upwind_flux(az_acc, sh[β, γ, $P, ax], fp) * winv[$P]
             elseif δ == 1
                 nb = neighbors[12, b]
-                fm = nb == 0 ? zero(FT) : f_src[β, γ, 4, ax, ay, az, nb]
+                fm = nb == 0 ? zero(FT) : f_src[β, γ, $P, ax, ay, az, nb]
                 Lvz -= upwind_flux(az_acc, fm, sh[β, γ, 1, ax]) * winv[1]
             end
 
-            # Surface fluxes in space
-            if ax == 4
+            # Surface fluxes in space (domain ghost states from `f_bc_*`)
+            if ax == $P
                 nb = neighbors[1, b]
-                fp = nb == 0 ? zero(FT) : f_src[β, γ, δ, 1, ay, az, nb]
-                Lx += upwind_flux(vx, sh[β, γ, δ, 4], fp) * winv[4]
+                fp = nb == 0 ? f_bc_x_right[β, γ, δ, ay, az, b] : f_src[β, γ, δ, 1, ay, az, nb]
+                Lx += upwind_flux(vx, sh[β, γ, δ, $P], fp) * winv[$P]
             elseif ax == 1
                 nb = neighbors[2, b]
-                fm = nb == 0 ? zero(FT) : f_src[β, γ, δ, 4, ay, az, nb]
+                fm = nb == 0 ? f_bc_x_left[β, γ, δ, ay, az, b] : f_src[β, γ, δ, $P, ay, az, nb]
                 Lx -= upwind_flux(vx, fm, sh[β, γ, δ, 1]) * winv[1]
             end
 
-            if ay == 4
+            if ay == $P
                 nb = neighbors[3, b]
-                fp = nb == 0 ? zero(FT) : f_src[β, γ, δ, ax, 1, az, nb]
-                Ly += upwind_flux(vy, f_src[β, γ, δ, ax, 4, az, b], fp) * winv[4]
+                fp = nb == 0 ? f_bc_y_right[β, γ, δ, ax, az, b] : f_src[β, γ, δ, ax, 1, az, nb]
+                Ly += upwind_flux(vy, f_src[β, γ, δ, ax, $P, az, b], fp) * winv[$P]
             elseif ay == 1
                 nb = neighbors[4, b]
-                fm = nb == 0 ? zero(FT) : f_src[β, γ, δ, ax, 4, az, nb]
+                fm = nb == 0 ? f_bc_y_left[β, γ, δ, ax, az, b] : f_src[β, γ, δ, ax, $P, az, nb]
                 Ly -= upwind_flux(vy, fm, f_src[β, γ, δ, ax, 1, az, b]) * winv[1]
             end
 
-            if az == 4
+            if az == $P
                 nb = neighbors[5, b]
-                fp = nb == 0 ? zero(FT) : f_src[β, γ, δ, ax, ay, 1, nb]
-                Lz += upwind_flux(vz, f_src[β, γ, δ, ax, ay, 4, b], fp) * winv[4]
+                fp = nb == 0 ? f_bc_z_right[β, γ, δ, ax, ay, b] : f_src[β, γ, δ, ax, ay, 1, nb]
+                Lz += upwind_flux(vz, f_src[β, γ, δ, ax, ay, $P, b], fp) * winv[$P]
             elseif az == 1
                 nb = neighbors[6, b]
-                fm = nb == 0 ? zero(FT) : f_src[β, γ, δ, ax, ay, 4, nb]
+                fm = nb == 0 ? f_bc_z_left[β, γ, δ, ax, ay, b] : f_src[β, γ, δ, ax, ay, $P, nb]
                 Lz -= upwind_flux(vz, fm, f_src[β, γ, δ, ax, ay, 1, b]) * winv[1]
             end
 
@@ -396,7 +425,7 @@ function vlasov_dg_stage_update_3d!(
         c_dt::Real,
         pool::PhaseSpacePool3D3V,
         fields::HybridFields3D,
-        basis::GLLBasis4{FT},
+        basis::GLLBasis{$P, FT},
         grid::PhaseGrid3D3V{FT},
         n_active::Int;
         Bx = fields.Bx,
@@ -404,7 +433,7 @@ function vlasov_dg_stage_update_3d!(
         Bz = fields.Bz
     ) where {FT}
     backend = get_backend(pool.f)
-    kernel! = vlasov_dg_stage_update_3d_kernel!(backend, (4, 4, 4, 4))
+    kernel! = $(stage_name)(backend, ($P, $P, $P, $P))
     kernel!(
         dest,
         f_src,
@@ -420,11 +449,28 @@ function vlasov_dg_stage_update_3d!(
         Bz,
         pool.block_coords,
         pool.neighbors,
+        pool.f_bc_x_left,
+        pool.f_bc_x_right,
+        pool.f_bc_y_left,
+        pool.f_bc_y_right,
+        pool.f_bc_z_left,
+        pool.f_bc_z_right,
         basis,
         grid;
-        ndrange = (4, 4, 4, 4 * n_active)
+        ndrange = ($P, $P, $P, $P * n_active)
     )
     return nothing
 end
+
+    end)
+end
+
+@_vlasov_3d_kernels 2
+@_vlasov_3d_kernels 3
+@_vlasov_3d_kernels 4
+@_vlasov_3d_kernels 5
+
+const vlasov_dg_rhs_3d_kernel! = vlasov_dg_rhs_3d_kernel_4
+const vlasov_dg_stage_update_3d_kernel! = vlasov_dg_stage_update_3d_kernel_4
 
 end # module KernelsVlasov3D

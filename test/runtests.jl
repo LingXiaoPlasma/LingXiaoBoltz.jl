@@ -118,6 +118,10 @@ using VlasovDG
         include("test_collisions.jl")
     end
 
+    @testset "Cross-Species Coulomb Collisions" begin
+        include("test_coulomb_collisions.jl")
+    end
+
     @testset "Multidimensional (2D & 3D) Poisson Solvers" begin
         include("test_poisson_multidim.jl")
     end
@@ -164,6 +168,18 @@ using VlasovDG
 
     @testset "Electron Closure" begin
         include("test_electron_closure.jl")
+    end
+
+    @testset "3D Domain Boundaries & Ghost States" begin
+        include("test_3d_boundaries.jl")
+    end
+
+    @testset "Multi-Species 3D3V" begin
+        include("test_multispecies_3d.jl")
+    end
+
+    @testset "MPI Ghost-Element Exchange" begin
+        include("test_mpi_ghost.jl")
     end
 
     @testset "Aqua QA" begin
