@@ -60,6 +60,7 @@ package.json
 Thumbs.db
 .vscode/
 .idea/
+.codebuddy/
 *.swp
 *.bak
 *~
