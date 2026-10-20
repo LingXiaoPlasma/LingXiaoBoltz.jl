@@ -150,6 +150,14 @@ using VlasovDG
         include("test_degree_simulation.jl")
     end
 
+    @testset "h/p Convergence" begin
+        include("test_convergence.jl")
+    end
+
+    @testset "CUDA Backend" begin
+        include("test_gpu_backend.jl")
+    end
+
     @testset "Aqua QA" begin
         include("test_aqua.jl")
     end
