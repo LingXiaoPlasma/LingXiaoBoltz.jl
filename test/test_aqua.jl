@@ -9,7 +9,7 @@ using VlasovDG
         unbound_args = true,
         undefined_exports = true,
         project_extras = true,
-        stale_deps = (ignore = [:GPUArraysCore, :AcceleratedKernels],),
+        stale_deps = true,
         deps_compat = (check_extras = false, ignore = [:LinearAlgebra]),
         piracies = true
     )

@@ -28,6 +28,10 @@ using .Grids3D
 export PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V,
     create_dense_grid_3d3v, allocate_fields_3d
 
+include("BackendServices.jl")
+using .BackendServices
+export device_workspace, pinned_buffer, stage_to_host!, device_synchronize, device_kind
+
 include("KernelsVlasov.jl")
 using .KernelsVlasov
 export vlasov_dg_rhs!, vlasov_dg_rhs_kernel!, vlasov_dg_stage_update!

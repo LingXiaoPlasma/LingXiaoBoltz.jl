@@ -4,12 +4,10 @@ version = "0.1.0-DEV"
 authors = ["Hongyang Zhou <hyzhou@umich.edu> and contributors"]
 
 [deps]
-AcceleratedKernels = "6a4ca0a5-0e36-4168-a932-d9be78d558f1"
 Adapt = "79e6a3ab-5dfb-504d-930d-738a2a938a0e"
 Atomix = "a9b6321e-bd34-4604-b9c9-b65b8de01458"
 FastGaussQuadrature = "442a2c76-b920-505d-bb47-c5924d526838"
 FastInterpolations = "9ea80cae-fc13-4c00-8066-6eaedb12f34b"
-GPUArraysCore = "46192b85-c4d5-4398-a991-12ede77f4527"
 JLD2 = "033835bb-8acc-5ee8-8aae-3f567f8a3819"
 KernelAbstractions = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
@@ -21,29 +19,19 @@ TimerOutputs = "a759f4b9-e2f1-59dc-863e-4aeb61b1ea8f"
 WriteVTK = "64499a7a-5c06-52f2-abe2-ccb03c286192"
 
 [weakdeps]
-AMDGPU = "21141c5a-9bdb-4563-92ae-f87d6854732e"
 CUDA = "052768ef-5323-5732-b1bb-66c8b64840ba"
-Metal = "dde4c033-4e86-420c-a63e-0dd931031962"
-oneAPI = "8f75cd03-7ff8-4ecb-9b8f-daf728133b1b"
 
 [extensions]
-VlasovDGAMDGPUExt = "AMDGPU"
 VlasovDGCUDAExt = "CUDA"
-VlasovDGMetalExt = "Metal"
-VlasovDGOneAPIExt = "oneAPI"
 
 [compat]
-AMDGPU = "2"
-AcceleratedKernels = "0.5"
 Adapt = "4"
 Atomix = "1"
 CUDA = "5, 6"
 FastGaussQuadrature = "1"
 FastInterpolations = "0.4"
-GPUArraysCore = "0.2"
 JLD2 = "0.6"
 KernelAbstractions = "0.9, 0.10"
-Metal = "1"
 PlasmaBO = "0.2"
 PolynomialBases = "0.4"
 PrecompileTools = "1"
@@ -52,7 +40,6 @@ StaticArrays = "1"
 TimerOutputs = "0.5, 1"
 WriteVTK = "1"
 julia = "1.10"
-oneAPI = "2"
 
 [extras]
 Aqua = "4c88cf16-eb10-579e-8560-4a9242c79595"
