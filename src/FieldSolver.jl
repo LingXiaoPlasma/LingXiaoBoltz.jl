@@ -1,7 +1,6 @@
 module FieldSolver
 
 using KernelAbstractions
-using StaticArrays
 using ..BasisGLL
 using ..Grids
 
@@ -218,34 +217,27 @@ end
 solve_fields_subcycled!(fields::HybridFields1D, basis::GLLBasis4, grid::PhaseGrid1D3V, dt_macro::Real; kwargs...) =
     solve_fields_subcycled!(fields, basis, grid.dx_inv, dt_macro; kwargs...)
 
-# Precomputed GLL-4 antiderivative matrix: M[α, β] = ∫_{-1}^{ξ_α} ℓ_β(ξ') dξ'
-# Evaluated to machine precision on standard Gauss-Lobatto-Legendre nodes.
-const M_GLL4_ANTIDERIVATIVE = SMatrix{4, 4, Float64, 16}(
-    0.0, 0.2206011329583298, 0.14606553370833683, 1.0 / 6.0,
-    0.0, 0.3793988670416701, 0.9011480617833333, 5.0 / 6.0,
-    0.0, -0.0678153922250035, 0.4539344662916632, 5.0 / 6.0,
-    0.0, 0.020601132958329815, -0.05393446629166319, 1.0 / 6.0
-)
-
 """
     solve_poisson_1d!(Ex, n, dx, basis; q=-1.0, n0=1.0)
 
 Solve the 1D electrostatic Poisson equation on a periodic DG-GLL grid:
     ∂Ex/∂x = q * (n - n0)
 with zero net mean field condition ∫ Ex dx = 0.
-Uses exact degree-4 polynomial antiderivative integration on GLL nodes,
-ensuring C⁰ continuity and eliminating numerical grid-scale oscillations.
+Uses exact polynomial antiderivative integration on GLL nodes (the nodal
+antiderivative matrix is precomputed for any degree), ensuring C⁰ continuity
+and eliminating numerical grid-scale oscillations.
 """
 function solve_poisson_1d!(
         Ex::AbstractMatrix{FTF},
         n::AbstractMatrix{FTF},
         dx::Real,
-        basis::GLLBasis4;
+        basis::GLLBasis{P, FTB};
         q::Real = -1.0,
         n0::Real = 1.0
-    ) where {FTF}
+    ) where {FTF, P, FTB}
     Nx = size(n, 2)
     w = basis.w
+    M_int = basis.M_int
     half_dx = FTF(0.5 * dx)
     q_val = FTF(q)
     n0_val = FTF(n0)
@@ -254,7 +246,7 @@ function solve_poisson_1d!(
     total_q = zero(FTF)
     for ix in 1:Nx
         s = zero(FTF)
-        for α in 1:4
+        for α in 1:P
             s += FTF(w[α]) * (q_val * (n[α, ix] - n0_val))
         end
         total_q += half_dx * s
@@ -267,11 +259,11 @@ function solve_poisson_1d!(
 
     for ix in 1:Nx
         # Indefinite integral at nodes within element ix
-        for α in 1:4
+        for α in 1:P
             local_int = zero(FTF)
-            for β in 1:4
+            for β in 1:P
                 rho_val = q_val * (n[β, ix] - n0_val) - mean_corr
-                local_int += FTF(M_GLL4_ANTIDERIVATIVE[α, β]) * rho_val
+                local_int += FTF(M_int[α, β]) * rho_val
             end
             val = I_face + half_dx * local_int
             Ex[α, ix] = val
@@ -279,7 +271,7 @@ function solve_poisson_1d!(
         end
         # Advance interface accumulator across element ix
         elem_charge = zero(FTF)
-        for α in 1:4
+        for α in 1:P
             elem_charge += FTF(w[α]) * (q_val * (n[α, ix] - n0_val) - mean_corr)
         end
         I_face += half_dx * elem_charge
@@ -288,7 +280,7 @@ function solve_poisson_1d!(
     # 3. Remove global mean to guarantee zero net potential drop across periodic domain
     L = FTF(Nx * dx)
     mean_E = sum_E / L
-    for ix in 1:Nx, α in 1:4
+    for ix in 1:Nx, α in 1:P
         Ex[α, ix] -= mean_E
     end
     return nothing

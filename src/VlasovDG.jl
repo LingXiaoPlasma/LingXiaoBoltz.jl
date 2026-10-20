@@ -11,7 +11,7 @@ export HybridUnits, to_normalized_velocity, to_si_velocity,
 
 include("BasisGLL.jl")
 using .BasisGLL
-export GLLBasis4, gll_basis4
+export GLLBasis, GLLBasis4, gll_basis, gll_basis4
 
 include("Grids.jl")
 using .Grids

@@ -5,7 +5,7 @@ using StaticArrays
 using KernelAbstractions
 using TimerOutputs
 
-using ..BasisGLL: GLLBasis4
+using ..BasisGLL: GLLBasis, GLLBasis4
 using ..Grids2D: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V
 using ..Grids3D: PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V
 using ..Grids: BlockManager
@@ -36,10 +36,13 @@ end
 # 1. 1D Global SBP Operator Builder (Periodic & Dirichlet)
 # ==============================================================================
 
-function _build_1d_poisson_components(N::Int, L::Real, basis::GLLBasis4; periodic::Bool = true)
+function _build_1d_poisson_components(
+        N::Int, L::Real, basis::GLLBasis{P, FT}; periodic::Bool = true
+    ) where {P, FT}
     dx = Float64(L) / N
     half_dx = 0.5 * dx
     inv_half_dx = 1.0 / half_dx
+    n_interior = P - 1
 
     w = Vector{Float64}(basis.w)
     D = Matrix{Float64}(basis.D)
@@ -48,41 +51,39 @@ function _build_1d_poisson_components(N::Int, L::Real, basis::GLLBasis4; periodi
     K_elem = inv_half_dx .* (D' * Diagonal(w) * D)
 
     if periodic
-        Ndof = 3 * N
+        Ndof = n_interior * N
         M_glob = zeros(Float64, Ndof, Ndof)
         K_glob = zeros(Float64, Ndof, Ndof)
-        elem2glob = zeros(Int, 4, N)
+        elem2glob = zeros(Int, P, N)
 
         for e in 1:N
-            g1 = (e - 1) * 3 + 1
-            g2 = (e - 1) * 3 + 2
-            g3 = (e - 1) * 3 + 3
-            g4 = (e % N) * 3 + 1
+            # Nodes 1 … P-1 are interior to the element; node P coincides with
+            # the first node of the next element (periodic wrap on e = N).
+            for k in 1:n_interior
+                elem2glob[k, e] = (e - 1) * n_interior + k
+            end
+            elem2glob[P, e] = (e % N) * n_interior + 1
 
-            elem2glob[:, e] .= (g1, g2, g3, g4)
-            g_idx = (g1, g2, g3, g4)
-
-            for j in 1:4, i in 1:4
-                M_glob[g_idx[i], g_idx[j]] += M_elem[i, j]
-                K_glob[g_idx[i], g_idx[j]] += K_elem[i, j]
+            for j in 1:P, i in 1:P
+                gi, gj = elem2glob[i, e], elem2glob[j, e]
+                M_glob[gi, gj] += M_elem[i, j]
+                K_glob[gi, gj] += K_elem[i, j]
             end
         end
     else
         # Homogeneous Dirichlet: boundary nodes fixed to 0 (excluded from DOFs)
-        Ndof = 3 * N - 1
+        Ndof = n_interior * N - 1
         M_glob = zeros(Float64, Ndof, Ndof)
         K_glob = zeros(Float64, Ndof, Ndof)
-        elem2glob = zeros(Int, 4, N)
+        elem2glob = zeros(Int, P, N)
 
         for e in 1:N
-            g1 = e == 1 ? 0 : 3 * (e - 1)
-            g2 = 3 * (e - 1) + 1
-            g3 = 3 * (e - 1) + 2
-            g4 = e == N ? 0 : 3 * e
+            for k in 1:n_interior
+                elem2glob[k, e] = (k == 1 && e == 1) ? 0 : (e - 1) * n_interior + (k - 1)
+            end
+            elem2glob[P, e] = e == N ? 0 : e * n_interior
 
-            elem2glob[:, e] .= (g1, g2, g3, g4)
-
-            for j in 1:4, i in 1:4
+            for j in 1:P, i in 1:P
                 gi, gj = elem2glob[i, e], elem2glob[j, e]
                 if gi > 0 && gj > 0
                     M_glob[gi, gj] += M_elem[i, j]
@@ -147,9 +148,9 @@ function PoissonSolver2D(
         Ny::Int,
         Lx::Real,
         Ly::Real,
-        basis::GLLBasis4;
+        basis::GLLBasis{P, FT};
         periodic::Tuple{Bool, Bool} = (true, true)
-    )
+    ) where {P, FT}
     dx, Ndof_x, M_diag_x, Lambda_x, Vx, elem2glob_x =
         _build_1d_poisson_components(Nx, Lx, basis; periodic = periodic[1])
     dy, Ndof_y, M_diag_y, Lambda_y, Vy, elem2glob_y =
@@ -160,7 +161,7 @@ function PoissonSolver2D(
     Phi_tilde = zeros(Float64, Ndof_x, Ndof_y)
     Phi_glob = zeros(Float64, Ndof_x, Ndof_y)
     tmp = zeros(Float64, Ndof_x, Ndof_y)
-    Phi_elem = zeros(Float64, 4, 4, Nx, Ny)
+    Phi_elem = zeros(Float64, P, P, Nx, Ny)
 
     return PoissonSolver2D(
         Nx, Ny, dx, dy, Float64(Lx), Float64(Ly),
@@ -174,9 +175,9 @@ end
 function PoissonSolver2D(
         fields::HybridFields2D,
         grid::PhaseGrid2D3V,
-        basis::GLLBasis4;
+        basis::GLLBasis{P, FT};
         periodic::Tuple{Bool, Bool} = (true, true)
-    )
+    ) where {P, FT}
     Nx, Ny = size(fields.n, 3), size(fields.n, 4)
     Lx = Nx * grid.dx
     Ly = Ny * grid.dy
@@ -187,9 +188,9 @@ function PoissonSolver2D(
         Nx::Int,
         Ny::Int,
         grid::PhaseGrid2D3V,
-        basis::GLLBasis4;
+        basis::GLLBasis{P, FT};
         periodic::Tuple{Bool, Bool} = (true, true)
-    )
+    ) where {P, FT}
     Lx = Nx * grid.dx
     Ly = Ny * grid.dy
     return PoissonSolver2D(Nx, Ny, Lx, Ly, basis; periodic = periodic)
@@ -203,11 +204,11 @@ Solve the 2D Poisson equation -∇² Φ = q (n - n0) and update `fields.Ex` and 
 function solve_poisson_2d!(
         fields::HybridFields2D{FTF},
         solver::PoissonSolver2D,
-        basis::GLLBasis4,
+        basis::GLLBasis{P},
         grid::PhaseGrid2D3V;
         q::Real = -1.0,
         n0::Real = 1.0
-    ) where {FTF}
+    ) where {FTF, P}
     Nx, Ny = solver.Nx, solver.Ny
     w = basis.w
     half_dx = Float64(grid.dx * 0.5)
@@ -221,7 +222,7 @@ function solve_poisson_2d!(
         tot_q = 0.0
         tot_area = solver.Lx * solver.Ly
         for iy in 1:Ny, ix in 1:Nx
-            for ay in 1:4, ax in 1:4
+            for ay in 1:P, ax in 1:P
                 wt = w[ax] * w[ay] * half_dx * half_dy
                 tot_q += wt * (q_val * (Float64(fields.n[ax, ay, ix, iy]) - n0_val))
             end
@@ -232,7 +233,7 @@ function solve_poisson_2d!(
     # 2. Assemble global RHS B_glob = ∫ ρ ψ dx dy
     fill!(solver.B_glob, 0.0)
     for iy in 1:Ny, ix in 1:Nx
-        for ay in 1:4, ax in 1:4
+        for ay in 1:P, ax in 1:P
             gx = solver.elem2glob_x[ax, ix]
             gy = solver.elem2glob_y[ay, iy]
             if gx > 0 && gy > 0
@@ -264,7 +265,7 @@ function solve_poisson_2d!(
     # 6. Scatter to element potential array
     fill!(solver.Phi_elem, 0.0)
     for iy in 1:Ny, ix in 1:Nx
-        for ay in 1:4, ax in 1:4
+        for ay in 1:P, ax in 1:P
             gx = solver.elem2glob_x[ax, ix]
             gy = solver.elem2glob_y[ay, iy]
             if gx > 0 && gy > 0
@@ -279,9 +280,9 @@ function solve_poisson_2d!(
     inv_hdy = 1.0 / half_dy
 
     for iy in 1:Ny, ix in 1:Nx
-        for ay in 1:4, ax in 1:4
-            dPhi_dx = inv_hdx * sum(D[ax, m] * solver.Phi_elem[m, ay, ix, iy] for m in 1:4)
-            dPhi_dy = inv_hdy * sum(D[ay, m] * solver.Phi_elem[ax, m, ix, iy] for m in 1:4)
+        for ay in 1:P, ax in 1:P
+            dPhi_dx = inv_hdx * sum(D[ax, m] * solver.Phi_elem[m, ay, ix, iy] for m in 1:P)
+            dPhi_dy = inv_hdy * sum(D[ay, m] * solver.Phi_elem[ax, m, ix, iy] for m in 1:P)
             fields.Ex[ax, ay, ix, iy] = FTF(-dPhi_dx)
             fields.Ey[ax, ay, ix, iy] = FTF(-dPhi_dy)
             fields.Ez[ax, ay, ix, iy] = zero(FTF)
@@ -302,11 +303,11 @@ function solve_poisson_2d!(
         Phi::AbstractArray{FT, 4},
         rho::AbstractArray{FT, 4},
         solver::PoissonSolver2D,
-        basis::GLLBasis4,
+        basis::GLLBasis{P},
         dx::Real,
         dy::Real;
         subtract_mean::Bool = true
-    ) where {FT}
+    ) where {FT, P}
     Nx, Ny = solver.Nx, solver.Ny
     w = basis.w
     half_dx = Float64(dx * 0.5)
@@ -317,7 +318,7 @@ function solve_poisson_2d!(
         tot_q = 0.0
         tot_area = solver.Lx * solver.Ly
         for iy in 1:Ny, ix in 1:Nx
-            for ay in 1:4, ax in 1:4
+            for ay in 1:P, ax in 1:P
                 wt = w[ax] * w[ay] * half_dx * half_dy
                 tot_q += wt * Float64(rho[ax, ay, ix, iy])
             end
@@ -327,7 +328,7 @@ function solve_poisson_2d!(
 
     fill!(solver.B_glob, 0.0)
     for iy in 1:Ny, ix in 1:Nx
-        for ay in 1:4, ax in 1:4
+        for ay in 1:P, ax in 1:P
             gx = solver.elem2glob_x[ax, ix]
             gy = solver.elem2glob_y[ay, iy]
             if gx > 0 && gy > 0
@@ -355,7 +356,7 @@ function solve_poisson_2d!(
 
     fill!(Phi, zero(FT))
     for iy in 1:Ny, ix in 1:Nx
-        for ay in 1:4, ax in 1:4
+        for ay in 1:P, ax in 1:P
             gx = solver.elem2glob_x[ax, ix]
             gy = solver.elem2glob_y[ay, iy]
             if gx > 0 && gy > 0
@@ -369,9 +370,9 @@ function solve_poisson_2d!(
     inv_hdy = 1.0 / half_dy
 
     for iy in 1:Ny, ix in 1:Nx
-        for ay in 1:4, ax in 1:4
-            dPhi_dx = inv_hdx * sum(D[ax, m] * Float64(Phi[m, ay, ix, iy]) for m in 1:4)
-            dPhi_dy = inv_hdy * sum(D[ay, m] * Float64(Phi[ax, m, ix, iy]) for m in 1:4)
+        for ay in 1:P, ax in 1:P
+            dPhi_dx = inv_hdx * sum(D[ax, m] * Float64(Phi[m, ay, ix, iy]) for m in 1:P)
+            dPhi_dy = inv_hdy * sum(D[ay, m] * Float64(Phi[ax, m, ix, iy]) for m in 1:P)
             Ex[ax, ay, ix, iy] = FT(-dPhi_dx)
             Ey[ax, ay, ix, iy] = FT(-dPhi_dy)
         end
@@ -431,9 +432,9 @@ function PoissonSolver3D(
         Lx::Real,
         Ly::Real,
         Lz::Real,
-        basis::GLLBasis4;
+        basis::GLLBasis{P, FT};
         periodic::NTuple{3, Bool} = (true, true, true)
-    )
+    ) where {P, FT}
     dx, Ndof_x, M_diag_x, Lambda_x, Vx, elem2glob_x =
         _build_1d_poisson_components(Nx, Lx, basis; periodic = periodic[1])
     dy, Ndof_y, M_diag_y, Lambda_y, Vy, elem2glob_y =
@@ -445,7 +446,7 @@ function PoissonSolver3D(
     B_tilde = zeros(Float64, Ndof_x, Ndof_y, Ndof_z)
     Phi_tilde = zeros(Float64, Ndof_x, Ndof_y, Ndof_z)
     Phi_glob = zeros(Float64, Ndof_x, Ndof_y, Ndof_z)
-    Phi_elem = zeros(Float64, 4, 4, 4, Nx, Ny, Nz)
+    Phi_elem = zeros(Float64, P, P, P, Nx, Ny, Nz)
 
     return PoissonSolver3D(
         Nx, Ny, Nz, dx, dy, dz, Float64(Lx), Float64(Ly), Float64(Lz),
@@ -460,9 +461,9 @@ end
 function PoissonSolver3D(
         fields::HybridFields3D,
         grid::PhaseGrid3D3V,
-        basis::GLLBasis4;
+        basis::GLLBasis{P, FT};
         periodic::NTuple{3, Bool} = (true, true, true)
-    )
+    ) where {P, FT}
     Nx, Ny, Nz = size(fields.n, 4), size(fields.n, 5), size(fields.n, 6)
     Lx = Nx * grid.dx
     Ly = Ny * grid.dy
@@ -475,9 +476,9 @@ function PoissonSolver3D(
         Ny::Int,
         Nz::Int,
         grid::PhaseGrid3D3V,
-        basis::GLLBasis4;
+        basis::GLLBasis{P, FT};
         periodic::NTuple{3, Bool} = (true, true, true)
-    )
+    ) where {P, FT}
     Lx = Nx * grid.dx
     Ly = Ny * grid.dy
     Lz = Nz * grid.dz
@@ -492,11 +493,11 @@ Solve the 3D Poisson equation -∇² Φ = q (n - n0) and update `fields.Ex`, `fi
 function solve_poisson_3d!(
         fields::HybridFields3D{FTF},
         solver::PoissonSolver3D,
-        basis::GLLBasis4,
+        basis::GLLBasis{P},
         grid::PhaseGrid3D3V;
         q::Real = -1.0,
         n0::Real = 1.0
-    ) where {FTF}
+    ) where {FTF, P}
     Nx, Ny, Nz = solver.Nx, solver.Ny, solver.Nz
     w = basis.w
     half_dx = Float64(grid.dx * 0.5)
@@ -510,7 +511,7 @@ function solve_poisson_3d!(
         tot_q = 0.0
         tot_vol = solver.Lx * solver.Ly * solver.Lz
         for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx
-            for az in 1:4, ay in 1:4, ax in 1:4
+            for az in 1:P, ay in 1:P, ax in 1:P
                 wt = w[ax] * w[ay] * w[az] * half_dx * half_dy * half_dz
                 tot_q += wt * (q_val * (Float64(fields.n[ax, ay, az, ix, iy, iz]) - n0_val))
             end
@@ -520,7 +521,7 @@ function solve_poisson_3d!(
 
     fill!(solver.B_glob, 0.0)
     for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx
-        for az in 1:4, ay in 1:4, ax in 1:4
+        for az in 1:P, ay in 1:P, ax in 1:P
             gx = solver.elem2glob_x[ax, ix]
             gy = solver.elem2glob_y[ay, iy]
             gz = solver.elem2glob_z[az, iz]
@@ -564,7 +565,7 @@ function solve_poisson_3d!(
     # Scatter to element array
     fill!(solver.Phi_elem, 0.0)
     for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx
-        for az in 1:4, ay in 1:4, ax in 1:4
+        for az in 1:P, ay in 1:P, ax in 1:P
             gx = solver.elem2glob_x[ax, ix]
             gy = solver.elem2glob_y[ay, iy]
             gz = solver.elem2glob_z[az, iz]
@@ -581,10 +582,10 @@ function solve_poisson_3d!(
     inv_hdz = 1.0 / half_dz
 
     for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx
-        for az in 1:4, ay in 1:4, ax in 1:4
-            dPhi_dx = inv_hdx * sum(D[ax, m] * solver.Phi_elem[m, ay, az, ix, iy, iz] for m in 1:4)
-            dPhi_dy = inv_hdy * sum(D[ay, m] * solver.Phi_elem[ax, m, az, ix, iy, iz] for m in 1:4)
-            dPhi_dz = inv_hdz * sum(D[az, m] * solver.Phi_elem[ax, ay, m, ix, iy, iz] for m in 1:4)
+        for az in 1:P, ay in 1:P, ax in 1:P
+            dPhi_dx = inv_hdx * sum(D[ax, m] * solver.Phi_elem[m, ay, az, ix, iy, iz] for m in 1:P)
+            dPhi_dy = inv_hdy * sum(D[ay, m] * solver.Phi_elem[ax, m, az, ix, iy, iz] for m in 1:P)
+            dPhi_dz = inv_hdz * sum(D[az, m] * solver.Phi_elem[ax, ay, m, ix, iy, iz] for m in 1:P)
             fields.Ex[ax, ay, az, ix, iy, iz] = FTF(-dPhi_dx)
             fields.Ey[ax, ay, az, ix, iy, iz] = FTF(-dPhi_dy)
             fields.Ez[ax, ay, az, ix, iy, iz] = FTF(-dPhi_dz)
@@ -606,12 +607,12 @@ function solve_poisson_3d!(
         Phi::AbstractArray{FT, 6},
         rho::AbstractArray{FT, 6},
         solver::PoissonSolver3D,
-        basis::GLLBasis4,
+        basis::GLLBasis{P},
         dx::Real,
         dy::Real,
         dz::Real;
         subtract_mean::Bool = true
-    ) where {FT}
+    ) where {FT, P}
     Nx, Ny, Nz = solver.Nx, solver.Ny, solver.Nz
     w = basis.w
     half_dx = Float64(dx * 0.5)
@@ -623,7 +624,7 @@ function solve_poisson_3d!(
         tot_q = 0.0
         tot_vol = solver.Lx * solver.Ly * solver.Lz
         for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx
-            for az in 1:4, ay in 1:4, ax in 1:4
+            for az in 1:P, ay in 1:P, ax in 1:P
                 wt = w[ax] * w[ay] * w[az] * half_dx * half_dy * half_dz
                 tot_q += wt * Float64(rho[ax, ay, az, ix, iy, iz])
             end
@@ -633,7 +634,7 @@ function solve_poisson_3d!(
 
     fill!(solver.B_glob, 0.0)
     for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx
-        for az in 1:4, ay in 1:4, ax in 1:4
+        for az in 1:P, ay in 1:P, ax in 1:P
             gx = solver.elem2glob_x[ax, ix]
             gy = solver.elem2glob_y[ay, iy]
             gz = solver.elem2glob_z[az, iz]
@@ -673,7 +674,7 @@ function solve_poisson_3d!(
 
     fill!(Phi, zero(FT))
     for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx
-        for az in 1:4, ay in 1:4, ax in 1:4
+        for az in 1:P, ay in 1:P, ax in 1:P
             gx = solver.elem2glob_x[ax, ix]
             gy = solver.elem2glob_y[ay, iy]
             gz = solver.elem2glob_z[az, iz]
@@ -689,10 +690,10 @@ function solve_poisson_3d!(
     inv_hdz = 1.0 / half_dz
 
     for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx
-        for az in 1:4, ay in 1:4, ax in 1:4
-            dPhi_dx = inv_hdx * sum(D[ax, m] * Float64(Phi[m, ay, az, ix, iy, iz]) for m in 1:4)
-            dPhi_dy = inv_hdy * sum(D[ay, m] * Float64(Phi[ax, m, az, ix, iy, iz]) for m in 1:4)
-            dPhi_dz = inv_hdz * sum(D[az, m] * Float64(Phi[ax, ay, m, ix, iy, iz]) for m in 1:4)
+        for az in 1:P, ay in 1:P, ax in 1:P
+            dPhi_dx = inv_hdx * sum(D[ax, m] * Float64(Phi[m, ay, az, ix, iy, iz]) for m in 1:P)
+            dPhi_dy = inv_hdy * sum(D[ay, m] * Float64(Phi[ax, m, az, ix, iy, iz]) for m in 1:P)
+            dPhi_dz = inv_hdz * sum(D[az, m] * Float64(Phi[ax, ay, m, ix, iy, iz]) for m in 1:P)
             Ex[ax, ay, az, ix, iy, iz] = FT(-dPhi_dx)
             Ey[ax, ay, az, ix, iy, iz] = FT(-dPhi_dy)
             Ez[ax, ay, az, ix, iy, iz] = FT(-dPhi_dz)

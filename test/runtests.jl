@@ -142,6 +142,10 @@ using VlasovDG
         include("test_conducting_boundaries.jl")
     end
 
+    @testset "Degree-Parametric GLL Basis" begin
+        include("test_basis_degree.jl")
+    end
+
     @testset "Aqua QA" begin
         include("test_aqua.jl")
     end
