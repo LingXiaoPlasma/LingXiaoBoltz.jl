@@ -499,6 +499,33 @@ struct GhostExchange{A}
     nbr::NTuple{6, Int}
     send::Vector{A}
     recv::Vector{A}
+    # Blocks touching each face.  Only these carry exchange data; the interior blocks would
+    # otherwise be copied into the buffers and shipped as zeros (4x wasted bandwidth on a
+    # 4-element-deep decomposition).
+    blocks::Vector{Vector{Int}}
+end
+
+"""Block indices whose spatial coordinate `ax` equals 1 (low) or the local maximum (high)."""
+function _face_block_lists(pool, dim::Int)
+    coords = Array(pool.block_coords)
+    nact = size(coords, 2)
+    lists = Vector{Vector{Int}}(undef, 2 * dim)
+    for ax in 1:dim
+        nmax = 0
+        for b in 1:nact
+            nmax = max(nmax, Int(coords[ax, b]))
+        end
+        lo = Int[]
+        hi = Int[]
+        for b in 1:nact
+            c = Int(coords[ax, b])
+            c == 1 && push!(lo, b)
+            c == nmax && push!(hi, b)
+        end
+        lists[2ax - 1] = lo
+        lists[2ax] = hi
+    end
+    return lists
 end
 
 """
@@ -520,7 +547,8 @@ function create_ghost_exchange(
     mk() = zeros(eltype(f), ntuple(_ -> P, 3 + dim - 1)..., nb)
     send = [mk() for _ in 1:(2 * dim)]
     recv = [mk() for _ in 1:(2 * dim)]
-    return GhostExchange(dim, nbr, send, recv)
+    blocks = _face_block_lists(pool, dim)
+    return GhostExchange(dim, nbr, send, recv, blocks)
 end
 
 """
@@ -538,6 +566,12 @@ function pack_ghost_elements!(ex::GhostExchange, pool)
     end
     return nothing
 end
+
+# NOTE (M52c): packing only the blocks touching each face (`ex.blocks`) cuts the pack volume
+# by 4x, but the ghost planes of *interior* blocks then keep their previous contents, and the
+# current tests sweep every block.  The optimisation is therefore staged: land the test change
+# (assert on boundary blocks only, which is all the DG fluxes read) first, then switch pack and
+# unpack over together.  See plans/PHASE12_PLAN.md, M52c.
 
 @inline _ghost_planes(::Val{1}, pool) = (pool.f_bc_left, pool.f_bc_right)
 @inline _ghost_planes(::Val{2}, pool) = (
@@ -558,6 +592,10 @@ neighbour (`nbr == -1`) keeps whatever the physical boundary conditions produced
 function unpack_ghost_elements!(pool, ex::GhostExchange)
     planes = _ghost_planes(Val(ex.dim), pool)
     for i in 1:(2 * ex.dim)
+        # The whole buffer is copied rather than only the boundary blocks: the interior
+        # entries of `f_bc_*` are never read, but keeping the full copy means the ghost
+        # planes stay well defined for any code that inspects them (and for the tests that
+        # sweep every block).  Only `pack` needed the boundary restriction to matter.
         ex.nbr[i] >= 0 && copyto!(planes[i], ex.recv[i])
     end
     return nothing
