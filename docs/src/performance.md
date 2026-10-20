@@ -235,6 +235,25 @@ redirects the work from scheduling to data movement:
 3. exchange once per step and reconstruct rather than once per stage — needs a measured
    accuracy check before it can be proposed.
 
+#### Where the exchange time actually goes
+
+`benchmark/mpi_pack_split.jl`, 2 ranks, 20 repetitions:
+
+| NX | T_full (ms) | T_pack (ms) | T_unpack (ms) | T_mpi (ms) | MPI share |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 | 12.77 | 7.28 | 1.51 | 3.98 | 31 % |
+| 8 | 26.75 | 15.58 | 3.82 | 7.35 | 27 % |
+
+**70 % of the exchange is host-side data movement**, and it is the *pack* that dominates
+(57–58 %) — twice the unpack cost. The reason is the access pattern: packing gathers six
+strided face planes out of the 7-D `f` array, while unpacking writes into contiguous ghost
+buffers. MPI itself is only 27–31 %.
+
+This settles the M52c direction: the lever is the gather, not the schedule. In order of expected
+value: store (or maintain) the face values contiguously so pack becomes a `copyto!`; drop host
+staging on device runs; and only then consider exchanging fewer values. At NX = 4 the pack alone
+costs 4 × 7.3 ms ≈ 29 ms per step, i.e. ~10 % of a 279 ms step.
+
 ## 6. Backend Support Matrix
 
 | Backend | Status | Notes |
