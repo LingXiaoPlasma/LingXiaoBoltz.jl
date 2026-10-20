@@ -13,7 +13,7 @@ export DomainPartition2D, DomainPartition3D, HaloBuffer2D,
     mpi_exchange_halos!, mpi_waitall!,
     GhostExchange, create_ghost_exchange, pack_ghost_elements!, unpack_ghost_elements!,
     DistributedHaloExchange, halo_exchange!, mpi_ghost_exchange!,
-    mpi_ghost_exchange_begin!, mpi_ghost_exchange_end!
+    mpi_ghost_exchange_begin!, mpi_ghost_exchange_end!, global_reduce
 
 """
     DomainPartition2D
@@ -605,6 +605,21 @@ waiting**.  The caller performs interior work and then calls [`mpi_ghost_exchang
 which is where the transfer overlaps with computation.
 """
 function mpi_ghost_exchange_begin! end
+
+"""
+    global_reduce(value, comm)
+
+Reduce a scalar diagnostic (mass, momentum, energy) over all ranks.  With `comm === nothing`
+the value is returned unchanged, so serial and distributed callers share one code path:
+
+```julia
+total_mass = global_reduce(compute_total_mass(sim.pool, ...), comm)
+```
+
+The MPI method lives in `ext/VlasovDGMPIExt.jl`; without MPI loaded only the `nothing`
+method exists, which is exactly the serial behaviour.
+"""
+global_reduce(value::Real, ::Nothing) = value
 
 """
     mpi_ghost_exchange_end!(exchange, pool, comm, requests)

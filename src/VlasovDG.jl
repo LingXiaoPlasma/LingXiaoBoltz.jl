@@ -208,7 +208,7 @@ export DomainPartition2D, DomainPartition3D, HaloBuffer2D,
     nonblocking_exchange_halos!, overlap_halo_exchange!,
     mpi_exchange_halos!, mpi_waitall!,
     GhostExchange, create_ghost_exchange, pack_ghost_elements!, unpack_ghost_elements!,
-    DistributedHaloExchange, halo_exchange!
+    DistributedHaloExchange, halo_exchange!, global_reduce
 
 include("MultiSpecies.jl")
 using .MultiSpecies

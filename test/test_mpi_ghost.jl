@@ -227,12 +227,15 @@ end
         begin_fn = () -> VlasovDG.mpi_ghost_exchange_begin!(ex2, sim.pool, part, GHOST_COMM)
         wait_fn = tok -> VlasovDG.mpi_ghost_exchange_end!(ex2, sim.pool, GHOST_COMM, tok)
 
-        m0 = MPI.Allreduce(sum(sim.pool.f), +, GHOST_COMM)
+        m0 = global_reduce(sum(sim.pool.f), GHOST_COMM)
         for _ in 1:3
             step!(sim; dt = 1.0e-5, halo_begin = begin_fn, halo_wait = wait_fn)
         end
         @test all(isfinite, sim.pool.f)
-        m1 = MPI.Allreduce(sum(sim.pool.f), +, GHOST_COMM)
+        m1 = global_reduce(sum(sim.pool.f), GHOST_COMM)
+        @test isapprox(m1, m0; rtol = 1.0e-10)
+        # Every rank must see the same global total, not its local one.
+        @test m1 > 0.0
         @test isapprox(m1, m0; rtol = 1.0e-10)
     elseif GHOST_HAS_MPI
         @info "MPI ghost exchange skipped" GHOST_RANK GHOST_NRANKS

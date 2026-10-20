@@ -5,7 +5,16 @@ using VlasovDG
 using VlasovDG.DistributedDomain: HaloBuffer2D, DomainPartition2D, GhostExchange
 import VlasovDG.DistributedDomain: pack_ghost_elements!, unpack_ghost_elements!,
     mpi_exchange_halos!, mpi_waitall!, mpi_ghost_exchange!,
-    mpi_ghost_exchange_begin!, mpi_ghost_exchange_end!
+    mpi_ghost_exchange_begin!, mpi_ghost_exchange_end!, global_reduce
+
+"""
+    global_reduce(value, comm::MPI.Comm)
+
+Sum a local diagnostic over all ranks.  Diagnostics computed on a decomposed grid are
+*local* totals; without this reduction a conservation test would pass on each rank while
+the global quantity drifts.
+"""
+global_reduce(value::Real, comm::MPI.Comm) = MPI.Allreduce(value, +, comm)
 
 # ---------------------------------------------------------------------------
 # Tag layout
