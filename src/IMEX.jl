@@ -4,7 +4,7 @@ using LinearAlgebra
 using StaticArrays
 using KernelAbstractions
 
-using ..BasisGLL: GLLBasis4, gll_basis4
+using ..BasisGLL: GLLBasis, gll_basis4
 using ..Grids: PhaseGrid1D3V, HybridFields1D, PhaseSpacePool1D3V, BlockManager, create_dense_grid_1d3v
 using ..Grids2D: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V, create_dense_grid_2d3v
 using ..KernelsLimiter: zhang_shu_limiter!, zhang_shu_limiter_2d!
@@ -139,7 +139,7 @@ function imex_spatial_advection_rhs_1d!(
         f_arr::AbstractArray{FT, 5},
         pool::PhaseSpacePool1D3V{<:AbstractArray{FT, 5}},
         grid::PhaseGrid1D3V{FT},
-        basis::GLLBasis4{FT},
+        basis::GLLBasis,
         n_active::Integer
     ) where {FT}
     Dw = basis.D_weak
@@ -154,11 +154,11 @@ function imex_spatial_advection_rhs_1d!(
 
     for b in 1:n_active
         ivx = coords[2, b]
-        for α in 1:4, δ in 1:4, γ in 1:4, β in 1:4
+        for α in 1:length(basis.ξ), δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
             vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + FT(0.5) * (ξ[β] + one(FT)))
 
             # Volume term in x
-            Lx = sum(Dw[α, m] * vx * f_arr[β, γ, δ, m, b] for m in 1:4)
+            Lx = sum(Dw[α, m] * vx * f_arr[β, γ, δ, m, b] for m in 1:length(basis.ξ))
 
             # Surface terms in x (faces 1 & 2)
             if α == 4
@@ -190,7 +190,7 @@ function imex_velocity_acceleration_rhs_1d!(
         fields::HybridFields1D,
         pool::PhaseSpacePool1D3V{<:AbstractArray{FT, 5}},
         grid::PhaseGrid1D3V{FT},
-        basis::GLLBasis4{FT},
+        basis::GLLBasis,
         n_active::Integer
     ) where {FT}
     Dw = basis.D_weak
@@ -206,7 +206,7 @@ function imex_velocity_acceleration_rhs_1d!(
         ivx = coords[2, b]
         ivy = coords[3, b]
         ivz = coords[4, b]
-        for α in 1:4, δ in 1:4, γ in 1:4, β in 1:4
+        for α in 1:length(basis.ξ), δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
             vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + FT(0.5) * (ξ[β] + one(FT)))
             vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + FT(0.5) * (ξ[γ] + one(FT)))
             vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + FT(0.5) * (ξ[δ] + one(FT)))
@@ -218,9 +218,9 @@ function imex_velocity_acceleration_rhs_1d!(
             ay = grid.qm * (ey + vz * bx - vx * bz)
             az = grid.qm * (ez + vx * by - vy * bx)
 
-            Lvx = sum(Dw[β, m] * ax * f_arr[m, γ, δ, α, b] for m in 1:4)
-            Lvy = sum(Dw[γ, m] * ay * f_arr[β, m, δ, α, b] for m in 1:4)
-            Lvz = sum(Dw[δ, m] * az * f_arr[β, γ, m, α, b] for m in 1:4)
+            Lvx = sum(Dw[β, m] * ax * f_arr[m, γ, δ, α, b] for m in 1:length(basis.ξ))
+            Lvy = sum(Dw[γ, m] * ay * f_arr[β, m, δ, α, b] for m in 1:length(basis.ξ))
+            Lvz = sum(Dw[δ, m] * az * f_arr[β, γ, m, α, b] for m in 1:length(basis.ξ))
 
             # Surface fluxes in vx (faces 3 & 4)
             if β == 4
@@ -280,7 +280,7 @@ function imex_spatial_advection_rhs_2d!(
         f_arr::AbstractArray{FT, 6},
         pool::PhaseSpacePool2D3V,
         grid::PhaseGrid2D3V{FT},
-        basis::GLLBasis4{FT},
+        basis::GLLBasis,
         n_active::Integer
     ) where {FT}
     Dw = basis.D_weak
@@ -298,12 +298,12 @@ function imex_spatial_advection_rhs_2d!(
     for b in 1:n_active
         ivx = coords[3, b]
         ivy = coords[4, b]
-        for ay in 1:4, ax in 1:4, δ in 1:4, γ in 1:4, β in 1:4
+        for ay in 1:length(basis.ξ), ax in 1:length(basis.ξ), δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
             vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + FT(0.5) * (ξ[β] + one(FT)))
             vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + FT(0.5) * (ξ[γ] + one(FT)))
 
-            Lx = sum(Dw[ax, m] * vx * f_arr[β, γ, δ, m, ay, b] for m in 1:4)
-            Ly = sum(Dw[ay, m] * vy * f_arr[β, γ, δ, ax, m, b] for m in 1:4)
+            Lx = sum(Dw[ax, m] * vx * f_arr[β, γ, δ, m, ay, b] for m in 1:length(basis.ξ))
+            Ly = sum(Dw[ay, m] * vy * f_arr[β, γ, δ, ax, m, b] for m in 1:length(basis.ξ))
 
             # Spatial faces in x (faces 1 & 2)
             if ax == 4
@@ -344,7 +344,7 @@ function imex_velocity_acceleration_rhs_2d!(
         fields::HybridFields2D,
         pool::PhaseSpacePool2D3V,
         grid::PhaseGrid2D3V{FT},
-        basis::GLLBasis4{FT},
+        basis::GLLBasis,
         n_active::Integer
     ) where {FT}
     Dw = basis.D_weak
@@ -361,7 +361,7 @@ function imex_velocity_acceleration_rhs_2d!(
         ivx = coords[3, b]
         ivy = coords[4, b]
         ivz = coords[5, b]
-        for ay in 1:4, ax in 1:4, δ in 1:4, γ in 1:4, β in 1:4
+        for ay in 1:length(basis.ξ), ax in 1:length(basis.ξ), δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
             vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + FT(0.5) * (ξ[β] + one(FT)))
             vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + FT(0.5) * (ξ[γ] + one(FT)))
             vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + FT(0.5) * (ξ[δ] + one(FT)))
@@ -373,9 +373,9 @@ function imex_velocity_acceleration_rhs_2d!(
             ay_acc = grid.qm * (ey + vz * bx - vx * bz)
             az_acc = grid.qm * (ez + vx * by - vy * bx)
 
-            Lvx = sum(Dw[β, m] * ax_acc * f_arr[m, γ, δ, ax, ay, b] for m in 1:4)
-            Lvy = sum(Dw[γ, m] * ay_acc * f_arr[β, m, δ, ax, ay, b] for m in 1:4)
-            Lvz = sum(Dw[δ, m] * az_acc * f_arr[β, γ, m, ax, ay, b] for m in 1:4)
+            Lvx = sum(Dw[β, m] * ax_acc * f_arr[m, γ, δ, ax, ay, b] for m in 1:length(basis.ξ))
+            Lvy = sum(Dw[γ, m] * ay_acc * f_arr[β, m, δ, ax, ay, b] for m in 1:length(basis.ξ))
+            Lvz = sum(Dw[δ, m] * az_acc * f_arr[β, γ, m, ax, ay, b] for m in 1:length(basis.ξ))
 
             # Velocity faces in vx (faces 5 & 6)
             if β == 4
@@ -435,7 +435,7 @@ function build_local_velocity_matrix_64(
         fields::HybridFields1D,
         pool::PhaseSpacePool1D3V{<:AbstractArray{FT, 5}},
         grid::PhaseGrid1D3V{FT},
-        basis::GLLBasis4{FT},
+        basis::GLLBasis,
         c_dt::Real
     ) where {FT}
     Dw = basis.D_weak
@@ -455,7 +455,7 @@ function build_local_velocity_matrix_64(
     A = Matrix{FT}(I, 64, 64)
 
     # Fill col-by-col or directly:
-    for δ in 1:4, γ in 1:4, β in 1:4
+    for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
         row = β + 4 * (γ - 1) + 16 * (δ - 1)
         vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + FT(0.5) * (ξ[β] + one(FT)))
         vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + FT(0.5) * (ξ[γ] + one(FT)))
@@ -467,7 +467,7 @@ function build_local_velocity_matrix_64(
 
         # 1. Volume terms:
         # Lvx from m ∈ 1:4 (varying β)
-        for m in 1:4
+        for m in 1:length(basis.ξ)
             col = m + 4 * (γ - 1) + 16 * (δ - 1)
             # F_imp has factor -2 * dv_inv * Dw[β, m] * ax
             # A = I - c_dt * F_imp = I + c_dt * (2 dv_inv * Dw[β, m] * ax)
@@ -475,13 +475,13 @@ function build_local_velocity_matrix_64(
         end
 
         # Lvy from m ∈ 1:4 (varying γ)
-        for m in 1:4
+        for m in 1:length(basis.ξ)
             col = β + 4 * (m - 1) + 16 * (δ - 1)
             A[row, col] += FT(c_dt) * FT(2) * grid.dv_inv[2] * Dw[γ, m] * ay
         end
 
         # Lvz from m ∈ 1:4 (varying δ)
-        for m in 1:4
+        for m in 1:length(basis.ξ)
             col = β + 4 * (γ - 1) + 16 * (m - 1)
             A[row, col] += FT(c_dt) * FT(2) * grid.dv_inv[3] * Dw[δ, m] * az
         end
@@ -521,7 +521,7 @@ function solve_implicit_velocity_stage_1d!(
         fields::HybridFields1D,
         pool::PhaseSpacePool1D3V{<:AbstractArray{FT, 5}},
         grid::PhaseGrid1D3V{FT},
-        basis::GLLBasis4{FT},
+        basis::GLLBasis,
         mgr::BlockManager,
         c_dt::Real;
         n_sweeps::Int = 3
@@ -535,16 +535,18 @@ function solve_implicit_velocity_stage_1d!(
     # Initialize f_stage with f_star
     copyto!(f_stage, f_star)
 
-    # For each active block, precompute LU factorizations for each spatial node α ∈ 1:4
-    # (or reuse if fields are constant in time)
-    b_rhs = zeros(FT, 64)
-    x_sol = zeros(FT, 64)
+    # For each active block, precompute LU factorizations for each spatial node
+    # (or reuse if fields are constant in time).  The per-node system is the velocity
+    # block, so its size and the block stride both follow the basis degree: at P = 4 they
+    # are 64 and 4 as before.
+    Pn = length(basis.ξ)
+    b_rhs = zeros(FT, Pn^3)
+    x_sol = zeros(FT, Pn^3)
 
-    # Cache LU factorizations for blocks
-    # A block has 4 spatial nodes α ∈ 1:4
-    lu_cache = Vector{Any}(undef, 4 * n_act)
-    for b in 1:n_act, α in 1:4
-        idx = α + 4 * (b - 1)
+    # Cache LU factorizations for blocks; one factorization per spatial node.
+    lu_cache = Vector{Any}(undef, Pn * n_act)
+    for b in 1:n_act, α in 1:length(basis.ξ)
+        idx = α + Pn * (b - 1)
         A = build_local_velocity_matrix_64(b, α, fields, pool, grid, basis, c_dt)
         lu_cache[idx] = factorize(A)
     end
@@ -557,14 +559,14 @@ function solve_implicit_velocity_stage_1d!(
             ivy = coords[3, b]
             ivz = coords[4, b]
 
-            for α in 1:4
+            for α in 1:length(basis.ξ)
                 lu_b = lu_cache[α + 4 * (b - 1)]
 
                 ex = FT(fields.Ex[α, ix]); ey = FT(fields.Ey[α, ix]); ez = FT(fields.Ez[α, ix])
                 by = FT(fields.By[α, ix]); bz = FT(fields.Bz[α, ix]); bx = grid.Bx
 
                 # Assemble RHS = f_star + c_dt * (neighbor incoming fluxes)
-                for δ in 1:4, γ in 1:4, β in 1:4
+                for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
                     row = β + 4 * (γ - 1) + 16 * (δ - 1)
                     val = f_star[β, γ, δ, α, b]
 
@@ -617,7 +619,7 @@ function solve_implicit_velocity_stage_1d!(
                 ldiv!(x_sol, lu_b, b_rhs)
 
                 # Store back into f_stage
-                for δ in 1:4, γ in 1:4, β in 1:4
+                for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
                     row = β + 4 * (γ - 1) + 16 * (δ - 1)
                     f_stage[β, γ, δ, α, b] = x_sol[row]
                 end
@@ -639,7 +641,7 @@ function solve_implicit_velocity_stage_2d!(
         fields::HybridFields2D,
         pool::PhaseSpacePool2D3V,
         grid::PhaseGrid2D3V{FT},
-        basis::GLLBasis4{FT},
+        basis::GLLBasis,
         mgr::BlockManager,
         c_dt::Real;
         n_sweeps::Int = 3
@@ -657,7 +659,7 @@ function solve_implicit_velocity_stage_2d!(
 
     # 16 spatial nodes (ax, ay) per block
     lu_cache = Vector{Any}(undef, 16 * n_act)
-    for b in 1:n_act, ay in 1:4, ax in 1:4
+    for b in 1:n_act, ay in 1:length(basis.ξ), ax in 1:length(basis.ξ)
         idx = ax + 4 * (ay - 1) + 16 * (b - 1)
         ix = coords[1, b]
         iy = coords[2, b]
@@ -669,7 +671,7 @@ function solve_implicit_velocity_stage_2d!(
         bx = FT(fields.Bx[ax, ay, ix, iy]); by = FT(fields.By[ax, ay, ix, iy]); bz = FT(fields.Bz[ax, ay, ix, iy])
 
         A = Matrix{FT}(I, 64, 64)
-        for δ in 1:4, γ in 1:4, β in 1:4
+        for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
             row = β + 4 * (γ - 1) + 16 * (δ - 1)
             vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + FT(0.5) * (ξ[β] + one(FT)))
             vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + FT(0.5) * (ξ[γ] + one(FT)))
@@ -679,15 +681,15 @@ function solve_implicit_velocity_stage_2d!(
             ay_acc = grid.qm * (ey + vz * bx - vx * bz)
             az_acc = grid.qm * (ez + vx * by - vy * bx)
 
-            for m in 1:4
+            for m in 1:length(basis.ξ)
                 col = m + 4 * (γ - 1) + 16 * (δ - 1)
                 A[row, col] += FT(c_dt) * FT(2) * grid.dv_inv[1] * basis.D_weak[β, m] * ax_acc
             end
-            for m in 1:4
+            for m in 1:length(basis.ξ)
                 col = β + 4 * (m - 1) + 16 * (δ - 1)
                 A[row, col] += FT(c_dt) * FT(2) * grid.dv_inv[2] * basis.D_weak[γ, m] * ay_acc
             end
-            for m in 1:4
+            for m in 1:length(basis.ξ)
                 col = β + 4 * (γ - 1) + 16 * (m - 1)
                 A[row, col] += FT(c_dt) * FT(2) * grid.dv_inv[3] * basis.D_weak[δ, m] * az_acc
             end
@@ -722,14 +724,14 @@ function solve_implicit_velocity_stage_2d!(
             ivy = coords[4, b]
             ivz = coords[5, b]
 
-            for ay in 1:4, ax in 1:4
+            for ay in 1:length(basis.ξ), ax in 1:length(basis.ξ)
                 idx = ax + 4 * (ay - 1) + 16 * (b - 1)
                 lu_b = lu_cache[idx]
 
                 ex = FT(fields.Ex[ax, ay, ix, iy]); ey = FT(fields.Ey[ax, ay, ix, iy]); ez = FT(fields.Ez[ax, ay, ix, iy])
                 bx = FT(fields.Bx[ax, ay, ix, iy]); by = FT(fields.By[ax, ay, ix, iy]); bz = FT(fields.Bz[ax, ay, ix, iy])
 
-                for δ in 1:4, γ in 1:4, β in 1:4
+                for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
                     row = β + 4 * (γ - 1) + 16 * (δ - 1)
                     val = f_star[β, γ, δ, ax, ay, b]
 
@@ -766,7 +768,7 @@ function solve_implicit_velocity_stage_2d!(
                 end
 
                 ldiv!(x_sol, lu_b, b_rhs)
-                for δ in 1:4, γ in 1:4, β in 1:4
+                for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
                     f_stage[β, γ, δ, ax, ay, b] = x_sol[β + 4 * (γ - 1) + 16 * (δ - 1)]
                 end
             end
@@ -791,7 +793,7 @@ stable for super-CFL time steps (Ω_ci Δt > 10).
 function imex_ark2_vlasov_step_1d!(
         pool::PhaseSpacePool1D3V{<:AbstractArray{FT, 5}},
         fields::HybridFields1D,
-        basis::GLLBasis4{FT},
+        basis::GLLBasis,
         grid::PhaseGrid1D3V{FT},
         mgr::BlockManager;
         dt::Real,
@@ -846,7 +848,7 @@ Full 1D3V Coupled Hybrid IMEX step:
 function imex_ark2_hybrid_step_1d!(
         pool::PhaseSpacePool1D3V{<:AbstractArray{FT, 5}},
         fields::HybridFields1D,
-        basis::GLLBasis4{FT},
+        basis::GLLBasis,
         grid::PhaseGrid1D3V{FT},
         mgr::BlockManager;
         dt::Real,
@@ -883,7 +885,7 @@ end
 function imex_ark3_vlasov_step_1d!(
         pool::PhaseSpacePool1D3V{<:AbstractArray{FT, 5}},
         fields::HybridFields1D,
-        basis::GLLBasis4{FT},
+        basis::GLLBasis,
         grid::PhaseGrid1D3V{FT},
         mgr::BlockManager;
         dt::Real
@@ -948,7 +950,7 @@ Advance 2D3V kinetic distribution `pool.f` by one time step `dt` using ARS(2,2,2
 function imex_ark2_vlasov_step_2d!(
         pool::PhaseSpacePool2D3V,
         fields::HybridFields2D,
-        basis::GLLBasis4{FT},
+        basis::GLLBasis,
         grid::PhaseGrid2D3V{FT},
         mgr::BlockManager;
         dt::Real,
@@ -994,7 +996,7 @@ Coupled 2D3V hybrid IMEX step.
 function imex_ark2_hybrid_step_2d!(
         pool::PhaseSpacePool2D3V,
         fields::HybridFields2D,
-        basis::GLLBasis4{FT},
+        basis::GLLBasis,
         grid::PhaseGrid2D3V{FT},
         mgr::BlockManager;
         dt::Real,
@@ -1050,7 +1052,7 @@ function verify_imex_super_cfl_stability_1d(super_cfl_factor::Real = 10.0)
     dt_super = Float64(super_cfl_factor) / Omega_ci
 
     # Initialize Gaussian distribution
-    for b in 1:mgr.n_active, α in 1:4, δ in 1:4, γ in 1:4, β in 1:4
+    for b in 1:mgr.n_active, α in 1:length(basis.ξ), δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
         vx = grid.vmin[1] + grid.dv[1] * 0.5 * (basis.ξ[β] + 1.0)
         vy = grid.vmin[2] + grid.dv[2] * 0.5 * (basis.ξ[γ] + 1.0)
         vz = grid.vmin[3] + grid.dv[3] * 0.5 * (basis.ξ[δ] + 1.0)
