@@ -263,6 +263,18 @@ end
         )
         @test isapprox(mass_b, mass_a; rtol = 1.0e-12)
         @test isapprox(mom_b, mom_a; rtol = 1.0e-10, atol = 1.0e-10)
+
+        # Total energy: the hybrid scheme is not exactly conservative (sub-cycled Faraday
+        # update, Ohm's law), so this is a pilot gate — loose enough not to encode the
+        # current dissipation constant, tight enough to catch a missing halo (which shows
+        # up as an O(1) drift).
+        sim.pool.f .= 0.1 * (GHOST_RANK + 1)
+        E0 = global_reduce(compute_energy_partition(sim).E_tot, GHOST_COMM)
+        for _ in 1:3
+            step!(sim; dt = 1.0e-5, halo_begin = begin_fn, halo_wait = wait_fn)
+        end
+        E1 = global_reduce(compute_energy_partition(sim).E_tot, GHOST_COMM)
+        @test abs(E1 - E0) / abs(E0) < 1.0e-6
     elseif GHOST_HAS_MPI
         @info "MPI ghost exchange skipped" GHOST_RANK GHOST_NRANKS
     else
