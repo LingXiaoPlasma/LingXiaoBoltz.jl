@@ -36,6 +36,8 @@ With $P$ nodes the polynomial degree is $p = P - 1$, and $P \in \{3,4,5\}$ is ex
 | 2D DG x-derivative | tensor-product `D` | $\ge p - 0.2$ | `test_convergence.jl` |
 | 1D Poisson | SBP-SAT with nodal antiderivative | $\ge p + 1.5$ | `test_convergence.jl` |
 | 2D Poisson | tensor-product SBP-SAT | $\ge p - 0.2$ | `test_convergence.jl` |
+| 3D DG x-derivative | `spatial_derivative_gll_3d_x!` | $\ge p - 0.2$ | `test_convergence.jl` |
+| 3D3V Vlasov RHS | manufactured free streaming, full operator | $\ge p - 0.2$ | `test_convergence.jl` |
 
 The 1D Poisson solver superconverges to $p + 2$ because the nodal antiderivative integrates
 the GLL polynomial exactly; the $p + 1.5$ bound leaves a margin for the boundary-closure

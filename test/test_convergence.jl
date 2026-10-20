@@ -1,6 +1,7 @@
 using Test
 using VlasovDG
 using LinearAlgebra
+using KernelAbstractions
 
 # ==============================================================================
 # h/p convergence verification (Phase 11, Milestone 40)
@@ -83,6 +84,125 @@ end
         end
         slope = fit_order(hs, errs)
         @info "2D derivative" P p = P - 1 errors = errs slope
+        @test slope >= (P - 1) - 0.2
+    end
+
+    @testset "3D DG x-derivative (p = $(P - 1))" for P in (3, 4, 5)
+        basis = gll_basis(Val(P), Float64)
+        hs, errs = Float64[], Float64[]
+        for N in (3, 6, 12)
+            dx = L / N
+            U = zeros(P, P, P, N, N, N)
+            dU = similar(U)
+            for iz in 1:N, iy in 1:N, ix in 1:N, az in 1:P, ay in 1:P, ax in 1:P
+                x = (ix - 1) * dx + 0.5 * dx * (basis.ξ[ax] + 1)
+                U[ax, ay, az, ix, iy, iz] = sin(2π * x)
+            end
+            spatial_derivative_gll_3d_x!(dU, U, basis, 1 / dx; periodic = true)
+
+            err2 = 0.0
+            for iz in 1:N, iy in 1:N, ix in 1:N, az in 1:P, ay in 1:P, ax in 1:P
+                x = (ix - 1) * dx + 0.5 * dx * (basis.ξ[ax] + 1)
+                w = basis.w[ax] * basis.w[ay] * basis.w[az] * (0.5 * dx)^3
+                err2 += w * (dU[ax, ay, az, ix, iy, iz] - 2π * cos(2π * x))^2
+            end
+            push!(hs, dx)
+            push!(errs, sqrt(err2))
+        end
+        slope = fit_order(hs, errs)
+        @info "3D derivative" P p = P - 1 errors = errs slope
+        @test slope >= (P - 1) - 0.2
+    end
+
+    # 3D3V Vlasov spatial operator: a manufactured free-streaming state
+    #   f0 = M(v) (1 + a cos(k x)),  M = exp(-|v|²/(2T))
+    # has the exact RHS  -v·∇f0 = a k vx sin(k x) M(v).  Comparing the DG RHS
+    # against it measures the full 3D operator (velocity volume term, three
+    # spatial fluxes, upwind face states) without any time-integration error.
+    @testset "3D3V Vlasov RHS (p = $(P - 1))" for P in (3, 4, 5)
+        basis = gll_basis(Val(P), Float64)
+        a, k, T = 0.2, 2π, 0.5
+        hs, errs = Float64[], Float64[]
+        for N in (3, 6, 12)
+            grid, pool, fields, mgr = create_dense_grid_3d3v(
+                CPU(); Nx = N, Ny = 2, Nz = 2, Nv = (2, 2, 2),
+                x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), z_bounds = (0.0, 1.0),
+                v_bounds = ((-4.0, 4.0), (-4.0, 4.0), (-4.0, 4.0)),
+                FT = Float64, FTF = Float64, P = P
+            )
+            coords = Array(pool.block_coords)
+            ν = basis.ξ
+            fval(vx, vy, vz, x) = exp(-(vx^2 + vy^2 + vz^2) / (2T)) * (1 + a * cos(k * x))
+            for b in 1:mgr.n_active, az in 1:P, ay in 1:P, ax in 1:P
+                x = grid.xmin + (coords[1, b] - 1) * grid.dx + 0.5 * grid.dx * (ν[ax] + 1)
+                for δ in 1:P, γ in 1:P, β in 1:P
+                    vx = grid.vmin[1] + grid.dv[1] * ((coords[4, b] - 1) + 0.5 * (ν[β] + 1))
+                    vy = grid.vmin[2] + grid.dv[2] * ((coords[5, b] - 1) + 0.5 * (ν[γ] + 1))
+                    vz = grid.vmin[3] + grid.dv[3] * ((coords[6, b] - 1) + 0.5 * (ν[δ] + 1))
+                    pool.f[β, γ, δ, ax, ay, az, b] = fval(vx, vy, vz, x)
+                end
+            end
+
+            vlasov_dg_rhs_3d!(pool, fields, basis, grid, mgr.n_active)
+
+            num, den, dx = 0.0, 0.0, Float64(grid.dx)
+            wv = grid.dv[1] * grid.dv[2] * grid.dv[3] / 8
+            for b in 1:mgr.n_active, az in 1:P, ay in 1:P, ax in 1:P
+                x = grid.xmin + (coords[1, b] - 1) * dx + 0.5 * dx * (ν[ax] + 1)
+                for δ in 1:P, γ in 1:P, β in 1:P
+                    vx = grid.vmin[1] + grid.dv[1] * ((coords[4, b] - 1) + 0.5 * (ν[β] + 1))
+                    vy = grid.vmin[2] + grid.dv[2] * ((coords[5, b] - 1) + 0.5 * (ν[γ] + 1))
+                    vz = grid.vmin[3] + grid.dv[3] * ((coords[6, b] - 1) + 0.5 * (ν[δ] + 1))
+                    w = basis.w[β] * basis.w[γ] * basis.w[δ] * wv *
+                        basis.w[ax] * basis.w[ay] * basis.w[az] * (0.5 * dx)^3
+                    exact = a * k * vx * sin(k * x) * exp(-(vx^2 + vy^2 + vz^2) / (2T))
+                    num += w * (pool.rhs[β, γ, δ, ax, ay, az, b] - exact)^2
+                    den += w * exact^2
+                end
+            end
+            push!(hs, dx)
+            push!(errs, sqrt(num / den))
+        end
+        slope = fit_order(hs, errs)
+        @info "3D Vlasov RHS" P p = P - 1 errors = errs slope
+        @test slope >= (P - 1) - 0.2
+    end
+
+    # 3D Poisson: n = 1 - sin(2πx) (uniform in y, z), q = -1, n0 = 1, so
+    # ∇²φ = sin(2πx) and the exact field is Ex = -cos(2πx)/(2π), Ey = Ez = 0.
+    @testset "3D Poisson (p = $(P - 1))" for P in (3, 4, 5)
+        basis = gll_basis(Val(P), Float64)
+        hs, errs = Float64[], Float64[]
+        for N in (4, 8, 16)
+            grid, _, fields, _ = create_dense_grid_3d3v(
+                CPU(); Nx = N, Ny = N, Nz = N, Nv = 2,
+                x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), z_bounds = (0.0, 1.0),
+                v_bounds = ((-1.0, 1.0), (-1.0, 1.0), (-1.0, 1.0)),
+                FT = Float64, FTF = Float64, P = P
+            )
+            ν = basis.ξ
+            dx = Float64(grid.dx)
+            for iz in 1:N, iy in 1:N, ix in 1:N, az in 1:P, ay in 1:P, ax in 1:P
+                x = (ix - 1) * dx + 0.5 * dx * (ν[ax] + 1)
+                fields.n[ax, ay, az, ix, iy, iz] = 1.0 - sin(2π * x)
+            end
+
+            solver = PoissonSolver3D(fields, grid, basis)
+            solve_poisson_3d!(fields, solver, basis, grid; q = -1.0, n0 = 1.0)
+
+            num, den = 0.0, 0.0
+            for iz in 1:N, iy in 1:N, ix in 1:N, az in 1:P, ay in 1:P, ax in 1:P
+                x = (ix - 1) * dx + 0.5 * dx * (ν[ax] + 1)
+                w = basis.w[ax] * basis.w[ay] * basis.w[az] * (0.5 * dx)^3
+                ex = -cos(2π * x) / (2π)
+                num += w * (fields.Ex[ax, ay, az, ix, iy, iz] - ex)^2
+                den += w * ex^2
+            end
+            push!(hs, dx)
+            push!(errs, sqrt(num / den))
+        end
+        slope = fit_order(hs, errs)
+        @info "3D Poisson" P p = P - 1 errors = errs slope
         @test slope >= (P - 1) - 0.2
     end
 

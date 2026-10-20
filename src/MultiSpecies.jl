@@ -602,7 +602,8 @@ function step_multispecies_3d!(
         bcs::Union{Nothing, DomainBoundaries3D} = nothing,
         obstacle::Union{Nothing, SphericalObstacle} = nothing,
         use_limiter::Bool = true,
-        halo = nothing
+        halo_begin = nothing,
+        halo_wait = nothing
     ) where {FT}
     Δt = FT(dt)
     mws = ws === nothing ? create_multispecies_workspace(fields) : ws
@@ -652,7 +653,8 @@ function step_multispecies_3d!(
             bcs = bcs,
             obstacle = obstacle,
             use_limiter = use_limiter,
-            halo = halo
+            halo_begin = halo_begin,
+            halo_wait = halo_wait
         )
     end
 

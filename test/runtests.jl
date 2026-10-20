@@ -166,6 +166,14 @@ using VlasovDG
         include("test_allocations.jl")
     end
 
+    @testset "Reference Fingerprints" begin
+        include("reference_fingerprints.jl")
+    end
+
+    @testset "Allocation Floor (scaling)" begin
+        include("test_alloc_scaling.jl")
+    end
+
     @testset "Electron Closure" begin
         include("test_electron_closure.jl")
     end

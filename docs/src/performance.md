@@ -129,6 +129,38 @@ Device execution has no such overhead and `@allocated step!(sim)` is zero there.
 
 ---
 
+### 5.1 Grid- and degree-independence of the residual
+
+The remaining allocation is KernelAbstractions **launch overhead**, not phase-space work. It was
+measured on the Phase 11 code after two warm-up calls, `dt = 1e-4`, and is independent of how many
+elements the domain contains:
+
+| Configuration | coarse grid | grid refined 2× | ratio |
+| :--- | ---: | ---: | ---: |
+| 1D3V `:ssprk3` | 9600 B | 9600 B | 1.00 |
+| 1D3V `:lowstorage_rk2` | 6736 B | 6736 B | 1.00 |
+| 2D3V `:ssprk3` | 10059 B | 10096 B | 1.00 |
+| 2D3V `:lowstorage_rk2` | 7088 B | 7088 B | 1.00 |
+| 3D3V `:ssprk3` | 10096 B | 10096 B | 1.00 |
+| 3D3V `:lowstorage_rk2` | 7088 B | 7088 B | 1.00 |
+
+The cost per launch grows with the workgroup, i.e. with $P^3$ velocity nodes, not with the number of
+elements: at fixed $P=4$ the 1D, 2D and 3D steps cost 9.6/10.1/10.1 kB respectively, while in 2D
+`:ssprk3` the sequence is 7637 B ($P=3$), 10096 B ($P=4$), 12816 B ($P=5$) — about 2.6 kB per degree
+step.
+
+**Policy.** "Allocation-free" in this package means *no allocation proportional to the phase-space
+size*, which is what `test/test_alloc_scaling.jl` enforces:
+
+1. absolute ceiling 32 kB/step at $P=4$;
+2. refining every spatial direction 2× must not increase the bytes per step by more than 5 %;
+3. the degree dependence must stay linear, `bytes(P+1)/bytes(P) ≤ 1.5`; a quadratic ratio would mean the
+   code had reverted to per-element allocation.
+
+An absolute-zero assertion is deliberately **not** used: it would fail on launch machinery the library
+does not own, and it would not detect the failure mode that actually matters (allocation scaling with
+problem size).
+
 ## 6. Backend Support Matrix
 
 | Backend | Status | Notes |

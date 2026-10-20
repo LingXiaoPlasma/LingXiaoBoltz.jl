@@ -12,7 +12,8 @@ export DomainPartition2D, DomainPartition3D, HaloBuffer2D,
     nonblocking_exchange_halos!, overlap_halo_exchange!,
     mpi_exchange_halos!, mpi_waitall!,
     GhostExchange, create_ghost_exchange, pack_ghost_elements!, unpack_ghost_elements!,
-    DistributedHaloExchange, halo_exchange!, mpi_ghost_exchange!
+    DistributedHaloExchange, halo_exchange!, mpi_ghost_exchange!,
+    mpi_ghost_exchange_begin!, mpi_ghost_exchange_end!
 
 """
     DomainPartition2D
@@ -594,5 +595,23 @@ Interface function overloaded when `MPI.jl` is loaded: packs the ghost elements,
 received traces into `pool`.
 """
 function mpi_ghost_exchange! end
+
+"""
+    mpi_ghost_exchange_begin!(exchange, pool, partition, comm)
+
+Interface function overloaded when `MPI.jl` is loaded: packs the ghost elements and posts
+`MPI.Irecv!`/`MPI.Isend` for every active face, returning the pending requests **without
+waiting**.  The caller performs interior work and then calls [`mpi_ghost_exchange_end!`](@ref),
+which is where the transfer overlaps with computation.
+"""
+function mpi_ghost_exchange_begin! end
+
+"""
+    mpi_ghost_exchange_end!(exchange, pool, comm, requests)
+
+Interface function overloaded when `MPI.jl` is loaded: waits for the posted requests and
+unpacks the received traces into the ghost planes.
+"""
+function mpi_ghost_exchange_end! end
 
 end # module DistributedDomain

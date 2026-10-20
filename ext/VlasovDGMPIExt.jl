@@ -4,7 +4,8 @@ using MPI
 using VlasovDG
 using VlasovDG.DistributedDomain: HaloBuffer2D, DomainPartition2D, GhostExchange
 import VlasovDG.DistributedDomain: pack_ghost_elements!, unpack_ghost_elements!,
-    mpi_exchange_halos!, mpi_waitall!, mpi_ghost_exchange!
+    mpi_exchange_halos!, mpi_waitall!, mpi_ghost_exchange!,
+    mpi_ghost_exchange_begin!, mpi_ghost_exchange_end!
 
 # ---------------------------------------------------------------------------
 # Tag layout
@@ -24,24 +25,41 @@ The interior trace planes of the elements touching each interface are packed on 
 sent with non-blocking `MPI.Isend`/`MPI.Irecv!` and written straight into the `f_bc_*`
 ghost planes — the received trace replaces the ghost state, it is never averaged.
 """
-function mpi_ghost_exchange!(
+function mpi_ghost_exchange_begin!(
         ex::GhostExchange, pool, partition, comm::MPI.Comm;
         tag_base::Int = 300
     )
     pack_ghost_elements!(ex, pool)
-    nfaces = 2 * ex.dim
-    if nfaces == 0
-        return nothing
-    end
     requests = MPI.Request[]
-    for i in 1:nfaces
+    for i in 1:(2 * ex.dim)
         nb = ex.nbr[i]
         nb >= 0 || continue
         push!(requests, MPI.Irecv!(ex.recv[i], comm; source = nb, tag = tag_base + _peer_tag(i)))
         push!(requests, MPI.Isend(ex.send[i], comm; dest = nb, tag = tag_base + i))
     end
+    return requests
+end
+
+"""
+    mpi_ghost_exchange_end!(exchange, pool, comm, requests)
+
+Wait for the transfers started by [`mpi_ghost_exchange_begin!`](@ref) and unpack the received
+traces into the ghost planes.  Everything between the two calls overlaps with communication.
+"""
+function mpi_ghost_exchange_end!(
+        ex::GhostExchange, pool, comm::MPI.Comm, requests::Vector{MPI.Request}
+    )
     isempty(requests) || MPI.Waitall!(requests)
     unpack_ghost_elements!(pool, ex)
+    return nothing
+end
+
+function mpi_ghost_exchange!(
+        ex::GhostExchange, pool, partition, comm::MPI.Comm;
+        tag_base::Int = 300
+    )
+    requests = mpi_ghost_exchange_begin!(ex, pool, partition, comm; tag_base = tag_base)
+    mpi_ghost_exchange_end!(ex, pool, comm, requests)
     return nothing
 end
 

@@ -230,7 +230,7 @@ end
     end
 
     sim1 = make_sim()
-    dt1 = step!(sim1; dt = 1.0e-3, halo = nothing)
+    dt1 = step!(sim1; dt = 1.0e-3, halo_begin = nothing, halo_wait = nothing)
     @test dt1 > 0.0
     sim2 = make_sim()
     dt2 = step!(sim2; dt = 1.0e-3)
