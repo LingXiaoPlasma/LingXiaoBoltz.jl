@@ -209,6 +209,32 @@ the exchange latency; compare it with the moments+Ohm window. If latency ≫ win
 remaining levers are *less* communication (lower-order face values, fewer exchanges per step)
 or lower latency (pinned/device-staged buffers), not better scheduling.
 
+#### Measured exchange latency vs the overlap window
+
+`benchmark/mpi_halo_latency.jl`, 2 ranks, 20 repetitions:
+
+| NX | T_exchange (ms) | T_window (ms) | ratio |
+| ---: | ---: | ---: | ---: |
+| 4 | 12.96 | 5.51 | 2.35 |
+| 8 | 26.43 | 11.01 | 2.40 |
+
+`T_window` is `compute_moments_3d!` + `compute_ohm_electric_field_3d!` on the same subdomain —
+the only work that can legitimately sit between `halo_begin` and `halo_wait`. The exchange costs
+**2.4×** the window, and a step performs four exchanges (one per RK stage), so per step the
+exchange is ≈52 ms against a window of ≈22 ms at NX = 4. Perfect overlap could therefore save at
+most ~22 ms of a 279 ms step (8 %), which is consistent with the measured ≈0 % gain.
+
+The ratio being *stable* at 2.4 while the problem doubles is the interesting part: it means the
+exchange cost scales with the packed volume, not with latency. Combined with the fact that the
+wait is already hidden by the window, the dominant term is most likely the **host-staged
+pack/unpack** (local `memcpy` of the face planes), which cannot overlap with anything. That
+redirects the work from scheduling to data movement:
+
+1. pack/unpack on the device (CUDA-aware) instead of staging through `Array`;
+2. exchange fewer values per face (lower-order moments instead of `P³ × P²` nodal planes);
+3. exchange once per step and reconstruct rather than once per stage — needs a measured
+   accuracy check before it can be proposed.
+
 ## 6. Backend Support Matrix
 
 | Backend | Status | Notes |
