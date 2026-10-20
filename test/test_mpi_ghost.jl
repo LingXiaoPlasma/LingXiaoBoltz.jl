@@ -237,6 +237,10 @@ end
         # Every rank must see the same global total, not its local one.
         @test m1 > 0.0
         @test isapprox(m1, m0; rtol = 1.0e-10)
+
+        # Vector form (momenta) reduces elementwise through the scalar method.
+        pv = global_reduce([1.0, 2.0, 3.0], GHOST_COMM)
+        @test pv ≈ [GHOST_NRANKS * 1.0, GHOST_NRANKS * 2.0, GHOST_NRANKS * 3.0]
     elseif GHOST_HAS_MPI
         @info "MPI ghost exchange skipped" GHOST_RANK GHOST_NRANKS
     else

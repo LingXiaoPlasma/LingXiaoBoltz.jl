@@ -621,6 +621,10 @@ method exists, which is exactly the serial behaviour.
 """
 global_reduce(value::Real, ::Nothing) = value
 
+# Vectors (momenta) reduce elementwise, so the scalar method is the only place that needs
+# to know about the transport.
+global_reduce(value::AbstractArray, comm) = map(v -> global_reduce(v, comm), value)
+
 """
     mpi_ghost_exchange_end!(exchange, pool, comm, requests)
 
