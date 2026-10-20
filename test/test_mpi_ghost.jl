@@ -105,6 +105,47 @@ end
     @test !any(poola.f_bc_right .== 5.5)
 end
 
+# A subdomain thicker than one element along the decomposed axis is currently mishandled:
+# the buffer stores planes by *absolute block index*, so the sender's last column and the
+# receiver's first column land in different slots.  Every existing test uses a one-element
+# subdomain, where the indices coincide, which is why this went unnoticed.
+#
+# Recorded as @test_broken: it does not fail the suite, and it turns into an "Unexpected
+# Pass" the moment M52c lands (compressed buffers + k-to-k slot mapping), telling us to
+# flip it to @test.
+@testset "MPI ghosts: thick-subdomain slot mapping (known defect, M52c)" begin
+    _, poola, _, _ = create_dense_grid_1d3v(
+        CPU(); Nx = 2, Nv = 2, x_bounds = (0.0, 1.0),
+        v_bounds = ((-4.0, 4.0), (-4.0, 4.0), (-4.0, 4.0))
+    )
+    _, poolb, _, _ = create_dense_grid_1d3v(
+        CPU(); Nx = 2, Nv = 2, x_bounds = (0.0, 1.0),
+        v_bounds = ((-4.0, 4.0), (-4.0, 4.0), (-4.0, 4.0))
+    )
+    ca = Array(poola.block_coords)
+    cb = Array(poolb.block_coords)
+    # A's first column is 1.0, its last column 5.0; B is uniform.
+    for b in 1:size(ca, 2), β in 1:4, γ in 1:4, δ in 1:4, ax in 1:4
+        poola.f[β, γ, δ, ax, b] = ca[1, b] == 1 ? 1.0 : 5.0
+        poolb.f[β, γ, δ, ax, b] = 2.0
+    end
+
+    exa = create_ghost_exchange(poola; nbr = (0, 1, -1, -1, -1, -1))
+    exb = create_ghost_exchange(poolb; nbr = (0, 1, -1, -1, -1, -1))
+    pack_ghost_elements!(exa, poola)
+    copyto!(exb.recv[1], exa.send[2])     # A's x-high plane -> B's x-low ghost
+    unpack_ghost_elements!(poolb, exb)
+
+    @test_broken begin
+        ok = true
+        for b in 1:size(cb, 2)
+            cb[1, b] == 1 || continue          # B's low-face blocks
+            ok &= all(poolb.f_bc_left[:, :, :, b] .== 5.0)
+        end
+        ok
+    end
+end
+
 @testset "MPI ghosts: 3D3V ghost planes on all three axes" begin
     _, poola, _, _ = create_dense_grid_3d3v(
         CPU(); Nx = 2, Ny = 2, Nz = 2, Nv = 2,
