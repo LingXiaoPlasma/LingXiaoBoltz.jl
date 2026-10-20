@@ -211,6 +211,29 @@ end
             nb >= 0 || continue
             @test all(planes[i] .== Float64(nb + 1))
         end
+
+        # Token path end to end: `begin` returns the request vector, `wait` consumes it.
+        # A skipped or mis-threaded wait would leave the ghost planes stale and show up as a
+        # global mass drift.
+        sim = Simulation(
+            CPU(); dim = 3, Nx = Px, Ny = Py, Nz = Pz, Nv = 2,
+            x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), z_bounds = (0.0, 1.0),
+            v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0)),
+            partition = part
+        )
+        @test size(sim.pool.f, 4) == 4          # one element per rank along x
+        sim.pool.f .= 0.1 * (GHOST_RANK + 1)
+        ex2 = create_ghost_exchange(sim.pool; nbr = part.neighbors)
+        begin_fn = () -> VlasovDG.mpi_ghost_exchange_begin!(ex2, sim.pool, part, GHOST_COMM)
+        wait_fn = tok -> VlasovDG.mpi_ghost_exchange_end!(ex2, sim.pool, GHOST_COMM, tok)
+
+        m0 = MPI.Allreduce(sum(sim.pool.f), +, GHOST_COMM)
+        for _ in 1:3
+            step!(sim; dt = 1.0e-5, halo_begin = begin_fn, halo_wait = wait_fn)
+        end
+        @test all(isfinite, sim.pool.f)
+        m1 = MPI.Allreduce(sum(sim.pool.f), +, GHOST_COMM)
+        @test isapprox(m1, m0; rtol = 1.0e-10)
     elseif GHOST_HAS_MPI
         @info "MPI ghost exchange skipped" GHOST_RANK GHOST_NRANKS
     else

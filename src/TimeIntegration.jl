@@ -66,12 +66,15 @@ end
 # untouched; a distributed run passes a callable (see `DistributedHaloExchange`).
 @inline _apply_halo!(::Nothing) = nothing
 @inline _apply_halo!(halo) = halo()
+# Token form: `begin` returns the pending-request handle, `wait` consumes it.  Threading the
+# handle explicitly is what keeps the two halves from silently drifting out of sync.
+@inline _apply_halo!(::Nothing, ::Nothing) = nothing
+@inline _apply_halo!(halo, tok) = halo(tok)
 
 @inline function _apply_bc_and_obstacles_2d!(
         fields, pool, basis, grid, n_active, bcs, obstacle, timer,
         halo_begin = nothing, halo_wait = nothing
     )
-    _apply_halo!(halo_begin)
     if bcs !== nothing
         @optional_timeit timer "Boundary Conditions" apply_domain_boundaries_2d!(fields, pool, basis, grid, bcs, n_active)
     end
@@ -88,7 +91,6 @@ end
         fields, pool, basis, grid, n_active, bcs, obstacle, timer,
         halo_begin = nothing, halo_wait = nothing
     )
-    _apply_halo!(halo_begin)
     if bcs !== nothing
         @optional_timeit timer "Boundary Conditions" apply_domain_boundaries_3d!(fields, pool, basis, grid, bcs, n_active)
     end
@@ -681,14 +683,15 @@ function ssp_rk2_lowstorage_hybrid_step_2d!(
     post_stage = PostStage2D(obstacle, bcs, grid, basis)
 
     # Stage 1:
-    _apply_bc_and_obstacles_2d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer, halo_begin)
+    tok = _apply_halo!(halo_begin)
+    _apply_bc_and_obstacles_2d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
     @optional_timeit timer "Moment Reductions" compute_moments_2d!(fields, pool, basis, grid, n_active; n_floor = n_floor)
     @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field_2d!(
         fields, basis, grid.dx_inv, grid.dy_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
         B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model, electron_mass = electron_mass
     )
-    @optional_timeit timer "Halo Wait" _apply_halo!(halo_wait)
+    @optional_timeit timer "Halo Wait" _apply_halo!(halo_wait, tok)
     post_stage(fields)
     if has_B0
         _update_B_tot!(Bx_tot, By_tot, Bz_tot, fields, B0x, B0y, B0z)
@@ -706,14 +709,15 @@ function ssp_rk2_lowstorage_hybrid_step_2d!(
     )
 
     # Stage 2:
-    _apply_bc_and_obstacles_2d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer, halo_begin)
+    tok = _apply_halo!(halo_begin)
+    _apply_bc_and_obstacles_2d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
     @optional_timeit timer "Moment Reductions" compute_moments_2d!(fields, pool, basis, grid, n_active; n_floor = n_floor)
     @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field_2d!(
         fields, basis, grid.dx_inv, grid.dy_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
         B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model, electron_mass = electron_mass
     )
-    @optional_timeit timer "Halo Wait" _apply_halo!(halo_wait)
+    @optional_timeit timer "Halo Wait" _apply_halo!(halo_wait, tok)
     post_stage(fields)
     if has_B0
         _update_B_tot!(Bx_tot, By_tot, Bz_tot, fields, B0x, B0y, B0z)
@@ -742,14 +746,15 @@ function ssp_rk2_lowstorage_hybrid_step_2d!(
     copyto!(pool.f, pool.f0)
 
     # Final moment update for diagnostics
-    _apply_bc_and_obstacles_2d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer, halo_begin)
+    tok = _apply_halo!(halo_begin)
+    _apply_bc_and_obstacles_2d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
     @optional_timeit timer "Moment Reductions" compute_moments_2d!(fields, pool, basis, grid, n_active; n_floor = n_floor)
     @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field_2d!(
         fields, basis, grid.dx_inv, grid.dy_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
         B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model, electron_mass = electron_mass
     )
-    @optional_timeit timer "Halo Wait" _apply_halo!(halo_wait)
+    @optional_timeit timer "Halo Wait" _apply_halo!(halo_wait, tok)
     post_stage(fields)
     if electron_model === :cgl
         advance_electron_pressure_cgl!(
@@ -832,14 +837,15 @@ function ssp_rk3_hybrid_step_2d!(
     post_stage = PostStage2D(obstacle, bcs, grid, basis)
 
     # Stage 1: f^(1) = f^n + dt * L(f^n)
-    _apply_bc_and_obstacles_2d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer, halo_begin)
+    tok = _apply_halo!(halo_begin)
+    _apply_bc_and_obstacles_2d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
     @optional_timeit timer "Moment Reductions" compute_moments_2d!(fields, pool, basis, grid, n_active; n_floor = n_floor)
     @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field_2d!(
         fields, basis, grid.dx_inv, grid.dy_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
         B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model, electron_mass = electron_mass
     )
-    @optional_timeit timer "Halo Wait" _apply_halo!(halo_wait)
+    @optional_timeit timer "Halo Wait" _apply_halo!(halo_wait, tok)
     post_stage(fields)
     if has_B0
         _update_B_tot!(Bx_tot, By_tot, Bz_tot, fields, B0x, B0y, B0z)
@@ -860,14 +866,15 @@ function ssp_rk3_hybrid_step_2d!(
     )
 
     # Stage 2: f^(2) = 3/4 f^n + 1/4 (f^(1) + dt * L(f^(1)))
-    _apply_bc_and_obstacles_2d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer, halo_begin)
+    tok = _apply_halo!(halo_begin)
+    _apply_bc_and_obstacles_2d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
     @optional_timeit timer "Moment Reductions" compute_moments_2d!(fields, pool, basis, grid, n_active; n_floor = n_floor)
     @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field_2d!(
         fields, basis, grid.dx_inv, grid.dy_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
         B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model, electron_mass = electron_mass
     )
-    @optional_timeit timer "Halo Wait" _apply_halo!(halo_wait)
+    @optional_timeit timer "Halo Wait" _apply_halo!(halo_wait, tok)
     post_stage(fields)
     if has_B0
         _update_B_tot!(Bx_tot, By_tot, Bz_tot, fields, B0x, B0y, B0z)
@@ -893,14 +900,15 @@ function ssp_rk3_hybrid_step_2d!(
     )
 
     # Stage 3: f^(n+1) = 1/3 f^n + 2/3 (f^(2) + dt * L(f^(2)))
-    _apply_bc_and_obstacles_2d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer, halo_begin)
+    tok = _apply_halo!(halo_begin)
+    _apply_bc_and_obstacles_2d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
     @optional_timeit timer "Moment Reductions" compute_moments_2d!(fields, pool, basis, grid, n_active; n_floor = n_floor)
     @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field_2d!(
         fields, basis, grid.dx_inv, grid.dy_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
         B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model, electron_mass = electron_mass
     )
-    @optional_timeit timer "Halo Wait" _apply_halo!(halo_wait)
+    @optional_timeit timer "Halo Wait" _apply_halo!(halo_wait, tok)
     post_stage(fields)
     if has_B0
         _update_B_tot!(Bx_tot, By_tot, Bz_tot, fields, B0x, B0y, B0z)
@@ -926,14 +934,15 @@ function ssp_rk3_hybrid_step_2d!(
     )
 
     # Final moment update for diagnostics
-    _apply_bc_and_obstacles_2d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer, halo_begin)
+    tok = _apply_halo!(halo_begin)
+    _apply_bc_and_obstacles_2d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
     @optional_timeit timer "Moment Reductions" compute_moments_2d!(fields, pool, basis, grid, n_active; n_floor = n_floor)
     @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field_2d!(
         fields, basis, grid.dx_inv, grid.dy_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
         B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model, electron_mass = electron_mass
     )
-    @optional_timeit timer "Halo Wait" _apply_halo!(halo_wait)
+    @optional_timeit timer "Halo Wait" _apply_halo!(halo_wait, tok)
     post_stage(fields)
     if electron_model === :cgl
         advance_electron_pressure_cgl!(
@@ -1033,14 +1042,15 @@ function ssp_rk3_hybrid_step_3d!(
     post_stage = PostStage3D(obstacle, grid, basis)
 
     # Stage 1: f^(1) = f^n + dt * L(f^n)
-    _apply_bc_and_obstacles_3d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer, halo_begin)
+    tok = _apply_halo!(halo_begin)
+    _apply_bc_and_obstacles_3d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
     @optional_timeit timer "Moment Reductions" compute_moments_3d!(fields, pool, basis, grid, n_active; n_floor = n_floor)
     @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field_3d!(
         fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
         B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model, electron_mass = electron_mass
     )
-    @optional_timeit timer "Halo Wait" _apply_halo!(halo_wait)
+    @optional_timeit timer "Halo Wait" _apply_halo!(halo_wait, tok)
     post_stage(fields)
     if has_B0
         _update_B_tot!(Bx_tot, By_tot, Bz_tot, fields, B0x, B0y, B0z)
@@ -1061,14 +1071,15 @@ function ssp_rk3_hybrid_step_3d!(
     )
 
     # Stage 2: f^(2) = 3/4 f^n + 1/4 (f^(1) + dt * L(f^(1)))
-    _apply_bc_and_obstacles_3d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer, halo_begin)
+    tok = _apply_halo!(halo_begin)
+    _apply_bc_and_obstacles_3d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
     @optional_timeit timer "Moment Reductions" compute_moments_3d!(fields, pool, basis, grid, n_active; n_floor = n_floor)
     @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field_3d!(
         fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
         B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model, electron_mass = electron_mass
     )
-    @optional_timeit timer "Halo Wait" _apply_halo!(halo_wait)
+    @optional_timeit timer "Halo Wait" _apply_halo!(halo_wait, tok)
     post_stage(fields)
     if has_B0
         _update_B_tot!(Bx_tot, By_tot, Bz_tot, fields, B0x, B0y, B0z)
@@ -1094,14 +1105,15 @@ function ssp_rk3_hybrid_step_3d!(
     )
 
     # Stage 3: f^(n+1) = 1/3 f^n + 2/3 (f^(2) + dt * L(f^(2)))
-    _apply_bc_and_obstacles_3d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer, halo_begin)
+    tok = _apply_halo!(halo_begin)
+    _apply_bc_and_obstacles_3d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
     @optional_timeit timer "Moment Reductions" compute_moments_3d!(fields, pool, basis, grid, n_active; n_floor = n_floor)
     @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field_3d!(
         fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
         B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model, electron_mass = electron_mass
     )
-    @optional_timeit timer "Halo Wait" _apply_halo!(halo_wait)
+    @optional_timeit timer "Halo Wait" _apply_halo!(halo_wait, tok)
     post_stage(fields)
     if has_B0
         _update_B_tot!(Bx_tot, By_tot, Bz_tot, fields, B0x, B0y, B0z)
@@ -1127,14 +1139,15 @@ function ssp_rk3_hybrid_step_3d!(
     )
 
     # Final boundary + obstacle + moment update for diagnostics
-    _apply_bc_and_obstacles_3d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer, halo_begin)
+    tok = _apply_halo!(halo_begin)
+    _apply_bc_and_obstacles_3d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
     @optional_timeit timer "Moment Reductions" compute_moments_3d!(fields, pool, basis, grid, n_active; n_floor = n_floor)
     @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field_3d!(
         fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
         B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model, electron_mass = electron_mass
     )
-    @optional_timeit timer "Halo Wait" _apply_halo!(halo_wait)
+    @optional_timeit timer "Halo Wait" _apply_halo!(halo_wait, tok)
     post_stage(fields)
     if electron_model === :cgl
         advance_electron_pressure_cgl!(
@@ -1217,14 +1230,15 @@ function ssp_rk2_lowstorage_hybrid_step_3d!(
     post_stage = PostStage3D(obstacle, grid, basis)
 
     # Stage 1:
-    _apply_bc_and_obstacles_3d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer, halo_begin)
+    tok = _apply_halo!(halo_begin)
+    _apply_bc_and_obstacles_3d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
     @optional_timeit timer "Moment Reductions" compute_moments_3d!(fields, pool, basis, grid, n_active; n_floor = n_floor)
     @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field_3d!(
         fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
         B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model, electron_mass = electron_mass
     )
-    @optional_timeit timer "Halo Wait" _apply_halo!(halo_wait)
+    @optional_timeit timer "Halo Wait" _apply_halo!(halo_wait, tok)
     post_stage(fields)
     if has_B0
         _update_B_tot!(Bx_tot, By_tot, Bz_tot, fields, B0x, B0y, B0z)
@@ -1245,14 +1259,15 @@ function ssp_rk2_lowstorage_hybrid_step_3d!(
     )
 
     # Stage 2:
-    _apply_bc_and_obstacles_3d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer, halo_begin)
+    tok = _apply_halo!(halo_begin)
+    _apply_bc_and_obstacles_3d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
     @optional_timeit timer "Moment Reductions" compute_moments_3d!(fields, pool, basis, grid, n_active; n_floor = n_floor)
     @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field_3d!(
         fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
         B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model, electron_mass = electron_mass
     )
-    @optional_timeit timer "Halo Wait" _apply_halo!(halo_wait)
+    @optional_timeit timer "Halo Wait" _apply_halo!(halo_wait, tok)
     post_stage(fields)
     if has_B0
         _update_B_tot!(Bx_tot, By_tot, Bz_tot, fields, B0x, B0y, B0z)
@@ -1283,14 +1298,15 @@ function ssp_rk2_lowstorage_hybrid_step_3d!(
     copyto!(pool.f, pool.f0)
 
     # Final moment update for diagnostics
-    _apply_bc_and_obstacles_3d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer, halo_begin)
+    tok = _apply_halo!(halo_begin)
+    _apply_bc_and_obstacles_3d!(fields, pool, basis, grid, n_active, bcs, obstacle, timer)
     @optional_timeit timer "Moment Reductions" compute_moments_3d!(fields, pool, basis, grid, n_active; n_floor = n_floor)
     @optional_timeit timer "Field Solver (Ohm's Law)" compute_ohm_electric_field_3d!(
         fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
         B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model, electron_mass = electron_mass
     )
-    @optional_timeit timer "Halo Wait" _apply_halo!(halo_wait)
+    @optional_timeit timer "Halo Wait" _apply_halo!(halo_wait, tok)
     post_stage(fields)
     if electron_model === :cgl
         advance_electron_pressure_cgl!(

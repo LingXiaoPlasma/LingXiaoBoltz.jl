@@ -184,7 +184,8 @@ function Simulation(
         P::Int = 4,
         Te::Real = 0.0,
         electron_model::Symbol = :isothermal,
-        electron_mass::Real = 0.0
+        electron_mass::Real = 0.0,
+        partition = nothing
     )
     validate_electron_model(electron_model)
     electron_mass >= 0 || throw(ArgumentError("electron_mass must be non-negative (got $electron_mass)"))
@@ -198,13 +199,31 @@ function Simulation(
         actual_Nz = Nz === nothing ? Nx : Nz
         actual_yb = y_bounds === nothing ? x_bounds : y_bounds
         actual_zb = z_bounds === nothing ? x_bounds : z_bounds
+        actual_xb = x_bounds
+        if partition !== nothing
+            # Distributed run: keep the global element size and allocate only the local
+            # subdomain.  A partition covering the whole domain therefore reproduces the
+            # undecomposed grid exactly.
+            dx_g = (x_bounds[2] - x_bounds[1]) / Nx
+            dy_g = (actual_yb[2] - actual_yb[1]) / actual_Ny
+            dz_g = (actual_zb[2] - actual_zb[1]) / actual_Nz
+            x0 = x_bounds[1] + (first(partition.ix_range) - 1) * dx_g
+            y0 = actual_yb[1] + (first(partition.iy_range) - 1) * dy_g
+            z0 = actual_zb[1] + (first(partition.iz_range) - 1) * dz_g
+            Nx = length(partition.ix_range)
+            actual_Ny = length(partition.iy_range)
+            actual_Nz = length(partition.iz_range)
+            actual_xb = (x0, x0 + Nx * dx_g)
+            actual_yb = (y0, y0 + actual_Ny * dy_g)
+            actual_zb = (z0, z0 + actual_Nz * dz_g)
+        end
         res = create_dense_grid_3d3v(
             backend;
             Nx = Nx,
             Ny = actual_Ny,
             Nz = actual_Nz,
             Nv = Nv,
-            x_bounds = x_bounds,
+            x_bounds = actual_xb,
             y_bounds = actual_yb,
             z_bounds = actual_zb,
             v_bounds = v_bounds,

@@ -55,3 +55,29 @@ using VlasovDG
     @test isapprox(sum(sim2.pool.f), 13107.199999999983; rtol = 1.0e-14)
     @test isapprox(sum(sim2.fields.n), 1638.3999999999996; rtol = 1.0e-14)
 end
+
+# M52b slice: a partition covering the whole domain must reproduce the undecomposed
+# grid and trajectory bitwise.  This is the degenerate case of the distributed path,
+# so it guards the local-subdomain allocation before any multi-rank work lands.
+@testset "Partitioned construction matches the undecomposed grid" begin
+    kw = (; dim = 3, Nx = 3, Ny = 2, Nz = 2, Nv = (2, 2, 2),
+        x_bounds = (0.0, 3.0), y_bounds = (0.0, 2.0), z_bounds = (0.0, 2.0),
+        v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0)))
+
+    plain = Simulation(CPU(); kw...)
+    part = create_domain_partition_3d(0, 1, 1, 1, 3, 2, 2)
+    dist = Simulation(CPU(); kw..., partition = part)
+
+    @test size(dist.pool.f) == size(plain.pool.f)
+    @test dist.grid.xmin == plain.grid.xmin
+    @test dist.grid.dx == plain.grid.dx
+
+    for s in (plain, dist)
+        s.pool.f .= 0.1
+        for _ in 1:3
+            step!(s; dt = 1.0e-3)
+        end
+    end
+    @test dist.pool.f == plain.pool.f
+    @test dist.fields.n == plain.fields.n
+end
