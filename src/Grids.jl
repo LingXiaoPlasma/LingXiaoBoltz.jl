@@ -83,17 +83,17 @@ end
 
 Allocate electromagnetic fields and moment arrays for `Nx` spatial elements on `backend`.
 """
-function allocate_fields_1d(backend, Nx::Int; FTF::Type = Float64, Bx::Real = 1.0)
-    By = KernelAbstractions.zeros(backend, FTF, 4, Nx)
-    Bz = KernelAbstractions.zeros(backend, FTF, 4, Nx)
-    Ex = KernelAbstractions.zeros(backend, FTF, 4, Nx)
-    Ey = KernelAbstractions.zeros(backend, FTF, 4, Nx)
-    Ez = KernelAbstractions.zeros(backend, FTF, 4, Nx)
-    n = KernelAbstractions.zeros(backend, FTF, 4, Nx)
-    ux = KernelAbstractions.zeros(backend, FTF, 4, Nx)
-    uy = KernelAbstractions.zeros(backend, FTF, 4, Nx)
-    uz = KernelAbstractions.zeros(backend, FTF, 4, Nx)
-    Pe = KernelAbstractions.zeros(backend, FTF, 4, Nx)
+function allocate_fields_1d(backend, Nx::Int; FTF::Type = Float64, Bx::Real = 1.0, P::Int = 4)
+    By = KernelAbstractions.zeros(backend, FTF, P, Nx)
+    Bz = KernelAbstractions.zeros(backend, FTF, P, Nx)
+    Ex = KernelAbstractions.zeros(backend, FTF, P, Nx)
+    Ey = KernelAbstractions.zeros(backend, FTF, P, Nx)
+    Ez = KernelAbstractions.zeros(backend, FTF, P, Nx)
+    n = KernelAbstractions.zeros(backend, FTF, P, Nx)
+    ux = KernelAbstractions.zeros(backend, FTF, P, Nx)
+    uy = KernelAbstractions.zeros(backend, FTF, P, Nx)
+    uz = KernelAbstractions.zeros(backend, FTF, P, Nx)
+    Pe = KernelAbstractions.zeros(backend, FTF, P, Nx)
 
     return HybridFields1D{FTF, typeof(By)}(FTF(Bx), By, Bz, Ex, Ey, Ez, n, ux, uy, uz, Pe)
 end
@@ -117,8 +117,10 @@ function create_dense_grid_1d3v(
         qm::Real = 1.0,
         periodic_x::Bool = true,
         periodic_v::Bool = false,
-        low_storage::Bool = false
+        low_storage::Bool = false,
+        P::Int = 4
     )
+    P >= 2 || throw(ArgumentError("P must be at least 2, got $P"))
     nvx, nvy, nvz = Nv isa Int ? (Nv, Nv, Nv) : Nv
 
     vb = v_bounds isa Tuple{Real, Real} ? (v_bounds, v_bounds, v_bounds) : v_bounds
@@ -220,14 +222,14 @@ function create_dense_grid_1d3v(
     end
 
     # Allocate device memory
-    f = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, total_blocks)
-    f0 = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, total_blocks)
+    f = KernelAbstractions.zeros(backend, FT, P, P, P, P, total_blocks)
+    f0 = KernelAbstractions.zeros(backend, FT, P, P, P, P, total_blocks)
     rhs = low_storage ? KernelAbstractions.zeros(backend, FT, 0, 0, 0, 0, 0) :
-        KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, total_blocks)
+        KernelAbstractions.zeros(backend, FT, P, P, P, P, total_blocks)
 
 
-    f_bc_left = KernelAbstractions.zeros(backend, FT, 4, 4, 4, total_blocks)
-    f_bc_right = KernelAbstractions.zeros(backend, FT, 4, 4, 4, total_blocks)
+    f_bc_left = KernelAbstractions.zeros(backend, FT, P, P, P, total_blocks)
+    f_bc_right = KernelAbstractions.zeros(backend, FT, P, P, P, total_blocks)
 
     block_coords = KernelAbstractions.allocate(backend, Int32, 4, total_blocks)
     KernelAbstractions.copyto!(backend, block_coords, coords_host)
@@ -236,7 +238,7 @@ function create_dense_grid_1d3v(
     KernelAbstractions.copyto!(backend, neighbors, neighbors_host)
 
     pool = PhaseSpacePool1D3V(f, f0, rhs, block_coords, neighbors, f_bc_left, f_bc_right)
-    fields = allocate_fields_1d(backend, Nx; FTF = FTF, Bx = Bx)
+    fields = allocate_fields_1d(backend, Nx; FTF = FTF, Bx = Bx, P = P)
 
     # Empty free list for dense grid
     free_list = KernelAbstractions.zeros(backend, Int32, 0)

@@ -21,34 +21,37 @@ du_dx = (2 / Δx) [ D_x u + surface_sat_x ]
 function spatial_derivative_gll_3d_x!(
         du_dx::AbstractArray{FT, 6},
         u::AbstractArray{FT, 6},
-        basis::GLLBasis4,
+        basis::GLLBasis,
         dx_inv::Real;
         periodic::Bool = true
     ) where {FT}
     Nx, Ny, Nz = size(u, 4), size(u, 5), size(u, 6)
+    P = length(basis.ξ)
     D = basis.D
     w_inv = basis.w_inv
     dx2 = FT(2 * dx_inv)
 
-    for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx, az in 1:4, ay in 1:4
+    for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx, az in 1:P, ay in 1:P
         ix_p = ix < Nx ? ix + 1 : (periodic ? 1 : 0)
         ix_m = ix > 1 ? ix - 1 : (periodic ? Nx : 0)
 
-        u_4 = u[4, ay, az, ix, iy, iz]
+        u_4 = u[P, ay, az, ix, iy, iz]
         u_R_ext = ix_p > 0 ? u[1, ay, az, ix_p, iy, iz] : u_4
         flux_jump_R = FT(0.5) * (u_R_ext - u_4)
 
         u_1 = u[1, ay, az, ix, iy, iz]
-        u_L_ext = ix_m > 0 ? u[4, ay, az, ix_m, iy, iz] : u_1
+        u_L_ext = ix_m > 0 ? u[P, ay, az, ix_m, iy, iz] : u_1
         flux_jump_L = FT(0.5) * (u_L_ext - u_1)
 
-        for ax in 1:4
-            vol = D[ax, 1] * u[1, ay, az, ix, iy, iz] + D[ax, 2] * u[2, ay, az, ix, iy, iz] +
-                D[ax, 3] * u[3, ay, az, ix, iy, iz] + D[ax, 4] * u[4, ay, az, ix, iy, iz]
+        for ax in 1:P
+            vol = zero(FT)
+            for m in 1:P
+                vol += D[ax, m] * u[m, ay, az, ix, iy, iz]
+            end
 
             sat = zero(FT)
-            if ax == 4
-                sat += flux_jump_R * w_inv[4]
+            if ax == P
+                sat += flux_jump_R * w_inv[P]
             elseif ax == 1
                 sat -= flux_jump_L * w_inv[1]
             end
@@ -67,34 +70,37 @@ Compute ∂u/∂y on 3D GLL hexahedral elements.
 function spatial_derivative_gll_3d_y!(
         du_dy::AbstractArray{FT, 6},
         u::AbstractArray{FT, 6},
-        basis::GLLBasis4,
+        basis::GLLBasis,
         dy_inv::Real;
         periodic::Bool = true
     ) where {FT}
     Nx, Ny, Nz = size(u, 4), size(u, 5), size(u, 6)
+    P = length(basis.ξ)
     D = basis.D
     w_inv = basis.w_inv
     dy2 = FT(2 * dy_inv)
 
-    for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx, az in 1:4, ax in 1:4
+    for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx, az in 1:P, ax in 1:P
         iy_p = iy < Ny ? iy + 1 : (periodic ? 1 : 0)
         iy_m = iy > 1 ? iy - 1 : (periodic ? Ny : 0)
 
-        u_4 = u[ax, 4, az, ix, iy, iz]
+        u_4 = u[ax, P, az, ix, iy, iz]
         u_T_ext = iy_p > 0 ? u[ax, 1, az, ix, iy_p, iz] : u_4
         flux_jump_T = FT(0.5) * (u_T_ext - u_4)
 
         u_1 = u[ax, 1, az, ix, iy, iz]
-        u_B_ext = iy_m > 0 ? u[ax, 4, az, ix, iy_m, iz] : u_1
+        u_B_ext = iy_m > 0 ? u[ax, P, az, ix, iy_m, iz] : u_1
         flux_jump_B = FT(0.5) * (u_B_ext - u_1)
 
-        for ay in 1:4
-            vol = D[ay, 1] * u[ax, 1, az, ix, iy, iz] + D[ay, 2] * u[ax, 2, az, ix, iy, iz] +
-                D[ay, 3] * u[ax, 3, az, ix, iy, iz] + D[ay, 4] * u[ax, 4, az, ix, iy, iz]
+        for ay in 1:P
+            vol = zero(FT)
+            for m in 1:P
+                vol += D[ay, m] * u[ax, m, az, ix, iy, iz]
+            end
 
             sat = zero(FT)
-            if ay == 4
-                sat += flux_jump_T * w_inv[4]
+            if ay == P
+                sat += flux_jump_T * w_inv[P]
             elseif ay == 1
                 sat -= flux_jump_B * w_inv[1]
             end
@@ -113,34 +119,37 @@ Compute ∂u/∂z on 3D GLL hexahedral elements.
 function spatial_derivative_gll_3d_z!(
         du_dz::AbstractArray{FT, 6},
         u::AbstractArray{FT, 6},
-        basis::GLLBasis4,
+        basis::GLLBasis,
         dz_inv::Real;
         periodic::Bool = true
     ) where {FT}
     Nx, Ny, Nz = size(u, 4), size(u, 5), size(u, 6)
+    P = length(basis.ξ)
     D = basis.D
     w_inv = basis.w_inv
     dz2 = FT(2 * dz_inv)
 
-    for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx, ay in 1:4, ax in 1:4
+    for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx, ay in 1:P, ax in 1:P
         iz_p = iz < Nz ? iz + 1 : (periodic ? 1 : 0)
         iz_m = iz > 1 ? iz - 1 : (periodic ? Nz : 0)
 
-        u_4 = u[ax, ay, 4, ix, iy, iz]
+        u_4 = u[ax, ay, P, ix, iy, iz]
         u_F_ext = iz_p > 0 ? u[ax, ay, 1, ix, iy, iz_p] : u_4
         flux_jump_F = FT(0.5) * (u_F_ext - u_4)
 
         u_1 = u[ax, ay, 1, ix, iy, iz]
-        u_K_ext = iz_m > 0 ? u[ax, ay, 4, ix, iy, iz_m] : u_1
+        u_K_ext = iz_m > 0 ? u[ax, ay, P, ix, iy, iz_m] : u_1
         flux_jump_K = FT(0.5) * (u_K_ext - u_1)
 
-        for az in 1:4
-            vol = D[az, 1] * u[ax, ay, 1, ix, iy, iz] + D[az, 2] * u[ax, ay, 2, ix, iy, iz] +
-                D[az, 3] * u[ax, ay, 3, ix, iy, iz] + D[az, 4] * u[ax, ay, 4, ix, iy, iz]
+        for az in 1:P
+            vol = zero(FT)
+            for m in 1:P
+                vol += D[az, m] * u[ax, ay, m, ix, iy, iz]
+            end
 
             sat = zero(FT)
-            if az == 4
-                sat += flux_jump_F * w_inv[4]
+            if az == P
+                sat += flux_jump_F * w_inv[P]
             elseif az == 1
                 sat -= flux_jump_K * w_inv[1]
             end
@@ -160,7 +169,7 @@ with 3D curl: J = ∇ × B1 = (∂Bz/∂y - ∂By/∂z, ∂Bx/∂z - ∂Bz/∂x,
 """
 function compute_ohm_electric_field_3d!(
         fields::HybridFields3D{FTF},
-        basis::GLLBasis4,
+        basis::GLLBasis,
         dx_inv::Real,
         dy_inv::Real,
         dz_inv::Real;
@@ -200,7 +209,8 @@ function compute_ohm_electric_field_3d!(
     Te_val = FTF(Te)
     eta_val = FTF(eta)
 
-    for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx, az in 1:4, ay in 1:4, ax in 1:4
+    P = length(basis.ξ)
+    for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx, az in 1:P, ay in 1:P, ax in 1:P
         n_val = fields.n[ax, ay, az, ix, iy, iz]
         # Regularized Hall weighting: w_hall = n / (n^2 + n_floor) which behaves as 1/n for n >> n_floor and -> 0 for n -> 0
         w_hall = n_val > zero(FTF) ? FTF(n_val / (n_val^2 + floor_val)) : zero(FTF)
@@ -266,7 +276,7 @@ function faraday_glm_rhs_3d!(
         dBz::AbstractArray{FTF, 6},
         dpsi::AbstractArray{FTF, 6},
         fields::HybridFields3D{FTF},
-        basis::GLLBasis4,
+        basis::GLLBasis,
         grid::PhaseGrid3D3V;
         periodic::Bool = true
     ) where {FTF}
@@ -317,7 +327,7 @@ Subcycle 3D Faraday's law + GLM and Generalized Ohm's law over macro time step `
 """
 function solve_fields_subcycled_3d!(
         fields::HybridFields3D{FTF},
-        basis::GLLBasis4,
+        basis::GLLBasis,
         grid::PhaseGrid3D3V,
         dt_macro::Real;
         n_sub::Int = 5,

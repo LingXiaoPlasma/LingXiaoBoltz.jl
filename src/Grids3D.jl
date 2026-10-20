@@ -88,19 +88,19 @@ Adapt.@adapt_structure PhaseSpacePool3D3V
 
 Allocate all macroscopic 3D electromagnetic fields and moments on target backend.
 """
-function allocate_fields_3d(backend, Nx::Integer, Ny::Integer, Nz::Integer; FTF::Type = Float64)
-    Bx = KernelAbstractions.zeros(backend, FTF, 4, 4, 4, Nx, Ny, Nz)
-    By = KernelAbstractions.zeros(backend, FTF, 4, 4, 4, Nx, Ny, Nz)
-    Bz = KernelAbstractions.zeros(backend, FTF, 4, 4, 4, Nx, Ny, Nz)
-    psi = KernelAbstractions.zeros(backend, FTF, 4, 4, 4, Nx, Ny, Nz)
-    Ex = KernelAbstractions.zeros(backend, FTF, 4, 4, 4, Nx, Ny, Nz)
-    Ey = KernelAbstractions.zeros(backend, FTF, 4, 4, 4, Nx, Ny, Nz)
-    Ez = KernelAbstractions.zeros(backend, FTF, 4, 4, 4, Nx, Ny, Nz)
-    n = KernelAbstractions.ones(backend, FTF, 4, 4, 4, Nx, Ny, Nz)
-    ux = KernelAbstractions.zeros(backend, FTF, 4, 4, 4, Nx, Ny, Nz)
-    uy = KernelAbstractions.zeros(backend, FTF, 4, 4, 4, Nx, Ny, Nz)
-    uz = KernelAbstractions.zeros(backend, FTF, 4, 4, 4, Nx, Ny, Nz)
-    Pe = KernelAbstractions.zeros(backend, FTF, 4, 4, 4, Nx, Ny, Nz)
+function allocate_fields_3d(backend, Nx::Integer, Ny::Integer, Nz::Integer; FTF::Type = Float64, P::Int = 4)
+    Bx = KernelAbstractions.zeros(backend, FTF, P, P, P, Nx, Ny, Nz)
+    By = KernelAbstractions.zeros(backend, FTF, P, P, P, Nx, Ny, Nz)
+    Bz = KernelAbstractions.zeros(backend, FTF, P, P, P, Nx, Ny, Nz)
+    psi = KernelAbstractions.zeros(backend, FTF, P, P, P, Nx, Ny, Nz)
+    Ex = KernelAbstractions.zeros(backend, FTF, P, P, P, Nx, Ny, Nz)
+    Ey = KernelAbstractions.zeros(backend, FTF, P, P, P, Nx, Ny, Nz)
+    Ez = KernelAbstractions.zeros(backend, FTF, P, P, P, Nx, Ny, Nz)
+    n = KernelAbstractions.ones(backend, FTF, P, P, P, Nx, Ny, Nz)
+    ux = KernelAbstractions.zeros(backend, FTF, P, P, P, Nx, Ny, Nz)
+    uy = KernelAbstractions.zeros(backend, FTF, P, P, P, Nx, Ny, Nz)
+    uz = KernelAbstractions.zeros(backend, FTF, P, P, P, Nx, Ny, Nz)
+    Pe = KernelAbstractions.zeros(backend, FTF, P, P, P, Nx, Ny, Nz)
 
     return HybridFields3D(Bx, By, Bz, psi, Ex, Ey, Ez, n, ux, uy, uz, Pe)
 end
@@ -129,8 +129,10 @@ function create_dense_grid_3d3v(
         periodic_y::Bool = true,
         periodic_z::Bool = true,
         periodic_v::Bool = false,
-        low_storage::Bool = false
+        low_storage::Bool = false,
+        P::Int = 4
     )
+    P >= 2 || throw(ArgumentError("P must be at least 2, got $P"))
     nvx, nvy, nvz = Nv isa Integer ? (Nv, Nv, Nv) : Nv
     vb = v_bounds isa NTuple{2, Real} ? (v_bounds, v_bounds, v_bounds) : v_bounds
 
@@ -155,17 +157,17 @@ function create_dense_grid_3d3v(
 
     total_blocks = Nx * Ny * Nz * nvx * nvy * nvz
 
-    f = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, 4, total_blocks)
-    f0 = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, 4, total_blocks)
+    f = KernelAbstractions.zeros(backend, FT, P, P, P, P, P, P, total_blocks)
+    f0 = KernelAbstractions.zeros(backend, FT, P, P, P, P, P, P, total_blocks)
     rhs = low_storage ? KernelAbstractions.zeros(backend, FT, 0, 0, 0, 0, 0, 0, 0) :
-        KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, 4, total_blocks)
+        KernelAbstractions.zeros(backend, FT, P, P, P, P, P, P, total_blocks)
 
-    f_bc_x_left = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, total_blocks)
-    f_bc_x_right = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, total_blocks)
-    f_bc_y_left = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, total_blocks)
-    f_bc_y_right = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, total_blocks)
-    f_bc_z_left = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, total_blocks)
-    f_bc_z_right = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, total_blocks)
+    f_bc_x_left = KernelAbstractions.zeros(backend, FT, P, P, P, P, P, total_blocks)
+    f_bc_x_right = KernelAbstractions.zeros(backend, FT, P, P, P, P, P, total_blocks)
+    f_bc_y_left = KernelAbstractions.zeros(backend, FT, P, P, P, P, P, total_blocks)
+    f_bc_y_right = KernelAbstractions.zeros(backend, FT, P, P, P, P, P, total_blocks)
+    f_bc_z_left = KernelAbstractions.zeros(backend, FT, P, P, P, P, P, total_blocks)
+    f_bc_z_right = KernelAbstractions.zeros(backend, FT, P, P, P, P, P, total_blocks)
 
     block_coords_h = Matrix{Int32}(undef, 6, total_blocks)
     neighbors_h = zeros(Int32, 12, total_blocks)
@@ -232,7 +234,7 @@ function create_dense_grid_3d3v(
         f, f0, rhs, block_coords, neighbors,
         f_bc_x_left, f_bc_x_right, f_bc_y_left, f_bc_y_right, f_bc_z_left, f_bc_z_right
     )
-    fields = allocate_fields_3d(backend, Nx, Ny, Nz; FTF = FTF)
+    fields = allocate_fields_3d(backend, Nx, Ny, Nz; FTF = FTF, P = P)
     free_list = KernelAbstractions.zeros(backend, Int32, 0)
     mgr = BlockManager(total_blocks, total_blocks, free_list)
 

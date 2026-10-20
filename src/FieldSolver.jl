@@ -17,11 +17,12 @@ Uses strong DG-GLL form with central interface flux.
 function spatial_derivative_gll!(
         dU::AbstractMatrix{FT},
         U::AbstractMatrix{FT},
-        basis::GLLBasis4,
+        basis::GLLBasis,
         dx_inv::Real;
         periodic::Bool = true
     ) where {FT}
     Nx = size(U, 2)
+    P = length(basis.ξ)
     D = basis.D
     w_inv = basis.w_inv
     factor = FT(2 * dx_inv)
@@ -31,26 +32,29 @@ function spatial_derivative_gll!(
         ix_p = ix < Nx ? ix + 1 : (periodic ? 1 : 0)
         ix_m = ix > 1 ? ix - 1 : (periodic ? Nx : 0)
 
-        # Traces at right face (α = 4)
-        u_4 = U[4, ix]
+        # Traces at right face (α = P)
+        u_4 = U[P, ix]
         u_R_ext = ix_p > 0 ? U[1, ix_p] : u_4
         # Central flux jump
         flux_jump_R = FT(0.5) * (u_R_ext - u_4)
 
         # Traces at left face (α = 1)
         u_1 = U[1, ix]
-        u_L_ext = ix_m > 0 ? U[4, ix_m] : u_1
+        u_L_ext = ix_m > 0 ? U[P, ix_m] : u_1
         # Central flux jump
         flux_jump_L = FT(0.5) * (u_L_ext - u_1)
 
-        for α in 1:4
+        for α in 1:P
             # Volume derivative
-            vol = D[α, 1] * U[1, ix] + D[α, 2] * U[2, ix] + D[α, 3] * U[3, ix] + D[α, 4] * U[4, ix]
+            vol = zero(FT)
+            for m in 1:P
+                vol += D[α, m] * U[m, ix]
+            end
 
             # Boundary SAT penalties
             sat = zero(FT)
-            if α == 4
-                sat += flux_jump_R * w_inv[4]
+            if α == P
+                sat += flux_jump_R * w_inv[P]
             elseif α == 1
                 sat -= flux_jump_L * w_inv[1]
             end
@@ -69,7 +73,7 @@ E = -u_i × B + (J × B) / n - ∇Pe / n + η J
 """
 function compute_ohm_electric_field!(
         fields::HybridFields1D{FTF},
-        basis::GLLBasis4,
+        basis::GLLBasis,
         dx_inv::Real;
         Te::Real = 0.0,
         eta::Real = 0.0,
@@ -93,7 +97,8 @@ function compute_ohm_electric_field!(
     Te_val = FTF(Te)
     eta_val = FTF(eta)
 
-    for ix in 1:Nx, α in 1:4
+    P = length(basis.ξ)
+    for ix in 1:Nx, α in 1:P
         n_safe = max(fields.n[α, ix], floor_val)
         inv_n = inv(n_safe)
 
@@ -150,7 +155,7 @@ function faraday_rhs!(
         dBz::AbstractMatrix{FTF},
         Ez::AbstractMatrix{FTF},
         Ey::AbstractMatrix{FTF},
-        basis::GLLBasis4,
+        basis::GLLBasis,
         dx_inv::Real;
         periodic::Bool = true
     ) where {FTF}
@@ -168,7 +173,7 @@ Ion moments (n, u) remain frozen during the subcycling.
 """
 function solve_fields_subcycled!(
         fields::HybridFields1D{FTF},
-        basis::GLLBasis4,
+        basis::GLLBasis,
         dx_inv::Real,
         dt_macro::Real;
         n_sub::Int = 5,

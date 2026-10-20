@@ -20,34 +20,37 @@ du_dx = (2 / Δx) [ Dw_x u + surface_flux_x ]
 function spatial_derivative_gll_2d_x!(
         du_dx::AbstractArray{FT, 4},
         u::AbstractArray{FT, 4},
-        basis::GLLBasis4,
+        basis::GLLBasis,
         dx_inv::Real;
         periodic::Bool = true
     ) where {FT}
     Nx, Ny = size(u, 3), size(u, 4)
+    P = length(basis.ξ)
     D = basis.D
     w_inv = basis.w_inv
     dx2 = FT(2 * dx_inv)
 
-    for iy in 1:Ny, ix in 1:Nx, ay in 1:4
+    for iy in 1:Ny, ix in 1:Nx, ay in 1:P
         ix_p = ix < Nx ? ix + 1 : (periodic ? 1 : 0)
         ix_m = ix > 1 ? ix - 1 : (periodic ? Nx : 0)
 
-        u_4 = u[4, ay, ix, iy]
+        u_4 = u[P, ay, ix, iy]
         u_R_ext = ix_p > 0 ? u[1, ay, ix_p, iy] : u_4
         flux_jump_R = FT(0.5) * (u_R_ext - u_4)
 
         u_1 = u[1, ay, ix, iy]
-        u_L_ext = ix_m > 0 ? u[4, ay, ix_m, iy] : u_1
+        u_L_ext = ix_m > 0 ? u[P, ay, ix_m, iy] : u_1
         flux_jump_L = FT(0.5) * (u_L_ext - u_1)
 
-        for ax in 1:4
-            vol = D[ax, 1] * u[1, ay, ix, iy] + D[ax, 2] * u[2, ay, ix, iy] +
-                D[ax, 3] * u[3, ay, ix, iy] + D[ax, 4] * u[4, ay, ix, iy]
+        for ax in 1:P
+            vol = zero(FT)
+            for m in 1:P
+                vol += D[ax, m] * u[m, ay, ix, iy]
+            end
 
             sat = zero(FT)
-            if ax == 4
-                sat += flux_jump_R * w_inv[4]
+            if ax == P
+                sat += flux_jump_R * w_inv[P]
             elseif ax == 1
                 sat -= flux_jump_L * w_inv[1]
             end
@@ -67,34 +70,37 @@ du_dy = (2 / Δy) [ D_y u + surface_sat_y ]
 function spatial_derivative_gll_2d_y!(
         du_dy::AbstractArray{FT, 4},
         u::AbstractArray{FT, 4},
-        basis::GLLBasis4,
+        basis::GLLBasis,
         dy_inv::Real;
         periodic::Bool = true
     ) where {FT}
     Nx, Ny = size(u, 3), size(u, 4)
+    P = length(basis.ξ)
     D = basis.D
     w_inv = basis.w_inv
     dy2 = FT(2 * dy_inv)
 
-    for iy in 1:Ny, ix in 1:Nx, ax in 1:4
+    for iy in 1:Ny, ix in 1:Nx, ax in 1:P
         iy_p = iy < Ny ? iy + 1 : (periodic ? 1 : 0)
         iy_m = iy > 1 ? iy - 1 : (periodic ? Ny : 0)
 
-        u_4 = u[ax, 4, ix, iy]
+        u_4 = u[ax, P, ix, iy]
         u_T_ext = iy_p > 0 ? u[ax, 1, ix, iy_p] : u_4
         flux_jump_T = FT(0.5) * (u_T_ext - u_4)
 
         u_1 = u[ax, 1, ix, iy]
-        u_B_ext = iy_m > 0 ? u[ax, 4, ix, iy_m] : u_1
+        u_B_ext = iy_m > 0 ? u[ax, P, ix, iy_m] : u_1
         flux_jump_B = FT(0.5) * (u_B_ext - u_1)
 
-        for ay in 1:4
-            vol = D[ay, 1] * u[ax, 1, ix, iy] + D[ay, 2] * u[ax, 2, ix, iy] +
-                D[ay, 3] * u[ax, 3, ix, iy] + D[ay, 4] * u[ax, 4, ix, iy]
+        for ay in 1:P
+            vol = zero(FT)
+            for m in 1:P
+                vol += D[ay, m] * u[ax, m, ix, iy]
+            end
 
             sat = zero(FT)
-            if ay == 4
-                sat += flux_jump_T * w_inv[4]
+            if ay == P
+                sat += flux_jump_T * w_inv[P]
             elseif ay == 1
                 sat -= flux_jump_B * w_inv[1]
             end
@@ -114,7 +120,7 @@ with 2D curl: J = ∇ × B = (∂Bz/∂y, -∂Bz/∂x, ∂By/∂x - ∂Bx/∂y).
 """
 function compute_ohm_electric_field_2d!(
         fields::HybridFields2D{FTF},
-        basis::GLLBasis4,
+        basis::GLLBasis,
         dx_inv::Real,
         dy_inv::Real;
         Te::Real = 0.0,
@@ -147,7 +153,8 @@ function compute_ohm_electric_field_2d!(
     Te_val = FTF(Te)
     eta_val = FTF(eta)
 
-    for iy in 1:Ny, ix in 1:Nx, ay in 1:4, ax in 1:4
+    P = length(basis.ξ)
+    for iy in 1:Ny, ix in 1:Nx, ay in 1:P, ax in 1:P
         n_val = fields.n[ax, ay, ix, iy]
         w_hall = n_val > zero(FTF) ? FTF(n_val / (n_val^2 + floor_val)) : zero(FTF)
 
@@ -211,7 +218,7 @@ function faraday_glm_rhs_2d!(
         dBz::AbstractArray{FTF, 4},
         dpsi::AbstractArray{FTF, 4},
         fields::HybridFields2D{FTF},
-        basis::GLLBasis4,
+        basis::GLLBasis,
         grid::PhaseGrid2D3V;
         periodic::Bool = true
     ) where {FTF}
@@ -253,7 +260,7 @@ Subcycle 2D Faraday's law + GLM and Generalized Ohm's law over macro time step `
 """
 function solve_fields_subcycled_2d!(
         fields::HybridFields2D{FTF},
-        basis::GLLBasis4,
+        basis::GLLBasis,
         grid::PhaseGrid2D3V,
         dt_macro::Real;
         n_sub::Int = 5,

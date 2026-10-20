@@ -44,7 +44,7 @@ end
 Compute the stable explicit time step for the 4D unsplit Vlasov solver.
 Δt_V = [C_cfl / (2p + 1)] * [ v_max / Δx + ∑ (a_max,d / Δv_d) ]⁻¹
 """
-function compute_vlasov_dt(grid::PhaseGrid1D3V{FT}, fields::HybridFields1D, basis::GLLBasis4{FT}; c_cfl::Real = 0.3, p::Int = 3) where {FT}
+function compute_vlasov_dt(grid::PhaseGrid1D3V{FT}, fields::HybridFields1D, basis::GLLBasis; c_cfl::Real = 0.3, p::Int = length(basis.ξ) - 1) where {FT}
     v_abs_max = max(abs(grid.vmin[1]), abs(grid.vmin[2]), abs(grid.vmin[3]))
     emax = max(maximum(abs, fields.Ex), maximum(abs, fields.Ey), maximum(abs, fields.Ez))
     bmax = max(abs(grid.Bx), maximum(abs, fields.By), maximum(abs, fields.Bz))
@@ -63,7 +63,7 @@ function compute_vlasov_dt(grid::PhaseGrid1D3V{FT}, fields::HybridFields1D, basi
 end
 
 """
-    compute_vlasov_dt(grid::PhaseGrid2D3V, fields::HybridFields2D, basis::GLLBasis4; c_cfl=0.3, p=3, B0x=nothing, B0y=nothing, B0z=nothing)
+    compute_vlasov_dt(grid::PhaseGrid2D3V, fields::HybridFields2D, basis::GLLBasis; c_cfl=0.3, p=length(basis.ξ) - 1, B0x=nothing, B0y=nothing, B0z=nothing)
 
 Compute the stable explicit time step for the 5D (2D3V) unsplit Vlasov solver:
 Δt_V = [C_cfl / (2p + 1)] * [ v_max (1/Δx + 1/Δy) + ∑ (a_max,d / Δv_d) ]⁻¹
@@ -71,9 +71,9 @@ Compute the stable explicit time step for the 5D (2D3V) unsplit Vlasov solver:
 function compute_vlasov_dt(
         grid::PhaseGrid2D3V{FT},
         fields::HybridFields2D,
-        basis::GLLBasis4{FT};
+        basis::GLLBasis;
         c_cfl::Real = 0.3,
-        p::Int = 3,
+        p::Int = length(basis.ξ) - 1,
         B0x::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
         B0y::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
         B0z::Union{Nothing, AbstractArray{<:Real, 4}} = nothing
@@ -107,7 +107,7 @@ function compute_vlasov_dt(
 end
 
 """
-    compute_vlasov_dt(grid::PhaseGrid3D3V, fields::HybridFields3D, basis::GLLBasis4; c_cfl=0.3, p=3, B0x=nothing, B0y=nothing, B0z=nothing)
+    compute_vlasov_dt(grid::PhaseGrid3D3V, fields::HybridFields3D, basis::GLLBasis; c_cfl=0.3, p=length(basis.ξ) - 1, B0x=nothing, B0y=nothing, B0z=nothing)
 
 Compute the stable explicit time step for the 6D (3D3V) unsplit Vlasov solver:
 Δt_V = [C_cfl / (2p + 1)] * [ v_max (1/Δx + 1/Δy + 1/Δz) + ∑ (a_max,d / Δv_d) ]⁻¹
@@ -115,9 +115,9 @@ Compute the stable explicit time step for the 6D (3D3V) unsplit Vlasov solver:
 function compute_vlasov_dt(
         grid::PhaseGrid3D3V{FT},
         fields::HybridFields3D,
-        basis::GLLBasis4{FT};
+        basis::GLLBasis;
         c_cfl::Real = 0.3,
-        p::Int = 3,
+        p::Int = length(basis.ξ) - 1,
         B0x::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
         B0y::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
         B0z::Union{Nothing, AbstractArray{<:Real, 6}} = nothing
@@ -158,7 +158,7 @@ Pure Vlasov time step with frozen fields.
 function ssp_rk3_vlasov_step!(
         pool::PhaseSpacePool1D3V{A5},
         fields::HybridFields1D,
-        basis::GLLBasis4{FT},
+        basis::GLLBasis,
         grid::PhaseGrid1D3V{FT},
         mgr::BlockManager;
         dt::Real,
@@ -218,7 +218,7 @@ Uses SSP-RK3 with subcycled Faraday/Ohm solver.
 function ssp_rk3_hybrid_step!(
         pool::PhaseSpacePool1D3V,
         fields::HybridFields1D{FTF},
-        basis::GLLBasis4{FT},
+        basis::GLLBasis,
         grid::PhaseGrid1D3V{FT},
         mgr::BlockManager;
         dt::Real,
@@ -304,7 +304,7 @@ Stage 2: f0 = 0.5 * f0 + 0.5 * f + 0.5 * dt * L(f); copyto!(f, f0)
 function ssp_rk2_lowstorage_vlasov_step!(
         pool::PhaseSpacePool1D3V{A5},
         fields::HybridFields1D,
-        basis::GLLBasis4{FT},
+        basis::GLLBasis,
         grid::PhaseGrid1D3V{FT},
         mgr::BlockManager;
         dt::Real,
@@ -355,7 +355,7 @@ Operates with strictly 2 memory registers (pool.f and pool.f0), reducing global 
 function ssp_rk2_lowstorage_hybrid_step!(
         pool::PhaseSpacePool1D3V,
         fields::HybridFields1D{FTF},
-        basis::GLLBasis4{FT},
+        basis::GLLBasis,
         grid::PhaseGrid1D3V{FT},
         mgr::BlockManager;
         dt::Real,
@@ -428,7 +428,7 @@ Operates with strictly 2 memory registers (`pool.f` and `pool.f0`).
 function ssp_rk2_lowstorage_poisson_step!(
         pool::PhaseSpacePool1D3V,
         fields::HybridFields1D{FTF},
-        basis::GLLBasis4{FT},
+        basis::GLLBasis,
         grid::PhaseGrid1D3V{FT},
         mgr::BlockManager;
         dt::Real,
@@ -480,7 +480,7 @@ Low-storage 2-register SSP-RK2 hybrid kinetic-fluid step in 2D3V phase space.
 function ssp_rk2_lowstorage_hybrid_step_2d!(
         pool::PhaseSpacePool2D3V,
         fields::HybridFields2D{FTF},
-        basis::GLLBasis4{FT},
+        basis::GLLBasis,
         grid::PhaseGrid2D3V{FT},
         mgr::BlockManager;
         dt::Real,
@@ -629,7 +629,7 @@ background magnetic field splitting, outer domain boundary conditions, and immer
 function ssp_rk3_hybrid_step_2d!(
         pool::PhaseSpacePool2D3V,
         fields::HybridFields2D{FTF},
-        basis::GLLBasis4{FT},
+        basis::GLLBasis,
         grid::PhaseGrid2D3V{FT},
         mgr::BlockManager;
         dt::Real,
@@ -802,7 +802,7 @@ end
 
 Convenience overload automatically wrapping active elements into a BlockManager.
 """
-ssp_rk2_lowstorage_hybrid_step_2d!(pool::PhaseSpacePool2D3V, fields::HybridFields2D, basis::GLLBasis4, grid::PhaseGrid2D3V, dt::Real; kwargs...) =
+ssp_rk2_lowstorage_hybrid_step_2d!(pool::PhaseSpacePool2D3V, fields::HybridFields2D, basis::GLLBasis, grid::PhaseGrid2D3V, dt::Real; kwargs...) =
     ssp_rk2_lowstorage_hybrid_step_2d!(pool, fields, basis, grid, BlockManager(size(pool.f, 6), size(pool.f, 6), Int32[]); dt = dt, kwargs...)
 
 """
@@ -810,7 +810,7 @@ ssp_rk2_lowstorage_hybrid_step_2d!(pool::PhaseSpacePool2D3V, fields::HybridField
 
 Convenience overload automatically wrapping active elements into a BlockManager.
 """
-ssp_rk3_hybrid_step_2d!(pool::PhaseSpacePool2D3V, fields::HybridFields2D, basis::GLLBasis4, grid::PhaseGrid2D3V, dt::Real; kwargs...) =
+ssp_rk3_hybrid_step_2d!(pool::PhaseSpacePool2D3V, fields::HybridFields2D, basis::GLLBasis, grid::PhaseGrid2D3V, dt::Real; kwargs...) =
     ssp_rk3_hybrid_step_2d!(pool, fields, basis, grid, BlockManager(size(pool.f, 6), size(pool.f, 6), Int32[]); dt = dt, kwargs...)
 
 """
@@ -823,7 +823,7 @@ background magnetic field splitting, outer domain boundary conditions, and immer
 function ssp_rk3_hybrid_step_3d!(
         pool::PhaseSpacePool3D3V,
         fields::HybridFields3D{FTF},
-        basis::GLLBasis4{FT},
+        basis::GLLBasis,
         grid::PhaseGrid3D3V{FT},
         mgr::BlockManager;
         dt::Real,
@@ -1001,7 +1001,7 @@ Operates with strictly 2 memory registers (`pool.f` and `pool.f0`), saving 33% p
 function ssp_rk2_lowstorage_hybrid_step_3d!(
         pool::PhaseSpacePool3D3V,
         fields::HybridFields3D{FTF},
-        basis::GLLBasis4{FT},
+        basis::GLLBasis,
         grid::PhaseGrid3D3V{FT},
         mgr::BlockManager;
         dt::Real,
@@ -1149,7 +1149,7 @@ end
 
 Convenience overload automatically wrapping active elements into a BlockManager.
 """
-ssp_rk2_lowstorage_hybrid_step_3d!(pool::PhaseSpacePool3D3V, fields::HybridFields3D, basis::GLLBasis4, grid::PhaseGrid3D3V, dt::Real; kwargs...) =
+ssp_rk2_lowstorage_hybrid_step_3d!(pool::PhaseSpacePool3D3V, fields::HybridFields3D, basis::GLLBasis, grid::PhaseGrid3D3V, dt::Real; kwargs...) =
     ssp_rk2_lowstorage_hybrid_step_3d!(pool, fields, basis, grid, BlockManager(size(pool.f, 7), size(pool.f, 7), Int32[]); dt = dt, kwargs...)
 
 """
@@ -1157,7 +1157,7 @@ ssp_rk2_lowstorage_hybrid_step_3d!(pool::PhaseSpacePool3D3V, fields::HybridField
 
 Convenience overload automatically wrapping active elements into a BlockManager.
 """
-ssp_rk3_hybrid_step_3d!(pool::PhaseSpacePool3D3V, fields::HybridFields3D, basis::GLLBasis4, grid::PhaseGrid3D3V, dt::Real; kwargs...) =
+ssp_rk3_hybrid_step_3d!(pool::PhaseSpacePool3D3V, fields::HybridFields3D, basis::GLLBasis, grid::PhaseGrid3D3V, dt::Real; kwargs...) =
     ssp_rk3_hybrid_step_3d!(pool, fields, basis, grid, BlockManager(size(pool.f, 7), size(pool.f, 7), Int32[]); dt = dt, kwargs...)
 
 end # module TimeIntegration

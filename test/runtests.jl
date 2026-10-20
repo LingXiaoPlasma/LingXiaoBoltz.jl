@@ -146,6 +146,10 @@ using VlasovDG
         include("test_basis_degree.jl")
     end
 
+    @testset "Degree-Parametric Simulation" begin
+        include("test_degree_simulation.jl")
+    end
+
     @testset "Aqua QA" begin
         include("test_aqua.jl")
     end

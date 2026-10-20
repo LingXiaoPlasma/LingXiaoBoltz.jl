@@ -4,7 +4,7 @@ using KernelAbstractions
 using StaticArrays
 using TimerOutputs: TimerOutputs, TimerOutput, @timeit, reset_timer!, print_timer
 
-using ..BasisGLL: GLLBasis4, gll_basis4
+using ..BasisGLL: GLLBasis, GLLBasis4, gll_basis, gll_basis4
 using ..Grids: PhaseGrid1D3V, HybridFields1D, PhaseSpacePool1D3V, BlockManager,
     create_dense_grid_1d3v
 using ..Grids2D: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V,
@@ -148,9 +148,10 @@ function Simulation(
         periodic_x::Bool = true,
         periodic_y::Bool = true,
         periodic_z::Bool = true,
-        periodic_v::Bool = false
+        periodic_v::Bool = false,
+        P::Int = 4
     )
-    basis = gll_basis4(FT)
+    basis = gll_basis(Val(P), FT)
     actual_dim = dim === nothing ? ((Nz !== nothing || z_bounds !== nothing) ? 3 : ((Ny !== nothing || y_bounds !== nothing) ? 2 : 1)) : dim
 
     if actual_dim == 3
@@ -177,7 +178,8 @@ function Simulation(
             periodic_y = periodic_y,
             periodic_z = periodic_z,
             periodic_v = periodic_v,
-            low_storage = low_storage
+            low_storage = low_storage,
+            P = P
         )
         grid, pool, fields, mgr = res.grid, res.pool, res.fields, res.mgr
     elseif actual_dim == 2 && amr
@@ -201,7 +203,8 @@ function Simulation(
             periodic_x = periodic_x,
             periodic_y = periodic_y,
             periodic_v = periodic_v,
-            low_storage = low_storage
+            low_storage = low_storage,
+            P = P
         )
         grid, pool, fields, mgr = tree, res.pool, amr_fields, res.mgr
         meta = Dict{String, Any}("amr" => true, "adapt_interval" => Int(adapt_interval))
@@ -228,7 +231,8 @@ function Simulation(
             periodic_x = periodic_x,
             periodic_y = periodic_y,
             periodic_v = periodic_v,
-            low_storage = low_storage
+            low_storage = low_storage,
+            P = P
         )
         grid, pool, fields, mgr = res.grid, res.pool, res.fields, res.mgr
     elseif sparse
@@ -266,7 +270,8 @@ function Simulation(
             qm = qm,
             periodic_x = periodic_x,
             periodic_v = periodic_v,
-            low_storage = low_storage
+            low_storage = low_storage,
+            P = P
         )
     end
 
