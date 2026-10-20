@@ -92,10 +92,15 @@ end
     unpack_ghost_elements!(poola, exa)
     unpack_ghost_elements!(poolb, exb)
 
-    # Exact copy of the neighbour trace: no 0.5 averaging.
-    @test all(poolb.f_bc_left .== 1.0)
-    for b in 1:size(poolb.f, 5), β in 1:4, γ in 1:4, δ in 1:4
-        @test poola.f_bc_right[β, γ, δ, b] == poolb.f[β, γ, δ, 1, b]
+    # Exact copy of the neighbour trace: no 0.5 averaging.  Only the blocks a rank actually
+    # packs carry exchange data; the interior entries of the ghost planes are never read by
+    # the DG fluxes and are therefore not part of the contract.
+    @test !isempty(exa.blocks[2])
+    for b in exa.blocks[2]
+        @test all(poolb.f_bc_left[:, :, :, b] .== 1.0)
+    end
+    for b in exb.blocks[1]
+        @test all(poola.f_bc_right[:, :, :, b] .== poolb.f[:, :, :, 1, b])
     end
     @test !any(poola.f_bc_right .== 5.5)
 end
@@ -130,16 +135,25 @@ end
     unpack_ghost_elements!(poola, exa)
     unpack_ghost_elements!(poolb, exb)
 
-    for b in 1:na, β in 1:4, γ in 1:4, δ in 1:4, ay in 1:4, az in 1:4
+    # Only the packed (boundary) slots carry data: A's high face lands at the slots of A's
+    # high blocks inside the flat buffer, and B's low face at the slots of B's low blocks.
+    # Interior ghost entries are not part of the contract.
+    for b in exa.blocks[2], β in 1:4, γ in 1:4, δ in 1:4, ay in 1:4, az in 1:4
         @test poolb.f_bc_x_left[β, γ, δ, ay, az, b] == poola.f[β, γ, δ, 4, ay, az, b]
+    end
+    for b in exb.blocks[1], β in 1:4, γ in 1:4, δ in 1:4, ay in 1:4, az in 1:4
         @test poola.f_bc_x_right[β, γ, δ, ay, az, b] == poolb.f[β, γ, δ, 1, ay, az, b]
     end
-    for b in 1:na, β in 1:4, γ in 1:4, δ in 1:4, ax in 1:4, az in 1:4
+    for b in exa.blocks[4], β in 1:4, γ in 1:4, δ in 1:4, ax in 1:4, az in 1:4
         @test poolb.f_bc_y_left[β, γ, δ, ax, az, b] == poola.f[β, γ, δ, ax, 4, az, b]
+    end
+    for b in exb.blocks[3], β in 1:4, γ in 1:4, δ in 1:4, ax in 1:4, az in 1:4
         @test poola.f_bc_y_right[β, γ, δ, ax, az, b] == poolb.f[β, γ, δ, ax, 1, az, b]
     end
-    for b in 1:na, β in 1:4, γ in 1:4, δ in 1:4, ax in 1:4, ay in 1:4
+    for b in exa.blocks[6], β in 1:4, γ in 1:4, δ in 1:4, ax in 1:4, ay in 1:4
         @test poolb.f_bc_z_left[β, γ, δ, ax, ay, b] == poola.f[β, γ, δ, ax, ay, 4, b]
+    end
+    for b in exb.blocks[5], β in 1:4, γ in 1:4, δ in 1:4, ax in 1:4, ay in 1:4
         @test poola.f_bc_z_right[β, γ, δ, ax, ay, b] == poolb.f[β, γ, δ, ax, ay, 1, b]
     end
 end
