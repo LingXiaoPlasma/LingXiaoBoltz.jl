@@ -8,135 +8,146 @@ using ..Grids2D
 
 export compute_moments_2d!, compute_moments_2d_kernel!
 
-"""
-    compute_moments_2d_kernel!
+macro _moments_2d_kernels(P)
+    P isa Integer || error("@_moments_2d_kernels requires an integer literal")
+    kname = Symbol("compute_moments_2d_kernel_", P)
+    return esc(quote
+        """
+            compute_moments_2d_kernel!
 
-Compute 2D macroscopic ion moments (n, ux, uy, uz) from 5D phase space distribution f:
-f layout: (vx, vy, vz, x, y, b).
-"""
-@kernel unsafe_indices = true function compute_moments_2d_kernel!(
-        n, nux, nuy, nuz,
-        @Const(f),
-        @Const(block_coords),
-        basis::GLLBasis4{FT},
-        grid::PhaseGrid2D3V{FT},
-        vol_factor::FT
-    ) where {FT}
-    # Thread indices: β (vx), γ (vy), δ (vz), and combined spatial node (αx, αy)
-    β, γ, δ, α_flat = @index(Local, NTuple)
-    b = @index(Group, NTuple)[4]
-    FTF = eltype(n)
+        Compute 2D macroscopic ion moments (n, ux, uy, uz) from 5D phase space distribution f:
+        f layout: (vx, vy, vz, x, y, b).
+        """
+        @kernel unsafe_indices = true function $(kname)(
+                n, nux, nuy, nuz,
+                @Const(f),
+                @Const(block_coords),
+                basis::GLLBasis{$P, FT},
+                grid::PhaseGrid2D3V{FT},
+                vol_factor::FT
+            ) where {FT}
+            # Thread indices: β (vx), γ (vy), δ (vz), and flattened spatial node (αx, αy)
+            β, γ, δ, α_flat = @index(Local, NTuple)
+            b = @index(Group, NTuple)[4]
+            FTF = eltype(n)
 
-    αx = ((α_flat - 1) % 4) + 1
-    αy = ((α_flat - 1) ÷ 4) + 1
+            αx = ((α_flat - 1) % $P) + 1
+            αy = ((α_flat - 1) ÷ $P) + 1
 
-    sh_m0 = @localmem FT (4, 4, 4, 16)
-    sh_m1x = @localmem FT (4, 4, 4, 16)
-    sh_m1y = @localmem FT (4, 4, 4, 16)
-    sh_m1z = @localmem FT (4, 4, 4, 16)
+            sh_m0 = @localmem FT ($P, $P, $P, $P * $P)
+            sh_m1x = @localmem FT ($P, $P, $P, $P * $P)
+            sh_m1y = @localmem FT ($P, $P, $P, $P * $P)
+            sh_m1z = @localmem FT ($P, $P, $P, $P * $P)
 
-    @inbounds begin
-        ivx = block_coords[3, b]
-        ivy = block_coords[4, b]
-        ivz = block_coords[5, b]
+            @inbounds begin
+                ivx = block_coords[3, b]
+                ivy = block_coords[4, b]
+                ivz = block_coords[5, b]
 
-        ξ = basis.ξ
-        w = basis.w
+                ξ = basis.ξ
+                w = basis.w
 
-        vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
-        vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
-        vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
+                vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
+                vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
+                vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
 
-        val = f[β, γ, δ, αx, αy, b]
-        weight = w[β] * w[γ] * w[δ]
-        m0 = val * weight
+                val = f[β, γ, δ, αx, αy, b]
+                weight = w[β] * w[γ] * w[δ]
+                m0 = val * weight
 
-        sh_m0[β, γ, δ, α_flat] = m0
-        sh_m1x[β, γ, δ, α_flat] = vx * m0
-        sh_m1y[β, γ, δ, α_flat] = vy * m0
-        sh_m1z[β, γ, δ, α_flat] = vz * m0
-    end
-    @synchronize
-
-    # Thread (1, 1, 1, α_flat) reduces velocity contributions for spatial node α_flat
-    if β == 1 && γ == 1 && δ == 1
-        @inbounds begin
-            ix = block_coords[1, b]
-            iy = block_coords[2, b]
-
-            sum0 = zero(FT)
-            sum1x = zero(FT)
-            sum1y = zero(FT)
-            sum1z = zero(FT)
-
-            for k in 1:4, j in 1:4, i in 1:4
-                sum0 += sh_m0[i, j, k, α_flat]
-                sum1x += sh_m1x[i, j, k, α_flat]
-                sum1y += sh_m1y[i, j, k, α_flat]
-                sum1z += sh_m1z[i, j, k, α_flat]
+                sh_m0[β, γ, δ, α_flat] = m0
+                sh_m1x[β, γ, δ, α_flat] = vx * m0
+                sh_m1y[β, γ, δ, α_flat] = vy * m0
+                sh_m1z[β, γ, δ, α_flat] = vz * m0
             end
+            @synchronize
 
-            Atomix.@atomic n[αx, αy, ix, iy] += FTF(sum0 * vol_factor)
-            Atomix.@atomic nux[αx, αy, ix, iy] += FTF(sum1x * vol_factor)
-            Atomix.@atomic nuy[αx, αy, ix, iy] += FTF(sum1y * vol_factor)
-            Atomix.@atomic nuz[αx, αy, ix, iy] += FTF(sum1z * vol_factor)
+            # Thread (1, 1, 1, α_flat) reduces velocity contributions for spatial node α_flat
+            if β == 1 && γ == 1 && δ == 1
+                @inbounds begin
+                    ix = block_coords[1, b]
+                    iy = block_coords[2, b]
+
+                    sum0 = zero(FT)
+                    sum1x = zero(FT)
+                    sum1y = zero(FT)
+                    sum1z = zero(FT)
+
+                    for k in 1:$P, j in 1:$P, i in 1:$P
+                        sum0 += sh_m0[i, j, k, α_flat]
+                        sum1x += sh_m1x[i, j, k, α_flat]
+                        sum1y += sh_m1y[i, j, k, α_flat]
+                        sum1z += sh_m1z[i, j, k, α_flat]
+                    end
+
+                    Atomix.@atomic n[αx, αy, ix, iy] += FTF(sum0 * vol_factor)
+                    Atomix.@atomic nux[αx, αy, ix, iy] += FTF(sum1x * vol_factor)
+                    Atomix.@atomic nuy[αx, αy, ix, iy] += FTF(sum1y * vol_factor)
+                    Atomix.@atomic nuz[αx, αy, ix, iy] += FTF(sum1z * vol_factor)
+                end
+            end
         end
-    end
+
+        """
+            compute_moments_2d!(fields, pool, basis, grid, n_active; n_floor=1e-4)
+
+        Reduce 2D macroscopic density `n` and bulk flow velocity `u_i = (ux, uy, uz)` from 5D distribution `f`.
+        """
+        function compute_moments_2d!(
+                fields::HybridFields2D{FTF},
+                pool::PhaseSpacePool2D3V,
+                basis::GLLBasis{$P, FT},
+                grid::PhaseGrid2D3V{FT},
+                n_active::Int;
+                n_floor::Real = 1.0e-4
+            ) where {FTF, FT}
+            backend = get_backend(pool.f)
+
+            fill!(fields.n, zero(FTF))
+            fill!(fields.ux, zero(FTF))
+            fill!(fields.uy, zero(FTF))
+            fill!(fields.uz, zero(FTF))
+
+            vol_factor = (grid.dv[1] * grid.dv[2] * grid.dv[3]) * FT(0.125)
+
+            kernel! = $(kname)(backend, ($P, $P, $P, $P * $P))
+            kernel!(
+                fields.n,
+                fields.ux,
+                fields.uy,
+                fields.uz,
+                pool.f,
+                pool.block_coords,
+                basis,
+                grid,
+                vol_factor;
+                ndrange = ($P, $P, $P, $P * $P * n_active)
+            )
+            KernelAbstractions.synchronize(backend)
+
+            floor_val = FTF(n_floor)
+            @. fields.ux = fields.ux / max(fields.n, floor_val)
+            @. fields.uy = fields.uy / max(fields.n, floor_val)
+            @. fields.uz = fields.uz / max(fields.n, floor_val)
+
+            return nothing
+        end
+    end)
 end
 
-"""
-    compute_moments_2d!(fields, pool, basis, grid, n_active; n_floor=1e-4)
+@_moments_2d_kernels 2
+@_moments_2d_kernels 3
+@_moments_2d_kernels 4
+@_moments_2d_kernels 5
 
-Reduce 2D macroscopic density `n` and bulk flow velocity `u_i = (ux, uy, uz)` from 5D distribution `f`.
-"""
-function compute_moments_2d!(
-        fields::HybridFields2D{FTF},
-        pool::PhaseSpacePool2D3V,
-        basis::GLLBasis4{FT},
-        grid::PhaseGrid2D3V{FT},
-        n_active::Int;
-        n_floor::Real = 1.0e-4
-    ) where {FTF, FT}
-    backend = get_backend(pool.f)
-
-    fill!(fields.n, zero(FTF))
-    fill!(fields.ux, zero(FTF))
-    fill!(fields.uy, zero(FTF))
-    fill!(fields.uz, zero(FTF))
-
-    vol_factor = (grid.dv[1] * grid.dv[2] * grid.dv[3]) * FT(0.125)
-
-    # Workgroup size: (4, 4, 4, 16) = 1024 threads
-    # On GPUs or CPUs with workgroup limits, launch (4, 4, 4, 4) or 256 threads per group
-    kernel! = compute_moments_2d_kernel!(backend, (4, 4, 4, 16))
-    kernel!(
-        fields.n,
-        fields.ux,
-        fields.uy,
-        fields.uz,
-        pool.f,
-        pool.block_coords,
-        basis,
-        grid,
-        vol_factor;
-        ndrange = (4, 4, 4, 16 * n_active)
-    )
-    KernelAbstractions.synchronize(backend)
-
-    floor_val = FTF(n_floor)
-    @. fields.ux = fields.ux / max(fields.n, floor_val)
-    @. fields.uy = fields.uy / max(fields.n, floor_val)
-    @. fields.uz = fields.uz / max(fields.n, floor_val)
-
-    return nothing
-end
+const compute_moments_2d_kernel! = compute_moments_2d_kernel_4
 
 """
     compute_moments_2d!(fields, pool, basis, grid; n_floor=1e-4)
 
 Convenience overload automatically determining active element count from pool size.
 """
-compute_moments_2d!(fields::HybridFields2D, pool::PhaseSpacePool2D3V, basis::GLLBasis4, grid::PhaseGrid2D3V; kwargs...) =
+compute_moments_2d!(fields::HybridFields2D, pool::PhaseSpacePool2D3V, basis::GLLBasis, grid::PhaseGrid2D3V; kwargs...) =
     compute_moments_2d!(fields, pool, basis, grid, size(pool.f, 6); kwargs...)
 
 end # module KernelsMoments2D
