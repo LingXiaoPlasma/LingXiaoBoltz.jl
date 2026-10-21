@@ -71,4 +71,51 @@ end
         end
         @test parts[3] == parts[4] == parts[5]
     end
+
+    # Criterion for the *kernel* half of M48, which is still degree-bound.
+    #
+    # A Boris rotation rotates the velocity vector about B, so a distribution that
+    # depends on |v| alone must come back unchanged; the residual is pure interpolation
+    # error.  A wrong node count in the kernel does not give a small error — it gives an
+    # O(1) difference or an out-of-bounds access — so this separates "correct" from
+    # "wrong degree" cleanly.
+    #
+    # PINNED TO P = 4.  The launcher is typed `basis::GLLBasis4` and its workgroup is a
+    # literal (4, 4, 4, 4), so P != 4 is a MethodError today.  Extending this loop to
+    # (3, 4, 5) IS the acceptance criterion for the macro rewrite; do not widen the
+    # tolerance to make it pass.
+    @testset "Boris rotation leaves an isotropic state invariant (P = 4)" begin
+        backend = CPU()
+        Pn = 4
+        grid, pool, fields, mgr = create_dense_grid_1d3v(
+            backend;
+            Nx = 2,
+            Nv = (8, 8, 8),
+            x_bounds = (0.0, 2.0),
+            v_bounds = ((-4.0, 4.0), (-4.0, 4.0), (-4.0, 4.0)),
+            FT = Float64,
+            FTF = Float64,
+            P = Pn
+        )
+        basis = gll_basis(Val(Pn), Float64)
+        coords = Array(pool.block_coords)
+        for b in 1:mgr.n_active, α in 1:Pn, δ in 1:Pn, γ in 1:Pn, β in 1:Pn
+            vx = grid.vmin[1] + grid.dv[1] * ((coords[2, b] - 1) + 0.5 * (basis.ξ[β] + 1))
+            vy = grid.vmin[2] + grid.dv[2] * ((coords[3, b] - 1) + 0.5 * (basis.ξ[γ] + 1))
+            vz = grid.vmin[3] + grid.dv[3] * ((coords[4, b] - 1) + 0.5 * (basis.ξ[δ] + 1))
+            pool.f[β, γ, δ, α, b] = exp(-(vx^2 + vy^2 + vz^2))
+        end
+
+        fields.By .= 0.5
+        fields.Bz .= -0.3
+
+        dest = similar(pool.f)
+        boris_rotation_step_1d!(dest, pool.f, pool, fields, basis, grid, mgr, 0.01)
+
+        @test all(isfinite, dest)
+        # Finer velocity blocks and a small rotation angle keep the interpolation error
+        # well inside this bound; a coarse setup was measured at 1.9e-2, which is why the
+        # grid here is 8 blocks per direction over (-4, 4) rather than 4 over (-6, 6).
+        @test maximum(abs, dest .- pool.f) < 1.0e-2
+    end
 end
