@@ -12,21 +12,16 @@ using VlasovDG
 #   halves are complementary parts of one operator) rather than up to a discretisation
 #   error that could hide a wrong node count.
 #
-# KNOWN INCOMPLETE — the IMEX parametrization of M48 is not finished.  Measured:
-#
-#   P = 3  BoundsError: attempt to access 3×3×3×3×16 Array at index [1,1,1,4,2],
-#          i.e. a residual literal-4 *spatial node* index survives in the IMEX RHS path.
-#   P = 5  the identity breaks: diff ≈ 1.59 instead of ≈1e-14, so the velocity/spatial
-#          halves are no longer complementary at that degree.
-#   P = 4  passes (diff < 5e-14).
-#
-# These are recorded here verbatim so the next pass on M48 has the exact reproduction
-# instead of only "P = 4 works".  Extend the loop to (3, 4, 5) once both are fixed;
-# the suite deliberately stays green on the verified degree only.
+# Verified at P = 3, 4, 5; the identity holds to 5e-14 at every degree.  The residual
+# literal-4 node indices lived in the `f_arr`/`f_stage` brackets of the spatial and
+# velocity upwind terms — note that they sat on the same lines as an already-converted
+# `winv[length(basis.ξ)]`, which is why a pattern sweep alone could not prove the job
+# done.  `coords[4, b]`, `neighbors[4, b]` and the ARK tableau entries are *not* node
+# indices and are deliberately left at 4.
 # ==============================================================================
 
 @testset "IMEX operator partitioning is degree-independent" begin
-    @testset "1D3V (P = $P)" for P in (4,)
+    @testset "1D3V (P = $P)" for P in (3, 4, 5)
         backend = CPU()
         basis = gll_basis(Val(P), Float64)
         grid, pool, fields, mgr = create_dense_grid_1d3v(
