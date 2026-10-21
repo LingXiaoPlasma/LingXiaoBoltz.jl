@@ -186,6 +186,10 @@ using VlasovDG
         include("test_cfl_degree.jl")
     end
 
+    @testset "Obstacle Shapes" begin
+        include("test_obstacle_shapes.jl")
+    end
+
     @testset "3D Domain Boundaries & Ghost States" begin
         include("test_3d_boundaries.jl")
     end
