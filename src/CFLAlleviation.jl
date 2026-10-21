@@ -346,7 +346,13 @@ end
 
 # --- Subsection: 2D3V Multi-Rate Subset Stage Update Kernels ---
 
-@kernel unsafe_indices = true function vlasov_dg_stage_subset_2d_kernel!(
+# Degree-specialized 2D LTS subset-stage kernel.  The launch geometry is a
+# compile-time constant, so the degree has to be substituted at parse time.
+macro _vlasov_subset_2d_kernels(P)
+    P isa Integer || error("@_vlasov_subset_2d_kernels requires an integer literal")
+    kname = Symbol("vlasov_dg_stage_subset_2d_kernel_", P)
+    return esc(quote
+@kernel unsafe_indices = true function $(kname)(
         dest,
         @Const(f_src),
         @Const(f_base),
@@ -362,7 +368,7 @@ end
         @Const(Bz),
         @Const(block_coords),
         @Const(neighbors),
-        basis::GLLBasis4{FT},
+        basis::GLLBasis{$P, FT},
         grid::PhaseGrid2D3V{FT}
     ) where {FT}
     β, γ, δ, ax = @index(Local, NTuple)
@@ -383,9 +389,9 @@ end
     vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
     vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
 
-    sh = @localmem FT (4, 4, 4, 4)
+    sh = @localmem FT ($P, $P, $P, $P)
 
-    for ay in 1:4
+    for ay in 1:$P
         @inbounds sh[β, γ, δ, ax] = f_src[β, γ, δ, ax, ay, b]
         @synchronize
 
@@ -406,7 +412,7 @@ end
             Lvy = zero(FT)
             Lvz = zero(FT)
 
-            for m in 1:4
+            for m in 1:$P
                 Lx += Dw[ax, m] * sh[β, γ, δ, m]
                 Lvx += Dw[β, m] * sh[m, γ, δ, ax]
                 Lvy += Dw[γ, m] * sh[β, m, δ, ax]
@@ -419,58 +425,58 @@ end
             Lvz *= az_acc
 
             Ly = zero(FT)
-            for m in 1:4
+            for m in 1:$P
                 Ly += Dw[ay, m] * f_src[β, γ, δ, ax, m, b]
             end
             Ly *= vy
 
-            if β == 4
+            if β == $P
                 nb = neighbors[5, b]
                 fp = nb == 0 ? zero(FT) : f_src[1, γ, δ, ax, ay, nb]
-                Lvx += upwind_flux(ax_acc, sh[4, γ, δ, ax], fp) * winv[4]
+                Lvx += upwind_flux(ax_acc, sh[$P, γ, δ, ax], fp) * winv[$P]
             elseif β == 1
                 nb = neighbors[6, b]
-                fm = nb == 0 ? zero(FT) : f_src[4, γ, δ, ax, ay, nb]
+                fm = nb == 0 ? zero(FT) : f_src[$P, γ, δ, ax, ay, nb]
                 Lvx -= upwind_flux(ax_acc, fm, sh[1, γ, δ, ax]) * winv[1]
             end
 
-            if γ == 4
+            if γ == $P
                 nb = neighbors[7, b]
                 fp = nb == 0 ? zero(FT) : f_src[β, 1, δ, ax, ay, nb]
-                Lvy += upwind_flux(ay_acc, sh[β, 4, δ, ax], fp) * winv[4]
+                Lvy += upwind_flux(ay_acc, sh[β, $P, δ, ax], fp) * winv[$P]
             elseif γ == 1
                 nb = neighbors[8, b]
-                fm = nb == 0 ? zero(FT) : f_src[β, 4, δ, ax, ay, nb]
+                fm = nb == 0 ? zero(FT) : f_src[β, $P, δ, ax, ay, nb]
                 Lvy -= upwind_flux(ay_acc, fm, sh[β, 1, δ, ax]) * winv[1]
             end
 
-            if δ == 4
+            if δ == $P
                 nb = neighbors[9, b]
                 fp = nb == 0 ? zero(FT) : f_src[β, γ, 1, ax, ay, nb]
-                Lvz += upwind_flux(az_acc, sh[β, γ, 4, ax], fp) * winv[4]
+                Lvz += upwind_flux(az_acc, sh[β, γ, $P, ax], fp) * winv[$P]
             elseif δ == 1
                 nb = neighbors[10, b]
-                fm = nb == 0 ? zero(FT) : f_src[β, γ, 4, ax, ay, nb]
+                fm = nb == 0 ? zero(FT) : f_src[β, γ, $P, ax, ay, nb]
                 Lvz -= upwind_flux(az_acc, fm, sh[β, γ, 1, ax]) * winv[1]
             end
 
-            if ax == 4
+            if ax == $P
                 nb = neighbors[1, b]
                 fp = nb == 0 ? zero(FT) : f_src[β, γ, δ, 1, ay, nb]
-                Lx += upwind_flux(vx, sh[β, γ, δ, 4], fp) * winv[4]
+                Lx += upwind_flux(vx, sh[β, γ, δ, $P], fp) * winv[$P]
             elseif ax == 1
                 nb = neighbors[2, b]
-                fm = nb == 0 ? zero(FT) : f_src[β, γ, δ, 4, ay, nb]
+                fm = nb == 0 ? zero(FT) : f_src[β, γ, δ, $P, ay, nb]
                 Lx -= upwind_flux(vx, fm, sh[β, γ, δ, 1]) * winv[1]
             end
 
-            if ay == 4
+            if ay == $P
                 nb = neighbors[3, b]
                 fp = nb == 0 ? zero(FT) : f_src[β, γ, δ, ax, 1, nb]
-                Ly += upwind_flux(vy, f_src[β, γ, δ, ax, 4, b], fp) * winv[4]
+                Ly += upwind_flux(vy, f_src[β, γ, δ, ax, $P, b], fp) * winv[$P]
             elseif ay == 1
                 nb = neighbors[4, b]
-                fm = nb == 0 ? zero(FT) : f_src[β, γ, δ, ax, 4, nb]
+                fm = nb == 0 ? zero(FT) : f_src[β, γ, δ, ax, $P, nb]
                 Ly -= upwind_flux(vy, fm, f_src[β, γ, δ, ax, 1, b]) * winv[1]
             end
 
@@ -493,19 +499,28 @@ end
 function vlasov_dg_stage_update_subset_2d!(
         dest, f_src, f_base, c_base::Real, c_src::Real, c_dt::Real,
         subset_indices::AbstractVector{Int32}, pool::PhaseSpacePool2D3V,
-        fields::HybridFields2D, basis::GLLBasis4{FT}, grid::PhaseGrid2D3V{FT}
+        fields::HybridFields2D, basis::GLLBasis{$P, FT}, grid::PhaseGrid2D3V{FT}
     ) where {FT}
     n_sub = length(subset_indices)
     n_sub == 0 && return nothing
     backend = get_backend(pool.f)
-    kernel! = vlasov_dg_stage_subset_2d_kernel!(backend, (4, 4, 4, 4))
+    kernel! = $(kname)(backend, ($P, $P, $P, $P))
     kernel!(
         dest, f_src, f_base, FT(c_base), FT(c_src), FT(c_dt), subset_indices,
         fields.Ex, fields.Ey, fields.Ez, fields.Bx, fields.By, fields.Bz,
-        pool.block_coords, pool.neighbors, basis, grid; ndrange = (4, 4, 4, 4 * n_sub)
+        pool.block_coords, pool.neighbors, basis, grid; ndrange = ($P, $P, $P, $P * n_sub)
     )
     return nothing
 end
+    end)
+end
+
+@_vlasov_subset_2d_kernels 2
+@_vlasov_subset_2d_kernels 3
+@_vlasov_subset_2d_kernels 4
+@_vlasov_subset_2d_kernels 5
+
+const vlasov_dg_stage_subset_2d_kernel! = vlasov_dg_stage_subset_2d_kernel_4
 
 """
     lts_vlasov_step_2d!(pool, fields, basis, grid, shells; dt)

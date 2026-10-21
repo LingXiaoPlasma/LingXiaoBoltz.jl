@@ -311,4 +311,62 @@ end
         @test all(isfinite, dest)
         @test all(dest .≈ 2.5)
     end
+
+    # `vlasov_dg_stage_update_subset_2d!` has the same stage-update form.  Its four velocity
+    # derivatives are fused into one loop and Ly has its own, so - unlike the 1D kernels -
+    # nothing is written out for exactly four nodes here.
+    #
+    # L vanishes when the fields are zero (zero acceleration) and the state is uniform (both
+    # spatial derivatives vanish).  The spatial face terms still need a real neighbour
+    # carrying the same value, and this launcher receives no ghost planes, so a block on the
+    # domain edge has no neighbour and gets a zero inflow ghost - a non-zero flux.  The
+    # assertion therefore targets interior blocks only.
+    #
+    # Parametrized over P = 3, 4, 5 after the kernel moved behind
+    # `@_vlasov_subset_2d_kernels P`.
+    @testset "LTS 2D subset stage on a uniform state (P = $P)" for P in (3, 4, 5)
+        backend = CPU()
+        Pn = P
+        grid, pool, fields, mgr = create_dense_grid_2d3v(
+            backend;
+            Nx = 3,
+            Ny = 3,
+            Nv = (2, 2, 2),
+            x_bounds = (0.0, 1.0),
+            y_bounds = (0.0, 1.0),
+            v_bounds = ((-4.0, 4.0), (-4.0, 4.0), (-4.0, 4.0)),
+            FT = Float64,
+            FTF = Float64,
+            P = Pn
+        )
+        basis = gll_basis(Val(Pn), Float64)
+        coords = Array(pool.block_coords)
+
+        fields.Ex .= 0.0
+        fields.Ey .= 0.0
+        fields.Ez .= 0.0
+        fields.Bx .= 0.0
+        fields.By .= 0.0
+        fields.Bz .= 0.0
+
+        f_base = similar(pool.f)
+        f_src = similar(pool.f)
+        f_base .= 2.0
+        f_src .= 3.0
+
+        subset = Int32[k for k in 1:mgr.n_active]
+        dest = similar(pool.f)
+        VlasovDG.CFLAlleviation.vlasov_dg_stage_update_subset_2d!(
+            dest, f_src, f_base, 0.5, 0.5, 1.0, subset,
+            pool, fields, basis, grid
+        )
+        @test all(isfinite, dest)
+
+        interior = [b for b in 1:mgr.n_active
+                    if coords[1, b] == 2 && coords[2, b] == 2]
+        @test !isempty(interior)
+        for b in interior
+            @test all(dest[:, :, :, :, :, b] .≈ 2.5)
+        end
+    end
 end
