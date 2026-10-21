@@ -166,4 +166,121 @@ using VlasovDG
             @test all(isfinite, fields.Bx)
         end
     end
+
+    # M54 gate: "a cylinder with the same radius must produce the same standoff at the
+    # stagnation line in a 2D cut".  In the x-y plane a sphere of radius R and a
+    # z-axis cylinder of radius R present the same circular cross-section, so their
+    # signed distances coincide: sqrt(rx^2+ry^2+0)-R for the sphere and sqrt(rx^2+ry^2)-R
+    # for the cylinder.  The plan allows 2 %, but the expectation here is exact
+    # agreement — the tolerance is a guard against a regression, not a target.
+    @testset "cylinder matches sphere in a 2D cut" begin
+        R = 1.5
+        sph = SphericalObstacle(
+            center = (0.0, 0.0, 0.0),
+            radius = R,
+            particle_bc = :absorbing,
+            field_bc = :superconducting
+        )
+        cyl = CylindricalObstacle(
+            center = (0.0, 0.0, 0.0),
+            radius = R,
+            axis = :z,
+            particle_bc = :absorbing,
+            field_bc = :superconducting
+        )
+
+        runs = []
+        for obs in (sph, cyl)
+            grid, pool, fields, mgr = create_dense_grid_2d3v(
+                backend;
+                Nx = 4,
+                Ny = 4,
+                Nv = 2,
+                x_bounds = (-3.0, 3.0),
+                y_bounds = (-3.0, 3.0),
+                v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0))
+            )
+            seed_obstacle_state!(pool, fields)
+            apply_obstacle_particles_2d!(pool, obs, grid, basis, mgr.n_active)
+            apply_obstacle_fields_2d!(fields, obs, grid, basis)
+            push!(runs, (
+                Array(pool.f),
+                Array(fields.Bx),
+                Array(fields.By),
+                Array(fields.Bz),
+                Array(fields.psi)
+            ))
+        end
+
+        for k in 1:5
+            @test runs[1][k] == runs[2][k]
+        end
+        # Guard the degenerate outcome: if neither body masked anything the arrays
+        # would also be equal, so require a non-trivial mask.
+        @test sum(runs[1][1]) > 0
+        @test sum(runs[1][1]) < length(runs[1][1])
+    end
+
+    # M54 gate: "shielding >= 99 %".  An absorbing body must empty its own interior.
+    # Tallying with `is_inside_obstacle` — the same predicate the particle mask uses —
+    # makes this a direct measurement of the mask rather than of the field solver.
+    @testset "absorbing bodies shield their interior" begin
+        bodies = (
+            ("sphere", SphericalObstacle(
+                center = (0.0, 0.0, 0.0),
+                radius = 1.5,
+                particle_bc = :absorbing,
+                field_bc = :superconducting
+            )),
+            ("cylinder", CylindricalObstacle(
+                center = (0.0, 0.0, 0.0),
+                radius = 1.5,
+                axis = :z,
+                particle_bc = :absorbing,
+                field_bc = :superconducting
+            )),
+            ("ellipsoid", EllipsoidalObstacle(
+                center = (0.0, 0.0, 0.0),
+                semi_axes = (2.0, 1.0, 1.0),
+                particle_bc = :absorbing,
+                field_bc = :superconducting
+            )),
+        )
+
+        for (label, obs) in bodies
+            grid, pool, fields, mgr = create_dense_grid_3d3v(
+                backend;
+                Nx = 3,
+                Ny = 3,
+                Nz = 3,
+                Nv = (2, 2, 2),
+                x_bounds = (-3.0, 3.0),
+                y_bounds = (-3.0, 3.0),
+                z_bounds = (-3.0, 3.0),
+                v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0))
+            )
+            pool.f .= 1.0
+            apply_obstacle_particles_3d!(pool, obs, grid, basis, mgr.n_active)
+            coords = Array(pool.block_coords)
+
+            before = 0.0
+            after = 0.0
+            for b in 1:mgr.n_active, az in 1:4, ay in 1:4, ax in 1:4
+                x = grid.xmin + (coords[1, b] - 1) * grid.dx +
+                    0.5 * (basis.ξ[ax] + 1.0) * grid.dx
+                y = grid.ymin + (coords[2, b] - 1) * grid.dy +
+                    0.5 * (basis.ξ[ay] + 1.0) * grid.dy
+                z = grid.zmin + (coords[3, b] - 1) * grid.dz +
+                    0.5 * (basis.ξ[az] + 1.0) * grid.dz
+                is_inside_obstacle(obs, x, y, z) || continue
+                for δ in 1:4, γ in 1:4, β in 1:4
+                    before += 1.0
+                    after += pool.f[β, γ, δ, ax, ay, az, b]
+                end
+            end
+
+            @test before > 0                        # the body actually intersects the grid
+            @test after <= 0.01 * before            # >= 99 % shielded
+        end
+    end
 end
