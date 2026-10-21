@@ -197,4 +197,67 @@ end
         @test all(isfinite, dest)
         @test maximum(abs, dest .- pool.f) < 1.0e-2
     end
+
+    # `vlasov_dg_advection_es_stage_update!` computes
+    #   dest = c_base * f_base + c_src * f_src + c_dt * L(f_src)
+    # with L the spatial advection plus the electrostatic velocity acceleration.  With no
+    # electric field the velocity term vanishes, and for a state that is uniform in x with
+    # ghost planes carrying the same trace the spatial flux difference vanishes as well,
+    # so L is identically zero and the stage update degenerates to its linear combination.
+    # That is exact, hence identical at every degree.
+    #
+    # Parametrized over P = 3, 4, 5 after the kernel moved behind `@_vlasov_es_kernels P`.
+    # Its four derivative sums had been written out for exactly four nodes, so they were
+    # turned into real loops first; a plain 4 -> P substitution inside them would have
+    # kept summing four terms and overrun the shared-memory tile at P = 3.
+    @testset "ES advection stage on a uniform state (P = $P)" for P in (3, 4, 5)
+        backend = CPU()
+        Pn = P
+        grid, pool, fields, mgr = create_dense_grid_1d3v(
+            backend;
+            Nx = 2,
+            Nv = (2, 2, 2),
+            x_bounds = (0.0, 2.0),
+            v_bounds = ((-4.0, 4.0), (-4.0, 4.0), (-4.0, 4.0)),
+            FT = Float64,
+            FTF = Float64,
+            P = Pn
+        )
+        basis = gll_basis(Val(Pn), Float64)
+        coords = Array(pool.block_coords)
+
+        fields.Ex .= 0.0
+        fields.Ey .= 0.0
+        fields.Ez .= 0.0
+
+        f_base = similar(pool.f)
+        f_src = similar(pool.f)
+        f_base .= 2.0
+        f_src .= 3.0
+        pool.f_bc_left .= 3.0
+        pool.f_bc_right .= 3.0
+
+        dest = similar(pool.f)
+        VlasovDG.CFLAlleviation.vlasov_dg_advection_es_stage_update!(
+            dest, f_src, f_base, 0.5, 0.5, 1.0,
+            pool, fields, basis, grid, mgr.n_active
+        )
+        @test all(isfinite, dest)
+        @test all(dest .≈ 2.5)
+
+        # Guard against the case above passing because everything is zero: a state that
+        # varies in x must make the RHS contribute.
+        for b in 1:mgr.n_active
+            f_src[:, :, :, :, b] .= Float64(coords[1, b])
+        end
+        pool.f_bc_left .= 1.0
+        pool.f_bc_right .= 2.0
+        dest2 = similar(pool.f)
+        VlasovDG.CFLAlleviation.vlasov_dg_advection_es_stage_update!(
+            dest2, f_src, f_base, 0.5, 0.5, 1.0,
+            pool, fields, basis, grid, mgr.n_active
+        )
+        @test all(isfinite, dest2)
+        @test !all(dest2 .≈ 2.5)
+    end
 end
