@@ -901,22 +901,26 @@ function boris_strang_step_1d!(
     return nothing
 end
 
-@kernel unsafe_indices = true function boris_rotation_kernel_2d!(
-        dest,
-        @Const(src),
-        @Const(Bx),
-        @Const(By),
-        @Const(Bz),
-        @Const(block_coords),
-        basis::GLLBasis4{FT},
-        grid::PhaseGrid2D3V{FT},
-        dt::FT,
-        Nx::Int,
-        Ny::Int,
-        nvx::Int,
-        nvy::Int,
-        nvz::Int
-    ) where {FT}
+macro _boris_2d_kernels(P)
+    P isa Integer || error("@_boris_2d_kernels requires an integer literal")
+    kname = Symbol("boris_rotation_kernel_2d_", P)
+    return esc(quote
+        @kernel unsafe_indices = true function $(kname)(
+                dest,
+                @Const(src),
+                @Const(Bx),
+                @Const(By),
+                @Const(Bz),
+                @Const(block_coords),
+                basis::GLLBasis{$P, FT},
+                grid::PhaseGrid2D3V{FT},
+                dt::FT,
+                Nx::Int,
+                Ny::Int,
+                nvx::Int,
+                nvy::Int,
+                nvz::Int
+            ) where {FT}
     β, γ, δ, α_x = @index(Local, NTuple)
     b = @index(Group, NTuple)[4]
 
@@ -934,7 +938,7 @@ end
         vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
         v = SVector{3, FT}(vx, vy, vz)
 
-        for α_y in 1:4
+        for α_y in 1:$P
             bx = FT(Bx[α_x, α_y, ix, iy])
             by = FT(By[α_x, α_y, ix, iy])
             bz = FT(Bz[α_x, α_y, ix, iy])
@@ -969,11 +973,11 @@ end
                 Lz = lagrange4(ξ, xi_z)
 
                 f_interp = zero(FT)
-                for d in 1:4
+                for d in 1:$P
                     w_z = Lz[d]
-                    for g in 1:4
+                    for g in 1:$P
                         w_yz = Ly[g] * w_z
-                        for b_idx in 1:4
+                        for b_idx in 1:$P
                             f_interp += Lx[b_idx] * w_yz * src[b_idx, g, d, α_x, α_y, b_orig]
                         end
                     end
@@ -986,31 +990,41 @@ end
     end
 end
 
-"""
-    boris_rotation_step_2d!(dest, src, pool, fields, basis, grid, dt; n_active)
+# boris_rotation_step_2d!(dest, src, pool, fields, basis, grid, dt; n_active)
+#
+# Exact rigid-body analytical rotation of the 3D velocity coordinates under the
+# magnetic field B in 2D3V.  Emitted once per degree by the macro around this block;
+# a docstring cannot live inside a `quote` because `@doc` resolves names at parse time.
+        function boris_rotation_step_2d!(
+                dest, src, pool::PhaseSpacePool2D3V, fields::HybridFields2D,
+                basis::GLLBasis{$P, FT}, grid::PhaseGrid2D3V{FT}, dt::Real;
+                n_active::Integer = size(pool.f, 6)
+            ) where {FT}
+            backend = get_backend(dest)
+            Nx = size(fields.By, 3)
+            Ny = size(fields.By, 4)
+            nvx = round(Int, (abs(grid.vmin[1]) * 2) * grid.dv_inv[1])
+            nvy = round(Int, (abs(grid.vmin[2]) * 2) * grid.dv_inv[2])
+            nvz = round(Int, (abs(grid.vmin[3]) * 2) * grid.dv_inv[3])
 
-Execute exact rigid-body analytical rotation of 3D velocity coordinates under magnetic field B in 2D3V.
-"""
-function boris_rotation_step_2d!(
-        dest, src, pool::PhaseSpacePool2D3V, fields::HybridFields2D, basis::GLLBasis4{FT},
-        grid::PhaseGrid2D3V{FT}, dt::Real; n_active::Integer = size(pool.f, 6)
-    ) where {FT}
-    backend = get_backend(dest)
-    Nx = size(fields.By, 3)
-    Ny = size(fields.By, 4)
-    nvx = round(Int, (abs(grid.vmin[1]) * 2) * grid.dv_inv[1])
-    nvy = round(Int, (abs(grid.vmin[2]) * 2) * grid.dv_inv[2])
-    nvz = round(Int, (abs(grid.vmin[3]) * 2) * grid.dv_inv[3])
-
-    kernel! = boris_rotation_kernel_2d!(backend, (4, 4, 4, 4))
-    kernel!(
-        dest, src, fields.Bx, fields.By, fields.Bz, pool.block_coords,
-        basis, grid, FT(dt), Nx, Ny, nvx, nvy, nvz;
-        ndrange = (4, 4, 4, 4 * n_active)
-    )
-    KernelAbstractions.synchronize(backend)
-    return nothing
+            kernel! = $(kname)(backend, ($P, $P, $P, $P))
+            kernel!(
+                dest, src, fields.Bx, fields.By, fields.Bz, pool.block_coords,
+                basis, grid, FT(dt), Nx, Ny, nvx, nvy, nvz;
+                ndrange = ($P, $P, $P, $P * n_active)
+            )
+            KernelAbstractions.synchronize(backend)
+            return nothing
+        end
+    end)
 end
+
+@_boris_2d_kernels 2
+@_boris_2d_kernels 3
+@_boris_2d_kernels 4
+@_boris_2d_kernels 5
+
+const boris_rotation_kernel_2d! = boris_rotation_kernel_2d_4
 
 """
     boris_strang_step_2d!(pool, fields, basis, grid; dt, N_sub_fields=4, gamma_e=5/3, T_e=0.5, eta=0.0)
