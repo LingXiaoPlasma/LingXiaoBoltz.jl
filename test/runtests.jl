@@ -182,6 +182,10 @@ using VlasovDG
         include("test_imex_degree.jl")
     end
 
+    @testset "CFL Degree Parametrization" begin
+        include("test_cfl_degree.jl")
+    end
+
     @testset "3D Domain Boundaries & Ghost States" begin
         include("test_3d_boundaries.jl")
     end
