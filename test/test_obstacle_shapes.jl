@@ -118,4 +118,52 @@ using VlasovDG
         @test_throws ArgumentError CylindricalObstacle(axis = :w)
         @test_throws ArgumentError EllipsoidalObstacle(semi_axes = (1.0, 0.0, 1.0))
     end
+
+    # The apply functions were widened to AbstractObstacle and their field-pinning
+    # rewritten against the signed distance, so the new bodies must now reach the mask
+    # and the field damping.  These are smoke checks: they prove the dispatch lands,
+    # not that the physics is right (the 2 % standoff and 99 % shielding gates below
+    # need a driven flow and are still outstanding).
+    @testset "non-spherical bodies drive the apply path" begin
+        for (label, obs) in (
+            ("cylinder", CylindricalObstacle(
+                center = (0.0, 0.0, 0.0),
+                radius = 1.5,
+                axis = :z,
+                particle_bc = :absorbing,
+                field_bc = :superconducting
+            )),
+            ("ellipsoid", EllipsoidalObstacle(
+                center = (0.0, 0.0, 0.0),
+                semi_axes = (2.0, 1.0, 1.0),
+                particle_bc = :absorbing,
+                field_bc = :superconducting
+            )),
+        )
+            grid, pool, fields, mgr = create_dense_grid_3d3v(
+                backend;
+                Nx = 3,
+                Ny = 3,
+                Nz = 3,
+                Nv = (2, 2, 2),
+                x_bounds = (-3.0, 3.0),
+                y_bounds = (-3.0, 3.0),
+                z_bounds = (-3.0, 3.0),
+                v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0))
+            )
+            seed_obstacle_state!(pool, fields)
+            f0 = sum(pool.f)
+            bx0 = sum(fields.Bx)
+
+            apply_obstacle_particles_3d!(pool, obs, grid, basis, mgr.n_active)
+            apply_obstacle_fields_3d!(fields, obs, grid, basis)
+
+            @test all(isfinite, pool.f)
+            # Some nodes absorbed but not all: a shape that masked everything, or
+            # nothing, would mean the dispatch never reached the body.
+            @test 0 < sum(pool.f) < f0
+            @test sum(fields.Bx) < bx0
+            @test all(isfinite, fields.Bx)
+        end
+    end
 end

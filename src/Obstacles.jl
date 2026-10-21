@@ -217,6 +217,13 @@ end
     return SVector{3, FT}(gx * inv_n, gy * inv_n, gz * inv_n)
 end
 
+# A length scale for the smooth ramp that pins the fields.  For the sphere and the
+# cylinder this is the radius; for the ellipsoid it is the shortest semi-axis, the
+# direction the ramp has to fit inside.
+@inline characteristic_length(obs::SphericalObstacle{FT}) where {FT} = obs.radius
+@inline characteristic_length(obs::CylindricalObstacle{FT}) where {FT} = obs.radius
+@inline characteristic_length(obs::EllipsoidalObstacle{FT}) where {FT} = minimum(obs.semi_axes)
+
 """
     is_inside_obstacle(obs::SphericalObstacle{FT}, x, y, z=0.0) -> Bool
 
@@ -264,7 +271,7 @@ Inside the obstacle body (``r \\le R_B``), particles are absorbed (or reflected/
 """
 function apply_obstacle_particles_2d!(
         pool::PhaseSpacePool2D3V,
-        obs::SphericalObstacle{FT},
+        obs::AbstractObstacle{FT},
         grid::PhaseGrid2D3V{FT},
         basis::GLLBasis,
         n_active::Integer
@@ -323,7 +330,7 @@ Apply obstacle electrodynamic boundary conditions to 2D hybrid fields:
 """
 function apply_obstacle_fields_2d!(
         fields::HybridFields2D{FTF},
-        obs::SphericalObstacle{FT},
+        obs::AbstractObstacle{FT},
         grid::PhaseGrid2D3V{FT},
         basis::GLLBasis
     ) where {FTF, FT}
@@ -331,7 +338,7 @@ function apply_obstacle_fields_2d!(
     dx = grid.dx
     dy = grid.dy
     ξ = basis.ξ
-    delta = FT(min(obs.radius, 1.5 * max(dx, dy)))
+    delta = FT(min(characteristic_length(obs), 1.5 * max(dx, dy)))
     is_conducting = (obs.field_bc == :conducting || obs.field_bc == :superconducting)
     decay_rate = FTF(obs.penalization_rate)
 
@@ -341,16 +348,18 @@ function apply_obstacle_fields_2d!(
             x_cell = grid.xmin + (ix - 1) * dx
             for ay in 1:length(basis.ξ)
                 y = y_cell + FT(0.5) * (ξ[ay] + one(FT)) * dy
-                ry = y - obs.center[2]
                 for ax in 1:length(basis.ξ)
                     x = x_cell + FT(0.5) * (ξ[ax] + one(FT)) * dx
-                    rx = x - obs.center[1]
-                    r2 = rx^2 + ry^2
+                    # Signed distance, negative inside.  For a sphere this is
+                    # sqrt(rx^2 + ry^2) - R, so `depth` below is R - r and the ramp is
+                    # the same function of position it always was; every other shape
+                    # gets that same ramp measured along its own distance field.
+                    d = obstacle_distance(obs, x, y, zero(FT))
 
-                    if r2 < obs.radius^2
-                        r = sqrt(r2)
-                        chi = r <= (obs.radius - delta) ? one(FTF) :
-                            FTF(0.5) * (one(FTF) + cos(FTF(pi) * ((r - (obs.radius - delta)) / delta)))
+                    if d < zero(FT)
+                        depth = -d
+                        chi = depth >= delta ? one(FTF) :
+                            FTF(0.5) * (one(FTF) + cos(FTF(pi) * ((delta - depth) / delta)))
 
                         w = one(FTF) - chi
                         fields.Ex[ax, ay, ix, iy] *= w
@@ -380,7 +389,7 @@ Apply obstacle particle absorption to 3D3V distribution function.
 function apply_obstacle_particles_3d!(
         f::AbstractArray{FT, 7},
         block_coords::AbstractMatrix{<:Integer},
-        obs::SphericalObstacle{FT},
+        obs::AbstractObstacle{FT},
         xmin::Real, ymin::Real, zmin::Real,
         dx::Real, dy::Real, dz::Real,
         basis::GLLBasis,
@@ -431,7 +440,7 @@ function apply_obstacle_fields_3d!(
         Ey::AbstractArray{FTF, 6},
         Ez::AbstractArray{FTF, 6},
         psi::AbstractArray{FTF, 6},
-        obs::SphericalObstacle{FT},
+        obs::AbstractObstacle{FT},
         xmin::Real, ymin::Real, zmin::Real,
         dx::Real, dy::Real, dz::Real,
         basis::GLLBasis
@@ -440,7 +449,7 @@ function apply_obstacle_fields_3d!(
     Ny = size(Bx, 5)
     Nz = size(Bx, 6)
     ξ = basis.ξ
-    delta = FT(min(obs.radius, 1.5 * max(dx, dy, dz)))
+    delta = FT(min(characteristic_length(obs), 1.5 * max(dx, dy, dz)))
     is_conducting = (obs.field_bc == :conducting || obs.field_bc == :superconducting)
     decay_rate = FTF(obs.penalization_rate)
 
@@ -452,19 +461,20 @@ function apply_obstacle_fields_3d!(
                 x_cell = FT(xmin) + (ix - 1) * FT(dx)
                 for az in 1:length(basis.ξ)
                     z = z_cell + FT(0.5) * (ξ[az] + one(FT)) * FT(dz)
-                    rz = z - obs.center[3]
                     for ay in 1:length(basis.ξ)
                         y = y_cell + FT(0.5) * (ξ[ay] + one(FT)) * FT(dy)
-                        ry = y - obs.center[2]
                         for ax in 1:length(basis.ξ)
                             x = x_cell + FT(0.5) * (ξ[ax] + one(FT)) * FT(dx)
-                            rx = x - obs.center[1]
-                            r2 = rx^2 + ry^2 + rz^2
+                            # Signed distance, negative inside.  For a sphere this is
+                            # sqrt(rx^2 + ry^2 + rz^2) - R, so `depth` below is R - r
+                            # and the ramp is unchanged; every other shape reuses it
+                            # along its own distance field.
+                            d = obstacle_distance(obs, x, y, z)
 
-                            if r2 < obs.radius^2
-                                r = sqrt(r2)
-                                chi = r <= (obs.radius - delta) ? one(FTF) :
-                                    FTF(0.5) * (one(FTF) + cos(FTF(pi) * ((r - (obs.radius - delta)) / delta)))
+                            if d < zero(FT)
+                                depth = -d
+                                chi = depth >= delta ? one(FTF) :
+                                    FTF(0.5) * (one(FTF) + cos(FTF(pi) * ((delta - depth) / delta)))
 
                                 w = one(FTF) - chi
                                 Ex[ax, ay, az, ix, iy, iz] *= w
@@ -495,7 +505,7 @@ Apply obstacle particle absorption to 3D3V phase-space pool.
 """
 function apply_obstacle_particles_3d!(
         pool::PhaseSpacePool3D3V,
-        obs::SphericalObstacle,
+        obs::AbstractObstacle,
         grid::PhaseGrid3D3V,
         basis::GLLBasis,
         n_active::Integer = size(pool.block_coords, 2)
@@ -510,7 +520,7 @@ Apply obstacle electrodynamic boundary conditions to 3D hybrid fields.
 """
 function apply_obstacle_fields_3d!(
         fields::HybridFields3D,
-        obs::SphericalObstacle,
+        obs::AbstractObstacle,
         grid::PhaseGrid3D3V,
         basis::GLLBasis
     )
