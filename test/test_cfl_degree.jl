@@ -369,4 +369,44 @@ end
             @test all(dest[:, :, :, :, :, b] .≈ 2.5)
         end
     end
+
+    # The LTS and Strang drivers were typed `basis::GLLBasis4{FT}`, so even with every kernel
+    # macro-instantiated, P != 4 was reachable only by calling the stage-update launchers
+    # directly - which is what the tests above do.  With those signatures generic the drivers
+    # themselves must run at every degree.  They are time steppers with no closed form, so the
+    # gate is that they complete and stay finite: a wrong node count shows up as a BoundsError
+    # or NaN rather than a small residual.
+    @testset "LTS and Strang drivers run at P = $P" for P in (3, 4, 5)
+        backend = CPU()
+        Pn = P
+        grid, pool, fields, mgr = create_dense_grid_1d3v(
+            backend;
+            Nx = 2,
+            Nv = (2, 2, 2),
+            x_bounds = (0.0, 1.0),
+            v_bounds = ((-4.0, 4.0), (-4.0, 4.0), (-4.0, 4.0)),
+            FT = Float64,
+            FTF = Float64,
+            P = Pn
+        )
+        basis = gll_basis(Val(Pn), Float64)
+        coords = Array(pool.block_coords)
+        for b in 1:mgr.n_active, α in 1:Pn, δ in 1:Pn, γ in 1:Pn, β in 1:Pn
+            vx = grid.vmin[1] + grid.dv[1] * ((coords[2, b] - 1) + 0.5 * (basis.ξ[β] + 1))
+            vy = grid.vmin[2] + grid.dv[2] * ((coords[3, b] - 1) + 0.5 * (basis.ξ[γ] + 1))
+            vz = grid.vmin[3] + grid.dv[3] * ((coords[4, b] - 1) + 0.5 * (basis.ξ[δ] + 1))
+            pool.f[β, γ, δ, α, b] = exp(-(vx^2 + vy^2 + vz^2))
+        end
+
+        shells = classify_velocity_shells(grid, pool, mgr; r_core = 1.5)
+        VlasovDG.CFLAlleviation.lts_vlasov_step_1d!(
+            pool, fields, basis, grid, shells; dt = 1.0e-4
+        )
+        @test all(isfinite, pool.f)
+
+        VlasovDG.CFLAlleviation.boris_strang_step_1d!(
+            pool, fields, basis, grid, mgr; dt = 1.0e-4
+        )
+        @test all(isfinite, pool.f)
+    end
 end

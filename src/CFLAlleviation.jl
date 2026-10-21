@@ -284,7 +284,7 @@ Advance 1D3V Vlasov distribution function using Velocity Multi-Rate LTS.
 function lts_vlasov_step_1d!(
         pool::PhaseSpacePool1D3V,
         fields::HybridFields1D,
-        basis::GLLBasis4{FT},
+        basis::GLLBasis,
         grid::PhaseGrid1D3V{FT},
         shells::VelocityShells;
         dt::Real
@@ -322,7 +322,7 @@ Coupled 1D3V Hybrid step with Multi-Rate LTS in velocity space.
 function lts_hybrid_step_1d!(
         pool::PhaseSpacePool1D3V,
         fields::HybridFields1D,
-        basis::GLLBasis4{FT},
+        basis::GLLBasis,
         grid::PhaseGrid1D3V{FT},
         mgr::BlockManager,
         shells::VelocityShells;
@@ -530,7 +530,7 @@ Advance 2D3V Vlasov distribution function using Velocity Multi-Rate LTS.
 function lts_vlasov_step_2d!(
         pool::PhaseSpacePool2D3V,
         fields::HybridFields2D,
-        basis::GLLBasis4{FT},
+        basis::GLLBasis,
         grid::PhaseGrid2D3V{FT},
         shells::VelocityShells;
         dt::Real
@@ -568,7 +568,7 @@ Coupled 2D3V Hybrid step with Multi-Rate LTS in velocity space.
 function lts_hybrid_step_2d!(
         pool::PhaseSpacePool2D3V,
         fields::HybridFields2D,
-        basis::GLLBasis4{FT},
+        basis::GLLBasis,
         grid::PhaseGrid2D3V{FT},
         mgr::BlockManager,
         shells::VelocityShells;
@@ -917,7 +917,7 @@ Strang operator-split Boris step in 1D3V:
 function boris_strang_step_1d!(
         pool::PhaseSpacePool1D3V,
         fields::HybridFields1D,
-        basis::GLLBasis4{FT},
+        basis::GLLBasis,
         grid::PhaseGrid1D3V{FT},
         mgr::BlockManager;
         dt::Real
@@ -1083,7 +1083,7 @@ Second-order Strang-split Boris operator in 2D3V:
 function boris_strang_step_2d!(
         pool::PhaseSpacePool2D3V,
         fields::HybridFields2D,
-        basis::GLLBasis4{FT},
+        basis::GLLBasis,
         grid::PhaseGrid2D3V{FT};
         dt::Real,
         N_sub_fields::Int = 4,
