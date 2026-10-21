@@ -157,4 +157,44 @@ end
         @test all(isfinite, dest)
         @test maximum(abs, dest .- pool.f) < 1.0e-2
     end
+
+    @testset "3D3V Boris (P = $P)" for P in (3, 4, 5)
+        backend = CPU()
+        Pn = P
+        grid, pool, fields, mgr = create_dense_grid_3d3v(
+            backend;
+            Nx = 2,
+            Ny = 2,
+            Nz = 2,
+            Nv = (8, 8, 8),
+            x_bounds = (0.0, 2.0),
+            y_bounds = (0.0, 2.0),
+            z_bounds = (0.0, 2.0),
+            v_bounds = ((-4.0, 4.0), (-4.0, 4.0), (-4.0, 4.0)),
+            FT = Float64,
+            FTF = Float64,
+            P = Pn
+        )
+        basis = gll_basis(Val(Pn), Float64)
+        coords = Array(pool.block_coords)
+        for b in 1:mgr.n_active, az in 1:Pn, ay in 1:Pn, ax in 1:Pn,
+            δ in 1:Pn, γ in 1:Pn, β in 1:Pn
+            vx = grid.vmin[1] + grid.dv[1] * ((coords[4, b] - 1) + 0.5 * (basis.ξ[β] + 1))
+            vy = grid.vmin[2] + grid.dv[2] * ((coords[5, b] - 1) + 0.5 * (basis.ξ[γ] + 1))
+            vz = grid.vmin[3] + grid.dv[3] * ((coords[6, b] - 1) + 0.5 * (basis.ξ[δ] + 1))
+            pool.f[β, γ, δ, ax, ay, az, b] = exp(-(vx^2 + vy^2 + vz^2))
+        end
+
+        fields.Bx .= 1.0
+        fields.By .= 0.5
+        fields.Bz .= -0.3
+
+        dest = similar(pool.f)
+        boris_rotation_step_3d!(
+            dest, pool.f, pool, fields, basis, grid, 0.01; n_active = mgr.n_active
+        )
+
+        @test all(isfinite, dest)
+        @test maximum(abs, dest .- pool.f) < 1.0e-2
+    end
 end
