@@ -161,7 +161,7 @@ function imex_spatial_advection_rhs_1d!(
             Lx = sum(Dw[α, m] * vx * f_arr[β, γ, δ, m, b] for m in 1:length(basis.ξ))
 
             # Surface terms in x (faces 1 & 2)
-            if α == 4
+            if α == length(basis.ξ)
                 nb = neighbors[1, b]
                 fp = nb == 0 ? f_bc_right[β, γ, δ, b] : f_arr[β, γ, δ, 1, nb]
                 Lx += upwind(vx, f_arr[β, γ, δ, 4, b], fp) * winv[length(basis.ξ)]
@@ -306,7 +306,7 @@ function imex_spatial_advection_rhs_2d!(
             Ly = sum(Dw[ay, m] * vy * f_arr[β, γ, δ, ax, m, b] for m in 1:length(basis.ξ))
 
             # Spatial faces in x (faces 1 & 2)
-            if ax == 4
+            if ax == length(basis.ξ)
                 nb = neighbors[1, b]
                 fp = nb == 0 ? f_bc_x_right[β, γ, δ, ay, b] : f_arr[β, γ, δ, 1, ay, nb]
                 Lx += upwind(vx, f_arr[β, γ, δ, 4, ay, b], fp) * winv[length(basis.ξ)]
@@ -317,7 +317,7 @@ function imex_spatial_advection_rhs_2d!(
             end
 
             # Spatial faces in y (faces 3 & 4)
-            if ay == 4
+            if ay == length(basis.ξ)
                 nb = neighbors[3, b]
                 fp = nb == 0 ? f_bc_y_right[β, γ, δ, ax, b] : f_arr[β, γ, δ, ax, 1, nb]
                 Ly += upwind(vy, f_arr[β, γ, δ, ax, 4, b], fp) * winv[length(basis.ξ)]
@@ -560,7 +560,7 @@ function solve_implicit_velocity_stage_1d!(
             ivz = coords[4, b]
 
             for α in 1:length(basis.ξ)
-                lu_b = lu_cache[α + 4 * (b - 1)]
+                lu_b = lu_cache[α + length(basis.ξ) * (b - 1)]
 
                 ex = FT(fields.Ex[α, ix]); ey = FT(fields.Ey[α, ix]); ez = FT(fields.Ez[α, ix])
                 by = FT(fields.By[α, ix]); bz = FT(fields.Bz[α, ix]); bx = grid.Bx
@@ -654,13 +654,13 @@ function solve_implicit_velocity_stage_2d!(
 
     copyto!(f_stage, f_star)
 
-    b_rhs = zeros(FT, 64)
-    x_sol = zeros(FT, 64)
+    b_rhs = zeros(FT, length(basis.ξ)^3)
+    x_sol = zeros(FT, length(basis.ξ)^3)
 
     # 16 spatial nodes (ax, ay) per block
     lu_cache = Vector{Any}(undef, 16 * n_act)
     for b in 1:n_act, ay in 1:length(basis.ξ), ax in 1:length(basis.ξ)
-        idx = ax + 4 * (ay - 1) + 16 * (b - 1)
+        idx = ax + length(basis.ξ) * (ay - 1) + length(basis.ξ)^2 * (b - 1)
         ix = coords[1, b]
         iy = coords[2, b]
         ivx = coords[3, b]
@@ -725,7 +725,7 @@ function solve_implicit_velocity_stage_2d!(
             ivz = coords[5, b]
 
             for ay in 1:length(basis.ξ), ax in 1:length(basis.ξ)
-                idx = ax + 4 * (ay - 1) + 16 * (b - 1)
+                idx = ax + length(basis.ξ) * (ay - 1) + length(basis.ξ)^2 * (b - 1)
                 lu_b = lu_cache[idx]
 
                 ex = FT(fields.Ex[ax, ay, ix, iy]); ey = FT(fields.Ey[ax, ay, ix, iy]); ez = FT(fields.Ez[ax, ay, ix, iy])
