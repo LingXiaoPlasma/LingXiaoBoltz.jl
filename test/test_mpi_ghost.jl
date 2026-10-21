@@ -44,7 +44,7 @@ const GHOST_NRANKS = GHOST_HAS_MPI ? MPI.Comm_size(GHOST_COMM) : 1
     ex1 = create_ghost_exchange(pool1; nbr = (0, 1, -1, -1, -1, -1))
     @test ex1.dim == 1
     @test length(ex1.send) == 2 && length(ex1.recv) == 2
-    @test size(ex1.send[1]) == (4, 4, 4, size(pool1.f, 5))
+    @test size(ex1.send[1]) == (4, 4, 4, length(ex1.blocks[1]))
 
     _, pool2, _, _ = create_dense_grid_2d3v(
         CPU(); Nx = 2, Ny = 2, Nv = 2, x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0)
@@ -52,7 +52,7 @@ const GHOST_NRANKS = GHOST_HAS_MPI ? MPI.Comm_size(GHOST_COMM) : 1
     ex2 = create_ghost_exchange(pool2; nbr = (0, 1, 0, 1, -1, -1))
     @test ex2.dim == 2
     @test length(ex2.send) == 4
-    @test size(ex2.send[1]) == (4, 4, 4, 4, size(pool2.f, 6))
+    @test size(ex2.send[1]) == (4, 4, 4, 4, length(ex2.blocks[1]))
 
     _, pool3, _, _ = create_dense_grid_3d3v(
         CPU(); Nx = 2, Ny = 2, Nz = 2, Nv = 2,
@@ -61,7 +61,7 @@ const GHOST_NRANKS = GHOST_HAS_MPI ? MPI.Comm_size(GHOST_COMM) : 1
     ex3 = create_ghost_exchange(pool3; nbr = (0, 1, 0, 1, 0, 1))
     @test ex3.dim == 3
     @test length(ex3.send) == 6
-    @test size(ex3.send[5]) == (4, 4, 4, 4, 4, size(pool3.f, 7))
+    @test size(ex3.send[5]) == (4, 4, 4, 4, 4, length(ex3.blocks[5]))
 end
 
 @testset "MPI ghosts: 1D3V ghost element is the neighbour trace" begin
@@ -96,11 +96,11 @@ end
     # packs carry exchange data; the interior entries of the ghost planes are never read by
     # the DG fluxes and are therefore not part of the contract.
     @test !isempty(exa.blocks[2])
-    for b in exa.blocks[2]
+    for (k, b) in enumerate(exb.blocks[1])
         @test all(poolb.f_bc_left[:, :, :, b] .== 1.0)
     end
-    for b in exb.blocks[1]
-        @test all(poola.f_bc_right[:, :, :, b] .== poolb.f[:, :, :, 1, b])
+    for (k, b) in enumerate(exa.blocks[2])
+        @test all(poola.f_bc_right[:, :, :, b] .== poolb.f[:, :, :, 1, exb.blocks[1][k]])
     end
     @test !any(poola.f_bc_right .== 5.5)
 end
@@ -110,9 +110,8 @@ end
 # receiver's first column land in different slots.  Every existing test uses a one-element
 # subdomain, where the indices coincide, which is why this went unnoticed.
 #
-# Recorded as @test_broken: it does not fail the suite, and it turns into an "Unexpected
-# Pass" the moment M52c lands (compressed buffers + k-to-k slot mapping), telling us to
-# flip it to @test.
+# Regression guard for M52c.  Recorded as @test_broken while the defect was live; flipped
+# to @test once compressed buffers plus k-to-k slot mapping landed and it started passing.
 @testset "MPI ghosts: thick-subdomain slot mapping (known defect, M52c)" begin
     _, poola, _, _ = create_dense_grid_1d3v(
         CPU(); Nx = 2, Nv = 2, x_bounds = (0.0, 1.0),
@@ -136,7 +135,7 @@ end
     copyto!(exb.recv[1], exa.send[2])     # A's x-high plane -> B's x-low ghost
     unpack_ghost_elements!(poolb, exb)
 
-    @test_broken begin
+    @test begin
         ok = true
         for b in 1:size(cb, 2)
             cb[1, b] == 1 || continue          # B's low-face blocks
@@ -179,23 +178,29 @@ end
     # Only the packed (boundary) slots carry data: A's high face lands at the slots of A's
     # high blocks inside the flat buffer, and B's low face at the slots of B's low blocks.
     # Interior ghost entries are not part of the contract.
-    for b in exa.blocks[2], β in 1:4, γ in 1:4, δ in 1:4, ay in 1:4, az in 1:4
-        @test poolb.f_bc_x_left[β, γ, δ, ay, az, b] == poola.f[β, γ, δ, 4, ay, az, b]
+    for (k, b) in enumerate(exb.blocks[1]), β in 1:4, γ in 1:4, δ in 1:4, ay in 1:4, az in 1:4
+        @test poolb.f_bc_x_left[β, γ, δ, ay, az, b] ==
+            poola.f[β, γ, δ, 4, ay, az, exa.blocks[2][k]]
     end
-    for b in exb.blocks[1], β in 1:4, γ in 1:4, δ in 1:4, ay in 1:4, az in 1:4
-        @test poola.f_bc_x_right[β, γ, δ, ay, az, b] == poolb.f[β, γ, δ, 1, ay, az, b]
+    for (k, b) in enumerate(exa.blocks[2]), β in 1:4, γ in 1:4, δ in 1:4, ay in 1:4, az in 1:4
+        @test poola.f_bc_x_right[β, γ, δ, ay, az, b] ==
+            poolb.f[β, γ, δ, 1, ay, az, exb.blocks[1][k]]
     end
-    for b in exa.blocks[4], β in 1:4, γ in 1:4, δ in 1:4, ax in 1:4, az in 1:4
-        @test poolb.f_bc_y_left[β, γ, δ, ax, az, b] == poola.f[β, γ, δ, ax, 4, az, b]
+    for (k, b) in enumerate(exb.blocks[3]), β in 1:4, γ in 1:4, δ in 1:4, ax in 1:4, az in 1:4
+        @test poolb.f_bc_y_left[β, γ, δ, ax, az, b] ==
+            poola.f[β, γ, δ, ax, 4, az, exa.blocks[4][k]]
     end
-    for b in exb.blocks[3], β in 1:4, γ in 1:4, δ in 1:4, ax in 1:4, az in 1:4
-        @test poola.f_bc_y_right[β, γ, δ, ax, az, b] == poolb.f[β, γ, δ, ax, 1, az, b]
+    for (k, b) in enumerate(exa.blocks[4]), β in 1:4, γ in 1:4, δ in 1:4, ax in 1:4, az in 1:4
+        @test poola.f_bc_y_right[β, γ, δ, ax, az, b] ==
+            poolb.f[β, γ, δ, ax, 1, az, exb.blocks[3][k]]
     end
-    for b in exa.blocks[6], β in 1:4, γ in 1:4, δ in 1:4, ax in 1:4, ay in 1:4
-        @test poolb.f_bc_z_left[β, γ, δ, ax, ay, b] == poola.f[β, γ, δ, ax, ay, 4, b]
+    for (k, b) in enumerate(exb.blocks[5]), β in 1:4, γ in 1:4, δ in 1:4, ax in 1:4, ay in 1:4
+        @test poolb.f_bc_z_left[β, γ, δ, ax, ay, b] ==
+            poola.f[β, γ, δ, ax, ay, 4, exa.blocks[6][k]]
     end
-    for b in exb.blocks[5], β in 1:4, γ in 1:4, δ in 1:4, ax in 1:4, ay in 1:4
-        @test poola.f_bc_z_right[β, γ, δ, ax, ay, b] == poolb.f[β, γ, δ, ax, ay, 1, b]
+    for (k, b) in enumerate(exa.blocks[6]), β in 1:4, γ in 1:4, δ in 1:4, ax in 1:4, ay in 1:4
+        @test poola.f_bc_z_right[β, γ, δ, ax, ay, b] ==
+            poolb.f[β, γ, δ, ax, ay, 1, exb.blocks[5][k]]
     end
 end
 
@@ -238,8 +243,14 @@ end
         @test all(n -> n == 0, part.neighbors)
         ex = create_ghost_exchange(pool; nbr = part.neighbors)
         VlasovDG.mpi_ghost_exchange!(ex, pool, part, GHOST_COMM)
-        for b in 1:nb, β in 1:4, γ in 1:4, δ in 1:4, ay in 1:4, az in 1:4
-            @test pool.f_bc_x_left[β, γ, δ, ay, az, b] == pool.f[β, γ, δ, 4, ay, az, b]
+        # Slot k of the buffer carries the sender's k-th boundary block and is written into
+        # this rank's k-th boundary block.  With a 1x1x1 partition the sender *is* this rank,
+        # so the low-x blocks receive the high-x blocks' trace.  Interior blocks are never
+        # written and are not part of the contract.
+        for (k, b) in enumerate(ex.blocks[1]),
+            β in 1:4, γ in 1:4, δ in 1:4, ay in 1:4, az in 1:4
+            @test pool.f_bc_x_left[β, γ, δ, ay, az, b] ==
+                pool.f[β, γ, δ, 4, ay, az, ex.blocks[2][k]]
         end
     elseif GHOST_HAS_MPI && GHOST_NRANKS in (2, 4)
         # One element per rank on a periodic Wx×Wy×1 grid.  Rank `r` fills its pool with

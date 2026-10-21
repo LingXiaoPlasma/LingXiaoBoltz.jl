@@ -543,11 +543,13 @@ function create_ghost_exchange(
     P = size(f, 1)
     nb = size(f, ndims(f))
     # The ghost plane keeps the three velocity-node dimensions, the `dim - 1` transverse
-    # spatial node dimensions and the block index — the same layout as `f_bc_*`.
-    mk() = zeros(eltype(f), ntuple(_ -> P, 3 + dim - 1)..., nb)
-    send = [mk() for _ in 1:(2 * dim)]
-    recv = [mk() for _ in 1:(2 * dim)]
+    # spatial node dimensions and the block index — the same layout as `f_bc_*`.  Only the
+    # blocks touching a face are exchanged, so each buffer is sized by that count rather
+    # than by every block in the pool.
     blocks = _face_block_lists(pool, dim)
+    mk(nf) = zeros(eltype(f), ntuple(_ -> P, 3 + dim - 1)..., nf)
+    send = [mk(length(blocks[i])) for i in 1:(2 * dim)]
+    recv = [mk(length(blocks[i])) for i in 1:(2 * dim)]
     return GhostExchange(dim, nbr, send, recv, blocks)
 end
 
@@ -558,11 +560,18 @@ Copy the interior trace planes of `pool.f` into the send buffers.
 """
 function pack_ghost_elements!(ex::GhostExchange, pool)
     f = pool.f
-    for ax in 1:(ex.dim)
-        pos = 3 + ax          # node index of spatial axis `ax` inside `f`
-        n = size(f, pos)
-        copyto!(ex.send[2ax - 1], selectdim(f, pos, 1))
-        copyto!(ex.send[2ax], selectdim(f, pos, n))
+    nf = ndims(f)
+    for i in 1:(2 * ex.dim)
+        isempty(ex.blocks[i]) && continue
+        ax = (i + 1) ÷ 2            # face i belongs to spatial axis ax
+        pos = 3 + ax                # node index of axis ax inside f
+        plane = isodd(i) ? 1 : size(f, pos)
+        dest = ex.send[i]
+        nd = ndims(dest)
+        # Slot k carries the k-th boundary block of this face.
+        for (k, b) in enumerate(ex.blocks[i])
+            copyto!(selectdim(dest, nd, k), selectdim(selectdim(f, nf, b), pos, plane))
+        end
     end
     return nothing
 end
@@ -592,11 +601,18 @@ neighbour (`nbr == -1`) keeps whatever the physical boundary conditions produced
 function unpack_ghost_elements!(pool, ex::GhostExchange)
     planes = _ghost_planes(Val(ex.dim), pool)
     for i in 1:(2 * ex.dim)
-        # The whole buffer is copied rather than only the boundary blocks: the interior
-        # entries of `f_bc_*` are never read, but keeping the full copy means the ghost
-        # planes stay well defined for any code that inspects them (and for the tests that
-        # sweep every block).  Only `pack` needed the boundary restriction to matter.
-        ex.nbr[i] >= 0 && copyto!(planes[i], ex.recv[i])
+        (ex.nbr[i] >= 0 && !isempty(ex.blocks[i])) || continue
+        dst = planes[i]
+        src = ex.recv[i]
+        nd_dst = ndims(dst)
+        nd_src = ndims(src)
+        # Slot k of the buffer holds the sender's k-th boundary block, so it belongs in this
+        # rank's k-th boundary block.  Using the absolute block number instead is only right
+        # when the subdomain is one element deep, where the two orderings coincide - which is
+        # why the defect was invisible to every existing test.
+        for (k, b) in enumerate(ex.blocks[i])
+            copyto!(selectdim(dst, nd_dst, b), selectdim(src, nd_src, k))
+        end
     end
     return nothing
 end
