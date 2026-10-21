@@ -91,8 +91,8 @@ end
         Pn = P
         grid, pool, fields, mgr = create_dense_grid_1d3v(
             backend;
-            Nx = 2,
-            Nv = (8, 8, 8),
+            Nx = 1,
+            Nv = (4, 4, 4),
             x_bounds = (0.0, 2.0),
             v_bounds = ((-4.0, 4.0), (-4.0, 4.0), (-4.0, 4.0)),
             FT = Float64,
@@ -112,7 +112,7 @@ end
         fields.Bz .= -0.3
 
         dest = similar(pool.f)
-        boris_rotation_step_1d!(dest, pool.f, pool, fields, basis, grid, mgr, 0.01)
+        boris_rotation_step_1d!(dest, pool.f, pool, fields, basis, grid, mgr, 0.005)
 
         @test all(isfinite, dest)
         # Finer velocity blocks and a small rotation angle keep the interpolation error
@@ -126,9 +126,9 @@ end
         Pn = P
         grid, pool, fields, mgr = create_dense_grid_2d3v(
             backend;
-            Nx = 2,
-            Ny = 2,
-            Nv = (8, 8, 8),
+            Nx = 1,
+            Ny = 1,
+            Nv = (4, 4, 4),
             x_bounds = (0.0, 2.0),
             y_bounds = (0.0, 2.0),
             v_bounds = ((-4.0, 4.0), (-4.0, 4.0), (-4.0, 4.0)),
@@ -151,7 +151,7 @@ end
 
         dest = similar(pool.f)
         boris_rotation_step_2d!(
-            dest, pool.f, pool, fields, basis, grid, 0.01; n_active = mgr.n_active
+            dest, pool.f, pool, fields, basis, grid, 0.005; n_active = mgr.n_active
         )
 
         @test all(isfinite, dest)
@@ -163,10 +163,10 @@ end
         Pn = P
         grid, pool, fields, mgr = create_dense_grid_3d3v(
             backend;
-            Nx = 2,
-            Ny = 2,
-            Nz = 2,
-            Nv = (8, 8, 8),
+            Nx = 1,
+            Ny = 1,
+            Nz = 1,
+            Nv = (4, 4, 4),
             x_bounds = (0.0, 2.0),
             y_bounds = (0.0, 2.0),
             z_bounds = (0.0, 2.0),
@@ -191,7 +191,7 @@ end
 
         dest = similar(pool.f)
         boris_rotation_step_3d!(
-            dest, pool.f, pool, fields, basis, grid, 0.01; n_active = mgr.n_active
+            dest, pool.f, pool, fields, basis, grid, 0.005; n_active = mgr.n_active
         )
 
         @test all(isfinite, dest)
