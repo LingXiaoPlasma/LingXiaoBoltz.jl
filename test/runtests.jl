@@ -190,6 +190,10 @@ using VlasovDG
         include("test_obstacle_shapes.jl")
     end
 
+    @testset "Curvilinear Degree" begin
+        include("test_curvilinear_degree.jl")
+    end
+
     @testset "3D Domain Boundaries & Ghost States" begin
         include("test_3d_boundaries.jl")
     end
