@@ -12,7 +12,8 @@ using VlasovDG
 #   halves are complementary parts of one operator) rather than up to a discretisation
 #   error that could hide a wrong node count.
 #
-# Verified at P = 3, 4, 5; the identity holds to 5e-14 at every degree.  The residual
+# Covers 1D3V and 2D3V.  Verified at P = 3, 4, 5: the identity holds to 5e-14 at every
+# degree in both dimensions.  The residual
 # literal-4 node indices lived in the `f_arr`/`f_stage` brackets of the spatial and
 # velocity upwind terms — note that they sat on the same lines as an already-converted
 # `winv[length(basis.ξ)]`, which is why a pattern sweep alone could not prove the job
@@ -67,6 +68,58 @@ using VlasovDG
 
         rhs_imp = zeros(Float64, size(pool.f))
         imex_velocity_acceleration_rhs_1d!(
+            rhs_imp, pool.f, fields, pool, grid, basis, mgr.n_active
+        )
+
+        diff = maximum(abs, (rhs_exp .+ rhs_imp) .- rhs_tot)
+        @test diff < 5.0e-14
+    end
+
+    @testset "2D3V (P = $P)" for P in (3, 4, 5)
+        backend = CPU()
+        basis = gll_basis(Val(P), Float64)
+        grid, pool, fields, mgr = create_dense_grid_2d3v(
+            backend;
+            Nx = 2,
+            Ny = 2,
+            Nv = (1, 1, 1),
+            x_bounds = (0.0, 2.0),
+            y_bounds = (0.0, 2.0),
+            v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0)),
+            FT = Float64,
+            FTF = Float64,
+            P = P
+        )
+
+        @test size(pool.f, 1) == P
+        @test size(fields.Bx, 1) == P
+        @test length(basis.ξ) == P
+
+        fields.Bx .= 1.0
+        fields.By .= -0.5
+        fields.Bz .= 1.2
+        fields.Ex .= 0.2
+        fields.Ey .= -0.3
+        fields.Ez .= 0.4
+
+        for b in 1:mgr.n_active
+            for ay in 1:P, ax in 1:P, δ in 1:P, γ in 1:P, β in 1:P
+                vx = grid.vmin[1] + grid.dv[1] * (0.5 * (basis.ξ[β] + 1))
+                vy = grid.vmin[2] + grid.dv[2] * (0.5 * (basis.ξ[γ] + 1))
+                vz = grid.vmin[3] + grid.dv[3] * (0.5 * (basis.ξ[δ] + 1))
+                pool.f[β, γ, δ, ax, ay, b] = exp(-(vx^2 + vy^2 + vz^2))
+            end
+        end
+
+        rhs_tot = zeros(Float64, size(pool.f))
+        vlasov_dg_rhs_2d!(pool, fields, basis, grid, mgr.n_active)
+        rhs_tot .= pool.rhs
+
+        rhs_exp = zeros(Float64, size(pool.f))
+        imex_spatial_advection_rhs_2d!(rhs_exp, pool.f, pool, grid, basis, mgr.n_active)
+
+        rhs_imp = zeros(Float64, size(pool.f))
+        imex_velocity_acceleration_rhs_2d!(
             rhs_imp, pool.f, fields, pool, grid, basis, mgr.n_active
         )
 
