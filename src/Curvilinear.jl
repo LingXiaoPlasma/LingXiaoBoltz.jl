@@ -4,7 +4,7 @@ using StaticArrays
 using LinearAlgebra
 using KernelAbstractions
 
-using ..BasisGLL: GLLBasis4
+using ..BasisGLL: GLLBasis, GLLBasis4
 using ..Grids2D: PhaseGrid2D3V, PhaseSpacePool2D3V
 using ..Grids3D: PhaseGrid3D3V, PhaseSpacePool3D3V
 using ..Grids: BlockManager
@@ -231,17 +231,17 @@ function compute_curvilinear_metric_2d(
         mapping::AbstractCurvilinearMapping2D,
         Nx::Int,
         Ny::Int,
-        basis::GLLBasis4;
+        basis::GLLBasis;
         FT::Type = Float64
     )
-    x = zeros(FT, 4, 4, Nx, Ny)
-    y = zeros(FT, 4, 4, Nx, Ny)
-    J = zeros(FT, 4, 4, Nx, Ny)
-    inv_J = zeros(FT, 4, 4, Nx, Ny)
-    Ja_xi_1 = zeros(FT, 4, 4, Nx, Ny)
-    Ja_xi_2 = zeros(FT, 4, 4, Nx, Ny)
-    Ja_eta_1 = zeros(FT, 4, 4, Nx, Ny)
-    Ja_eta_2 = zeros(FT, 4, 4, Nx, Ny)
+    x = zeros(FT, length(basis.ξ), length(basis.ξ), Nx, Ny)
+    y = zeros(FT, length(basis.ξ), length(basis.ξ), Nx, Ny)
+    J = zeros(FT, length(basis.ξ), length(basis.ξ), Nx, Ny)
+    inv_J = zeros(FT, length(basis.ξ), length(basis.ξ), Nx, Ny)
+    Ja_xi_1 = zeros(FT, length(basis.ξ), length(basis.ξ), Nx, Ny)
+    Ja_xi_2 = zeros(FT, length(basis.ξ), length(basis.ξ), Nx, Ny)
+    Ja_eta_1 = zeros(FT, length(basis.ξ), length(basis.ξ), Nx, Ny)
+    Ja_eta_2 = zeros(FT, length(basis.ξ), length(basis.ξ), Nx, Ny)
 
     nodes = basis.ξ
     D = basis.D
@@ -249,7 +249,7 @@ function compute_curvilinear_metric_2d(
     # 1. Evaluate physical coordinates on all elements
     # Map element indices (ix, iy) into local reference domains
     for iy in 1:Ny, ix in 1:Nx
-        for ay in 1:4, ax in 1:4
+        for ay in 1:length(basis.ξ), ax in 1:length(basis.ξ)
             xi_glob = -1.0 + (2.0 / Nx) * ((ix - 1) + 0.5 * (nodes[ax] + 1.0))
             eta_glob = -1.0 + (2.0 / Ny) * ((iy - 1) + 0.5 * (nodes[ay] + 1.0))
             x_val, y_val = mapping(xi_glob, eta_glob)
@@ -262,12 +262,12 @@ function compute_curvilinear_metric_2d(
     # (J a^xi)_1 = dy/deta,   (J a^xi)_2 = -dx/deta
     # (J a^eta)_1 = -dy/dxi,  (J a^eta)_2 = dx/dxi
     for iy in 1:Ny, ix in 1:Nx
-        for ay in 1:4, ax in 1:4
+        for ay in 1:length(basis.ξ), ax in 1:length(basis.ξ)
             # Differentiation along local element reference coordinates xi and eta
-            dx_dxi = sum(D[ax, m] * x[m, ay, ix, iy] for m in 1:4)
-            dy_dxi = sum(D[ax, m] * y[m, ay, ix, iy] for m in 1:4)
-            dx_deta = sum(D[ay, m] * x[ax, m, ix, iy] for m in 1:4)
-            dy_deta = sum(D[ay, m] * y[ax, m, ix, iy] for m in 1:4)
+            dx_dxi = sum(D[ax, m] * x[m, ay, ix, iy] for m in 1:length(basis.ξ))
+            dy_dxi = sum(D[ax, m] * y[m, ay, ix, iy] for m in 1:length(basis.ξ))
+            dx_deta = sum(D[ay, m] * x[ax, m, ix, iy] for m in 1:length(basis.ξ))
+            dy_deta = sum(D[ay, m] * y[ax, m, ix, iy] for m in 1:length(basis.ξ))
 
             # Contravariant vectors
             Ja_xi_1[ax, ay, ix, iy] = dy_deta
@@ -296,31 +296,31 @@ function compute_curvilinear_metric_3d(
         Nx::Int,
         Ny::Int,
         Nz::Int,
-        basis::GLLBasis4;
+        basis::GLLBasis;
         FT::Type = Float64
     )
-    x = zeros(FT, 4, 4, 4, Nx, Ny, Nz)
-    y = zeros(FT, 4, 4, 4, Nx, Ny, Nz)
-    z = zeros(FT, 4, 4, 4, Nx, Ny, Nz)
-    J = zeros(FT, 4, 4, 4, Nx, Ny, Nz)
-    inv_J = zeros(FT, 4, 4, 4, Nx, Ny, Nz)
+    x = zeros(FT, length(basis.ξ), length(basis.ξ), length(basis.ξ), Nx, Ny, Nz)
+    y = zeros(FT, length(basis.ξ), length(basis.ξ), length(basis.ξ), Nx, Ny, Nz)
+    z = zeros(FT, length(basis.ξ), length(basis.ξ), length(basis.ξ), Nx, Ny, Nz)
+    J = zeros(FT, length(basis.ξ), length(basis.ξ), length(basis.ξ), Nx, Ny, Nz)
+    inv_J = zeros(FT, length(basis.ξ), length(basis.ξ), length(basis.ξ), Nx, Ny, Nz)
 
-    Ja1_x = zeros(FT, 4, 4, 4, Nx, Ny, Nz)
-    Ja1_y = zeros(FT, 4, 4, 4, Nx, Ny, Nz)
-    Ja1_z = zeros(FT, 4, 4, 4, Nx, Ny, Nz)
-    Ja2_x = zeros(FT, 4, 4, 4, Nx, Ny, Nz)
-    Ja2_y = zeros(FT, 4, 4, 4, Nx, Ny, Nz)
-    Ja2_z = zeros(FT, 4, 4, 4, Nx, Ny, Nz)
-    Ja3_x = zeros(FT, 4, 4, 4, Nx, Ny, Nz)
-    Ja3_y = zeros(FT, 4, 4, 4, Nx, Ny, Nz)
-    Ja3_z = zeros(FT, 4, 4, 4, Nx, Ny, Nz)
+    Ja1_x = zeros(FT, length(basis.ξ), length(basis.ξ), length(basis.ξ), Nx, Ny, Nz)
+    Ja1_y = zeros(FT, length(basis.ξ), length(basis.ξ), length(basis.ξ), Nx, Ny, Nz)
+    Ja1_z = zeros(FT, length(basis.ξ), length(basis.ξ), length(basis.ξ), Nx, Ny, Nz)
+    Ja2_x = zeros(FT, length(basis.ξ), length(basis.ξ), length(basis.ξ), Nx, Ny, Nz)
+    Ja2_y = zeros(FT, length(basis.ξ), length(basis.ξ), length(basis.ξ), Nx, Ny, Nz)
+    Ja2_z = zeros(FT, length(basis.ξ), length(basis.ξ), length(basis.ξ), Nx, Ny, Nz)
+    Ja3_x = zeros(FT, length(basis.ξ), length(basis.ξ), length(basis.ξ), Nx, Ny, Nz)
+    Ja3_y = zeros(FT, length(basis.ξ), length(basis.ξ), length(basis.ξ), Nx, Ny, Nz)
+    Ja3_z = zeros(FT, length(basis.ξ), length(basis.ξ), length(basis.ξ), Nx, Ny, Nz)
 
     nodes = basis.ξ
     D = basis.D
 
     # 1. Evaluate coordinates
     for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx
-        for az in 1:4, ay in 1:4, ax in 1:4
+        for az in 1:length(basis.ξ), ay in 1:length(basis.ξ), ax in 1:length(basis.ξ)
             xi_g = -1.0 + (2.0 / Nx) * ((ix - 1) + 0.5 * (nodes[ax] + 1.0))
             eta_g = -1.0 + (2.0 / Ny) * ((iy - 1) + 0.5 * (nodes[ay] + 1.0))
             zeta_g = -1.0 + (2.0 / Nz) * ((iz - 1) + 0.5 * (nodes[az] + 1.0))
@@ -342,30 +342,30 @@ function compute_curvilinear_metric_3d(
         ze = @view z[:, :, :, ix, iy, iz]
 
         # Derivatives along 1, 2, 3
-        dx1 = zeros(FT, 4, 4, 4); dy1 = zeros(FT, 4, 4, 4); dz1 = zeros(FT, 4, 4, 4)
-        dx2 = zeros(FT, 4, 4, 4); dy2 = zeros(FT, 4, 4, 4); dz2 = zeros(FT, 4, 4, 4)
-        dx3 = zeros(FT, 4, 4, 4); dy3 = zeros(FT, 4, 4, 4); dz3 = zeros(FT, 4, 4, 4)
+        dx1 = zeros(FT, length(basis.ξ), length(basis.ξ), length(basis.ξ)); dy1 = zeros(FT, length(basis.ξ), length(basis.ξ), length(basis.ξ)); dz1 = zeros(FT, length(basis.ξ), length(basis.ξ), length(basis.ξ))
+        dx2 = zeros(FT, length(basis.ξ), length(basis.ξ), length(basis.ξ)); dy2 = zeros(FT, length(basis.ξ), length(basis.ξ), length(basis.ξ)); dz2 = zeros(FT, length(basis.ξ), length(basis.ξ), length(basis.ξ))
+        dx3 = zeros(FT, length(basis.ξ), length(basis.ξ), length(basis.ξ)); dy3 = zeros(FT, length(basis.ξ), length(basis.ξ), length(basis.ξ)); dz3 = zeros(FT, length(basis.ξ), length(basis.ξ), length(basis.ξ))
 
-        for az in 1:4, ay in 1:4, ax in 1:4
-            dx1[ax, ay, az] = sum(D[ax, m] * xe[m, ay, az] for m in 1:4)
-            dy1[ax, ay, az] = sum(D[ax, m] * ye[m, ay, az] for m in 1:4)
-            dz1[ax, ay, az] = sum(D[ax, m] * ze[m, ay, az] for m in 1:4)
+        for az in 1:length(basis.ξ), ay in 1:length(basis.ξ), ax in 1:length(basis.ξ)
+            dx1[ax, ay, az] = sum(D[ax, m] * xe[m, ay, az] for m in 1:length(basis.ξ))
+            dy1[ax, ay, az] = sum(D[ax, m] * ye[m, ay, az] for m in 1:length(basis.ξ))
+            dz1[ax, ay, az] = sum(D[ax, m] * ze[m, ay, az] for m in 1:length(basis.ξ))
 
-            dx2[ax, ay, az] = sum(D[ay, m] * xe[ax, m, az] for m in 1:4)
-            dy2[ax, ay, az] = sum(D[ay, m] * ye[ax, m, az] for m in 1:4)
-            dz2[ax, ay, az] = sum(D[ay, m] * ze[ax, m, az] for m in 1:4)
+            dx2[ax, ay, az] = sum(D[ay, m] * xe[ax, m, az] for m in 1:length(basis.ξ))
+            dy2[ax, ay, az] = sum(D[ay, m] * ye[ax, m, az] for m in 1:length(basis.ξ))
+            dz2[ax, ay, az] = sum(D[ay, m] * ze[ax, m, az] for m in 1:length(basis.ξ))
 
-            dx3[ax, ay, az] = sum(D[az, m] * xe[ax, ay, m] for m in 1:4)
-            dy3[ax, ay, az] = sum(D[az, m] * ye[ax, ay, m] for m in 1:4)
-            dz3[ax, ay, az] = sum(D[az, m] * ze[ax, ay, m] for m in 1:4)
+            dx3[ax, ay, az] = sum(D[az, m] * xe[ax, ay, m] for m in 1:length(basis.ξ))
+            dy3[ax, ay, az] = sum(D[az, m] * ye[ax, ay, m] for m in 1:length(basis.ξ))
+            dz3[ax, ay, az] = sum(D[az, m] * ze[ax, ay, m] for m in 1:length(basis.ξ))
         end
 
         # Cross products: X x dX1, X x dX2, X x dX3
-        X_dX1_x = zeros(FT, 4, 4, 4); X_dX1_y = zeros(FT, 4, 4, 4); X_dX1_z = zeros(FT, 4, 4, 4)
-        X_dX2_x = zeros(FT, 4, 4, 4); X_dX2_y = zeros(FT, 4, 4, 4); X_dX2_z = zeros(FT, 4, 4, 4)
-        X_dX3_x = zeros(FT, 4, 4, 4); X_dX3_y = zeros(FT, 4, 4, 4); X_dX3_z = zeros(FT, 4, 4, 4)
+        X_dX1_x = zeros(FT, length(basis.ξ), length(basis.ξ), length(basis.ξ)); X_dX1_y = zeros(FT, length(basis.ξ), length(basis.ξ), length(basis.ξ)); X_dX1_z = zeros(FT, length(basis.ξ), length(basis.ξ), length(basis.ξ))
+        X_dX2_x = zeros(FT, length(basis.ξ), length(basis.ξ), length(basis.ξ)); X_dX2_y = zeros(FT, length(basis.ξ), length(basis.ξ), length(basis.ξ)); X_dX2_z = zeros(FT, length(basis.ξ), length(basis.ξ), length(basis.ξ))
+        X_dX3_x = zeros(FT, length(basis.ξ), length(basis.ξ), length(basis.ξ)); X_dX3_y = zeros(FT, length(basis.ξ), length(basis.ξ), length(basis.ξ)); X_dX3_z = zeros(FT, length(basis.ξ), length(basis.ξ), length(basis.ξ))
 
-        for az in 1:4, ay in 1:4, ax in 1:4
+        for az in 1:length(basis.ξ), ay in 1:length(basis.ξ), ax in 1:length(basis.ξ)
             X_dX1_x[ax, ay, az] = ye[ax, ay, az] * dz1[ax, ay, az] - ze[ax, ay, az] * dy1[ax, ay, az]
             X_dX1_y[ax, ay, az] = ze[ax, ay, az] * dx1[ax, ay, az] - xe[ax, ay, az] * dz1[ax, ay, az]
             X_dX1_z[ax, ay, az] = xe[ax, ay, az] * dy1[ax, ay, az] - ye[ax, ay, az] * dx1[ax, ay, az]
@@ -379,41 +379,41 @@ function compute_curvilinear_metric_3d(
             X_dX3_z[ax, ay, az] = xe[ax, ay, az] * dy3[ax, ay, az] - ye[ax, ay, az] * dx3[ax, ay, az]
         end
 
-        for az in 1:4, ay in 1:4, ax in 1:4
+        for az in 1:length(basis.ξ), ay in 1:length(basis.ξ), ax in 1:length(basis.ξ)
             # Ja1 = 0.5 * [ D2(X x dX3) - D3(X x dX2) ]
-            d2_X_dX3_x = sum(D[ay, m] * X_dX3_x[ax, m, az] for m in 1:4)
-            d2_X_dX3_y = sum(D[ay, m] * X_dX3_y[ax, m, az] for m in 1:4)
-            d2_X_dX3_z = sum(D[ay, m] * X_dX3_z[ax, m, az] for m in 1:4)
+            d2_X_dX3_x = sum(D[ay, m] * X_dX3_x[ax, m, az] for m in 1:length(basis.ξ))
+            d2_X_dX3_y = sum(D[ay, m] * X_dX3_y[ax, m, az] for m in 1:length(basis.ξ))
+            d2_X_dX3_z = sum(D[ay, m] * X_dX3_z[ax, m, az] for m in 1:length(basis.ξ))
 
-            d3_X_dX2_x = sum(D[az, m] * X_dX2_x[ax, ay, m] for m in 1:4)
-            d3_X_dX2_y = sum(D[az, m] * X_dX2_y[ax, ay, m] for m in 1:4)
-            d3_X_dX2_z = sum(D[az, m] * X_dX2_z[ax, ay, m] for m in 1:4)
+            d3_X_dX2_x = sum(D[az, m] * X_dX2_x[ax, ay, m] for m in 1:length(basis.ξ))
+            d3_X_dX2_y = sum(D[az, m] * X_dX2_y[ax, ay, m] for m in 1:length(basis.ξ))
+            d3_X_dX2_z = sum(D[az, m] * X_dX2_z[ax, ay, m] for m in 1:length(basis.ξ))
 
             Ja1_x[ax, ay, az, ix, iy, iz] = FT(0.5) * (d2_X_dX3_x - d3_X_dX2_x)
             Ja1_y[ax, ay, az, ix, iy, iz] = FT(0.5) * (d2_X_dX3_y - d3_X_dX2_y)
             Ja1_z[ax, ay, az, ix, iy, iz] = FT(0.5) * (d2_X_dX3_z - d3_X_dX2_z)
 
             # Ja2 = 0.5 * [ D3(X x dX1) - D1(X x dX3) ]
-            d3_X_dX1_x = sum(D[az, m] * X_dX1_x[ax, ay, m] for m in 1:4)
-            d3_X_dX1_y = sum(D[az, m] * X_dX1_y[ax, ay, m] for m in 1:4)
-            d3_X_dX1_z = sum(D[az, m] * X_dX1_z[ax, ay, m] for m in 1:4)
+            d3_X_dX1_x = sum(D[az, m] * X_dX1_x[ax, ay, m] for m in 1:length(basis.ξ))
+            d3_X_dX1_y = sum(D[az, m] * X_dX1_y[ax, ay, m] for m in 1:length(basis.ξ))
+            d3_X_dX1_z = sum(D[az, m] * X_dX1_z[ax, ay, m] for m in 1:length(basis.ξ))
 
-            d1_X_dX3_x = sum(D[ax, m] * X_dX3_x[m, ay, az] for m in 1:4)
-            d1_X_dX3_y = sum(D[ax, m] * X_dX3_y[m, ay, az] for m in 1:4)
-            d1_X_dX3_z = sum(D[ax, m] * X_dX3_z[m, ay, az] for m in 1:4)
+            d1_X_dX3_x = sum(D[ax, m] * X_dX3_x[m, ay, az] for m in 1:length(basis.ξ))
+            d1_X_dX3_y = sum(D[ax, m] * X_dX3_y[m, ay, az] for m in 1:length(basis.ξ))
+            d1_X_dX3_z = sum(D[ax, m] * X_dX3_z[m, ay, az] for m in 1:length(basis.ξ))
 
             Ja2_x[ax, ay, az, ix, iy, iz] = FT(0.5) * (d3_X_dX1_x - d1_X_dX3_x)
             Ja2_y[ax, ay, az, ix, iy, iz] = FT(0.5) * (d3_X_dX1_y - d1_X_dX3_y)
             Ja2_z[ax, ay, az, ix, iy, iz] = FT(0.5) * (d3_X_dX1_z - d1_X_dX3_z)
 
             # Ja3 = 0.5 * [ D1(X x dX2) - D2(X x dX1) ]
-            d1_X_dX2_x = sum(D[ax, m] * X_dX2_x[m, ay, az] for m in 1:4)
-            d1_X_dX2_y = sum(D[ax, m] * X_dX2_y[m, ay, az] for m in 1:4)
-            d1_X_dX2_z = sum(D[ax, m] * X_dX2_z[m, ay, az] for m in 1:4)
+            d1_X_dX2_x = sum(D[ax, m] * X_dX2_x[m, ay, az] for m in 1:length(basis.ξ))
+            d1_X_dX2_y = sum(D[ax, m] * X_dX2_y[m, ay, az] for m in 1:length(basis.ξ))
+            d1_X_dX2_z = sum(D[ax, m] * X_dX2_z[m, ay, az] for m in 1:length(basis.ξ))
 
-            d2_X_dX1_x = sum(D[ay, m] * X_dX1_x[ax, m, az] for m in 1:4)
-            d2_X_dX1_y = sum(D[ay, m] * X_dX1_y[ax, m, az] for m in 1:4)
-            d2_X_dX1_z = sum(D[ay, m] * X_dX1_z[ax, m, az] for m in 1:4)
+            d2_X_dX1_x = sum(D[ay, m] * X_dX1_x[ax, m, az] for m in 1:length(basis.ξ))
+            d2_X_dX1_y = sum(D[ay, m] * X_dX1_y[ax, m, az] for m in 1:length(basis.ξ))
+            d2_X_dX1_z = sum(D[ay, m] * X_dX1_z[ax, m, az] for m in 1:length(basis.ξ))
 
             Ja3_x[ax, ay, az, ix, iy, iz] = FT(0.5) * (d1_X_dX2_x - d2_X_dX1_x)
             Ja3_y[ax, ay, az, ix, iy, iz] = FT(0.5) * (d1_X_dX2_y - d2_X_dX1_y)
@@ -444,7 +444,7 @@ Audit discrete satisfaction of the Geometric Conservation Law (GCL) on each elem
     D_xi (J a^xi) + D_eta (J a^eta) ≡ 0.
 Returns maximum residual across all elements and components.
 """
-function verify_gcl_metric_invariants_2d(metrics::CurvilinearMetric2D{FT}, basis::GLLBasis4) where {FT}
+function verify_gcl_metric_invariants_2d(metrics::CurvilinearMetric2D{FT}, basis::GLLBasis) where {FT}
     Nx, Ny = metrics.Nx, metrics.Ny
     D = basis.D
 
@@ -452,13 +452,13 @@ function verify_gcl_metric_invariants_2d(metrics::CurvilinearMetric2D{FT}, basis
     max_res_y = zero(FT)
 
     for iy in 1:Ny, ix in 1:Nx
-        for ay in 1:4, ax in 1:4
-            d_Jaxi_1 = sum(D[ax, m] * metrics.Ja_xi_1[m, ay, ix, iy] for m in 1:4)
-            d_Jaeta_1 = sum(D[ay, m] * metrics.Ja_eta_1[ax, m, ix, iy] for m in 1:4)
+        for ay in 1:length(basis.ξ), ax in 1:length(basis.ξ)
+            d_Jaxi_1 = sum(D[ax, m] * metrics.Ja_xi_1[m, ay, ix, iy] for m in 1:length(basis.ξ))
+            d_Jaeta_1 = sum(D[ay, m] * metrics.Ja_eta_1[ax, m, ix, iy] for m in 1:length(basis.ξ))
             res_x = abs(d_Jaxi_1 + d_Jaeta_1)
 
-            d_Jaxi_2 = sum(D[ax, m] * metrics.Ja_xi_2[m, ay, ix, iy] for m in 1:4)
-            d_Jaeta_2 = sum(D[ay, m] * metrics.Ja_eta_2[ax, m, ix, iy] for m in 1:4)
+            d_Jaxi_2 = sum(D[ax, m] * metrics.Ja_xi_2[m, ay, ix, iy] for m in 1:length(basis.ξ))
+            d_Jaeta_2 = sum(D[ay, m] * metrics.Ja_eta_2[ax, m, ix, iy] for m in 1:length(basis.ξ))
             res_y = abs(d_Jaxi_2 + d_Jaeta_2)
 
             max_res_x = max(max_res_x, res_x)
@@ -474,7 +474,7 @@ end
 Audit discrete satisfaction of 3D Geometric Conservation Law:
     D1(J a^1) + D2(J a^2) + D3(J a^3) ≡ 0.
 """
-function verify_gcl_metric_invariants_3d(metrics::CurvilinearMetric3D{FT}, basis::GLLBasis4) where {FT}
+function verify_gcl_metric_invariants_3d(metrics::CurvilinearMetric3D{FT}, basis::GLLBasis) where {FT}
     Nx, Ny, Nz = metrics.Nx, metrics.Ny, metrics.Nz
     D = basis.D
 
@@ -483,21 +483,21 @@ function verify_gcl_metric_invariants_3d(metrics::CurvilinearMetric3D{FT}, basis
     max_res_z = zero(FT)
 
     for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx
-        for az in 1:4, ay in 1:4, ax in 1:4
+        for az in 1:length(basis.ξ), ay in 1:length(basis.ξ), ax in 1:length(basis.ξ)
             rx = abs(
-                sum(D[ax, m] * metrics.Ja1_x[m, ay, az, ix, iy, iz] for m in 1:4) +
-                    sum(D[ay, m] * metrics.Ja2_x[ax, m, az, ix, iy, iz] for m in 1:4) +
-                    sum(D[az, m] * metrics.Ja3_x[ax, ay, m, ix, iy, iz] for m in 1:4)
+                sum(D[ax, m] * metrics.Ja1_x[m, ay, az, ix, iy, iz] for m in 1:length(basis.ξ)) +
+                    sum(D[ay, m] * metrics.Ja2_x[ax, m, az, ix, iy, iz] for m in 1:length(basis.ξ)) +
+                    sum(D[az, m] * metrics.Ja3_x[ax, ay, m, ix, iy, iz] for m in 1:length(basis.ξ))
             )
             ry = abs(
-                sum(D[ax, m] * metrics.Ja1_y[m, ay, az, ix, iy, iz] for m in 1:4) +
-                    sum(D[ay, m] * metrics.Ja2_y[ax, m, az, ix, iy, iz] for m in 1:4) +
-                    sum(D[az, m] * metrics.Ja3_y[ax, ay, m, ix, iy, iz] for m in 1:4)
+                sum(D[ax, m] * metrics.Ja1_y[m, ay, az, ix, iy, iz] for m in 1:length(basis.ξ)) +
+                    sum(D[ay, m] * metrics.Ja2_y[ax, m, az, ix, iy, iz] for m in 1:length(basis.ξ)) +
+                    sum(D[az, m] * metrics.Ja3_y[ax, ay, m, ix, iy, iz] for m in 1:length(basis.ξ))
             )
             rz = abs(
-                sum(D[ax, m] * metrics.Ja1_z[m, ay, az, ix, iy, iz] for m in 1:4) +
-                    sum(D[ay, m] * metrics.Ja2_z[ax, m, az, ix, iy, iz] for m in 1:4) +
-                    sum(D[az, m] * metrics.Ja3_z[ax, ay, m, ix, iy, iz] for m in 1:4)
+                sum(D[ax, m] * metrics.Ja1_z[m, ay, az, ix, iy, iz] for m in 1:length(basis.ξ)) +
+                    sum(D[ay, m] * metrics.Ja2_z[ax, m, az, ix, iy, iz] for m in 1:length(basis.ξ)) +
+                    sum(D[az, m] * metrics.Ja3_z[ax, ay, m, ix, iy, iz] for m in 1:length(basis.ξ))
             )
             max_res_x = max(max_res_x, rx)
             max_res_y = max(max_res_y, ry)
@@ -527,7 +527,7 @@ function curvilinear_spatial_advection_rhs_2d!(
         vx::Real,
         vy::Real,
         metrics::CurvilinearMetric2D{FT},
-        basis::GLLBasis4
+        basis::GLLBasis
     ) where {FT}
     Nx, Ny = metrics.Nx, metrics.Ny
     D = basis.D
@@ -535,11 +535,11 @@ function curvilinear_spatial_advection_rhs_2d!(
     vy_ft = FT(vy)
 
     # Local flux buffers on 4x4 element
-    F_xi = zeros(FT, 4, 4)
-    F_eta = zeros(FT, 4, 4)
+    F_xi = zeros(FT, length(basis.ξ), length(basis.ξ))
+    F_eta = zeros(FT, length(basis.ξ), length(basis.ξ))
 
     for iy in 1:Ny, ix in 1:Nx
-        for ay in 1:4, ax in 1:4
+        for ay in 1:length(basis.ξ), ax in 1:length(basis.ξ)
             ju_xi = metrics.Ja_xi_1[ax, ay, ix, iy] * vx_ft + metrics.Ja_xi_2[ax, ay, ix, iy] * vy_ft
             ju_eta = metrics.Ja_eta_1[ax, ay, ix, iy] * vx_ft + metrics.Ja_eta_2[ax, ay, ix, iy] * vy_ft
             f_val = f_arr[ax, ay, ix, iy]
@@ -547,9 +547,9 @@ function curvilinear_spatial_advection_rhs_2d!(
             F_eta[ax, ay] = ju_eta * f_val
         end
 
-        for ay in 1:4, ax in 1:4
-            dF_xi = sum(D[ax, m] * F_xi[m, ay] for m in 1:4)
-            dF_eta = sum(D[ay, m] * F_eta[ax, m] for m in 1:4)
+        for ay in 1:length(basis.ξ), ax in 1:length(basis.ξ)
+            dF_xi = sum(D[ax, m] * F_xi[m, ay] for m in 1:length(basis.ξ))
+            dF_eta = sum(D[ay, m] * F_eta[ax, m] for m in 1:length(basis.ξ))
             rhs[ax, ay, ix, iy] = -metrics.inv_J[ax, ay, ix, iy] * (dF_xi + dF_eta)
         end
     end
@@ -567,7 +567,7 @@ function curvilinear_spatial_advection_rhs_2d!(
         f_arr::AbstractArray{FT, 6},
         block_coords::AbstractMatrix{<:Integer},
         metrics::CurvilinearMetric2D{FT},
-        basis::GLLBasis4,
+        basis::GLLBasis,
         grid::PhaseGrid2D3V{FT},
         n_active::Integer
     ) where {FT}
@@ -576,8 +576,8 @@ function curvilinear_spatial_advection_rhs_2d!(
 
     fill!(rhs, zero(FT))
 
-    F_xi = zeros(FT, 4, 4)
-    F_eta = zeros(FT, 4, 4)
+    F_xi = zeros(FT, length(basis.ξ), length(basis.ξ))
+    F_eta = zeros(FT, length(basis.ξ), length(basis.ξ))
 
     for b in 1:n_active
         ix = Int(block_coords[1, b])
@@ -586,11 +586,11 @@ function curvilinear_spatial_advection_rhs_2d!(
         ivy = Int(block_coords[4, b])
         ivz = Int(block_coords[5, b])
 
-        for δ in 1:4, γ in 1:4, β in 1:4
+        for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
             vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
             vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
 
-            for ay in 1:4, ax in 1:4
+            for ay in 1:length(basis.ξ), ax in 1:length(basis.ξ)
                 ju_xi = metrics.Ja_xi_1[ax, ay, ix, iy] * vx + metrics.Ja_xi_2[ax, ay, ix, iy] * vy
                 ju_eta = metrics.Ja_eta_1[ax, ay, ix, iy] * vx + metrics.Ja_eta_2[ax, ay, ix, iy] * vy
                 f_val = f_arr[β, γ, δ, ax, ay, b]
@@ -598,9 +598,9 @@ function curvilinear_spatial_advection_rhs_2d!(
                 F_eta[ax, ay] = ju_eta * f_val
             end
 
-            for ay in 1:4, ax in 1:4
-                dF_xi = sum(D[ax, m] * F_xi[m, ay] for m in 1:4)
-                dF_eta = sum(D[ay, m] * F_eta[ax, m] for m in 1:4)
+            for ay in 1:length(basis.ξ), ax in 1:length(basis.ξ)
+                dF_xi = sum(D[ax, m] * F_xi[m, ay] for m in 1:length(basis.ξ))
+                dF_eta = sum(D[ay, m] * F_eta[ax, m] for m in 1:length(basis.ξ))
                 rhs[β, γ, δ, ax, ay, b] = -metrics.inv_J[ax, ay, ix, iy] * (dF_xi + dF_eta)
             end
         end
@@ -617,7 +617,7 @@ Compute spatial streaming RHS on `pool.rhs` from `pool.f` for active blocks.
 function curvilinear_spatial_advection_rhs_2d!(
         pool::PhaseSpacePool2D3V{<:AbstractArray{FT, 6}},
         metrics::CurvilinearMetric2D{FT},
-        basis::GLLBasis4,
+        basis::GLLBasis,
         grid::PhaseGrid2D3V{FT},
         n_active::Integer
     ) where {FT}
@@ -627,7 +627,7 @@ end
 function curvilinear_spatial_advection_rhs_2d!(
         pool::PhaseSpacePool2D3V{<:AbstractArray{FT, 6}},
         metrics::CurvilinearMetric2D{FT},
-        basis::GLLBasis4,
+        basis::GLLBasis,
         grid::PhaseGrid2D3V{FT},
         mgr::BlockManager
     ) where {FT}
@@ -642,7 +642,7 @@ for a uniform distribution f ≡ const, proving exact numerical free-stream pres
 """
 function verify_freestream_curvilinear_2d(
         metrics::CurvilinearMetric2D{FT},
-        basis::GLLBasis4,
+        basis::GLLBasis,
         vx::Real,
         vy::Real
     ) where {FT}
@@ -653,12 +653,12 @@ function verify_freestream_curvilinear_2d(
     max_leak = zero(FT)
 
     for iy in 1:Ny, ix in 1:Nx
-        for ay in 1:4, ax in 1:4
+        for ay in 1:length(basis.ξ), ax in 1:length(basis.ξ)
             # Flux in xi: (J a^xi · v)
             # Flux in eta: (J a^eta · v)
             # D_xi (J a^xi · v) + D_eta (J a^eta · v)
-            d_Fxi = sum(D[ax, m] * (metrics.Ja_xi_1[m, ay, ix, iy] * v_vec[1] + metrics.Ja_xi_2[m, ay, ix, iy] * v_vec[2]) for m in 1:4)
-            d_Feta = sum(D[ay, m] * (metrics.Ja_eta_1[ax, m, ix, iy] * v_vec[1] + metrics.Ja_eta_2[ax, m, ix, iy] * v_vec[2]) for m in 1:4)
+            d_Fxi = sum(D[ax, m] * (metrics.Ja_xi_1[m, ay, ix, iy] * v_vec[1] + metrics.Ja_xi_2[m, ay, ix, iy] * v_vec[2]) for m in 1:length(basis.ξ))
+            d_Feta = sum(D[ay, m] * (metrics.Ja_eta_1[ax, m, ix, iy] * v_vec[1] + metrics.Ja_eta_2[ax, m, ix, iy] * v_vec[2]) for m in 1:length(basis.ξ))
 
             leak = abs(d_Fxi + d_Feta)
             max_leak = max(max_leak, leak)

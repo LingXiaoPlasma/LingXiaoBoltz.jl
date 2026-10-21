@@ -9,17 +9,15 @@ using VlasovDG
 # satisfy it to machine precision at every P.  A residual that grows with the degree
 # (or an out-of-bounds access) means the assembly still carries literal-4 node counts.
 #
-# PINNED TO P = 4.  `verify_gcl_metric_invariants_2d/3d` are typed `basis::GLLBasis4`,
-# so P != 4 is a MethodError today.  Extending this loop to (3, 4, 5) IS the
-# acceptance criterion for the parametrisation — do not loosen the 1e-12 bound to
-# make a degree pass, since a wrong node count gives an O(1) residual, not a
-# slightly larger one.
+# Verified at P = 3, 4, 5 after parametrising the metric assembly, the GCL verifiers
+# and the advection operators.  Do not loosen the 1e-12 bound to make a degree pass:
+# a wrong node count gives an O(1) residual, not a slightly larger one.
 #
 # Note on the numbers: `compute_curvilinear_metric_2d(map, 4, 4, basis)` takes
 # ELEMENT counts in x and y, not node counts.  Those stay literal at every degree.
 # ==============================================================================
 
-@testset "Curvilinear GCL invariants (P = $P)" for P in (4,)
+@testset "Curvilinear GCL invariants (P = $P)" for P in (3, 4, 5)
     basis = gll_basis(Val(P), Float64)
 
     # Polar annulus — the analytic case named in the plan.
