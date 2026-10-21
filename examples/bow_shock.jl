@@ -6,6 +6,8 @@ ion reflection at the cross-shock potential jump, gyro-phase bunched crescent VD
 and transverse rippling instabilities.
 """
 
+include(joinpath(@__DIR__, "example_utils.jl"))
+
 using VlasovDG
 using KernelAbstractions
 using StaticArrays
@@ -208,7 +210,7 @@ function setup_bow_shock(;
     return sim
 end
 
-function run_bow_shock(; n_steps::Int = 20, vtk_interval::Int = 10, outdir::String = "shock_output")
+function run_bow_shock(; n_steps::Int = example_steps(20), vtk_interval::Int = 10, outdir::String = "shock_output")
     backend = CPU()
     mkpath(outdir)
     println("=== Initializing 2D Collisionless Bow Shock Rippling Benchmark ===")

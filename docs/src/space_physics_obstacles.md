@@ -89,7 +89,8 @@ When solar wind plasma impacts an unmagnetized absorbing body such as the Moon, 
 
 ## 3D Open Domain Boundaries
 
-For global space simulations, boundaries support inflow of upstream solar wind and free outflow of plasma:
+All six faces are independent objects. Each accepts any of the four condition types, so an upstream
+inflow face can coexist with open sides and a reflecting inner boundary:
 
 ```julia
 bcs = DomainBoundaries3D(
@@ -105,7 +106,62 @@ bcs = DomainBoundaries3D(
     z_min = OutflowBoundary(),
     z_max = OutflowBoundary()
 )
+
+apply_domain_boundaries_3d!(sim.fields, sim.pool, sim.basis, sim.grid, bcs)
 ```
+
+All six keywords default to `PeriodicBoundary()`.
+
+### Condition reference
+
+| Condition | Field treatment | Distribution treatment | Verified |
+| :--- | :--- | :--- | :--- |
+| `PeriodicBoundary()` | Wraps the opposite face | Wraps the opposite face's ghost plane | `test/test_3d_boundaries.jl` |
+| `OutflowBoundary()` | Zero-gradient extrapolation | Copies the interior trace into the ghost plane | `test/test_3d_boundaries.jl` |
+| `InflowBoundary(; n0, u0, T0, B1_ext)` | Pins $B_1 = B_{1,\text{ext}}$ and $E_t = -u_0 \times B_1$ | Injects a normalised half-Maxwellian | `test/test_3d_boundaries.jl` |
+| `ConductingWallBoundary()` | Zeroes $B_n$ and $E_t$ | Specular reflection of the incoming half with a Lagrange mirror lookup, positivity-clipped | `test/test_conducting_boundaries.jl`, `test/test_3d_boundaries.jl` |
+
+### Face support matrix
+
+| Face | Periodic | Inflow | Outflow | Conducting wall |
+| :--- | :---: | :---: | :---: | :---: |
+| `x_min` | ✓ | ✓ | ✓ | ✓ |
+| `x_max` | ✓ | ✓ | ✓ | ✓ |
+| `y_min` | ✓ | ✓ | ✓ | ✓ |
+| `y_max` | ✓ | ✓ | ✓ | ✓ |
+| `z_min` | ✓ | ✓ | ✓ | ✓ |
+| `z_max` | ✓ | ✓ | ✓ | ✓ |
+
+Every cell above is exercised in `test/test_3d_boundaries.jl` (≈110k assertions). The guarantees
+that make them usable:
+
+- **Inflow normalisation.** The injected Maxwellian's discrete moments reproduce the prescribed
+  $(n, \mathbf u, T)$ to $10^{-12}$ — a mismatch here is invisible in the fields and corrupts the
+  run slowly, so it is asserted rather than assumed.
+- **Wall shielding.** A conducting wall suppresses the normal $\mathbf B_1$ and the tangential
+  $\mathbf E$ by ≥ 99 %, with no checkerboard $B_z$ patches (the Phase 10 patchiness metric).
+- **Periodic round trip** is bitwise exact; **outflow** preserves a uniform state to $10^{-14}$.
+
+### Ghost planes and the application order
+
+The 3D phase-space pool carries six ghost planes — `f_bc_x_left`, `f_bc_x_right`, `f_bc_y_left`,
+`f_bc_y_right`, `f_bc_z_left`, `f_bc_z_right` — populated by the same exact discrete quadrature
+normalisation used in 2D.
+
+Boundaries are applied in a fixed order, and the order is part of the contract:
+
+1. **outer boundary ghosts** (this section),
+2. **immersed-obstacle masking** ([§2](#immersed-obstacle-electrodynamics)),
+3. **GLM divergence cleaning**.
+
+A node is therefore never masked twice, and a ghost plane written by a boundary is never
+overwritten by an obstacle that happens to overlap the face. `test/test_3d_boundaries.jl` asserts the
+ghost → obstacle ordering explicitly.
+
+> [!NOTE]
+> In a distributed run an inter-rank face is *not* a boundary: it receives the neighbour's interior
+> trace through the halo exchange instead. A face is either inter-rank or physical, never both — see
+> [Distributed MPI](distributed_mpi.md).
 
 ---
 

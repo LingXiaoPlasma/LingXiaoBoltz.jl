@@ -7,6 +7,8 @@
 # - Ambipolar expansion of flank plasma into the void, forming a V-shaped lunar Mach cone refilling wave.
 # - Central magnetic field enhancement in the wake cavity to maintain total magnetoplasma pressure balance.
 
+include(joinpath(@__DIR__, "example_utils.jl"))
+
 using VlasovDG
 using KernelAbstractions
 
@@ -174,7 +176,7 @@ end
 Execute the 2D lunar wake and wave formation demonstration and extract field maps.
 """
 function run_demo_flow_past_obstacle_2d(;
-        n_steps::Integer = 15,
+        n_steps::Integer = example_steps(15),
         dt::Real = 0.006,
         eta::Real = 0.008,
         n_floor::Real = 0.08,

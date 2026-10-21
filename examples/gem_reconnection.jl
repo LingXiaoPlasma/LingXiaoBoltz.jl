@@ -5,6 +5,8 @@ Sets up the standard 2D3V kinetic-hybrid Harris current sheet with magnetic flux
 (Birn et al., 2001). Solves the coupled Vlasov-Maxwell-Ohm system on GLL spectral elements.
 """
 
+include(joinpath(@__DIR__, "example_utils.jl"))
+
 using VlasovDG
 using KernelAbstractions
 using StaticArrays
@@ -161,7 +163,7 @@ function smooth_gem_interfaces!(fields; periodic_x = true)
     return nothing
 end
 
-function run_gem_reconnection(; n_steps::Int = 20, vtk_interval::Int = 10, outdir::String = "gem_output")
+function run_gem_reconnection(; n_steps::Int = example_steps(20), vtk_interval::Int = 10, outdir::String = "gem_output")
     backend = CPU()
     mkpath(outdir)
     println("=== Initializing GEM Magnetic Reconnection Benchmark ===")

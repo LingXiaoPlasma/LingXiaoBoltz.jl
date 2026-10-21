@@ -1,6 +1,6 @@
 # Computational Performance & Benchmarking
 
-`VlasovDG.jl` is engineered from the ground up for high-performance kinetic plasma physics, focusing on maximum arithmetic throughput, minimal DRAM memory bandwidth, and strict zero-allocation kernel execution.
+`VlasovDG.jl` is engineered from the ground up for high-performance kinetic plasma physics, focusing on maximum arithmetic throughput, minimal DRAM memory bandwidth, and kernel execution whose host-side allocation is independent of the problem size (see [§5](#5-allocation-free-hot-path) for the precise claim).
 
 ---
 
@@ -11,11 +11,12 @@ In high-order Discontinuous Galerkin discretizations on phase-space tensor-produ
 $$\text{Throughput} = \frac{N_{\text{elements}} \times (p+1)^{D_{\text{phase}}}}{\Delta t_{\text{wallclock}}}$$
 
 where:
-- $p = 3$ is the GLL polynomial degree ($p+1 = 4$ nodes per dimension).
+- $P$ is the number of GLL nodes per dimension, $p = P - 1$ the degree. The default is $P = 4$ ($p = 3$);
+  the supported range is $P \in \{2,3,4,5\}$ — see [Support Matrix](support_matrix.md) §1.
 - $D_{\text{phase}}$ is the phase-space dimensionality (e.g. 4 for 1D3V, 5 for 2D3V, 6 for 3D3V).
-- Each 4D element in 1D3V contains $4^4 = 256$ degrees of freedom.
-- Each 5D element in 2D3V contains $4^5 = 1,024$ degrees of freedom.
-- Each 6D element in 3D3V contains $4^6 = 4,096$ degrees of freedom.
+- At the default $P = 4$: a 1D3V element holds $4^4 = 256$ DOFs, a 2D3V element $4^5 = 1{,}024$,
+  a 3D3V element $4^6 = 4{,}096$. At $P = 5$ these become $5^4$, $5^5$ and $5^6$, i.e. the velocity
+  work per element grows as $P^3$ in the velocity block.
 
 ---
 
@@ -259,8 +260,11 @@ costs 4 × 7.3 ms ≈ 29 ms per step, i.e. ~10 % of a 279 ms step.
 | Backend | Status | Notes |
 | :--- | :--- | :--- |
 | CPU (`KernelAbstractions.CPU`) | Fully supported and tested | All tests run here; PoCL backend of KernelAbstractions 0.10 |
-| CUDA | Supported and tested when a device is present | `ext/VlasovDGCUDAExt.jl` provides device workspace allocation, pinned host staging, batched $5\times5$ Gram solves, device reductions and launch-configuration helpers |
-| AMDGPU / Metal / oneAPI | Supported through KernelAbstractions, not tested in CI | No package-specific extension is shipped; the stubs and their weak dependencies were removed in M42 |
+| CUDA | **Partial — kernel execution on a device is blocked upstream** | `ext/VlasovDGCUDAExt.jl` provides device workspace allocation, pinned host staging, synchronous copies and device identification only. Full device runs are blocked because `CUDACore` requires `KernelAbstractions = "0.9.38"` while the kernels are written against the 0.10 macro semantics |
+| AMDGPU / Metal / oneAPI | KernelAbstractions-generic, not tested in CI | No package-specific extension is shipped; the stubs and their weak dependencies were removed in M42 |
+
+This table is a copy of [Support Matrix](support_matrix.md) §2, which is the source of truth.
 
 `test/test_gpu_backend.jl` skips itself entirely when `CUDA.functional()` is false, and the
-device benchmark group stays dormant in the same situation.
+device benchmark group stays dormant in the same situation. No device number in these pages is a
+CI pass/fail condition: no runner has a GPU, so device measurements are recorded as `local-only`.

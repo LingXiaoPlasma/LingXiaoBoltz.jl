@@ -60,6 +60,12 @@ jobs:
             Pkg.develop(PackageSpec(path=pwd()))
             Pkg.instantiate()'
 
+      - name: Documentation gates (claims, registry, API coverage)
+        run: |
+          julia docs/check_claims.jl
+          julia docs/check_pages.jl
+          julia --project=docs/ docs/check_api_coverage.jl
+
       - name: Generate Demonstration Figures
         if: steps.filter.outputs.demos == 'true' || github.event_name == 'workflow_dispatch'
         run: julia --project=docs/ docs/generate_figures.jl

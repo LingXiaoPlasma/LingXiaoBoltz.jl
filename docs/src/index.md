@@ -10,9 +10,13 @@ By solving the **Eulerian Vlasov equation** directly on a nodal grid in phase sp
 
 ## Core Capabilities
 
-- **Mathematical Engine:** Arbitrary-degree nodal Gauss-Lobatto-Legendre (GLL) tensor product elements with Summation-By-Parts (SBP) Simultaneous Approximation Term (SAT) energy stability and diagonal mass matrices.
+- **Mathematical Engine:** Degree-parameterised nodal Gauss-Lobatto-Legendre (GLL) tensor product elements ($P \in \{2,3,4,5\}$ nodes, default $P = 4$) with Summation-By-Parts (SBP) Simultaneous Approximation Term (SAT) energy stability and diagonal mass matrices.
 - **Kinetic Hybrid Physics:** Multi-dimensional 1D3V, 2D3V, and full 3D3V solvers with Generalized Ohm's law (Hall effect, electron pressure, resistivity) and Dedner hyperbolic GLM divergence cleaning.
 - **Adaptive Memory Management:** Dynamic block-sparse phase-space pooling reducing memory requirements by up to 500× for localized distribution functions.
-- **Advanced Time Integration:** Velocity-space multi-rate local time-stepping (LTS) and Boris rotational splitting to alleviate strict gyrofrequency CFL constraints.
+- **Advanced Time Integration:** Velocity-space multi-rate local time-stepping (LTS), exact Boris rotational splitting, and IMEX ARK schemes to alleviate strict gyrofrequency CFL constraints.
+- **Electron & Collision Physics:** Isothermal, double-adiabatic (CGL) and inertial electron closures, plus conservative Dougherty and cross-species Coulomb collision operators.
 - **Spatial AMR:** Quadtree-based non-conforming mesh refinement with machine-precision conservative 2:1 mortar interface projections.
-- **Accelerated Computing:** High-performance multi-threaded CPU execution and GPU acceleration via `KernelAbstractions.jl`.
+- **Distributed Execution:** Ghost-element halo exchange over `MPI.jl` with verified 1/2/4-rank runs and domain-total diagnostics.
+- **Accelerated Computing:** High-performance multi-threaded CPU execution and portable GPU kernels via `KernelAbstractions.jl`.
+
+See the [Support Matrix](support_matrix.md) for what is verified, what is experimental, and what is not implemented.

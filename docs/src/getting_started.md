@@ -30,34 +30,32 @@ using VlasovDG
 backend = CPU()
 ```
 
-To run on GPU accelerators, import your vendor package. `VlasovDG.jl` uses Julia package extensions to initialize optimized hardware device kernels with zero overhead:
+To run on a GPU accelerator, import your vendor package and pass its backend. `VlasovDG.jl` ships one
+package extension, for NVIDIA CUDA, which provides device workspace allocation, pinned host staging and
+device identification:
 
-### NVIDIA CUDA
 ```julia
 using CUDA, VlasovDG
 backend = CUDA.CUDABackend()
 ```
 
-### AMD ROCm
+> [!WARNING]
+> Kernel *execution* on a CUDA device is currently blocked upstream: `CUDACore` requires
+> `KernelAbstractions = "0.9.38"`, while the kernels are written against the 0.10 macro semantics and
+> no resolvable CUDA release accepts KA 0.10. CPU execution is the only fully verified path today.
+
+Other vendors are reached through `KernelAbstractions.jl` directly — no package-specific extension is
+shipped for them. Bring your own vendor package and pass its backend:
+
 ```julia
 using AMDGPU, VlasovDG
-backend = AMDGPU.ROCBackend()
-```
-
-### Apple Silicon Metal
-```julia
-using Metal, VlasovDG
-backend = Metal.MetalBackend()
-```
-
-### Intel oneAPI
-```julia
-using oneAPI, VlasovDG
-backend = oneAPI.oneAPIBackend()
+backend = AMDGPU.ROCBackend()      # likewise Metal.MetalBackend(), oneAPI.oneAPIBackend()
 ```
 
 > [!NOTE]
-> GPU kernels are written portably with `KernelAbstractions.jl`. Multi-threaded CPU (`CPU()`) and NVIDIA GPUs (`CUDA.CUDABackend()`) are the primary verified targets. Support for AMDGPU, Metal, and oneAPI follows the KernelAbstractions ecosystem and is experimental.
+> GPU kernels are written portably with `KernelAbstractions.jl`. Only the multi-threaded CPU backend
+> (`CPU()`) is covered by CI. See the [Support Matrix](support_matrix.md) §2 for the current status of
+> every backend.
 
 ---
 
@@ -126,6 +124,36 @@ write_vtk_fields("output_fields_step100", sim)
 # Export 3D ion velocity distribution function slice at a spatial element (e.g. ix = 16)
 write_vtk_vdf("output_vdf_step100", sim, 16)
 ```
+
+---
+
+## Choosing the physics options
+
+Four keywords cover most of the variation between runs. Each links to a page with the details and a
+runnable example.
+
+| Choice | Keyword | Read more |
+| :--- | :--- | :--- |
+| Polynomial degree | `P = 4` (default; supported `2…5`) | [Degree and Basis](degree_and_basis.md) |
+| Electron closure | `electron_model = :isothermal` (`:pe`, `:cgl`, `:inertial`) | [Electron Closures & Collisions](electron_and_collisions.md) |
+| Collisions | `CoulombCollisionOperator` + `step_multispecies_*!` | [Electron Closures & Collisions](electron_and_collisions.md) |
+| Multiple ranks | `partition = create_domain_partition_3d(...)` | [Distributed MPI](distributed_mpi.md) |
+
+```julia
+# A run with a higher degree and a double-adiabatic electron closure
+sim = Simulation(
+    CPU();
+    dim = 2, Nx = 32, Ny = 16, Nv = (4, 4, 4),
+    x_bounds = (-8.0, 8.0), y_bounds = (-4.0, 4.0),
+    v_bounds = ((-3.0, 3.0), (-3.0, 3.0), (-3.0, 3.0)),
+    P = 5,
+    Te = 0.5,
+    electron_model = :cgl
+)
+```
+
+Everything the package supports — and everything it does not — is listed in the
+[Support Matrix](support_matrix.md).
 
 ---
 

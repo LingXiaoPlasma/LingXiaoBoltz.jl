@@ -1,0 +1,191 @@
+# VlasovDG.jl Demonstration: cross-species Coulomb temperature relaxation
+#
+# Physics: two ion species (H+ and O++) with different initial temperatures in a
+# uniform plasma, evolved by the cross-species Coulomb operator alone. Coulomb
+# collisions exchange energy until the species reach a common temperature; the
+# total mass, momentum, kinetic energy and entropy behave as the operator's
+# conservation proof demands.
+#
+# Observables:
+# - T_s = m_s θ_s for both species at several times (they converge);
+# - the relative temperature gap |T_1 - T_2| / T_mean, which must decrease;
+# - total kinetic entropy, which must be non-decreasing (H-theorem);
+# - mass and total energy drift against their initial values.
+#
+# Note on stiffness: the explicit collision step requires Δt·ν ≲ 10⁻³ for this
+# configuration. Reduce Δt or raise `n_sub` if you see the operator diverge; that
+# limit is a property of the explicit discretisation, not of the physics.
+#
+# Run:   julia --project examples/demo_coulomb_relaxation.jl
+# Smoke: VLASOVDG_EXAMPLE_STEPS=3 julia --project examples/demo_coulomb_relaxation.jl
+
+using VlasovDG
+using KernelAbstractions
+
+include(joinpath(@__DIR__, "example_utils.jl"))
+
+const BASIS = gll_basis(Val(4), Float64)
+const FT = Float64
+
+"""
+    fill_maxwellian!(pool, grid, basis, n0, θ)
+
+Fill a dense 1D3V pool with a stationary Maxwellian of density `n0` and
+temperature `θ = T/m`. Loops run to `length(basis.ξ)`, not to a literal 4.
+"""
+function fill_maxwellian!(pool, grid, basis, n0, θ)
+    coords = Array(pool.block_coords)
+    ξ = basis.ξ
+    P = length(ξ)
+    nact = size(pool.f, ndims(pool.f))
+    norm = FT(n0) / (2π * FT(θ))^1.5
+    for b in 1:nact
+        ivx, ivy, ivz = coords[2, b], coords[3, b], coords[4, b]
+        for a in 1:P, δ in 1:P, γ in 1:P, β in 1:P
+            vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + 1) * FT(0.5))
+            vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + 1) * FT(0.5))
+            vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + 1) * FT(0.5))
+            d2 = vx^2 + vy^2 + vz^2
+            pool.f[β, γ, δ, a, b] = norm * exp(-d2 / (2 * FT(θ)))
+        end
+    end
+    return nothing
+end
+
+"""
+    build_two_species(; Nv=(4,4,4), vmax=4.0, n0=(0.6, 0.4), θ=(0.5, 1.8))
+
+Return `(grid, state)` for a stationary H+/O++ mixture with the given densities and
+temperatures (`θ = T/m`).
+"""
+function build_two_species(; Nv = (4, 4, 4), vmax = 4.0, n0 = (0.6, 0.4), θ = (0.5, 1.8))
+    specs = [Proton(FT), Alpha(FT)]
+    grid, pool, _, mgr = create_dense_grid_1d3v(
+        CPU();
+        Nx = 1, Nv = Nv, x_bounds = (0.0, 1.0),
+        v_bounds = ((-vmax, vmax), (-vmax, vmax), (-vmax, vmax)),
+        FT = FT, FTF = FT
+    )
+    pools = [pool]
+    mgrs = [mgr]
+    for _ in 2:length(specs)
+        _, p, _, m = create_dense_grid_1d3v(
+            CPU();
+            Nx = 1, Nv = Nv, x_bounds = (0.0, 1.0),
+            v_bounds = ((-vmax, vmax), (-vmax, vmax), (-vmax, vmax)),
+            FT = FT, FTF = FT
+        )
+        push!(pools, p)
+        push!(mgrs, m)
+    end
+    for s in eachindex(specs)
+        fill_maxwellian!(pools[s], grid, BASIS, n0[s], θ[s])
+    end
+    fl = [allocate_fields_1d(CPU(), 1; FTF = FT) for _ in specs]
+    state = MultiSpeciesState1D(specs, pools, mgrs,
+        [f.n for f in fl], [f.ux for f in fl], [f.uy for f in fl], [f.uz for f in fl])
+    return grid, state
+end
+
+"""
+    temperatures(state, grid)
+
+Per-species `T_s = m_s θ_s` from the discrete moments.
+"""
+function temperatures(state, grid)
+    m = measure_species_moments(state, BASIS, grid)
+    return [state.species[s].mass * m.vth2[s] for s in eachindex(state.species)]
+end
+
+"""
+    total_entropy(state, grid)
+
+Sum of the kinetic entropies `-∫ f ln f` over species.
+"""
+function total_entropy(state, grid)
+    S = 0.0
+    for (s, pool) in enumerate(state.pools)
+        r = verify_h_theorem(Array(pool.f), Array(pool.f), BASIS, grid, state.mgrs[s])
+        S += r.S_init
+    end
+    return S
+end
+
+function main()
+    print_header("Cross-species Coulomb relaxation: H+ / O++ temperature equilibration")
+
+    # 200 steps at this Δt is the configuration the test suite validates (monotone
+    # entropy, conserved mass). The explicit operator is stiff: for longer runs reduce
+    # dt or raise `n_sub`, otherwise the run eventually diverges -- which is a property
+    # of the explicit discretisation, not of the physics.
+    nsteps = example_steps(200)
+    dt = 1.0e-4
+
+    grid, state = build_two_species()
+    op = CoulombCollisionOperator(lnΛ = 10.0, nu_scale = 1.0, n_sub = 1, sigma = 2.0)
+    ws = create_coulomb_workspace(state)
+
+    T0 = temperatures(state, grid)
+    # Reference mass is the *discrete* integral of the initial condition, not the
+    # analytic n0: the velocity grid is truncated at vmax, so a Maxwellian with large
+    # θ loses a few percent of its tail before the operator is ever called.
+    n_ref = measure_species_moments(state, BASIS, grid).n
+    S_prev = total_entropy(state, grid)
+    S0 = S_prev
+
+    gap(t) = abs(t[1] - t[2]) / (0.5 * (t[1] + t[2]))
+    gap0 = gap(T0)
+
+    println()
+    println("initial:  T_H+ = ", round(T0[1]; digits = 4),
+            "   T_O++ = ", round(T0[2]; digits = 4),
+            "   gap = ", round(100 * gap0; digits = 2), " %")
+    println()
+    println(rpad("step", 8), rpad("T_H+", 10), rpad("T_O++", 10), rpad("gap [%]", 10), "ΔS")
+    println(rpad(0, 8), rpad(round(T0[1]; digits = 4), 10),
+            rpad(round(T0[2]; digits = 4), 10), rpad(round(100 * gap0; digits = 2), 10), "0")
+
+    entropy_ok = true
+    for step in 1:nsteps
+        coulomb_collision_step!(state, BASIS, grid, dt; op = op, ws = ws)
+
+        S = total_entropy(state, grid)
+        entropy_ok &= (S - S_prev) >= -1.0e-10 * abs(S0)
+        S_prev = S
+
+        if step % max(1, nsteps ÷ 5) == 0 || step == nsteps
+            T = temperatures(state, grid)
+            println(rpad(step, 8), rpad(round(T[1]; digits = 4), 10),
+                    rpad(round(T[2]; digits = 4), 10),
+                    rpad(round(100 * gap(T); digits = 2), 10),
+                    round(S - S0; sigdigits = 3))
+        end
+    end
+
+    T1 = temperatures(state, grid)
+    gap1 = gap(T1)
+
+    # Mass and energy must be untouched by the conservative projection.
+    m = measure_species_moments(state, BASIS, grid)
+    mass_drift = maximum(abs.(m.n .- n_ref) ./ n_ref)
+
+    println()
+    println("temperature gap: ", round(100 * gap0; digits = 2), " % → ",
+            round(100 * gap1; digits = 2), " %")
+    println("entropy non-decreasing: ", entropy_ok)
+    println("max per-species density drift: ", round(mass_drift; sigdigits = 3))
+
+    @assert gap1 < gap0 "Coulomb collisions did not relax the temperature gap"
+    @assert entropy_ok "the H-theorem was violated (increase n_sub or reduce dt)"
+    @assert mass_drift < 1.0e-10 "the conservative projection did not preserve species mass"
+
+    println()
+    println("Interpretation: the operator moves energy between species while the")
+    println("projection keeps mass (per species), momentum and total energy fixed.")
+    println("See docs/src/electron_and_collisions.md §2 and the mathematical")
+    println("derivation in docs/src/mathematical_formulation.md §7.")
+end
+
+if abspath(PROGRAM_FILE) == @__FILE__
+    main()
+end

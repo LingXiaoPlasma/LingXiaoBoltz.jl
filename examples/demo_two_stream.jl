@@ -8,6 +8,8 @@
 # - Formation of iconic phase-space vortices (BGK holes) in the kinetic distribution f(x, vx).
 # - Strong electron density bunching and solitary wave formation.
 
+include(joinpath(@__DIR__, "example_utils.jl"))
+
 using VlasovDG
 using KernelAbstractions
 
@@ -95,7 +97,7 @@ Default parameters advance to t = 13.8, capturing the full exponential growth, n
 saturation, and iconic phase-space vortex roll-up (BGK hole).
 """
 function run_demo_two_stream(;
-        n_steps::Integer = 460,
+        n_steps::Integer = example_steps(460),
         dt::Real = 0.03,
         kwargs...
     )

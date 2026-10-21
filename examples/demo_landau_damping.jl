@@ -8,6 +8,8 @@
 # - Phase-space filamentation and phase mixing in the kinetic distribution function f(x, vx).
 # - Strict conservation of total mass and charge on the periodic DG-GLL grid.
 
+include(joinpath(@__DIR__, "example_utils.jl"))
+
 using VlasovDG
 using KernelAbstractions
 
@@ -92,7 +94,7 @@ Default parameters advance to t = 10.0, capturing multiple Langmuir oscillations
 demonstrating exponential decay matching theoretical rate gamma_L = 0.1533.
 """
 function run_demo_landau_damping(;
-        n_steps::Integer = 250,
+        n_steps::Integer = example_steps(250),
         dt::Real = 0.04,
         kwargs...
     )

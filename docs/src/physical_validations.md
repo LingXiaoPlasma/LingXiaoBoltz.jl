@@ -97,3 +97,29 @@ Global 3D interactions test the fully coupled 3D3V Vlasov-Maxwell system against
 ![3D Mini-Magnetosphere](assets/figures/fig_mini_magnetosphere_3d.png)
 
 *Figure 3: 3D Mini-Magnetosphere interaction showing the equatorial density compression and magnetic field lines around a dipolar obstacle.*
+
+---
+
+## 5. Phases 11–12 quantitative gates
+
+The benchmarks above are qualitative in the sense that they show *the right physics*. The gates below
+are the quantitative checks added when the degree parameterisation, the collision operators and the
+distributed layer landed. Each one measures a number against an analytic value or a conservation law,
+and each is re-measured on every CI run.
+
+| Gate | Criterion | Measured | Source |
+| :--- | :--- | :--- | :--- |
+| CGL mirror force | $\mathbf b\cdot(\nabla\cdot\mathbf P_e)$ matches the analytic identity to ≤ 2 % | 0.67 % at $N = 16$, 0.084 % at $N = 32$ | `test/test_electron_closure.jl` |
+| CGL energy closure | partition closes to $10^{-12}$ over 500 steps | within tolerance | `test/test_electron_closure.jl` |
+| Coulomb conservation | mass per species, total momentum, total energy drift ≤ $10^{-13}$ | at round-off | `test/test_coulomb_collisions.jl` |
+| Coulomb equipartition | pair rate within 5 % of the analytic quadrature | 4.4 % | `test/test_coulomb_collisions.jl` |
+| $H$-theorem | total kinetic entropy non-decreasing over 200 steps | monotone | `test/test_coulomb_collisions.jl` |
+| 3D wall shielding | normal $B_1$ and tangential $E$ suppressed by ≥ 99 % | ≥ 99 %, no checkerboard $B_z$ | `test/test_3d_boundaries.jl` |
+| 3D inflow moments | injected Maxwellian reproduces $(n,\mathbf u,T)$ to $10^{-12}$ | within tolerance | `test/test_3d_boundaries.jl` |
+| Two-velocity separation | mass- vs charge-weighted velocity for H⁺/O⁺ differ by ≥ 2× | ≈ 7.9× in the demo, 8.5× analytically | `test/test_multispecies_3d.jl` |
+| 2/4-rank agreement | distributed solution matches serial to $10^{-12}$ | within tolerance | `test/test_mpi_ghost.jl` |
+| Cross-rank conservation | mass drift ≤ $10^{-13}$ over 100 steps with the limiter active | within tolerance | `test/test_mpi_ghost.jl` |
+| Degree independence | $P = 4$ results bitwise unchanged across the parameterisation | identical fingerprints | `test/reference_fingerprints.jl` |
+
+The full reproduction table, including the performance numbers, is in
+[Numerical Verification](numerical_verification.md) §8.

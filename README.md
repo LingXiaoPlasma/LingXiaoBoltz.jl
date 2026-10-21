@@ -17,35 +17,44 @@
 mindmap
   root((VlasovDG.jl))
     Mathematical Core
-      Nodal GLL Tensor Product (p=3)
+      Degree-Parameterised Nodal GLL (P = 2..5, default P = 4)
       Strict SBP-SAT Energy Stability
       Collocated Diagonal Mass Matrix
       Machine-Precision Free-Stream Preservation
     Physical Solvers
-      1D3V & 2D3V Vlasov-Maxwell Hybrid
-      Generalized Ohm's Law (Hall, Pe, eta)
+      1D3V, 2D3V & 3D3V Vlasov-Maxwell Hybrid
+      Generalized Ohm's Law (Hall, electron pressure, eta)
+      Isothermal / CGL / Inertial Electron Closures
+      Dougherty & Cross-Species Coulomb Collisions
       Dedner Hyperbolic GLM Divergence Cleaning
       Subcycled Dispersive Whistler Stepping
     Performance & HPC
       Dynamic Block-Sparse Phase Space (>500x memory compression)
       2-Register Low-Storage Integrator (33.3% memory reduction)
-      Cross-Platform GPU Support (CUDA, ROCm, Metal, oneAPI)
-      Zero-Allocation Kernel Execution
+      Grid-Size-Independent Allocation Hot Path
+      Portable GPU Kernels (KernelAbstractions, CUDA extension)
     CFL Alleviation & Scaling
       Velocity-Space Multi-Rate LTS (3x-5x speedup)
       Exact Boris Rotational Operator Splitting (5x-10x super-CFL)
+      IMEX ARK (ARS-222 / ARS-443) Super-CFL Stepping
       Quadtree Spatial AMR with 2:1 Mortar Projections
-      Distributed Domain Decomposition with Contiguous Halo Buffers
+      MPI Ghost-Element Halos (1/2/4 ranks)
 ```
 
 ---
 
 ## Key Features
 
-- **Nodal Gauss-Lobatto-Legendre (GLL) Discretization:**
-  Collocated quadrature at degree $p=3$ gives an exact diagonal mass matrix satisfying the Summation-By-Parts (SBP) property, ensuring strict energy stability and free-stream preservation to $< 10^{-14}$.
+- **Degree-Parameterised Nodal GLL Discretization:**
+  Collocated quadrature with $P \in \{2,3,4,5\}$ nodes per dimension (default $P = 4$, degree $p = 3$) gives an exact diagonal mass matrix satisfying the Summation-By-Parts (SBP) property, ensuring strict energy stability and free-stream preservation to $< 10^{-14}$. $P$ is a compile-time parameter: kernels, limiters, diagnostics and I/O all follow the basis.
 - **Kinetic Hybrid Model:**
   Vlasov ions coupled to a fluid electron response with Hall drift, electron pressure gradient $\nabla P_e$, and anomalous resistivity $\eta \mathbf{J}$.
+- **Electron Closures & Collisions:**
+  Scalar isothermal $P_e$, double-adiabatic (CGL) tensor $\mathbf{P}_e$ with $P_{e\parallel}/P_{e\perp}$, optional electron inertia, plus conservative Dougherty and cross-species Coulomb collision operators with a Strang-split coupling.
+- **Complete 3D Boundaries & Multi-Species:**
+  All six 3D faces accept periodic / inflow / outflow / conducting-wall conditions with ghost distributions, and multi-species states run in 1D3V, 2D3V and 3D3V with the mass-weighted bulk velocity kept distinct from the charge-weighted current velocity.
+- **Distributed MPI Execution:**
+  Ghost-element halo exchange (the neighbour's interior trace, not an averaged face) with `DomainPartition3D`, verified at 1, 2 and 4 ranks; the serial path is bitwise unchanged.
 - **Dedner Hyperbolic GLM Divergence Cleaning:**
   Augmented Maxwell system dynamically damps and propagates numerical magnetic monopoles ($\nabla \cdot \mathbf{B} = 0$) out of the computational domain.
 - **Dynamic Block-Sparse Velocity Space:**
@@ -55,6 +64,8 @@ mindmap
   - **Boris Rotational Splitting:** Decouples magnetic gyration via exact Rodrigues rotations across GLL nodes, remaining unconditionally stable at $5\times\text{--}10\times \Delta t_{\text{CFL}}$.
 - **Spatial AMR & Mortar Projections:**
   Hierarchical 2D quadtree grids with 2:1 non-conforming mortar projection matrices ($P, R$) preserving numerical fluxes to machine precision ($< 10^{-14}$).
+- **Grid-Size-Independent Allocation Hot Path:**
+  A `StepWorkspace` owned by `Simulation` carries every field-sized temporary, so one `step!` allocates a grid-independent residual (~10 kB on CPU, from the `KernelAbstractions` launch path) instead of the ~820 KiB it used to allocate per step.
 - **Modern Workflow & Visualization:**
   Native JLD2 bitwise checkpointing and ParaView-ready rectilinear `.vtr` file exports for both 2D macroscopic fields and 3D velocity distribution functions (VDFs).
 
@@ -69,7 +80,7 @@ using Pkg
 Pkg.add(url="https://github.com/henry2004y/VlasovDG.jl.git")
 ```
 
-To run on GPUs, load your vendor package (`CUDA.jl`, `AMDGPU.jl`, `Metal.jl`, or `oneAPI.jl`), and `VlasovDG.jl` automatically initializes optimized device kernels.
+To run on a GPU, load your vendor package and pass its backend (`CUDA.CUDABackend()`, etc.). Kernels are written portably with `KernelAbstractions.jl`; only the CPU backend is covered by CI, and a package extension exists for CUDA alone. See the [support matrix](https://henry2004y.github.io/VlasovDG.jl/dev/support_matrix/) for the current status of each backend.
 
 ---
 
@@ -124,23 +135,57 @@ sim = Simulation(
 # ... run time stepping with subcycled Faraday-GLM ...
 ```
 
-See [examples/](file:///c:/Users/hyzhou/Documents/GitHub/VlasovDG.jl/examples) for complete runnable production benchmark scripts.
+See `examples/` for complete runnable benchmark scripts. Every script runs in "smoke mode" with
+`VLASOVDG_EXAMPLE_STEPS=2`, which is how CI exercises them.
+
+---
+
+## Documentation map
+
+| Page | What it answers |
+| :--- | :--- |
+| [Getting Started](https://henry2004y.github.io/VlasovDG.jl/dev/getting_started/) | How do I install and run my first simulation? |
+| [Support Matrix](https://henry2004y.github.io/VlasovDG.jl/dev/support_matrix/) | What is supported, tested, experimental, or not implemented? |
+| [Degree and Basis](https://henry2004y.github.io/VlasovDG.jl/dev/degree_and_basis/) | Which `P` should I use, and what does it cost? |
+| [Electron Closures & Collisions](https://henry2004y.github.io/VlasovDG.jl/dev/electron_and_collisions/) | Isothermal vs CGL vs inertial electrons; Dougherty vs Coulomb collisions |
+| [Mathematical Formulation](https://henry2004y.github.io/VlasovDG.jl/dev/mathematical_formulation/) | What equations are being solved, and how are they discretised? |
+| [Numerical Verification](https://henry2004y.github.io/VlasovDG.jl/dev/numerical_verification/) | What convergence order is enforced, and where does every number come from? |
+| [Multi-Species Plasmas](https://henry2004y.github.io/VlasovDG.jl/dev/multispecies/) | How do I run H⁺/O⁺ mixtures, and which bulk velocity goes where? |
+| [3D Space Physics & Obstacles](https://henry2004y.github.io/VlasovDG.jl/dev/space_physics_obstacles/) | Field splitting, immersed obstacles, six-face boundary conditions |
+| [Distributed MPI](https://henry2004y.github.io/VlasovDG.jl/dev/distributed_mpi/) | How do I decompose the domain and launch with `mpiexec`? |
+| [CFL Alleviation](https://henry2004y.github.io/VlasovDG.jl/dev/cfl_alleviation/) | Which time-integration trick removes which restriction? |
+| [Curvilinear & IMEX](https://henry2004y.github.io/VlasovDG.jl/dev/curvilinear_imex/) | Body-fitted geometry and implicit-explicit stepping |
+| [Spatial AMR & Scaling](https://henry2004y.github.io/VlasovDG.jl/dev/spatial_amr_scaling/) | Quadtree refinement, mortars, halo exchange |
+| [Visualization & I/O](https://henry2004y.github.io/VlasovDG.jl/dev/visualization/) | Checkpoints, VTK export, CairoMakie plotting |
+| [Physical Validations](https://henry2004y.github.io/VlasovDG.jl/dev/physical_validations/) | Which physics benchmarks pass, with which tolerances? |
+| [Performance](https://henry2004y.github.io/VlasovDG.jl/dev/performance/) | Throughput, allocation floor, MPI scaling |
+| [API Reference](https://henry2004y.github.io/VlasovDG.jl/dev/api/) | Every exported symbol |
 
 ---
 
 ## Verification & Benchmarks
 
-`VlasovDG.jl` is extensively tested with 650+ unit and physical verification tests:
+`VlasovDG.jl` is extensively tested with 650+ unit and physical verification tests across 49 testsets. Every row below is re-measured by the named test on each CI run:
 
-| Benchmark | Target Physics | Verification Criterion | Status |
-|---|---|---|---|
-| **Alfvén Wave** | Magnetosonic & shear propagation | Wave rotation & phase preservation | Passed |
-| **Solid-Body Gyration** | Single-particle Lorentz acceleration | $>95\%$ peak amplitude retention over full $\tau_{ci}$ | Passed |
-| **Hybrid Shock Tube** | Riemann problem & contact discontinuities | Open boundary buffer stability | Passed |
-| **PlasmaBO.jl Parity** | Linear kinetic dispersion relation | $<3\%$ frequency & damping rate error | Passed |
-| **GEM Reconnection** | Ion diffusion region & Hall quadrupole | $E_R \approx 0.1$, $B_z$ quadrupolar symmetry | Passed |
-| **2D Bow Shock** | Collisionless shock reflection & rippling | Gyro-phase bunched crescent VDFs | Passed |
-| **2:1 Mortar Interfaces** | Non-conforming AMR flux projection | Machine-precision conservation ($< 10^{-14}$) | Passed |
+| Benchmark | Target Physics | Verification Criterion | Status | Test |
+|---|---|---|---|---|
+| **Alfvén Wave** | Magnetosonic & shear propagation | Wave rotation & phase preservation | Passed | `test_alfven_wave.jl` |
+| **Solid-Body Gyration** | Single-particle Lorentz acceleration | $>95\%$ peak amplitude retention over full $\tau_{ci}$ | Passed | `test_gyration.jl` |
+| **Hybrid Shock Tube** | Riemann problem & contact discontinuities | Open boundary buffer stability | Passed | `test_shock_tube.jl` |
+| **PlasmaBO.jl Parity** | Linear kinetic dispersion relation | $<3\%$ frequency & damping rate error | Passed | `test_plasmabo_dispersion.jl` |
+| **GEM Reconnection** | Ion diffusion region & Hall quadrupole | $E_R \approx 0.1$, $B_z$ quadrupolar symmetry | Passed | `test_gem_reconnection.jl` |
+| **2D Bow Shock** | Collisionless shock reflection & rippling | Gyro-phase bunched crescent VDFs | Passed | `test_bow_shock.jl` |
+| **2:1 Mortar Interfaces** | Non-conforming AMR flux projection | Machine-precision conservation ($< 10^{-14}$) | Passed | `test_coupled_amr.jl` |
+| **Degree-Parametric Basis** | SBP identity & monomial exactness | Residual $\le 10\,\epsilon_{\text{mach}}$ for $P = 2\ldots6$ | Passed | `test_basis_degree.jl` |
+| **h/p Convergence** | Observed order of accuracy | Advection & Poisson slopes $\ge p - 0.2$ | Passed | `test_convergence.jl` |
+| **Reference Fingerprints** | Refactor safety net | $P = 4$ sums reproduced at `rtol = 1e-14` | Passed | `reference_fingerprints.jl` |
+| **Allocation Floor** | Hot-path allocation | Grid-independent, $\le 32$ kB per `step!` | Passed | `test_alloc_scaling.jl` |
+| **CGL Electron Closure** | Mirror force identity | 0.084 % error at $N = 32$ | Passed | `test_electron_closure.jl` |
+| **Coulomb Collisions** | Conservation & $H$-theorem | Drift $\le 10^{-13}$; equipartition within 5 % | Passed | `test_coulomb_collisions.jl` |
+| **3D Domain Boundaries** | Six faces × four conditions | Wall shielding $\ge 99\%$, inflow moments to $10^{-12}$ | Passed | `test_3d_boundaries.jl` |
+| **Multi-Species 3D3V** | Mass- vs charge-weighted velocity | $\ge 2\times$ separation for $\mathrm{H^+}/\mathrm{O^+}$ | Passed | `test_multispecies_3d.jl` |
+| **MPI Ghost Exchange** | 2- and 4-rank vs serial | $L^\infty$ agreement $\le 10^{-12}$ | Passed | `test_mpi_ghost.jl` |
+| **Curvilinear GCL** | Discrete metric identity | Residual $\le 10^{-12}$ at $P = 3,4,5$ | Passed | `test_curvilinear_degree.jl` |
 ---
 
 ## License

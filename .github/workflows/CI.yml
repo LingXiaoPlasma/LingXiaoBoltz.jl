@@ -46,6 +46,22 @@ jobs:
       - uses: julia-actions/julia-buildpkg@v1
       - uses: julia-actions/julia-runtest@v1
 
+  docs-check:
+    name: Documentation integrity
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: '1'
+      - uses: julia-actions/cache@v2
+      - uses: julia-actions/julia-buildpkg@v1
+      - name: Claims, page registry and docstring coverage
+        run: julia --project=. test/test_docs.jl
+        continue-on-error: false
+      - name: Example scripts (smoke mode)
+        run: julia --project=. docs/run_examples.jl
+
   jet:
     name: JET type stability (advisory)
     runs-on: ubuntu-latest

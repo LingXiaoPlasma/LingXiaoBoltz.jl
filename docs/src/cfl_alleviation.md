@@ -77,7 +77,7 @@ $$\mathbf{v}(t + \Delta t) = \mathbf{v} \cos\theta + (\hat{\mathbf{b}} \times \m
 where:
 $$\theta = \Omega_{ci}(\mathbf{x}) \Delta t, \qquad \hat{\mathbf{b}} = \frac{\mathbf{B}(\mathbf{x})}{\|\mathbf{B}(\mathbf{x})\|}$$
 
-The rotated distribution is projected back onto the GLL velocity nodes via degree-3 Lagrange polynomial interpolation:
+The rotated distribution is projected back onto the GLL velocity nodes by Lagrange interpolation of the current basis degree (exact for quadratics at the default $P = 4$; the lookup follows `basis.ξ`, so it is correct at every supported degree):
 
 ```julia
 # Execute second-order Boris Strang split step
@@ -92,3 +92,34 @@ boris_strang_step_1d!(
 
 ### Super-CFL Stability
 Because the circular cyclotron rotation is solved analytically rather than through explicit polynomial differentiation, **$\Omega_{ci}$ is completely decoupled from the numerical CFL limit**. The simulation remains unconditionally stable at time steps **$5\times\text{--}10\times$ larger** than the standard explicit CFL limit.
+
+---
+
+## 3. Which alleviation should I use?
+
+Three mechanisms remove three different restrictions, and they compose badly if applied blindly.
+
+| Restriction | Mechanism | Steppers | Cost per step |
+| :--- | :--- | :--- | :--- |
+| Gyrofrequency $\Omega_{ci} \Delta t \le 2$ | **Boris rotational splitting** — exact Rodrigues rotation, projected back to the GLL nodes | `boris_strang_step_{1d,2d}!`, `boris_rotation_step_{1d,2d,3d}!` | one rotation + one interpolation |
+| Gyrofrequency, but you want a single consistent integrator | **IMEX ARK** — implicit velocity stage, explicit spatial advection | `imex_ark2_hybrid_step_{1d,2d}!`, `imex_ark3_vlasov_step_1d!` | one implicit solve per stage |
+| High-velocity tails dominating the advective CFL | **Velocity multi-rate LTS** — subcycle concentric shells | `lts_vlasov_step_{1d,2d}!`, `lts_hybrid_step_{1d,2d}!` | shell-dependent |
+| Nothing pathological | plain SSP-RK (`:ssprk3`, `:lowstorage_rk2`) | `ssp_rk3_hybrid_step_*!`, `ssp_rk2_lowstorage_hybrid_step_*!` | cheapest |
+
+Rules of thumb:
+
+- Use **one** alleviation mechanism per run. Boris splitting and IMEX both target $\Omega_{ci}$; LTS
+  targets the velocity-space CFL. Combining two that target the same restriction buys nothing and
+  makes the stability argument unverifiable.
+- Boris splitting is the cheapest and is the default choice for magnetised 1D3V/2D3V runs.
+- IMEX is preferable when the field is strong and you want one time integrator for the whole system,
+  or when the explicit velocity CFL is also restrictive. It has no 3D stepper.
+- LTS pays off only when `f` is concentrated in slow shells; it is wasted effort on a broad thermal
+  distribution.
+
+All of these are degree-parameterised (`P = 2…5` for the CFL-alleviation kernels, `P = 3,4,5` for
+IMEX) with `P = 4` bitwise unchanged — see the [Support Matrix](support_matrix.md) §1.
+
+> [!TIP]
+> The geometry side of this story — body-fitted curvilinear mappings, their GCL invariants, and how
+> they interact with the explicit CFL — is in [Curvilinear Coordinates and IMEX](curvilinear_imex.md).

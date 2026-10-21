@@ -7,6 +7,8 @@
 # - Propagation speed exactly equals the theoretical Alfvén speed v_A = B0 / sqrt(n0).
 # - Preservation of wave amplitude and zero artificial magnetic divergence.
 
+include(joinpath(@__DIR__, "example_utils.jl"))
+
 using VlasovDG
 using KernelAbstractions
 
@@ -98,6 +100,7 @@ end
 Execute the circularly polarized Alfvén wave demonstration and return spatial field profiles.
 """
 function run_demo_alfven_wave(; t_end::Real = 0.2, dt::Real = 0.0035, kwargs...)
+    t_end = smoke_mode() ? dt * example_steps(3) : t_end
     sim = setup_alfven_wave(; kwargs...)
     (; grid, basis, fields) = sim
     (; ξ) = basis
@@ -109,7 +112,7 @@ function run_demo_alfven_wave(; t_end::Real = 0.2, dt::Real = 0.0035, kwargs...)
     Bz_init = Float64[]
     for ix in 1:size(fields.By, 2)
         x_cell = xmin + (ix - 1) * dx
-        for ax in 1:4
+        for ax in 1:length(ξ)
             push!(x_nodes, x_cell + 0.5 * (ξ[ax] + 1.0) * dx)
             push!(By_init, fields.By[ax, ix])
             push!(Bz_init, fields.Bz[ax, ix])

@@ -7,6 +7,8 @@
 # - Density and magnetic field jump across the shock front.
 # - Outflow non-reflecting spatial boundary conditions.
 
+include(joinpath(@__DIR__, "example_utils.jl"))
+
 using VlasovDG
 using KernelAbstractions
 
@@ -104,6 +106,7 @@ end
 Execute the 1D hybrid shock tube demonstration and return spatial profiles of density, velocity, and magnetic fields.
 """
 function run_demo_shock_tube(; t_end::Real = 0.2, dt::Real = 0.005, kwargs...)
+    t_end = smoke_mode() ? dt * example_steps(3) : t_end
     sim = setup_shock_tube(; kwargs...)
     bc = BoundaryCondition1D(left = :outflow, right = :outflow)
     (; grid, basis, pool, mgr, fields, timer) = sim

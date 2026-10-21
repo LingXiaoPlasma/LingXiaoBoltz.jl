@@ -65,6 +65,66 @@ weakening the test — a scheme that drops one full order still fails by a wide 
 - The cross-species Coulomb operator is verified by conservation and $H$-theorem tests
   rather than by a convergence rate (its stiffness makes the three-level protocol
   expensive); see `docs/src/mathematical_formulation.md` §7.
-- 3D3V Vlasov/moment kernels are still four-node, so $p$-refinement is only asserted in
-  1D/2D. The kernel families for $P \ne 4$ exist for 1D/2D; see the implementation status
-  table in `plans/PHASE11_PLAN.md`.
+- IMEX and CFL-alleviation steppers are degree-parameterised but have no order-of-accuracy
+  gate; they are checked by smoke tests and $P=4$ fingerprints
+  (`test_imex_degree.jl`, `test_cfl_degree.jl`).
+- Multi-species moment and step entry points are `P = 4`-typed
+  (`compute_multispecies_moments_*!`, `step_multispecies_*!` in `src/MultiSpecies.jl`), so
+  multi-species runs have no $p$-refinement gate.
+- The current degree ceiling is $P \le 5$; see [Support Matrix](support_matrix.md) §1.
+
+## 7. Reference fingerprints
+
+Gates that measure an order of accuracy are slow and statistical; a refactor that changes a sum by
+$10^{-14}$ would not fail them. `test/reference_fingerprints.jl` covers that gap.
+
+It pins a small set of summed quantities — `P = 4`, 1D/2D/3D, two steps each — and asserts them at
+`rtol = 1e-14`:
+
+| Dimension | Quantities pinned |
+| :--- | :--- |
+| 1D3V | `sum(f)`, `sum(n)`, `sum(ux)`, `sum(Ey)` |
+| 2D3V | `sum(f)`, `sum(n)`, `sum(Bz)` |
+| 3D3V | `sum(f)`, `sum(n)`, `sum(uz)` |
+
+This is the check that caught every conversion trap in Phase 11 — a `1:4` that became `1:P` in the
+wrong place, a `0.25` that had to become `1/P`, a VTK stride that silently changed. A bitwise change
+here means a numerical result changed, and it must be justified in the commit, not adjusted in the
+file.
+
+**Updating the fingerprints is a deliberate act.** If a change legitimately alters a result:
+
+1. reproduce the change on a physical test (Alfvén wave, gyration, GEM) and show the new result is
+   the correct one;
+2. update the constant in `test/reference_fingerprints.jl` with the old and new value in a comment;
+3. note the change in the phase plan's implementation status.
+
+Never regenerate the file to "make CI green".
+
+## 8. Reproducing every number
+
+Every measured quantity in this documentation is produced by one of the scripts below. If you cannot
+find a number's source in this table, treat it as unverified.
+
+| Measurement | Where it is published | Source |
+| :--- | :--- | :--- |
+| Observed convergence orders | this page §3 | `test/test_convergence.jl` |
+| Basis SBP identity, monomial exactness, Poisson spectrum | this page §5 | `test/test_basis_degree.jl` |
+| Refactor fingerprints (`P = 4`) | this page §7 | `test/reference_fingerprints.jl` |
+| Bytes per `step!`, grid independence | `performance.md` §5, §5.1 | `test/test_alloc_scaling.jl` |
+| 3D3V throughput, allocation by group | `performance.md` §5 | `benchmark/benchmarks.jl` |
+| Rank timing, halo share, overlap gain | `performance.md` §5.2 | `benchmark/mpi_scaling.jl` |
+| Exchange latency vs overlap window | `performance.md` §5.2 | `benchmark/mpi_halo_latency.jl` |
+| Pack/unpack/MPI split of the exchange | `performance.md` §5.2 | `benchmark/mpi_pack_split.jl` |
+| Mirror-force error under refinement | `electron_and_collisions.md` §1 | `examples/demo_electron_cgl.jl`, `test/test_electron_closure.jl` |
+| Coulomb conservation, $H$-theorem, equipartition | `electron_and_collisions.md` §2 | `test/test_coulomb_collisions.jl` |
+| Temperature relaxation trace | `electron_and_collisions.md` §2 | `examples/demo_coulomb_relaxation.jl` |
+| Degree cost and conservation sweep | `degree_and_basis.md` §6 | `examples/demo_degree.jl` |
+| GCL residual at `P = 3,4,5` | `curvilinear_imex.md` §1.4 | `test/test_curvilinear_degree.jl` |
+| IMEX super-CFL stability | `curvilinear_imex.md` §2.3 | `test/test_imex.jl`, `verify_imex_super_cfl_stability_1d` |
+| Wall shielding, inflow normalisation | `space_physics_obstacles.md` §3 | `test/test_3d_boundaries.jl` |
+| Mass-weighted vs charge-weighted velocity | `multispecies.md` §3 | `examples/demo_multispecies_3d.jl`, `test/test_multispecies_3d.jl` |
+| 2-/4-rank agreement and cross-rank conservation | `distributed_mpi.md` §7 | `test/test_mpi_ghost.jl` |
+
+`docs/check_tables.jl` enforces that every path in the `Source` column exists and that every script
+under `benchmark/` is listed here, so a new measurement cannot be published without a source.

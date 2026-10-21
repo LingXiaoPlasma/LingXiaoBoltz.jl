@@ -206,6 +206,10 @@ using VlasovDG
         include("test_mpi_ghost.jl")
     end
 
+    @testset "Documentation Integrity" begin
+        include("test_docs.jl")
+    end
+
     @testset "Aqua QA" begin
         include("test_aqua.jl")
     end

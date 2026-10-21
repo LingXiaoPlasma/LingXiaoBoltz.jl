@@ -7,6 +7,8 @@
 # - Trajectory traces the circle vx(t)^2 + vy(t)^2 = u0^2 with period τ_ci = 2π/Ω.
 # - Strict conservation of kinetic energy and phase-space L2 norm.
 
+include(joinpath(@__DIR__, "example_utils.jl"))
+
 using VlasovDG
 using KernelAbstractions
 
@@ -92,6 +94,7 @@ function run_demo_velocity_rotation(; t_end::Real = 2π, kwargs...)
 
     # Stable time step for velocity advection
     dt = 0.01
+    t_end = smoke_mode() ? dt * example_steps(3) : t_end
 
     # Capture initial state
     s0 = extract_vdf_slice_vx_vy(pool, basis, grid, 1)

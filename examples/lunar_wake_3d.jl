@@ -9,6 +9,8 @@ Demonstrates:
 - Wake refilling and ambipolar electric field expansion along magnetic field lines
 """
 
+include(joinpath(@__DIR__, "example_utils.jl"))
+
 using VlasovDG
 using KernelAbstractions
 using StaticArrays
@@ -222,7 +224,7 @@ function generate_relaxed_lunar_wake_3d(;
     return sim
 end
 
-function run_lunar_wake_3d(; n_steps::Int = 2, relaxed::Bool = false, vtk_output::Bool = false, outdir::String = ".")
+function run_lunar_wake_3d(; n_steps::Int = example_steps(2), relaxed::Bool = false, vtk_output::Bool = false, outdir::String = ".")
     if relaxed
         println("="^70)
         println("Generating 3D Lunar Wake Reference Solution...")

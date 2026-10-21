@@ -40,7 +40,7 @@ sim = Simulation(
 # Step the 2D hybrid reconnection system
 dt = 0.05
 for step in 1:200
-    step!(sim, dt)
+    step!(sim; dt = dt)
     if step % 20 == 0
         println("Completed step $step / 200")
     end
@@ -51,6 +51,24 @@ write_vtk_fields(sim, "gem_reconnection_fields")
 
 # Export ion velocity distribution function slice at the central X-point
 write_vtk_vdf(sim, "gem_xpoint_vdf", 32, 16)
+```
+
+---
+
+## Reproduce with the example script
+
+The snippet above is the short form. The full, runnable benchmark — with the Harris equilibrium, the
+quadrupole perturbation, VTK output and per-step diagnostics — is
+
+```bash
+julia --project examples/gem_reconnection.jl
+```
+
+and can be driven programmatically:
+
+```julia
+include("examples/gem_reconnection.jl")
+run_gem_reconnection(; n_steps = 20, outdir = "gem_output")
 ```
 
 ---

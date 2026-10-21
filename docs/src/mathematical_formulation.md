@@ -6,19 +6,23 @@
 
 ## 1. Nodal GLL Basis & SBP Properties
 
-Each physical element in physical and velocity space is mapped to the canonical reference cube $[-1, 1]^d$. On $[-1, 1]$, we employ polynomial interpolation of degree $p=3$ using $N_p = p+1 = 4$ Gauss-Lobatto-Legendre quadrature points:
+Each physical element in physical and velocity space is mapped to the canonical reference cube $[-1, 1]^d$. On $[-1, 1]$, we employ polynomial interpolation with $P$ Gauss-Lobatto-Legendre (GLL) nodes, i.e. degree $p = P - 1$. The basis is degree-parameterised; $P$ is a compile-time parameter and the supported range is $P \in \{2,3,4,5\}$ ([Support Matrix](support_matrix.md) §1).
 
-$$\xi \in \left\{ -1, -\frac{1}{\sqrt{5}}, \frac{1}{\sqrt{5}}, 1 \right\}$$
+The **default** is $P = 4$ ($p = 3$), whose nodes and weights are
 
-Quadrature weights satisfy:
-$$w \in \left\{ \frac{1}{6}, \frac{5}{6}, \frac{5}{6}, \frac{1}{6} \right\}, \qquad \sum_{j=1}^4 w_j = 2$$
+$$\xi \in \left\{ -1, -\frac{1}{\sqrt{5}}, \frac{1}{\sqrt{5}}, 1 \right\}, \qquad
+w \in \left\{ \frac{1}{6}, \frac{5}{6}, \frac{5}{6}, \frac{1}{6} \right\}, \qquad \sum_{j=1}^{4} w_j = 2 .$$
+
+Everything below is written for general $P$; the $P = 4$ stencil is only the default instantiation. See [Degree and Basis](degree_and_basis.md) for how to select it.
 
 ### Summation-By-Parts (SBP) Operators
 Because the quadrature nodes coincide with the interpolation nodes (collocated discretization), the mass matrix is strictly diagonal:
 $$M_{ij} = w_i \delta_{ij}$$
 
-The differentiation matrix $D_{ij} = \ell_j'(\xi_i)$ satisfies the discrete integration-by-parts / SBP identity:
-$$M D + D^T M = B = \operatorname{diag}(-1, 0, 0, 1)$$
+The differentiation matrix $D_{ij} = \ell_j'(\xi_i)$ satisfies the discrete integration-by-parts / SBP identity
+$$M D + D^{\mathsf T} M = B = \operatorname{diag}(-1, 0, \dots, 0, 1)$$
+with $P-2$ interior zeros at general $P$ (the identity is verified to $10\,\epsilon_{\text{mach}}$ for
+$P = 2,\dots,6$ in `test/test_basis_degree.jl`).
 
 This guarantees strict discrete energy conservation and numerical stability when coupled with Simultaneous Approximation Term (SAT) upwind numerical interface fluxes.
 

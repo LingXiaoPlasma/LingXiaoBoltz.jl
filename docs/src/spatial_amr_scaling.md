@@ -94,14 +94,14 @@ partition = create_domain_partition_2d(
 )
 ```
 
-### Zero-Allocation Halo Buffers
+### Contiguous Halo Buffers
 Boundary face data must be communicated across physical neighbor ranks. Strided communication is avoided by packing boundary faces into contiguous 1D device arrays:
 
 ```julia
 # Allocate device halo buffers
 halos = allocate_halo_buffer_2d(partition, N_fields=8)
 
-# Pack boundary faces into contiguous buffers (zero allocation)
+# Pack boundary faces into contiguous buffers (no allocation proportional to the grid)
 pack_halo_buffers!(halos, fields, partition)
 
 # Asynchronous non-blocking halo exchange (GPU-Direct RDMA / MPI_Isend / MPI_Irecv)
