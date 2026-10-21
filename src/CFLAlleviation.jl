@@ -2,7 +2,7 @@ module CFLAlleviation
 
 using KernelAbstractions
 using StaticArrays
-using ..BasisGLL: GLLBasis4
+using ..BasisGLL: GLLBasis, GLLBasis4
 using ..Grids: PhaseGrid1D3V, HybridFields1D, PhaseSpacePool1D3V, BlockManager
 using ..Grids2D: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V
 using ..Grids3D: PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V
@@ -564,17 +564,27 @@ end
 # --- Subsection: Exact Boris Rotational Operator Splitting ---
 
 """
-    lagrange4(nodes::SVector{4, FT}, x::FT)
+    lagrange4(nodes, x)
 
-Evaluate the 4 degree-3 Lagrange cardinal polynomials at `x` in reference element [-1, 1].
+Lagrange basis weights of `P` GLL nodes evaluated at `x`, i.e. the coefficients that
+reconstruct a polynomial from its nodal values.
+
+The historical name is kept because `SpatialAMR` imports it and calls it with a
+four-node basis; the signature is now generic and returns `SVector{P, FT}` for any
+degree, with the `P = 4` result identical to the old hand-written expression.
 """
-@inline function lagrange4(nodes::SVector{4, FT}, x::FT) where {FT}
-    x1, x2, x3, x4 = nodes[1], nodes[2], nodes[3], nodes[4]
-    l1 = ((x - x2) * (x - x3) * (x - x4)) / ((x1 - x2) * (x1 - x3) * (x1 - x4))
-    l2 = ((x - x1) * (x - x3) * (x - x4)) / ((x2 - x1) * (x2 - x3) * (x2 - x4))
-    l3 = ((x - x1) * (x - x2) * (x - x4)) / ((x3 - x1) * (x3 - x2) * (x3 - x4))
-    l4 = ((x - x1) * (x - x2) * (x - x3)) / ((x4 - x1) * (x4 - x2) * (x4 - x3))
-    return SVector{4, FT}(l1, l2, l3, l4)
+@inline function lagrange4(nodes::SVector{P, FT}, x::FT) where {P, FT}
+    return SVector{P, FT}(ntuple(
+        i -> begin
+            li = one(FT)
+            for j in 1:P
+                j == i && continue
+                li *= (x - nodes[j]) / (nodes[i] - nodes[j])
+            end
+            li
+        end,
+        P
+    ))
 end
 
 """
@@ -594,20 +604,26 @@ Rotate 3D velocity vector `v` around unit axis `b_hat` by angle `θ` using Rodri
     return @. v * c + cross_prod * s + b_hat * dot_prod * (one(FT) - c)
 end
 
-@kernel unsafe_indices = true function boris_rotation_kernel_1d!(
-        dest,
-        @Const(src),
-        @Const(By),
-        @Const(Bz),
-        @Const(block_coords),
-        basis::GLLBasis4{FT},
-        grid::PhaseGrid1D3V{FT},
-        dt::FT,
-        Nx::Int,
-        nvx::Int,
-        nvy::Int,
-        nvz::Int
-    ) where {FT}
+# Degree-specialized Boris kernels.  The launch geometry is a compile-time constant, so
+# the degree has to be substituted at parse time; see KernelsVlasov.jl for the rationale.
+macro _boris_1d_kernels(P)
+    P isa Integer || error("@_boris_1d_kernels requires an integer literal")
+    kname = Symbol("boris_rotation_kernel_1d_", P)
+    return esc(quote
+        @kernel unsafe_indices = true function $(kname)(
+                dest,
+                @Const(src),
+                @Const(By),
+                @Const(Bz),
+                @Const(block_coords),
+                basis::GLLBasis{$P, FT},
+                grid::PhaseGrid1D3V{FT},
+                dt::FT,
+                Nx::Int,
+                nvx::Int,
+                nvy::Int,
+                nvz::Int
+            ) where {FT}
     β, γ, δ, α = @index(Local, NTuple)
     b = @index(Group, NTuple)[4]
 
@@ -658,11 +674,11 @@ end
             Lz = lagrange4(ξ, xi_z)
 
             f_interp = zero(FT)
-            for d in 1:4
+            for d in 1:$P
                 w_z = Lz[d]
-                for g in 1:4
+                for g in 1:$P
                     w_yz = Ly[g] * w_z
-                    for b_idx in 1:4
+                    for b_idx in 1:$P
                         f_interp += Lx[b_idx] * w_yz * src[b_idx, g, d, α, b_orig]
                     end
                 end
@@ -674,30 +690,41 @@ end
     end
 end
 
-"""
-    boris_rotation_step_1d!(dest, src, pool, fields, basis, grid, mgr, dt)
+# boris_rotation_step_1d!(dest, src, pool, fields, basis, grid, mgr, dt)
+#
+# Exact rigid-body analytical rotation of the 3D velocity coordinates under the
+# magnetic field B in 1D3V.  It is emitted once per degree by the macro around this
+# block; a docstring cannot live inside a `quote` because `@doc` resolves names at
+# parse time.
+        function boris_rotation_step_1d!(
+                dest, src, pool::PhaseSpacePool1D3V, fields::HybridFields1D,
+                basis::GLLBasis{$P, FT}, grid::PhaseGrid1D3V{FT},
+                mgr::BlockManager, dt::Real
+            ) where {FT}
+            backend = get_backend(dest)
+            Nx = size(fields.By, 2)
+            nvx = round(Int, (abs(grid.vmin[1]) * 2) * grid.dv_inv[1])
+            nvy = round(Int, (abs(grid.vmin[2]) * 2) * grid.dv_inv[2])
+            nvz = round(Int, (abs(grid.vmin[3]) * 2) * grid.dv_inv[3])
 
-Execute exact rigid-body analytical rotation of the 3D velocity coordinates under magnetic field B in 1D3V.
-"""
-function boris_rotation_step_1d!(
-        dest, src, pool::PhaseSpacePool1D3V, fields::HybridFields1D, basis::GLLBasis4{FT},
-        grid::PhaseGrid1D3V{FT}, mgr::BlockManager, dt::Real
-    ) where {FT}
-    backend = get_backend(dest)
-    Nx = size(fields.By, 2)
-    nvx = round(Int, (abs(grid.vmin[1]) * 2) * grid.dv_inv[1])
-    nvy = round(Int, (abs(grid.vmin[2]) * 2) * grid.dv_inv[2])
-    nvz = round(Int, (abs(grid.vmin[3]) * 2) * grid.dv_inv[3])
-
-    kernel! = boris_rotation_kernel_1d!(backend, (4, 4, 4, 4))
-    kernel!(
-        dest, src, fields.By, fields.Bz, pool.block_coords,
-        basis, grid, FT(dt), Nx, nvx, nvy, nvz;
-        ndrange = (4, 4, 4, 4 * mgr.n_active)
-    )
-    KernelAbstractions.synchronize(backend)
-    return nothing
+            kernel! = $(kname)(backend, ($P, $P, $P, $P))
+            kernel!(
+                dest, src, fields.By, fields.Bz, pool.block_coords,
+                basis, grid, FT(dt), Nx, nvx, nvy, nvz;
+                ndrange = ($P, $P, $P, $P * mgr.n_active)
+            )
+            KernelAbstractions.synchronize(backend)
+            return nothing
+        end
+    end)
 end
+
+@_boris_1d_kernels 2
+@_boris_1d_kernels 3
+@_boris_1d_kernels 4
+@_boris_1d_kernels 5
+
+const boris_rotation_kernel_1d! = boris_rotation_kernel_1d_4
 
 @kernel unsafe_indices = true function vlasov_dg_advection_es_kernel!(
         dest,

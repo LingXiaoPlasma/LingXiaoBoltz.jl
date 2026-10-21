@@ -80,13 +80,15 @@ end
     # O(1) difference or an out-of-bounds access — so this separates "correct" from
     # "wrong degree" cleanly.
     #
-    # PINNED TO P = 4.  The launcher is typed `basis::GLLBasis4` and its workgroup is a
-    # literal (4, 4, 4, 4), so P != 4 is a MethodError today.  Extending this loop to
-    # (3, 4, 5) IS the acceptance criterion for the macro rewrite; do not widen the
-    # tolerance to make it pass.
-    @testset "Boris rotation leaves an isotropic state invariant (P = 4)" begin
+    # Parametrized over P = 3, 4, 5 now that the Boris 1D kernel and launcher sit behind
+    # the `@_boris_1d_kernels P` macro and `lagrange4` is generic in the node count.  The
+    # 2D and 3D Boris kernels are still degree-bound and are not covered here.
+    #
+    # Do not widen the tolerance to make a degree pass: a wrong node count produces an
+    # O(1) difference (or an out-of-bounds access), not a slightly larger residual.
+    @testset "Boris rotation leaves an isotropic state invariant (P = $P)" for P in (3, 4, 5)
         backend = CPU()
-        Pn = 4
+        Pn = P
         grid, pool, fields, mgr = create_dense_grid_1d3v(
             backend;
             Nx = 2,
