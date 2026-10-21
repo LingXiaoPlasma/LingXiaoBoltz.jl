@@ -174,7 +174,10 @@ using VlasovDG
         # Test unpacking into boundary state
         unpack_halo_buffers!(fields0, halo0, p0)
         unpack_halo_buffers!(fields1, halo1, p1)
-        # Average at right boundary of p0: 0.5 * (42.0 + 99.0) = 70.5
-        @test isapprox(fields0.Bx[4, 2, 4, 2], 70.5; atol = 1.0e-14)
+        # Right boundary of p0 receives p1's *interior trace* (99.0), not the average of the
+        # two sides.  The former `0.5 * (a + b)` blend was removed in M47: averaging breaks the
+        # single-valued face trace the DG surface fluxes need, and it only reproduces the
+        # neighbour value for uniform data.
+        @test isapprox(fields0.Bx[4, 2, 4, 2], 99.0; atol = 1.0e-14)
     end
 end
