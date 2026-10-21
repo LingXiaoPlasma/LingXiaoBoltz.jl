@@ -5,7 +5,10 @@ using ..BasisGLL: GLLBasis
 using ..Grids2D: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V
 using ..Grids3D: PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V
 
-export SphericalObstacle,
+export AbstractObstacle,
+    SphericalObstacle,
+    CylindricalObstacle,
+    EllipsoidalObstacle,
     is_inside_obstacle,
     obstacle_distance,
     obstacle_normal,
@@ -28,7 +31,9 @@ Immersed spherical body (e.g. planet, moon, spacecraft) placed within the comput
 - `surface_temp::FT`: Surface temperature for thermal emission / neutralization
 - `penalization_rate::FT`: Volume penalization damping rate for conducting boundary (default 0.05)
 """
-struct SphericalObstacle{FT}
+abstract type AbstractObstacle{FT} end
+
+struct SphericalObstacle{FT} <: AbstractObstacle{FT}
     center::SVector{3, FT}
     radius::FT
     particle_bc::Symbol
@@ -57,6 +62,159 @@ function SphericalObstacle(;
         FT(surface_temp),
         FT(penalization_rate)
     )
+end
+
+# ------------------------------------------------------------------------------
+# Non-spherical bodies (M54)
+# ------------------------------------------------------------------------------
+
+"""
+    CylindricalObstacle(; center, radius, axis = :z, ...)
+
+An infinitely long circular cylinder of `radius` about `center`, with its axis along
+`axis` (`:x`, `:y` or `:z`).  The mask is translationally invariant along the axis;
+finite-length bodies are not modelled.
+"""
+struct CylindricalObstacle{FT} <: AbstractObstacle{FT}
+    center::SVector{3, FT}
+    radius::FT
+    axis::Symbol
+    particle_bc::Symbol
+    field_bc::Symbol
+    core_resistivity::FT
+    surface_temp::FT
+    penalization_rate::FT
+end
+
+function CylindricalObstacle(;
+        center::Tuple{Real, Real, Real} = (0.0, 0.0, 0.0),
+        radius::Real = 1.0,
+        axis::Symbol = :z,
+        particle_bc::Symbol = :absorbing,
+        field_bc::Symbol = :conducting,
+        core_resistivity::Real = 0.0,
+        surface_temp::Real = 0.1,
+        penalization_rate::Real = 0.05,
+        FT::Type = Float64
+    )
+    axis in (:x, :y, :z) ||
+        throw(ArgumentError("axis must be :x, :y or :z, got $(repr(axis))"))
+    return CylindricalObstacle{FT}(
+        SVector{3, FT}(center[1], center[2], center[3]),
+        FT(radius),
+        axis,
+        particle_bc,
+        field_bc,
+        FT(core_resistivity),
+        FT(surface_temp),
+        FT(penalization_rate)
+    )
+end
+
+"""
+    EllipsoidalObstacle(; center, semi_axes, ...)
+
+A triaxial ellipsoid centred at `center` with principal semi-axes `semi_axes`.
+A sphere is recovered by `semi_axes = (R, R, R)`.
+"""
+struct EllipsoidalObstacle{FT} <: AbstractObstacle{FT}
+    center::SVector{3, FT}
+    semi_axes::SVector{3, FT}
+    particle_bc::Symbol
+    field_bc::Symbol
+    core_resistivity::FT
+    surface_temp::FT
+    penalization_rate::FT
+end
+
+function EllipsoidalObstacle(;
+        center::Tuple{Real, Real, Real} = (0.0, 0.0, 0.0),
+        semi_axes::Tuple{Real, Real, Real} = (1.0, 1.0, 1.0),
+        particle_bc::Symbol = :absorbing,
+        field_bc::Symbol = :conducting,
+        core_resistivity::Real = 0.0,
+        surface_temp::Real = 0.1,
+        penalization_rate::Real = 0.05,
+        FT::Type = Float64
+    )
+    any(a -> a <= 0, semi_axes) &&
+        throw(ArgumentError("semi_axes must be strictly positive, got $semi_axes"))
+    return EllipsoidalObstacle{FT}(
+        SVector{3, FT}(center[1], center[2], center[3]),
+        SVector{3, FT}(semi_axes[1], semi_axes[2], semi_axes[3]),
+        particle_bc,
+        field_bc,
+        FT(core_resistivity),
+        FT(surface_temp),
+        FT(penalization_rate)
+    )
+end
+
+# --- signed distance for the new shapes -----------------------------------------
+# The ellipsoid uses the usual algebraic form, scaled by the shortest semi-axis so
+# that it has length units and agrees with the true Euclidean distance along the
+# principal directions.  It is exact on the axes and an underestimate elsewhere.
+
+@inline function obstacle_distance(
+        obs::CylindricalObstacle{FT}, x::Real, y::Real, z::Real = zero(FT)
+    ) where {FT}
+    rx = FT(x) - obs.center[1]
+    ry = FT(y) - obs.center[2]
+    rz = FT(z) - obs.center[3]
+    if obs.axis === :z
+        r = sqrt(rx^2 + ry^2)
+    elseif obs.axis === :y
+        r = sqrt(rx^2 + rz^2)
+    else
+        r = sqrt(ry^2 + rz^2)
+    end
+    return r - obs.radius
+end
+
+@inline function obstacle_distance(
+        obs::EllipsoidalObstacle{FT}, x::Real, y::Real, z::Real = zero(FT)
+    ) where {FT}
+    rx = (FT(x) - obs.center[1]) / obs.semi_axes[1]
+    ry = (FT(y) - obs.center[2]) / obs.semi_axes[2]
+    rz = (FT(z) - obs.center[3]) / obs.semi_axes[3]
+    return (sqrt(rx^2 + ry^2 + rz^2) - one(FT)) * minimum(obs.semi_axes)
+end
+
+@inline function is_inside_obstacle(
+        obs::Union{CylindricalObstacle{FT}, EllipsoidalObstacle{FT}},
+        x::Real, y::Real, z::Real = zero(FT)
+    ) where {FT}
+    return obstacle_distance(obs, x, y, z) <= zero(FT)
+end
+
+@inline function obstacle_normal(
+        obs::CylindricalObstacle{FT}, x::Real, y::Real, z::Real = zero(FT)
+    ) where {FT}
+    rx = FT(x) - obs.center[1]
+    ry = FT(y) - obs.center[2]
+    rz = FT(z) - obs.center[3]
+    if obs.axis === :z
+        r, nx, ny, nz = sqrt(rx^2 + ry^2), rx, ry, zero(FT)
+    elseif obs.axis === :y
+        r, nx, ny, nz = sqrt(rx^2 + rz^2), rx, zero(FT), rz
+    else
+        r, nx, ny, nz = sqrt(ry^2 + rz^2), zero(FT), ry, rz
+    end
+    inv_r = r > eps(FT) ? inv(r) : zero(FT)
+    return SVector{3, FT}(nx * inv_r, ny * inv_r, nz * inv_r)
+end
+
+@inline function obstacle_normal(
+        obs::EllipsoidalObstacle{FT}, x::Real, y::Real, z::Real = zero(FT)
+    ) where {FT}
+    # Outward normal of the level set F = (rx/a)^2 + (ry/b)^2 + (rz/c)^2 - 1,
+    # i.e. grad F normalised.
+    gx = (FT(x) - obs.center[1]) / obs.semi_axes[1]^2
+    gy = (FT(y) - obs.center[2]) / obs.semi_axes[2]^2
+    gz = (FT(z) - obs.center[3]) / obs.semi_axes[3]^2
+    nrm = sqrt(gx^2 + gy^2 + gz^2)
+    inv_n = nrm > eps(FT) ? inv(nrm) : zero(FT)
+    return SVector{3, FT}(gx * inv_n, gy * inv_n, gz * inv_n)
 end
 
 """

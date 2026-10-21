@@ -109,7 +109,8 @@ export AbstractBackgroundField, UniformBackgroundField, DipoleField, LineDipole2
 
 include("Obstacles.jl")
 using .Obstacles
-export SphericalObstacle, is_inside_obstacle, obstacle_distance, obstacle_normal,
+export AbstractObstacle, SphericalObstacle, CylindricalObstacle, EllipsoidalObstacle,
+    is_inside_obstacle, obstacle_distance, obstacle_normal,
     apply_obstacle_particles_2d!, apply_obstacle_fields_2d!,
     apply_obstacle_particles_3d!, apply_obstacle_fields_3d!
 

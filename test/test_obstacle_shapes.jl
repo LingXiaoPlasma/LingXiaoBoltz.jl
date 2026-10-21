@@ -84,4 +84,38 @@ using VlasovDG
         @test isapprox(sum(fields.Bz), 765.6976977472241; rtol = 1.0e-14)
         @test isapprox(sum(fields.psi), 120.1830264957396; rtol = 1.0e-14)
     end
+
+    # Geometry of the two new bodies.  These are pure signed-distance checks: they do
+    # not need the apply functions, so they hold before the shape dispatch is wired
+    # into the mask and the field pinning.
+    @testset "cylinder and ellipsoid geometry" begin
+        # A cylinder about z is translationally invariant along z.
+        cyl = CylindricalObstacle(center = (0.0, 0.0, 0.0), radius = 1.0, axis = :z)
+        @test is_inside_obstacle(cyl, 0.0, 0.0, 0.0)
+        @test is_inside_obstacle(cyl, 0.0, 0.0, 10.0)      # far along the axis: still inside
+        @test !is_inside_obstacle(cyl, 1.5, 0.0, 0.0)      # outside radially
+        @test obstacle_distance(cyl, 0.0, 0.0, 0.0) ≈ -1.0
+        @test obstacle_distance(cyl, 2.0, 0.0, 0.0) ≈ 1.0
+
+        # The axis only permutes which coordinate is ignored.
+        cylx = CylindricalObstacle(center = (0.0, 0.0, 0.0), radius = 1.0, axis = :x)
+        @test is_inside_obstacle(cylx, 10.0, 0.0, 0.0)
+        @test !is_inside_obstacle(cylx, 0.0, 1.5, 0.0)
+
+        # Equal semi-axes reproduce the sphere exactly.
+        sph = EllipsoidalObstacle(center = (0.0, 0.0, 0.0), semi_axes = (2.0, 2.0, 2.0))
+        @test obstacle_distance(sph, 3.0, 0.0, 0.0) ≈ 1.0
+        @test obstacle_distance(sph, 0.0, 0.0, 0.0) ≈ -2.0
+        @test is_inside_obstacle(sph, 2.0, 0.0, 0.0)
+
+        # Triaxial: stretched along x, so 2.5 is inside on the x axis and outside on y.
+        tri = EllipsoidalObstacle(center = (0.0, 0.0, 0.0), semi_axes = (3.0, 1.0, 1.0))
+        @test is_inside_obstacle(tri, 2.5, 0.0, 0.0)
+        @test !is_inside_obstacle(tri, 0.0, 2.5, 0.0)
+        @test all(obstacle_normal(tri, 1.0, 0.0, 0.0) .≈ (1.0, 0.0, 0.0))
+
+        # Reject a bad axis and a degenerate semi-axis rather than dividing by zero.
+        @test_throws ArgumentError CylindricalObstacle(axis = :w)
+        @test_throws ArgumentError EllipsoidalObstacle(semi_axes = (1.0, 0.0, 1.0))
+    end
 end
