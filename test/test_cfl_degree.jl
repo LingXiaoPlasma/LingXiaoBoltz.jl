@@ -260,4 +260,55 @@ end
         @test all(isfinite, dest2)
         @test !all(dest2 .≈ 2.5)
     end
+
+    # `vlasov_dg_stage_update_subset!` has the same stage-update form,
+    #   dest = c_base * f_base + c_src * f_src + c_dt * L(f_src)
+    # but L also carries the magnetic acceleration, ax = qm*(ex + vy*bz - vz*by).  So the
+    # electric field, the transverse magnetic field AND the grid's constant Bx must all be
+    # zero for L to vanish identically; with a uniform state and matching ghost traces the
+    # spatial term vanishes too.  What remains is the linear combination, exact at every
+    # degree.
+    #
+    # Parametrized over P = 3, 4, 5 after the kernel moved behind `@_vlasov_subset_kernels P`.
+    # Its four derivative sums had been written out for exactly four nodes, so they became
+    # real loops first; a plain 4 -> P substitution inside them would have kept summing four
+    # terms and overrun the shared-memory tile at P = 3.
+    @testset "LTS subset stage on a uniform state (P = $P)" for P in (3, 4, 5)
+        backend = CPU()
+        Pn = P
+        grid, pool, fields, mgr = create_dense_grid_1d3v(
+            backend;
+            Nx = 2,
+            Nv = (2, 2, 2),
+            x_bounds = (0.0, 2.0),
+            v_bounds = ((-4.0, 4.0), (-4.0, 4.0), (-4.0, 4.0)),
+            FT = Float64,
+            FTF = Float64,
+            Bx = 0.0,
+            P = Pn
+        )
+        basis = gll_basis(Val(Pn), Float64)
+
+        fields.Ex .= 0.0
+        fields.Ey .= 0.0
+        fields.Ez .= 0.0
+        fields.By .= 0.0
+        fields.Bz .= 0.0
+
+        f_base = similar(pool.f)
+        f_src = similar(pool.f)
+        f_base .= 2.0
+        f_src .= 3.0
+        pool.f_bc_left .= 3.0
+        pool.f_bc_right .= 3.0
+
+        subset = Int32[k for k in 1:mgr.n_active]
+        dest = similar(pool.f)
+        VlasovDG.CFLAlleviation.vlasov_dg_stage_update_subset!(
+            dest, f_src, f_base, 0.5, 0.5, 1.0, subset,
+            pool, fields, basis, grid
+        )
+        @test all(isfinite, dest)
+        @test all(dest .≈ 2.5)
+    end
 end

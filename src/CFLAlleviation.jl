@@ -115,7 +115,13 @@ end
 
 # --- Subsection: 1D3V Multi-Rate Subset Stage Update Kernels ---
 
-@kernel unsafe_indices = true function vlasov_dg_stage_subset_kernel!(
+# Degree-specialized LTS subset-stage kernel.  The launch geometry is a compile-time
+# constant, so the degree has to be substituted at parse time.
+macro _vlasov_subset_kernels(P)
+    P isa Integer || error("@_vlasov_subset_kernels requires an integer literal")
+    kname = Symbol("vlasov_dg_stage_subset_kernel_", P)
+    return esc(quote
+@kernel unsafe_indices = true function $(kname)(
         dest,
         @Const(f_src),
         @Const(f_base),
@@ -132,14 +138,14 @@ end
         @Const(neighbors),
         @Const(f_bc_left),
         @Const(f_bc_right),
-        basis::GLLBasis4{FT},
+        basis::GLLBasis{$P, FT},
         grid::PhaseGrid1D3V{FT}
     ) where {FT}
     β, γ, δ, α = @index(Local, NTuple)
     subset_idx = @index(Group, NTuple)[4]
     b = subset_indices[subset_idx]
 
-    sh = @localmem FT (4, 4, 4, 4)
+    sh = @localmem FT ($P, $P, $P, $P)
     @inbounds sh[β, γ, δ, α] = f_src[β, γ, δ, α, b]
     @synchronize
 
@@ -164,70 +170,70 @@ end
         ay = grid.qm * (ey + vz * bx - vx * bz)
         az = grid.qm * (ez + vx * by - vy * bx)
 
-        Lvx = Dw[β, 1] * ax * sh[1, γ, δ, α] +
-            Dw[β, 2] * ax * sh[2, γ, δ, α] +
-            Dw[β, 3] * ax * sh[3, γ, δ, α] +
-            Dw[β, 4] * ax * sh[4, γ, δ, α]
+        Lvx = zero(FT)
+        for m in 1:$P
+            Lvx += Dw[β, m] * ax * sh[m, γ, δ, α]
+        end
 
-        Lvy = Dw[γ, 1] * ay * sh[β, 1, δ, α] +
-            Dw[γ, 2] * ay * sh[β, 2, δ, α] +
-            Dw[γ, 3] * ay * sh[β, 3, δ, α] +
-            Dw[γ, 4] * ay * sh[β, 4, δ, α]
+        Lvy = zero(FT)
+        for m in 1:$P
+            Lvy += Dw[γ, m] * ay * sh[β, m, δ, α]
+        end
 
-        Lvz = Dw[δ, 1] * az * sh[β, γ, 1, α] +
-            Dw[δ, 2] * az * sh[β, γ, 2, α] +
-            Dw[δ, 3] * az * sh[β, γ, 3, α] +
-            Dw[δ, 4] * az * sh[β, γ, 4, α]
+        Lvz = zero(FT)
+        for m in 1:$P
+            Lvz += Dw[δ, m] * az * sh[β, γ, m, α]
+        end
 
-        Lx = Dw[α, 1] * vx * sh[β, γ, δ, 1] +
-            Dw[α, 2] * vx * sh[β, γ, δ, 2] +
-            Dw[α, 3] * vx * sh[β, γ, δ, 3] +
-            Dw[α, 4] * vx * sh[β, γ, δ, 4]
+        Lx = zero(FT)
+        for m in 1:$P
+            Lx += Dw[α, m] * vx * sh[β, γ, δ, m]
+        end
 
-        if β == 4
+        if β == $P
             nb = neighbors[3, b]
             fp = nb == 0 ? zero(FT) : f_src[1, γ, δ, α, nb]
-            flux_R = upwind_flux(ax, sh[4, γ, δ, α], fp)
-            Lvx += flux_R * winv[4]
+            flux_R = upwind_flux(ax, sh[$P, γ, δ, α], fp)
+            Lvx += flux_R * winv[$P]
         elseif β == 1
             nb = neighbors[4, b]
-            fm = nb == 0 ? zero(FT) : f_src[4, γ, δ, α, nb]
+            fm = nb == 0 ? zero(FT) : f_src[$P, γ, δ, α, nb]
             flux_L = upwind_flux(ax, fm, sh[1, γ, δ, α])
             Lvx -= flux_L * winv[1]
         end
 
-        if γ == 4
+        if γ == $P
             nb = neighbors[5, b]
             fp = nb == 0 ? zero(FT) : f_src[β, 1, δ, α, nb]
-            flux_R = upwind_flux(ay, sh[β, 4, δ, α], fp)
-            Lvy += flux_R * winv[4]
+            flux_R = upwind_flux(ay, sh[β, $P, δ, α], fp)
+            Lvy += flux_R * winv[$P]
         elseif γ == 1
             nb = neighbors[6, b]
-            fm = nb == 0 ? zero(FT) : f_src[β, 4, δ, α, nb]
+            fm = nb == 0 ? zero(FT) : f_src[β, $P, δ, α, nb]
             flux_L = upwind_flux(ay, fm, sh[β, 1, δ, α])
             Lvy -= flux_L * winv[1]
         end
 
-        if δ == 4
+        if δ == $P
             nb = neighbors[7, b]
             fp = nb == 0 ? zero(FT) : f_src[β, γ, 1, α, nb]
-            flux_R = upwind_flux(az, sh[β, γ, 4, α], fp)
-            Lvz += flux_R * winv[4]
+            flux_R = upwind_flux(az, sh[β, γ, $P, α], fp)
+            Lvz += flux_R * winv[$P]
         elseif δ == 1
             nb = neighbors[8, b]
-            fm = nb == 0 ? zero(FT) : f_src[β, γ, 4, α, nb]
+            fm = nb == 0 ? zero(FT) : f_src[β, γ, $P, α, nb]
             flux_L = upwind_flux(az, fm, sh[β, γ, 1, α])
             Lvz -= flux_L * winv[1]
         end
 
-        if α == 4
+        if α == $P
             nb = neighbors[1, b]
             fp = nb == 0 ? f_bc_right[β, γ, δ, b] : f_src[β, γ, δ, 1, nb]
-            flux_R = upwind_flux(vx, sh[β, γ, δ, 4], fp)
-            Lx += flux_R * winv[4]
+            flux_R = upwind_flux(vx, sh[β, γ, δ, $P], fp)
+            Lx += flux_R * winv[$P]
         elseif α == 1
             nb = neighbors[2, b]
-            fm = nb == 0 ? f_bc_left[β, γ, δ, b] : f_src[β, γ, δ, 4, nb]
+            fm = nb == 0 ? f_bc_left[β, γ, δ, b] : f_src[β, γ, δ, $P, nb]
             flux_L = upwind_flux(vx, fm, sh[β, γ, δ, 1])
             Lx -= flux_L * winv[1]
         end
@@ -246,20 +252,29 @@ end
 function vlasov_dg_stage_update_subset!(
         dest, f_src, f_base, c_base::Real, c_src::Real, c_dt::Real,
         subset_indices::AbstractVector{Int32}, pool::PhaseSpacePool1D3V,
-        fields::HybridFields1D, basis::GLLBasis4{FT}, grid::PhaseGrid1D3V{FT}
+        fields::HybridFields1D, basis::GLLBasis{$P, FT}, grid::PhaseGrid1D3V{FT}
     ) where {FT}
     n_sub = length(subset_indices)
     n_sub == 0 && return nothing
     backend = get_backend(pool.f)
-    kernel! = vlasov_dg_stage_subset_kernel!(backend, (4, 4, 4, 4))
+    kernel! = $(kname)(backend, ($P, $P, $P, $P))
     kernel!(
         dest, f_src, f_base, FT(c_base), FT(c_src), FT(c_dt), subset_indices,
         fields.Ex, fields.Ey, fields.Ez, fields.By, fields.Bz,
         pool.block_coords, pool.neighbors, pool.f_bc_left, pool.f_bc_right,
-        basis, grid; ndrange = (4, 4, 4, 4 * n_sub)
+        basis, grid; ndrange = ($P, $P, $P, $P * n_sub)
     )
     return nothing
 end
+    end)
+end
+
+@_vlasov_subset_kernels 2
+@_vlasov_subset_kernels 3
+@_vlasov_subset_kernels 4
+@_vlasov_subset_kernels 5
+
+const vlasov_dg_stage_subset_kernel! = vlasov_dg_stage_subset_kernel_4
 
 """
     lts_vlasov_step_1d!(pool, fields, basis, grid, shells; dt)
