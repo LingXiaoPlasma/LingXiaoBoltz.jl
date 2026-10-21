@@ -164,7 +164,7 @@ function imex_spatial_advection_rhs_1d!(
             if α == 4
                 nb = neighbors[1, b]
                 fp = nb == 0 ? f_bc_right[β, γ, δ, b] : f_arr[β, γ, δ, 1, nb]
-                Lx += upwind(vx, f_arr[β, γ, δ, 4, b], fp) * winv[4]
+                Lx += upwind(vx, f_arr[β, γ, δ, 4, b], fp) * winv[length(basis.ξ)]
             elseif α == 1
                 nb = neighbors[2, b]
                 fm = nb == 0 ? f_bc_left[β, γ, δ, b] : f_arr[β, γ, δ, 4, nb]
@@ -223,10 +223,10 @@ function imex_velocity_acceleration_rhs_1d!(
             Lvz = sum(Dw[δ, m] * az * f_arr[β, γ, m, α, b] for m in 1:length(basis.ξ))
 
             # Surface fluxes in vx (faces 3 & 4)
-            if β == 4
+            if β == length(basis.ξ)
                 nb = neighbors[3, b]
                 fp = nb == 0 ? zero(FT) : f_arr[1, γ, δ, α, nb]
-                Lvx += upwind(ax, f_arr[4, γ, δ, α, b], fp) * winv[4]
+                Lvx += upwind(ax, f_arr[4, γ, δ, α, b], fp) * winv[length(basis.ξ)]
             elseif β == 1
                 nb = neighbors[4, b]
                 fm = nb == 0 ? zero(FT) : f_arr[4, γ, δ, α, nb]
@@ -234,10 +234,10 @@ function imex_velocity_acceleration_rhs_1d!(
             end
 
             # Surface fluxes in vy (faces 5 & 6)
-            if γ == 4
+            if γ == length(basis.ξ)
                 nb = neighbors[5, b]
                 fp = nb == 0 ? zero(FT) : f_arr[β, 1, δ, α, nb]
-                Lvy += upwind(ay, f_arr[β, 4, δ, α, b], fp) * winv[4]
+                Lvy += upwind(ay, f_arr[β, 4, δ, α, b], fp) * winv[length(basis.ξ)]
             elseif γ == 1
                 nb = neighbors[6, b]
                 fm = nb == 0 ? zero(FT) : f_arr[β, 4, δ, α, nb]
@@ -245,10 +245,10 @@ function imex_velocity_acceleration_rhs_1d!(
             end
 
             # Surface fluxes in vz (faces 7 & 8)
-            if δ == 4
+            if δ == length(basis.ξ)
                 nb = neighbors[7, b]
                 fp = nb == 0 ? zero(FT) : f_arr[β, γ, 1, α, nb]
-                Lvz += upwind(az, f_arr[β, γ, 4, α, b], fp) * winv[4]
+                Lvz += upwind(az, f_arr[β, γ, 4, α, b], fp) * winv[length(basis.ξ)]
             elseif δ == 1
                 nb = neighbors[8, b]
                 fm = nb == 0 ? zero(FT) : f_arr[β, γ, 4, α, nb]
@@ -309,7 +309,7 @@ function imex_spatial_advection_rhs_2d!(
             if ax == 4
                 nb = neighbors[1, b]
                 fp = nb == 0 ? f_bc_x_right[β, γ, δ, ay, b] : f_arr[β, γ, δ, 1, ay, nb]
-                Lx += upwind(vx, f_arr[β, γ, δ, 4, ay, b], fp) * winv[4]
+                Lx += upwind(vx, f_arr[β, γ, δ, 4, ay, b], fp) * winv[length(basis.ξ)]
             elseif ax == 1
                 nb = neighbors[2, b]
                 fm = nb == 0 ? f_bc_x_left[β, γ, δ, ay, b] : f_arr[β, γ, δ, 4, ay, nb]
@@ -320,7 +320,7 @@ function imex_spatial_advection_rhs_2d!(
             if ay == 4
                 nb = neighbors[3, b]
                 fp = nb == 0 ? f_bc_y_right[β, γ, δ, ax, b] : f_arr[β, γ, δ, ax, 1, nb]
-                Ly += upwind(vy, f_arr[β, γ, δ, ax, 4, b], fp) * winv[4]
+                Ly += upwind(vy, f_arr[β, γ, δ, ax, 4, b], fp) * winv[length(basis.ξ)]
             elseif ay == 1
                 nb = neighbors[4, b]
                 fm = nb == 0 ? f_bc_y_left[β, γ, δ, ax, b] : f_arr[β, γ, δ, ax, 4, nb]
@@ -378,10 +378,10 @@ function imex_velocity_acceleration_rhs_2d!(
             Lvz = sum(Dw[δ, m] * az_acc * f_arr[β, γ, m, ax, ay, b] for m in 1:length(basis.ξ))
 
             # Velocity faces in vx (faces 5 & 6)
-            if β == 4
+            if β == length(basis.ξ)
                 nb = neighbors[5, b]
                 fp = nb == 0 ? zero(FT) : f_arr[1, γ, δ, ax, ay, nb]
-                Lvx += upwind(ax_acc, f_arr[4, γ, δ, ax, ay, b], fp) * winv[4]
+                Lvx += upwind(ax_acc, f_arr[4, γ, δ, ax, ay, b], fp) * winv[length(basis.ξ)]
             elseif β == 1
                 nb = neighbors[6, b]
                 fm = nb == 0 ? zero(FT) : f_arr[4, γ, δ, ax, ay, nb]
@@ -389,10 +389,10 @@ function imex_velocity_acceleration_rhs_2d!(
             end
 
             # Velocity faces in vy (faces 7 & 8)
-            if γ == 4
+            if γ == length(basis.ξ)
                 nb = neighbors[7, b]
                 fp = nb == 0 ? zero(FT) : f_arr[β, 1, δ, ax, ay, nb]
-                Lvy += upwind(ay_acc, f_arr[β, 4, δ, ax, ay, b], fp) * winv[4]
+                Lvy += upwind(ay_acc, f_arr[β, 4, δ, ax, ay, b], fp) * winv[length(basis.ξ)]
             elseif γ == 1
                 nb = neighbors[8, b]
                 fm = nb == 0 ? zero(FT) : f_arr[β, 4, δ, ax, ay, nb]
@@ -400,10 +400,10 @@ function imex_velocity_acceleration_rhs_2d!(
             end
 
             # Velocity faces in vz (faces 9 & 10)
-            if δ == 4
+            if δ == length(basis.ξ)
                 nb = neighbors[9, b]
                 fp = nb == 0 ? zero(FT) : f_arr[β, γ, 1, ax, ay, nb]
-                Lvz += upwind(az_acc, f_arr[β, γ, 4, ax, ay, b], fp) * winv[4]
+                Lvz += upwind(az_acc, f_arr[β, γ, 4, ax, ay, b], fp) * winv[length(basis.ξ)]
             elseif δ == 1
                 nb = neighbors[10, b]
                 fm = nb == 0 ? zero(FT) : f_arr[β, γ, 4, ax, ay, nb]
@@ -452,11 +452,11 @@ function build_local_velocity_matrix_64(
     ex = FT(fields.Ex[α, ix]); ey = FT(fields.Ey[α, ix]); ez = FT(fields.Ez[α, ix])
     by = FT(fields.By[α, ix]); bz = FT(fields.Bz[α, ix]); bx = grid.Bx
 
-    A = Matrix{FT}(I, 64, 64)
+    A = Matrix{FT}(I, length(basis.ξ)^3, length(basis.ξ)^3)
 
     # Fill col-by-col or directly:
     for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
-        row = β + 4 * (γ - 1) + 16 * (δ - 1)
+        row = β + length(basis.ξ) * (γ - 1) + length(basis.ξ)^2 * (δ - 1)
         vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + FT(0.5) * (ξ[β] + one(FT)))
         vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + FT(0.5) * (ξ[γ] + one(FT)))
         vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + FT(0.5) * (ξ[δ] + one(FT)))
@@ -468,7 +468,7 @@ function build_local_velocity_matrix_64(
         # 1. Volume terms:
         # Lvx from m ∈ 1:4 (varying β)
         for m in 1:length(basis.ξ)
-            col = m + 4 * (γ - 1) + 16 * (δ - 1)
+            col = m + length(basis.ξ) * (γ - 1) + length(basis.ξ)^2 * (δ - 1)
             # F_imp has factor -2 * dv_inv * Dw[β, m] * ax
             # A = I - c_dt * F_imp = I + c_dt * (2 dv_inv * Dw[β, m] * ax)
             A[row, col] += FT(c_dt) * FT(2) * grid.dv_inv[1] * Dw[β, m] * ax
@@ -476,31 +476,31 @@ function build_local_velocity_matrix_64(
 
         # Lvy from m ∈ 1:4 (varying γ)
         for m in 1:length(basis.ξ)
-            col = β + 4 * (m - 1) + 16 * (δ - 1)
+            col = β + length(basis.ξ) * (m - 1) + length(basis.ξ)^2 * (δ - 1)
             A[row, col] += FT(c_dt) * FT(2) * grid.dv_inv[2] * Dw[γ, m] * ay
         end
 
         # Lvz from m ∈ 1:4 (varying δ)
         for m in 1:length(basis.ξ)
-            col = β + 4 * (γ - 1) + 16 * (m - 1)
+            col = β + length(basis.ξ) * (γ - 1) + length(basis.ξ)^2 * (m - 1)
             A[row, col] += FT(c_dt) * FT(2) * grid.dv_inv[3] * Dw[δ, m] * az
         end
 
         # 2. Local element boundary face upwind self-terms:
-        if β == 4 && ax > zero(FT)
-            A[row, row] += FT(c_dt) * FT(2) * grid.dv_inv[1] * ax * winv[4]
+        if β == length(basis.ξ) && ax > zero(FT)
+            A[row, row] += FT(c_dt) * FT(2) * grid.dv_inv[1] * ax * winv[length(basis.ξ)]
         elseif β == 1 && ax < zero(FT)
             A[row, row] -= FT(c_dt) * FT(2) * grid.dv_inv[1] * ax * winv[1]
         end
 
-        if γ == 4 && ay > zero(FT)
-            A[row, row] += FT(c_dt) * FT(2) * grid.dv_inv[2] * ay * winv[4]
+        if γ == length(basis.ξ) && ay > zero(FT)
+            A[row, row] += FT(c_dt) * FT(2) * grid.dv_inv[2] * ay * winv[length(basis.ξ)]
         elseif γ == 1 && ay < zero(FT)
             A[row, row] -= FT(c_dt) * FT(2) * grid.dv_inv[2] * ay * winv[1]
         end
 
-        if δ == 4 && az > zero(FT)
-            A[row, row] += FT(c_dt) * FT(2) * grid.dv_inv[3] * az * winv[4]
+        if δ == length(basis.ξ) && az > zero(FT)
+            A[row, row] += FT(c_dt) * FT(2) * grid.dv_inv[3] * az * winv[length(basis.ξ)]
         elseif δ == 1 && az < zero(FT)
             A[row, row] -= FT(c_dt) * FT(2) * grid.dv_inv[3] * az * winv[1]
         end
@@ -567,7 +567,7 @@ function solve_implicit_velocity_stage_1d!(
 
                 # Assemble RHS = f_star + c_dt * (neighbor incoming fluxes)
                 for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
-                    row = β + 4 * (γ - 1) + 16 * (δ - 1)
+                    row = β + length(basis.ξ) * (γ - 1) + length(basis.ξ)^2 * (δ - 1)
                     val = f_star[β, γ, δ, α, b]
 
                     vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + FT(0.5) * (ξ[β] + one(FT)))
@@ -580,10 +580,10 @@ function solve_implicit_velocity_stage_1d!(
 
                     # Inter-block incoming flux corrections
                     # Face vx (3 & 4)
-                    if β == 4 && ax < zero(FT)
+                    if β == length(basis.ξ) && ax < zero(FT)
                         nb = neighbors[3, b]
                         fp = nb == 0 ? zero(FT) : f_stage[1, γ, δ, α, nb]
-                        val -= FT(c_dt) * FT(2) * grid.dv_inv[1] * ax * fp * winv[4]
+                        val -= FT(c_dt) * FT(2) * grid.dv_inv[1] * ax * fp * winv[length(basis.ξ)]
                     elseif β == 1 && ax > zero(FT)
                         nb = neighbors[4, b]
                         fm = nb == 0 ? zero(FT) : f_stage[4, γ, δ, α, nb]
@@ -591,10 +591,10 @@ function solve_implicit_velocity_stage_1d!(
                     end
 
                     # Face vy (5 & 6)
-                    if γ == 4 && ay < zero(FT)
+                    if γ == length(basis.ξ) && ay < zero(FT)
                         nb = neighbors[5, b]
                         fp = nb == 0 ? zero(FT) : f_stage[β, 1, δ, α, nb]
-                        val -= FT(c_dt) * FT(2) * grid.dv_inv[2] * ay * fp * winv[4]
+                        val -= FT(c_dt) * FT(2) * grid.dv_inv[2] * ay * fp * winv[length(basis.ξ)]
                     elseif γ == 1 && ay > zero(FT)
                         nb = neighbors[6, b]
                         fm = nb == 0 ? zero(FT) : f_stage[β, 4, δ, α, nb]
@@ -602,10 +602,10 @@ function solve_implicit_velocity_stage_1d!(
                     end
 
                     # Face vz (7 & 8)
-                    if δ == 4 && az < zero(FT)
+                    if δ == length(basis.ξ) && az < zero(FT)
                         nb = neighbors[7, b]
                         fp = nb == 0 ? zero(FT) : f_stage[β, γ, 1, α, nb]
-                        val -= FT(c_dt) * FT(2) * grid.dv_inv[3] * az * fp * winv[4]
+                        val -= FT(c_dt) * FT(2) * grid.dv_inv[3] * az * fp * winv[length(basis.ξ)]
                     elseif δ == 1 && az > zero(FT)
                         nb = neighbors[8, b]
                         fm = nb == 0 ? zero(FT) : f_stage[β, γ, 4, α, nb]
@@ -620,7 +620,7 @@ function solve_implicit_velocity_stage_1d!(
 
                 # Store back into f_stage
                 for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
-                    row = β + 4 * (γ - 1) + 16 * (δ - 1)
+                    row = β + length(basis.ξ) * (γ - 1) + length(basis.ξ)^2 * (δ - 1)
                     f_stage[β, γ, δ, α, b] = x_sol[row]
                 end
             end
@@ -670,9 +670,9 @@ function solve_implicit_velocity_stage_2d!(
         ex = FT(fields.Ex[ax, ay, ix, iy]); ey = FT(fields.Ey[ax, ay, ix, iy]); ez = FT(fields.Ez[ax, ay, ix, iy])
         bx = FT(fields.Bx[ax, ay, ix, iy]); by = FT(fields.By[ax, ay, ix, iy]); bz = FT(fields.Bz[ax, ay, ix, iy])
 
-        A = Matrix{FT}(I, 64, 64)
+        A = Matrix{FT}(I, length(basis.ξ)^3, length(basis.ξ)^3)
         for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
-            row = β + 4 * (γ - 1) + 16 * (δ - 1)
+            row = β + length(basis.ξ) * (γ - 1) + length(basis.ξ)^2 * (δ - 1)
             vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + FT(0.5) * (ξ[β] + one(FT)))
             vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + FT(0.5) * (ξ[γ] + one(FT)))
             vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + FT(0.5) * (ξ[δ] + one(FT)))
@@ -682,32 +682,32 @@ function solve_implicit_velocity_stage_2d!(
             az_acc = grid.qm * (ez + vx * by - vy * bx)
 
             for m in 1:length(basis.ξ)
-                col = m + 4 * (γ - 1) + 16 * (δ - 1)
+                col = m + length(basis.ξ) * (γ - 1) + length(basis.ξ)^2 * (δ - 1)
                 A[row, col] += FT(c_dt) * FT(2) * grid.dv_inv[1] * basis.D_weak[β, m] * ax_acc
             end
             for m in 1:length(basis.ξ)
-                col = β + 4 * (m - 1) + 16 * (δ - 1)
+                col = β + length(basis.ξ) * (m - 1) + length(basis.ξ)^2 * (δ - 1)
                 A[row, col] += FT(c_dt) * FT(2) * grid.dv_inv[2] * basis.D_weak[γ, m] * ay_acc
             end
             for m in 1:length(basis.ξ)
-                col = β + 4 * (γ - 1) + 16 * (m - 1)
+                col = β + length(basis.ξ) * (γ - 1) + length(basis.ξ)^2 * (m - 1)
                 A[row, col] += FT(c_dt) * FT(2) * grid.dv_inv[3] * basis.D_weak[δ, m] * az_acc
             end
 
-            if β == 4 && ax_acc > zero(FT)
-                A[row, row] += FT(c_dt) * FT(2) * grid.dv_inv[1] * ax_acc * winv[4]
+            if β == length(basis.ξ) && ax_acc > zero(FT)
+                A[row, row] += FT(c_dt) * FT(2) * grid.dv_inv[1] * ax_acc * winv[length(basis.ξ)]
             end
             if β == 1 && ax_acc < zero(FT)
                 A[row, row] -= FT(c_dt) * FT(2) * grid.dv_inv[1] * ax_acc * winv[1]
             end
-            if γ == 4 && ay_acc > zero(FT)
-                A[row, row] += FT(c_dt) * FT(2) * grid.dv_inv[2] * ay_acc * winv[4]
+            if γ == length(basis.ξ) && ay_acc > zero(FT)
+                A[row, row] += FT(c_dt) * FT(2) * grid.dv_inv[2] * ay_acc * winv[length(basis.ξ)]
             end
             if γ == 1 && ay_acc < zero(FT)
                 A[row, row] -= FT(c_dt) * FT(2) * grid.dv_inv[2] * ay_acc * winv[1]
             end
-            if δ == 4 && az_acc > zero(FT)
-                A[row, row] += FT(c_dt) * FT(2) * grid.dv_inv[3] * az_acc * winv[4]
+            if δ == length(basis.ξ) && az_acc > zero(FT)
+                A[row, row] += FT(c_dt) * FT(2) * grid.dv_inv[3] * az_acc * winv[length(basis.ξ)]
             end
             if δ == 1 && az_acc < zero(FT)
                 A[row, row] -= FT(c_dt) * FT(2) * grid.dv_inv[3] * az_acc * winv[1]
@@ -732,7 +732,7 @@ function solve_implicit_velocity_stage_2d!(
                 bx = FT(fields.Bx[ax, ay, ix, iy]); by = FT(fields.By[ax, ay, ix, iy]); bz = FT(fields.Bz[ax, ay, ix, iy])
 
                 for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
-                    row = β + 4 * (γ - 1) + 16 * (δ - 1)
+                    row = β + length(basis.ξ) * (γ - 1) + length(basis.ξ)^2 * (δ - 1)
                     val = f_star[β, γ, δ, ax, ay, b]
 
                     vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + FT(0.5) * (ξ[β] + one(FT)))
@@ -743,22 +743,22 @@ function solve_implicit_velocity_stage_2d!(
                     ay_acc = grid.qm * (ey + vz * bx - vx * bz)
                     az_acc = grid.qm * (ez + vx * by - vy * bx)
 
-                    if β == 4 && ax_acc < zero(FT)
-                        nb = neighbors[5, b]; fp = nb == 0 ? zero(FT) : f_stage[1, γ, δ, ax, ay, nb]; val -= FT(c_dt) * FT(2) * grid.dv_inv[1] * ax_acc * fp * winv[4]
+                    if β == length(basis.ξ) && ax_acc < zero(FT)
+                        nb = neighbors[5, b]; fp = nb == 0 ? zero(FT) : f_stage[1, γ, δ, ax, ay, nb]; val -= FT(c_dt) * FT(2) * grid.dv_inv[1] * ax_acc * fp * winv[length(basis.ξ)]
                     end
                     if β == 1 && ax_acc > zero(FT)
                         nb = neighbors[6, b]; fm = nb == 0 ? zero(FT) : f_stage[4, γ, δ, ax, ay, nb]; val += FT(c_dt) * FT(2) * grid.dv_inv[1] * ax_acc * fm * winv[1]
                     end
 
-                    if γ == 4 && ay_acc < zero(FT)
-                        nb = neighbors[7, b]; fp = nb == 0 ? zero(FT) : f_stage[β, 1, δ, ax, ay, nb]; val -= FT(c_dt) * FT(2) * grid.dv_inv[2] * ay_acc * fp * winv[4]
+                    if γ == length(basis.ξ) && ay_acc < zero(FT)
+                        nb = neighbors[7, b]; fp = nb == 0 ? zero(FT) : f_stage[β, 1, δ, ax, ay, nb]; val -= FT(c_dt) * FT(2) * grid.dv_inv[2] * ay_acc * fp * winv[length(basis.ξ)]
                     end
                     if γ == 1 && ay_acc > zero(FT)
                         nb = neighbors[8, b]; fm = nb == 0 ? zero(FT) : f_stage[β, 4, δ, ax, ay, nb]; val += FT(c_dt) * FT(2) * grid.dv_inv[2] * ay_acc * fm * winv[1]
                     end
 
-                    if δ == 4 && az_acc < zero(FT)
-                        nb = neighbors[9, b]; fp = nb == 0 ? zero(FT) : f_stage[β, γ, 1, ax, ay, nb]; val -= FT(c_dt) * FT(2) * grid.dv_inv[3] * az_acc * fp * winv[4]
+                    if δ == length(basis.ξ) && az_acc < zero(FT)
+                        nb = neighbors[9, b]; fp = nb == 0 ? zero(FT) : f_stage[β, γ, 1, ax, ay, nb]; val -= FT(c_dt) * FT(2) * grid.dv_inv[3] * az_acc * fp * winv[length(basis.ξ)]
                     end
                     if δ == 1 && az_acc > zero(FT)
                         nb = neighbors[10, b]; fm = nb == 0 ? zero(FT) : f_stage[β, γ, 4, ax, ay, nb]; val += FT(c_dt) * FT(2) * grid.dv_inv[3] * az_acc * fm * winv[1]
@@ -769,7 +769,7 @@ function solve_implicit_velocity_stage_2d!(
 
                 ldiv!(x_sol, lu_b, b_rhs)
                 for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
-                    f_stage[β, γ, δ, ax, ay, b] = x_sol[β + 4 * (γ - 1) + 16 * (δ - 1)]
+                    f_stage[β, γ, δ, ax, ay, b] = x_sol[β + length(basis.ξ) * (γ - 1) + length(basis.ξ)^2 * (δ - 1)]
                 end
             end
         end
