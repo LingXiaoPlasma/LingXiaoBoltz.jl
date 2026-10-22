@@ -34,7 +34,7 @@ mindmap
       Grid-Size-Independent Allocation Hot Path
       Portable GPU Kernels (KernelAbstractions, CUDA extension)
     CFL Alleviation & Scaling
-      Velocity-Space Multi-Rate LTS (3x-5x speedup)
+      Velocity-Space Multi-Rate LTS
       Exact Boris Rotational Operator Splitting (5x-10x super-CFL)
       IMEX ARK (ARS-222 / ARS-443) Super-CFL Stepping
       Quadtree Spatial AMR with 2:1 Mortar Projections
@@ -60,7 +60,7 @@ mindmap
 - **Dynamic Block-Sparse Velocity Space:**
   Dynamically activates and prunes 3D velocity blocks, reducing global phase-space memory by $>500\times$ for beam and ring distributions.
 - **Advanced CFL Alleviation:**
-  - **Velocity Multi-Rate LTS:** Subcycles high-velocity tails across concentric shells while evolving thermal core blocks at macro time steps.
+  - **Velocity Multi-Rate LTS:** Advances the high-velocity tail shell at `dt/2` and the thermal core at `dt`, second order including the shell interface.
   - **Boris Rotational Splitting:** Decouples magnetic gyration via exact Rodrigues rotations across GLL nodes, remaining unconditionally stable at $5\times\text{--}10\times \Delta t_{\text{CFL}}$.
 - **Spatial AMR & Mortar Projections:**
   Hierarchical 2D quadtree grids with 2:1 non-conforming mortar projection matrices ($P, R$) preserving numerical fluxes to machine precision ($< 10^{-14}$).

@@ -65,9 +65,12 @@ weakening the test — a scheme that drops one full order still fails by a wide 
 - The cross-species Coulomb operator is verified by conservation and $H$-theorem tests
   rather than by a convergence rate (its stiffness makes the three-level protocol
   expensive); see `docs/src/mathematical_formulation.md` §7.
-- IMEX and CFL-alleviation steppers are degree-parameterised but have no order-of-accuracy
-  gate; they are checked by smoke tests and $P=4$ fingerprints
-  (`test_imex_degree.jl`, `test_cfl_degree.jl`).
+- IMEX and CFL-alleviation steppers are degree-parameterised but have no spatial
+  order-of-accuracy gate; they are checked by smoke tests and $P=4$ fingerprints
+  (`test_imex_degree.jl`, `test_cfl_degree.jl`). Their temporal order is gated (§9, and the
+  pure LTS step in `test_stepper_integrity.jl`).
+- Every hybrid step is gated at temporal order $\ge 1.8$ (§9). The CGL electron-pressure
+  update is a final Lie sub-step and is not under a temporal gate.
 - Multi-species moment and step entry points are `P = 4`-typed
   (`compute_multispecies_moments_*!`, `step_multispecies_*!` in `src/MultiSpecies.jl`), so
   multi-species runs have no $p$-refinement gate.
@@ -125,6 +128,9 @@ find a number's source in this table, treat it as unverified.
 | Wall shielding, inflow normalisation | `space_physics_obstacles.md` §3 | `test/test_3d_boundaries.jl` |
 | Mass-weighted vs charge-weighted velocity | `multispecies.md` §3 | `examples/demo_multispecies_3d.jl`, `test/test_multispecies_3d.jl` |
 | 2-/4-rank agreement and cross-rank conservation | `distributed_mpi.md` §7 | `test/test_mpi_ghost.jl` |
+| Temporal order of the hybrid steppers | this page §9 | `test/test_temporal_convergence.jl` |
+| RK2 vs RK3 stability limit, cost per step, time to solution | `performance.md` §2 | `benchmark/stepper_cost.jl` |
+| LTS shell consistency, mixed-shell order, mass difference | `cfl_alleviation.md` §1 | `test/test_stepper_integrity.jl` |
 
 `docs/check_tables.jl` enforces that every path in the `Source` column exists and that every script
 under `benchmark/` is listed here, so a new measurement cannot be published without a source.
@@ -170,3 +176,40 @@ only CI exercises.
 
 This is the compromise the phase settles on: **the demos are not run per pull request, but no figure
 can drift from the code without failing a hash check.**
+
+## 9. Temporal order of the coupled hybrid steppers
+
+`test/test_temporal_convergence.jl` refines `dt` at fixed spatial resolution. The levels are
+`dt = 0.02, 0.01, 0.005` against a reference at `0.00125`, on a smooth drifting Maxwellian with a
+transverse field perturbation in a periodic box of length $2\pi$, limiter off. It gates the observed
+order at $\ge 1.8$ for both `f` and `By`.
+
+| Stepper | order `f` | order `By` |
+| :--- | :---: | :---: |
+| 1D `:ssprk3` | 2.06, 2.09 | 2.08, 2.10 |
+| 1D `:lowstorage_rk2` | 2.03, 2.08 | 2.09, 2.10 |
+| 2D `:ssprk3` | 2.01, 2.07 | 2.01, 2.07 |
+| 2D `:lowstorage_rk2` | 2.00, 2.07 | 2.02, 2.07 |
+| 3D `:ssprk3` | 2.02, 2.07 | 2.01, 2.07 |
+| 3D `:lowstorage_rk2` | 2.06, 2.09 | 2.03, 2.08 |
+
+| 1D multi-species (H⁺ + He²⁺) | 2.03, 2.08 (H⁺); 2.03, 2.07 (He²⁺) | 2.09, 2.11 |
+| 2D multi-species (H⁺ + He²⁺) | 1.98, 2.06 (H⁺); 2.03, 2.08 (He²⁺) | 2.00, 2.06 |
+| 3D multi-species (H⁺ + He²⁺) | 2.05, 2.09 (H⁺); 2.04, 2.08 (He²⁺) | 2.02, 2.07 |
+| 1D IMEX ARS(2,2,2) hybrid | 2.02, 2.07 | 2.09, 2.10 |
+| 2D IMEX ARS(2,2,2) hybrid | 2.03, 2.07 | 2.02, 2.07 |
+| 1D LTS hybrid (core + tail) | 2.07, 2.10 | 2.08, 2.10 |
+| 2D LTS hybrid (core + tail) | 2.06, 2.09 | 2.01, 2.07 |
+
+The multi-species and IMEX rows run with `use_limiter = false`, like the single-species ones (the LTS steps have no limiter). The IMEX and LTS rows use `Nv = 3`, so that `r_core = 1.5` gives both shells. On this
+deliberately coarse velocity grid, the Zhang–Shu limiter clips slightly negative tail values,
+which lowers the measured order to about 1.
+
+The Vlasov stages are SSP-RK3 or SSP-RK2, but the coupled step is **second order** for both, because
+of the Strang composition ([Mathematical Formulation](mathematical_formulation.md) §5.1). The
+interleaved coupling used before Phase 14 measured 1.0–1.25 on the same test.
+
+`test/test_stepper_integrity.jl` also requires the workspace and allocating paths of every hybrid
+stepper to agree **bitwise** on a non-uniform state, and the fused stage update to equal the unfused
+`rhs` path. The reference fingerprints of §7 use a uniform state, on which neither property can fail.
+

@@ -563,7 +563,7 @@ function solve_fields_subcycled_3d!(
         dBz = similar(fields.Bz)
         dpsi = similar(fields.psi)
     else
-        Bx0, By0, Bz0, psi0 = work.B_old
+        Bx0, By0, Bz0, psi0 = work.B_sub
         dBx, dBy, dBz, dpsi = work.dRHS
     end
 

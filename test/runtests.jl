@@ -206,6 +206,14 @@ using VlasovDG
         include("test_mpi_ghost.jl")
     end
 
+    @testset "Stepper Integrity" begin
+        include("test_stepper_integrity.jl")
+    end
+
+    @testset "Temporal Order of Hybrid Steppers" begin
+        include("test_temporal_convergence.jl")
+    end
+
     @testset "Documentation Integrity" begin
         include("test_docs.jl")
     end

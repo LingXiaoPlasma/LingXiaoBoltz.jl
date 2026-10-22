@@ -7,13 +7,9 @@ using KernelAbstractions
 using ..BasisGLL: GLLBasis, gll_basis4
 using ..Grids: PhaseGrid1D3V, HybridFields1D, PhaseSpacePool1D3V, BlockManager, create_dense_grid_1d3v
 using ..Grids2D: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V, create_dense_grid_2d3v
-using ..KernelsLimiter: zhang_shu_limiter!, zhang_shu_limiter_2d!
-using ..KernelsMoments: compute_moments!
-using ..KernelsMoments2D: compute_moments_2d!
-using ..FieldSolver: solve_fields_subcycled!, compute_ohm_electric_field!
-using ..FieldSolver2D: solve_fields_subcycled_2d!, compute_ohm_electric_field_2d!
 using ..Diagnostics: compute_total_mass
-using ..TimeIntegration: ssp_rk3_vlasov_step!
+using ..TimeIntegration: ssp_rk3_vlasov_step!, _strang_hybrid_step!, _hs_refresh_E!, _hs_limit!
+import ..TimeIntegration: _hs_vlasov_flow!
 
 export ARKTableau,
     ars222,
@@ -782,6 +778,24 @@ end
 # 5. IMEX-ARK Steppers
 # ==============================================================================
 
+# One implicit IMEX stage `out = solve(f*)`.  With fields that depend on `f` (a hybrid
+# step passes `refresh!`, which re-evaluates E from the moments of its argument), E is
+# taken from the predictor `f*`, the stage is solved, E is re-evaluated from that
+# solution and the stage is solved once more.  One correction makes the E error in the
+# stage O(dt²), which keeps the coupled ARS(2,2,2) step second order.  With fixed fields
+# (`refresh! === nothing`) it is a single solve.
+function _imex_implicit_stage!(solve!, refresh!, out, f_star)
+    if refresh! === nothing
+        solve!(out, f_star)
+    else
+        refresh!(f_star)
+        solve!(out, f_star)
+        refresh!(out)
+        solve!(out, f_star)
+    end
+    return nothing
+end
+
 """
     imex_ark2_vlasov_step_1d!(pool, fields, basis, grid, mgr; dt, tableau=ars222())
 
@@ -797,7 +811,8 @@ function imex_ark2_vlasov_step_1d!(
         grid::PhaseGrid1D3V{FT},
         mgr::BlockManager;
         dt::Real,
-        tableau::ARKTableau{FT} = ars222(FT = FT)
+        tableau::ARKTableau{FT} = ars222(FT = FT),
+        refresh_E! = nothing
     ) where {FT}
     n_act = mgr.n_active
     γ = tableau.A_imp[2, 2]
@@ -818,16 +833,21 @@ function imex_ark2_vlasov_step_1d!(
 
     # Stage 2: Predictor f^* = f^n + γ Δt k1_exp
     f_star .= f_n .+ (γ * dt_ft) .* k1_exp
-    solve_implicit_velocity_stage_1d!(f_stage, f_star, fields, pool, grid, basis, mgr, γ * dt_ft)
+    _imex_implicit_stage!(refresh_E!, f_stage, f_star) do out, inp
+        solve_implicit_velocity_stage_1d!(out, inp, fields, pool, grid, basis, mgr, γ * dt_ft)
+    end
     copyto!(pool.f, f_stage)
 
     # Evaluate k2_exp = F_exp(f^(2)) and k2_imp = F_imp(f^(2))
     imex_spatial_advection_rhs_1d!(k2_exp, pool.f, pool, grid, basis, n_act)
+    refresh_E! === nothing || refresh_E!(pool.f)
     imex_velocity_acceleration_rhs_1d!(k2_imp, pool.f, fields, pool, grid, basis, n_act)
 
     # Stage 3: Predictor f^* = f^n + Δt [ δ k1_exp + (1 - δ) k2_exp + (1 - γ) k2_imp ]
     f_star .= f_n .+ dt_ft .* (δ .* k1_exp .+ (one(FT) - δ) .* k2_exp .+ (one(FT) - γ) .* k2_imp)
-    solve_implicit_velocity_stage_1d!(f_stage, f_star, fields, pool, grid, basis, mgr, γ * dt_ft)
+    _imex_implicit_stage!(refresh_E!, f_stage, f_star) do out, inp
+        solve_implicit_velocity_stage_1d!(out, inp, fields, pool, grid, basis, mgr, γ * dt_ft)
+    end
 
     # Completion (stiffly accurate: f^{n+1} = f^{(3)})
     copyto!(pool.f, f_stage)
@@ -838,13 +858,26 @@ end
 """
     imex_ark2_hybrid_step_1d!(pool, fields, basis, grid, mgr; dt, n_sub=5, Te=0.0, eta=0.0, tableau=ars222())
 
-Full 1D3V Coupled Hybrid IMEX step:
-1. Macro moments and Ohm's law electric field evaluation
-2. IMEX ARS(2,2,2) kinetic phase space update with super-CFL Lorentz acceleration
-3. Positivity limiting
-4. Faraday's law subcycling
-5. Final moments and Ohm's law update
+Full 1D3V coupled hybrid IMEX step, Strang-coupled to the subcycled field solver and
+second order in `dt`:
+1. field half step (moments, `cld(n_sub, 2)` Faraday substeps over `dt/2`);
+2. IMEX ARS(2,2,2) Vlasov step with B frozen; E is re-evaluated from the moments of every
+   stage state, with one predictor-corrector pass per implicit stage;
+3. positivity limiting (`use_limiter`);
+4. second field half step.
 """
+
+# The Vlasov flow of the IMEX hybrid steps (see `_strang_hybrid_step!`).
+function _hs_vlasov_flow!(::Val{:imex_ars222}, hs, moments!, Δt)
+    h = only(hs)
+    step! = h.pool isa PhaseSpacePool1D3V ? imex_ark2_vlasov_step_1d! : imex_ark2_vlasov_step_2d!
+    step!(
+        h.pool, h.fields, h.basis, h.grid, h.o.mgr; dt = Δt, tableau = h.o.tableau,
+        refresh_E! = arr -> _hs_refresh_E!(h, moments!, arr)
+    )
+    _hs_limit!(h, h.pool.f)
+    return nothing
+end
 function imex_ark2_hybrid_step_1d!(
         pool::PhaseSpacePool1D3V{<:AbstractArray{FT, 5}},
         fields::HybridFields1D,
@@ -855,26 +888,15 @@ function imex_ark2_hybrid_step_1d!(
         n_sub::Int = 5,
         Te::Real = 0.0,
         eta::Real = 0.0,
-        tableau::ARKTableau{FT} = ars222(FT = FT)
+        tableau::ARKTableau{FT} = ars222(FT = FT),
+        use_limiter::Bool = true
     ) where {FT}
-    # 1. Macroscopic moments and Ohm's law
-    compute_moments!(fields, pool, basis, grid, mgr.n_active)
-    compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te = Te, eta = eta)
-
-    # 2. IMEX kinetic Vlasov step
-    imex_ark2_vlasov_step_1d!(pool, fields, basis, grid, mgr; dt = dt, tableau = tableau)
-
-    # 3. Positivity limiting
-    zhang_shu_limiter!(pool, basis, mgr.n_active)
-
-    # 4. Faraday subcycling for magnetic field
-    solve_fields_subcycled!(fields, basis, grid.dx_inv, dt; n_sub = n_sub, Te = Te, eta = eta)
-
-    # 5. Final moment update
-    compute_moments!(fields, pool, basis, grid, mgr.n_active)
-    compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te = Te, eta = eta)
-
-    return nothing
+    o = (;
+        n_sub, Te, electron_model = :isothermal, electron_mass = 0.0, eta, n_floor = 1.0e-4,
+        use_limiter, periodic = true, bc = nothing,
+        timer = nothing, work = nothing, mgr, tableau,
+    )
+    return _strang_hybrid_step!(Val(:imex_ars222), pool, fields, basis, grid, mgr.n_active, dt, o)
 end
 
 """
@@ -954,7 +976,8 @@ function imex_ark2_vlasov_step_2d!(
         grid::PhaseGrid2D3V{FT},
         mgr::BlockManager;
         dt::Real,
-        tableau::ARKTableau{FT} = ars222(FT = FT)
+        tableau::ARKTableau{FT} = ars222(FT = FT),
+        refresh_E! = nothing
     ) where {FT}
     n_act = mgr.n_active
     γ = tableau.A_imp[2, 2]
@@ -973,16 +996,21 @@ function imex_ark2_vlasov_step_2d!(
 
     # Stage 2: Predictor f^* = f^n + γ Δt k1_exp
     f_star .= f_n .+ (γ * dt_ft) .* k1_exp
-    solve_implicit_velocity_stage_2d!(f_stage, f_star, fields, pool, grid, basis, mgr, γ * dt_ft)
+    _imex_implicit_stage!(refresh_E!, f_stage, f_star) do out, inp
+        solve_implicit_velocity_stage_2d!(out, inp, fields, pool, grid, basis, mgr, γ * dt_ft)
+    end
     copyto!(pool.f, f_stage)
 
     # Evaluate k2_exp and k2_imp
     imex_spatial_advection_rhs_2d!(k2_exp, pool.f, pool, grid, basis, n_act)
+    refresh_E! === nothing || refresh_E!(pool.f)
     imex_velocity_acceleration_rhs_2d!(k2_imp, pool.f, fields, pool, grid, basis, n_act)
 
     # Stage 3: Predictor f^* = f^n + Δt [ δ k1_exp + (1 - δ) k2_exp + (1 - γ) k2_imp ]
     f_star .= f_n .+ dt_ft .* (δ .* k1_exp .+ (one(FT) - δ) .* k2_exp .+ (one(FT) - γ) .* k2_imp)
-    solve_implicit_velocity_stage_2d!(f_stage, f_star, fields, pool, grid, basis, mgr, γ * dt_ft)
+    _imex_implicit_stage!(refresh_E!, f_stage, f_star) do out, inp
+        solve_implicit_velocity_stage_2d!(out, inp, fields, pool, grid, basis, mgr, γ * dt_ft)
+    end
 
     copyto!(pool.f, f_stage)
     return nothing
@@ -991,7 +1019,7 @@ end
 """
     imex_ark2_hybrid_step_2d!(pool, fields, basis, grid, mgr; dt, n_sub=5, Te=0.0, eta=0.0, tableau=ars222())
 
-Coupled 2D3V hybrid IMEX step.
+Coupled 2D3V hybrid IMEX step, Strang-coupled as [`imex_ark2_hybrid_step_1d!`](@ref).
 """
 function imex_ark2_hybrid_step_2d!(
         pool::PhaseSpacePool2D3V,
@@ -1003,20 +1031,16 @@ function imex_ark2_hybrid_step_2d!(
         n_sub::Int = 5,
         Te::Real = 0.0,
         eta::Real = 0.0,
-        tableau::ARKTableau{FT} = ars222(FT = FT)
+        tableau::ARKTableau{FT} = ars222(FT = FT),
+        use_limiter::Bool = true
     ) where {FT}
-    compute_moments_2d!(fields, pool, basis, grid, mgr.n_active)
-    compute_ohm_electric_field_2d!(fields, basis, grid.dx_inv, grid.dy_inv; Te = Te, eta = eta)
-
-    imex_ark2_vlasov_step_2d!(pool, fields, basis, grid, mgr; dt = dt, tableau = tableau)
-    zhang_shu_limiter_2d!(pool, basis, mgr.n_active)
-
-    solve_fields_subcycled_2d!(fields, basis, grid, dt; n_sub = n_sub, Te = Te, eta = eta)
-
-    compute_moments_2d!(fields, pool, basis, grid, mgr.n_active)
-    compute_ohm_electric_field_2d!(fields, basis, grid.dx_inv, grid.dy_inv; Te = Te, eta = eta)
-
-    return nothing
+    o = (;
+        n_sub, Te, electron_model = :isothermal, electron_mass = 0.0, eta, n_floor = 1.0e-4,
+        use_limiter, periodic = true, B0x = nothing, B0y = nothing, B0z = nothing,
+        obstacle = nothing, bcs = nothing, halo_begin = nothing, halo_wait = nothing,
+        timer = nothing, work = nothing, mgr, tableau,
+    )
+    return _strang_hybrid_step!(Val(:imex_ars222), pool, fields, basis, grid, mgr.n_active, dt, o)
 end
 
 """

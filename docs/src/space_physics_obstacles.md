@@ -173,5 +173,8 @@ $$f(\mathbf{x}, \mathbf{v}, t) \approx \sum_{p=1}^{N_p} f_p(t) \ell_{i}(x) \ell_
 Each 6D element interacts with its neighbors across 12 hyper-faces (6 in configuration space, 6 in velocity space). Upwind numerical fluxes ensure strict stability, conservation, and monotonicity when combined with the Zhang-Shu maximum-principle-satisfying positivity limiter in 3D.
 
 Time integration can be performed with:
-- 3-stage SSP-RK3 (`ssp_rk3_hybrid_step_3d!`)
-- 2-register Low-Storage SSP-RK2 (`ssp_rk2_lowstorage_hybrid_step_3d!`) for large memory-constrained 3D meshes.
+- SSP-RK3 Vlasov stages (`ssp_rk3_hybrid_step_3d!`)
+- 2-register Low-Storage SSP-RK2 Vlasov stages (`ssp_rk2_lowstorage_hybrid_step_3d!`) for large memory-constrained 3D meshes.
+
+Both are Strang-coupled to the subcycled field solver and second order in `dt`
+([Mathematical Formulation](mathematical_formulation.md) §5.1).

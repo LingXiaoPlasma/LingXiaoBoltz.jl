@@ -73,7 +73,7 @@ function check_figures()
         if sources_hash(sources) != string(entry["sources_hash"])
             recorded = get(entry, "source_shas", Dict{String, Any}())
             changed = [s for s in sources
-                       if !isfile(repo_path(s)) || file_sha(repo_path(s)) != get(recorded, s, "")]
+                       if !isfile(repo_path(s)) || source_sha(repo_path(s)) != get(recorded, s, "")]
             detail = isempty(changed) ? join(sources, ", ") : join(changed, ", ")
             push!(problems, "$name: stale — its inputs changed since it was generated " *
                             "($detail). Re-run: $REGENERATE_COMMAND")
@@ -87,7 +87,7 @@ function check_figures()
     end
 
     recorded = get(data["meta"], "fingerprints_sha", "missing")
-    current = file_sha(FINGERPRINT_FILE)
+    current = source_sha(FINGERPRINT_FILE)
     if recorded != current
         push!(problems,
             "test/reference_fingerprints.jl changed since the figures were generated, so the " *

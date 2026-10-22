@@ -4,7 +4,7 @@ KernelAbstractions = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
 VlasovDG = "ad36db83-4690-44aa-b366-887931071af7"
 
 [sources]
-VlasovDG = {path = "C:\\Users\\hyzhou\\Documents\\GitHub\\VlasovDG.jl"}
+VlasovDG = {path = ".."}
 
 [compat]
 BenchmarkTools = "1"

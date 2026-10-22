@@ -2,6 +2,14 @@ using Test
 using VlasovDG
 using LinearAlgebra
 using KernelAbstractions
+using StaticArrays: SVector
+
+function _poisson_grid_3d(N, P)
+    h = 1.0 / N
+    v0, dv = SVector(-1.0, -1.0, -1.0), SVector(1.0, 1.0, 1.0)
+    grid = PhaseGrid3D3V{Float64}(0.0, h, 1 / h, 0.0, h, 1 / h, 0.0, h, 1 / h, v0, dv, 1 ./ dv, 1.0, 1.0, 0.1)
+    return grid, allocate_fields_3d(CPU(), N, N, N; FTF = Float64, P = P)
+end
 
 # ==============================================================================
 # h/p convergence verification (Phase 11, Milestone 40)
@@ -174,12 +182,10 @@ end
         basis = gll_basis(Val(P), Float64)
         hs, errs = Float64[], Float64[]
         for N in (4, 8, 16)
-            grid, _, fields, _ = create_dense_grid_3d3v(
-                CPU(); Nx = N, Ny = N, Nz = N, Nv = 2,
-                x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), z_bounds = (0.0, 1.0),
-                v_bounds = ((-1.0, 1.0), (-1.0, 1.0), (-1.0, 1.0)),
-                FT = Float64, FTF = Float64, P = P
-            )
+            # Only the spatial grid and the fields are needed.  `create_dense_grid_3d3v`
+            # would also allocate the 6D distribution: ~4 GB per register at N = 16,
+            # P = 5, enough to exhaust a 16 GB machine.
+            grid, fields = _poisson_grid_3d(N, P)
             ν = basis.ξ
             dx = Float64(grid.dx)
             for iz in 1:N, iy in 1:N, ix in 1:N, az in 1:P, ay in 1:P, ax in 1:P

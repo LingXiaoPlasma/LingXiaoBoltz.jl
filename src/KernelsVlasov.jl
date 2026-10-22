@@ -326,6 +326,7 @@ macro _vlasov_1d_kernels(P)
                 grid::PhaseGrid1D3V{FT},
                 n_active::Int
             ) where {FT}
+            dest === f_src && throw(ArgumentError("fused stage update cannot run in place: `dest` and `f_src` must be distinct arrays"))
             backend = get_backend(pool.f)
             kernel! = $(stage_name)(backend, ($P, $P, $P, $P))
             kernel!(

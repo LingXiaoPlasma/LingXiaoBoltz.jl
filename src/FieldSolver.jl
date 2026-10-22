@@ -367,8 +367,8 @@ function solve_fields_subcycled!(
         dBy = similar(fields.By)
         dBz = similar(fields.Bz)
     else
-        By0 = work.B_old[2]
-        Bz0 = work.B_old[3]
+        By0 = work.B_sub[2]
+        Bz0 = work.B_sub[3]
         dBy = work.dRHS[2]
         dBz = work.dRHS[3]
     end
