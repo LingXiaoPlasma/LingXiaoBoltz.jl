@@ -5,6 +5,7 @@ using StaticArrays
 using Atomix
 using ..BasisGLL
 using ..Grids
+using ..KernelsVlasovCPU: cpu_moments_1d!, _use_native_cpu
 
 export compute_moments!, compute_moments_kernel!
 
@@ -101,20 +102,29 @@ macro _moments_1d_kernels(P)
             # Integral factor: (Δvx/2) * (Δvy/2) * (Δvz/2) = Δvx Δvy Δvz / 8
             vol_factor = (grid.dv[1] * grid.dv[2] * grid.dv[3]) * FT(0.125)
 
-            kernel! = $(kname)(backend, ($P, $P, $P, $P))
-            kernel!(
-                fields.n,
-                fields.ux,
-                fields.uy,
-                fields.uz,
-                pool.f,
-                pool.block_coords,
-                basis,
-                grid,
-                vol_factor;
-                ndrange = ($P, $P, $P, $P * n_active)
-            )
-            KernelAbstractions.synchronize(backend)
+            if _use_native_cpu(fields.n, pool.f, pool.block_coords)
+                # Host arrays: deterministic element loop (KernelsVlasovCPU), blocks in
+                # index order; agrees with the atomic KA kernel to round-off.
+                cpu_moments_1d!(
+                    fields.n, fields.ux, fields.uy, fields.uz, pool.f, pool.block_coords,
+                    basis, grid, vol_factor, n_active
+                )
+            else
+                kernel! = $(kname)(backend, ($P, $P, $P, $P))
+                kernel!(
+                    fields.n,
+                    fields.ux,
+                    fields.uy,
+                    fields.uz,
+                    pool.f,
+                    pool.block_coords,
+                    basis,
+                    grid,
+                    vol_factor;
+                    ndrange = ($P, $P, $P, $P * n_active)
+                )
+                KernelAbstractions.synchronize(backend)
+            end
 
             # Convert momentum n*u into bulk velocity u = (n*u) / max(n, n_floor)
             floor_val = FTF(n_floor)

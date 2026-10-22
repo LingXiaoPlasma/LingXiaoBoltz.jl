@@ -36,11 +36,12 @@ include("BackendServices.jl")
 using .BackendServices
 export device_workspace, pinned_buffer, stage_to_host!, device_synchronize, device_kind
 
+# Native CPU element loops; imported by the kernel modules below for host arrays.
+include("KernelsVlasovCPU.jl")
+
 include("KernelsVlasov.jl")
 using .KernelsVlasov
 export vlasov_dg_rhs!, vlasov_dg_rhs_kernel!, vlasov_dg_stage_update!
-
-include("KernelsVlasovCPU.jl")
 
 include("KernelsVlasov2D.jl")
 using .KernelsVlasov2D

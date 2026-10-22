@@ -6,7 +6,7 @@ using ..BasisGLL
 using ..Grids
 using ..Grids2D
 using ..Grids3D
-using ..KernelsVlasovCPU: cpu_limiter_3d!, _use_native_cpu
+using ..KernelsVlasovCPU: cpu_limiter_1d!, cpu_limiter_3d!, _use_native_cpu
 
 export zhang_shu_limiter!, zhang_shu_limiter_kernel!,
     zhang_shu_limiter_2d!, zhang_shu_limiter_2d_kernel!,
@@ -80,6 +80,10 @@ macro _limiter_1d_kernels(P)
         Apply the branchless Zhang-Shu positivity limiter to all active 4D elements in 1D3V.
         """
         function zhang_shu_limiter!(f_array::AbstractArray{FT, 5}, basis::GLLBasis{$P, FT}, n_active::Int; eps_tiny::Real = 1.0e-10) where {FT}
+            if _use_native_cpu(f_array)
+                cpu_limiter_1d!(f_array, basis, n_active, FT(eps_tiny))
+                return nothing
+            end
             backend = get_backend(f_array)
             kernel! = $(kname)(backend, ($P, $P, $P, $P))
             kernel!(f_array, basis, n_active, FT(eps_tiny); ndrange = ($P, $P, $P, $P * n_active))

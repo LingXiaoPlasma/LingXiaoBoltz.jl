@@ -288,19 +288,20 @@ value: store (or maintain) the face values contiguously so pack becomes a `copyt
 staging on device runs; and only then consider exchanging fewer values. At NX = 4 the pack alone
 costs 4 × 7.3 ms ≈ 29 ms per step, i.e. ~10 % of a 279 ms step.
 
-## 6. Native CPU kernels for 2D3V and 3D3V
+## 6. Native CPU kernels
 
 The KernelAbstractions kernels are written for GPUs: one work-item per node, a `@localmem` tile and
 `@synchronize` barriers. On the KernelAbstractions CPU backend that costs about 25 ns per degree of
-freedom per fused stage. For host `Array`s, the 2D3V and 3D3V fused stage updates and moment
-reductions, and the 3D3V positivity limiter, instead run as element loops (`src/KernelsVlasovCPU.jl`):
+freedom per fused stage. For host `Array`s, the fused stage updates and moment reductions (1D3V,
+2D3V, 3D3V) and the 1D3V and 3D3V positivity limiters instead run as element loops
+(`src/KernelsVlasovCPU.jl`):
 - threads over blocks;
 - each row of the contiguous velocity index processed as a `StaticArrays` vector;
 - the moments formed per block in parallel, then accumulated in block order.
 
 Device arrays keep the KernelAbstractions kernels.
 
-The stage updates and the 3D3V limiter reproduce the KernelAbstractions arithmetic term for term,
+The stage updates and the limiters reproduce the KernelAbstractions arithmetic term for term,
 so they are **bitwise identical** at `P = 2…5`, with periodic and with physical ghost planes
 (`test/test_cpu_kernels.jl`). The moment reduction is deterministic and
 independent of the thread count. The KernelAbstractions version accumulates with atomics, whose
@@ -330,13 +331,27 @@ At `P = 4` the native stage update runs at 5.0 ns/DOF on one thread (1.1 ns/DOF 
 | coupled `step!`, `:ssprk3`, `P = 4` | 328 ms | 87.7 ms | 3.7× | 52.8 ms | 24.0 ms | 2.2× |
 | coupled `step!`, `:lowstorage_rk2`, `P = 4` | 217 ms | 60.9 ms | 3.6× | 37.0 ms | 18.3 ms | 2.0× |
 
+1D3V, 32×(4,4,4) blocks, random data:
+
+| | 1 thread: KA | native | speedup | 8 threads: KA | native | speedup |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| fused stage, `P = 3` | 2.32 ms | 0.84 ms | 2.8× | 0.43 ms | 0.50 ms | 0.9× |
+| fused stage, `P = 4` | 5.56 ms | 1.93 ms | 2.9× | 0.98 ms | 0.50 ms | 2.0× |
+| fused stage, `P = 5` | 19.6 ms | 5.90 ms | 3.3× | 2.75 ms | 1.13 ms | 2.4× |
+| coupled `step!`, `:ssprk3`, `P = 4` | 39.8 ms | 11.5 ms | 3.5× | 7.7 ms | 4.8 ms | 1.6× |
+| coupled `step!`, `:lowstorage_rk2`, `P = 4` | 27.8 ms | 8.1 ms | 3.5× | 4.7 ms | 2.2 ms | 2.1× |
+
+1D3V grids are small: at `P = 3` on 8 threads the native stage update is slightly *slower* than the
+KernelAbstractions one, because spawning tasks costs as much as the work. Running small loops on
+one thread instead was tried and measured worse overall at 8 threads, so it was not kept.
+
 In the native 3D3V `step!` on one thread, the stage update is 62 % of the time, the moments 17 %
 and the limiter 7 %. The field solver, Ohm's law and boundary handling together are under 5 %.
 
 Linux (WSL2), Julia 1.13.1, `Float64`, medians after 3 warm-up calls (15 calls for 2D, 5–7 for 3D).
 
-Scope: the 1D3V kernels, the 1D/2D limiters, the field solvers and the boundary/ghost kernels still
-use the KernelAbstractions CPU backend. In 3D3V they are a small share of the step; in 2D3V, on one
+Scope: the 2D3V limiter, the field solvers and the boundary/ghost kernels still use the
+KernelAbstractions CPU backend. In 3D3V they are a small share of the step; in 2D3V, on one
 thread, they are most of what remains after the stage update.
 To force the KernelAbstractions kernels on the host, e.g. to compare, set `VLASOVDG_KA_CPU=1`
 before loading the package, or `VlasovDG.KernelsVlasovCPU._FORCE_KA_CPU[] = true` at run time.
