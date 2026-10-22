@@ -40,6 +40,8 @@ include("KernelsVlasov.jl")
 using .KernelsVlasov
 export vlasov_dg_rhs!, vlasov_dg_rhs_kernel!, vlasov_dg_stage_update!
 
+include("KernelsVlasovCPU.jl")
+
 include("KernelsVlasov2D.jl")
 using .KernelsVlasov2D
 export vlasov_dg_rhs_2d!, vlasov_dg_rhs_2d_kernel!,
