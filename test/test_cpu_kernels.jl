@@ -234,3 +234,59 @@ _stage_1d(sim, dest) = vlasov_dg_stage_update!(
     @test isapprox(a.pool.f, b.pool.f; rtol = 1.0e-13)
     @test isapprox(a.fields.By, b.fields.By; rtol = 1.0e-13)
 end
+
+# ------------------------------------------------------------------------------
+# Device field kernels (M72).  `_FORCE_KA_CPU[] = true` sends the field operators
+# through the device kernels of `FieldKernels` on the KA CPU backend, so they are
+# checked against the host loops without a GPU.
+# ------------------------------------------------------------------------------
+
+function _ohm_both(sim, ohm!; Te = 0.5, eta = 0.01)
+    F = sim.fields
+    rng = Xoshiro(31)
+    for nm in propertynames(F)
+        a = getproperty(F, nm)
+        a isa AbstractArray || continue
+        a .= nm === :n ? 1 .+ 0.3 .* rand(rng, size(a)...) : 0.3 .* (rand(rng, size(a)...) .- 0.5)
+    end
+    run(force) = _with_ka(force) do
+        ohm!(F; Te, eta)
+        map(copy, (F.Ex, F.Ey, F.Ez))
+    end
+    return run(true), run(false)
+end
+
+@testset "Device field kernels == host field loops" begin
+    for P in (3, 4)
+        s1 = _random_1d(P)
+        ka, host = _ohm_both(s1, (F; kw...) -> compute_ohm_electric_field!(F, s1.basis, s1.grid.dx_inv; kw...))
+        @test all(ka .== host)
+
+        s2 = _random_2d(P)
+        ka, host = _ohm_both(s2, (F; kw...) -> compute_ohm_electric_field_2d!(F, s2.basis, s2.grid.dx_inv, s2.grid.dy_inv; kw...))
+        @test all(ka .== host)
+
+        s3 = _random_3d(P)
+        ka, host = _ohm_both(s3, (F; kw...) -> compute_ohm_electric_field_3d!(F, s3.basis, s3.grid.dx_inv, s3.grid.dy_inv, s3.grid.dz_inv; kw...))
+        @test all(ka .== host)
+
+        # Non-periodic SBP derivative, all axes.
+        for (sim, derivs) in (
+                (s2, (VlasovDG.FieldSolver2D.spatial_derivative_gll_2d_x!, VlasovDG.FieldSolver2D.spatial_derivative_gll_2d_y!)),
+                (s3, (VlasovDG.FieldSolver3D.spatial_derivative_gll_3d_x!, VlasovDG.FieldSolver3D.spatial_derivative_gll_3d_y!,
+                    VlasovDG.FieldSolver3D.spatial_derivative_gll_3d_z!)),
+            )
+            u = sim.fields.By
+            for d! in derivs, periodic in (true, false)
+                a, b = similar(u), similar(u)
+                _with_ka(() -> d!(a, u, sim.basis, 3.0; periodic), true)
+                _with_ka(() -> d!(b, u, sim.basis, 3.0; periodic), false)
+                @test a == b
+            end
+        end
+    end
+
+    # Closures without a device implementation fail clearly, not with scalar indexing.
+    @test VlasovDG.FieldKernels.require_host_closure(:cgl, zeros(2)) === nothing
+    @test_throws ArgumentError VlasovDG.FieldKernels.require_host_closure(:cgl, view(zeros(4), 1:2))
+end

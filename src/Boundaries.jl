@@ -5,6 +5,7 @@ using ..BasisGLL
 using ..Grids
 using ..Grids2D: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V
 using ..Grids3D: PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V
+using ..FieldKernels: require_host_arrays
 
 export BoundaryCondition1D, apply_boundary_conditions!,
     AbstractBoundaryCondition,
@@ -84,6 +85,7 @@ function apply_boundary_conditions!(
         grid::PhaseGrid1D3V{FT},
         bc::BoundaryCondition1D{FT}
     ) where {P, FTF, FT}
+    require_host_arrays("1D boundary conditions (`bc`)", pool.f, fields.By)
     Nx = size(fields.By, 2)
     total_blocks = size(pool.block_coords, 2)
     coords = pool.block_coords
@@ -397,6 +399,7 @@ function apply_domain_boundaries_2d!(
         bcs::DomainBoundaries2D,
         n_active::Integer
     ) where {P, FTF, FT}
+    require_host_arrays("2D domain boundaries (`bcs`)", pool.f, fields.Bx)
     Nx, Ny = size(fields.Bx, 3), size(fields.Bx, 4)
     ξ = basis.ξ
     coords = pool.block_coords
@@ -1147,6 +1150,7 @@ function apply_domain_boundaries_3d!(
         bcs::DomainBoundaries3D,
         n_active::Integer = size(pool.block_coords, 2)
     ) where {P}
+    require_host_arrays("3D domain boundaries (`bcs`)", pool.f, fields.Bx)
     apply_domain_boundaries_3d_fields!(fields, bcs)
     _apply_particle_boundaries_3d!(pool, basis, grid, bcs, n_active)
     return nothing

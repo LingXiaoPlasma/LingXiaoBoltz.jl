@@ -4,6 +4,7 @@ using StaticArrays
 using ..BasisGLL: GLLBasis
 using ..Grids2D: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V
 using ..Grids3D: PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V
+using ..FieldKernels: require_host_arrays
 
 export AbstractObstacle,
     SphericalObstacle,
@@ -276,6 +277,7 @@ function apply_obstacle_particles_2d!(
         basis::GLLBasis,
         n_active::Integer
     ) where {FT}
+    require_host_arrays("immersed obstacles", pool.f)
     block_coords = pool.block_coords
     f = pool.f
     ξ = basis.ξ
@@ -395,6 +397,7 @@ function apply_obstacle_particles_3d!(
         basis::GLLBasis,
         n_active::Integer
     ) where {FT}
+    require_host_arrays("immersed obstacles", f)
     ξ = basis.ξ
 
     for b in 1:n_active

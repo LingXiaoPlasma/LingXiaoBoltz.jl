@@ -60,5 +60,30 @@ cuda_available = _cuda_available()
             rhs_gpu = Array(sim_g.pool.rhs)
             denom = max(maximum(abs.(rhs_cpu)), eps(Float64))
             @test maximum(abs.(rhs_gpu .- rhs_cpu)) / denom <= 1.0e-12
+
+            # Coupled hybrid step on the device (M72): field solvers, Ohm's law and the
+            # moment reduction run as device kernels, scalar indexing disallowed.
+            CUDA.allowscalar(false)
+            vb = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0))
+            for dim in (1, 2, 3), stepper in (:ssprk3, :lowstorage_rk2)
+                kw = dim == 1 ? (; Nx = 4, Nv = 2, x_bounds = (0.0, 2π)) :
+                    dim == 2 ? (; Nx = 3, Ny = 2, Nv = 2, x_bounds = (0.0, 2π), y_bounds = (0.0, 2π)) :
+                    (; Nx = 2, Ny = 2, Nz = 2, Nv = 2, x_bounds = (0.0, 2π), y_bounds = (0.0, 2π), z_bounds = (0.0, 2π))
+                c = Simulation(backend_cpu; dim, kw..., v_bounds = vb, stepper)
+                g = Simulation(backend_gpu; dim, kw..., v_bounds = vb, stepper)
+                c.pool.f .= 1 .+ 0.1 .* sin.(reshape(1:length(c.pool.f), size(c.pool.f)))
+                c.fields.By .= 0.1 .* cos.(reshape(1:length(c.fields.By), size(c.fields.By)))
+                copyto!(g.pool.f, c.pool.f)
+                copyto!(g.fields.By, c.fields.By)
+                for _ in 1:3
+                    step!(c; dt = 1.0e-3, Te = 0.5)
+                    step!(g; dt = 1.0e-3, Te = 0.5)
+                end
+                VlasovDG.device_synchronize(backend_gpu)
+                rel(a, b) = maximum(abs.(Array(a) .- Array(b))) / max(maximum(abs.(Array(b))), eps())
+                @test rel(g.pool.f, c.pool.f) <= 1.0e-12
+                @test rel(g.fields.By, c.fields.By) <= 1.0e-12
+                @test rel(g.fields.Ex, c.fields.Ex) <= 1.0e-12
+            end
     end
 end

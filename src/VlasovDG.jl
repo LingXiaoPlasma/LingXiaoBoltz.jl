@@ -39,6 +39,10 @@ export device_workspace, pinned_buffer, stage_to_host!, device_synchronize, devi
 # Native CPU element loops; imported by the kernel modules below for host arrays.
 include("KernelsVlasovCPU.jl")
 
+# Barrier-free device kernels for the field operators and the moment reduction (host arrays
+# keep the field solvers' loops and the native CPU moments).
+include("FieldKernels.jl")
+
 include("KernelsVlasov.jl")
 using .KernelsVlasov
 export vlasov_dg_rhs!, vlasov_dg_rhs_kernel!, vlasov_dg_stage_update!
@@ -61,15 +65,15 @@ export zhang_shu_limiter!, zhang_shu_limiter_kernel!,
 
 include("KernelsMoments.jl")
 using .KernelsMoments
-export compute_moments!, compute_moments_kernel!
+export compute_moments!
 
 include("KernelsMoments2D.jl")
 using .KernelsMoments2D
-export compute_moments_2d!, compute_moments_2d_kernel!
+export compute_moments_2d!
 
 include("KernelsMoments3D.jl")
 using .KernelsMoments3D
-export compute_moments_3d!, compute_moments_3d_kernel!
+export compute_moments_3d!
 
 include("FieldSolver.jl")
 using .FieldSolver

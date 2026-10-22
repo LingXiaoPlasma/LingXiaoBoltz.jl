@@ -380,10 +380,37 @@ of 1024. It is now `(P, P, P, P)` with a loop over `y`, like the 3D kernel.
 Device and CPU agree for the stage update, moments and limiter in 1D/2D/3D at `P = 3,4,5`; the worst
 relative error is 1.6e-14.
 
-**Not yet on the device:** the field solvers, Ohm's law, the CGL closure and the boundary/obstacle
-handling are written as host loops. A full `step!` with `CuArray`s stops with a scalar-indexing error
-in `spatial_derivative_gll!`. They are small (field-sized, not phase-space-sized) arrays, so porting
-them as kernels, or staging them through the host once per field solve, is the next step.
+### 7.1 Coupled `step!` on the device (M72)
+
+A full hybrid `step!` now runs on `CuArray`s, with scalar indexing disallowed:
+- the SBP-SAT derivatives and the generalized Ohm's law (isothermal and `:pe` closures) have
+  device kernels in `src/FieldKernels.jl`, written with the host loops' expressions in the same
+  order. On the KA CPU backend they match the host loops **bitwise** (`test/test_cpu_kernels.jl`);
+- the device moment reduction is now barrier-free: one work-item per spatial node and block sums
+  its `P³` velocity nodes. The old kernel let one work-item in `P³` do that sum while the rest
+  idled, which was 60 % of the GPU step; the new one is 15× faster.
+
+After 3–5 coupled steps, device and CPU agree to ≤ 3e-14 relative in `f`, `B`, `E` and `n`, in
+1D/2D/3D, for both steppers, with `Te = 0` and `Te = 0.5`. `test_gpu_backend.jl` checks this
+whenever a device is present.
+
+`benchmark/gpu_kernels.jl`, coupled `step!`, `P = 4`, three runs:
+
+| | native CPU (1 thread) | RTX 5070 | speedup |
+| :--- | ---: | ---: | ---: |
+| 2D3V `:ssprk3`, 4.2 M DOF | 123–128 ms | 15.8–19.2 ms | 7–8× |
+| 2D3V `:lowstorage_rk2`, 4.2 M DOF | 84–87 ms | 12.0–17.2 ms | 5–7× |
+| 3D3V `:ssprk3`, 7.1 M DOF | 225–235 ms | 21.8–28.0 ms | 8–11× |
+| 3D3V `:lowstorage_rk2`, 7.1 M DOF | 155–158 ms | 15.7–20.2 ms | 8–10× |
+
+The device times vary by about 30 % between runs; the card is shared with the WSL desktop. The step
+is limited by launch count, not arithmetic: the fused stage update, limiter and moments are ~13 ms of
+a ~25 ms 3D step, and the rest is about 570 small field-sized launches (derivatives, broadcasts).
+Fusing those is the next optimisation.
+
+**Still host-only** (they raise an `ArgumentError` with device arrays rather than failing deep inside
+a loop): domain boundary conditions (`bc`/`bcs`), immersed obstacles, and the `:cgl` and `:inertial`
+electron closures. The LTS, IMEX, Boris and collision steppers have not been tried on the device.
 
 ---
 
