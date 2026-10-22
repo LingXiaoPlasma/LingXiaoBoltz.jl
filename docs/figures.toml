@@ -1,0 +1,180 @@
+
+[figures.fig_bow_shock_2d]
+params = "run_bow_shock(n_steps = 10, vtk_interval = 10)"
+png_sha = "8ac4b2a172db1144f6bc4210001b75b5c886b3bcf55d5b6f96e93933ae9c3307"
+sources = ["examples/bow_shock.jl", "docs/plotting.jl", "docs/generate_figures.jl"]
+sources_hash = "9675c80d2dbfda5f984aa9eb28cced36ff93d1fb0ded7b92b7c7cc125e8d9fd2"
+
+    [figures.fig_bow_shock_2d.source_shas]
+    "docs/generate_figures.jl" = "915ec0806632a5955b90cfa03ef77d29d18fab052993e9ccd20c4c85df33eb7f"
+    "docs/plotting.jl" = "5cbe53d6386667daaf1b7d959f4502c153cf33a3e4af53223d699158d1dcdd76"
+    "examples/bow_shock.jl" = "f2510c6027ea934a3ba52ed676cc983628c94c996564ed8645f48055596308f2"
+
+[figures.fig_cgl_mirror_force]
+params = "mirror_force_relative_error(N) for N in (8, 16, 32)"
+png_sha = "5289a24ecac17dedc00489df384d9f7219f7f2f196162be9cb90a911c9286b6e"
+sources = ["examples/demo_electron_cgl.jl", "docs/plotting.jl", "docs/generate_capability_figures.jl"]
+sources_hash = "249920b8a61fa9871b5ff1c7932c59114533a7785201680316167977b03ba858"
+
+    [figures.fig_cgl_mirror_force.source_shas]
+    "docs/generate_capability_figures.jl" = "39289a4279a487594dc47d88b249e246379375fd3984df408f72873af4f3510b"
+    "docs/plotting.jl" = "5cbe53d6386667daaf1b7d959f4502c153cf33a3e4af53223d699158d1dcdd76"
+    "examples/demo_electron_cgl.jl" = "6cd90dfcf1488092f56be946b3227e9026879791c4cff702366d0b9a4facb959"
+
+[figures.fig_coulomb_relaxation]
+params = "relaxation_trace(nsteps = 200)"
+png_sha = "d5d57094d612676561cddc96b0f2f12defb992871f13af4540245155bc4941b6"
+sources = ["examples/demo_coulomb_relaxation.jl", "docs/plotting.jl", "docs/generate_capability_figures.jl"]
+sources_hash = "999c9de57e7bac84f7e686fed63b4e9ee96f43f4f1547ed060dafd79e337cb67"
+
+    [figures.fig_coulomb_relaxation.source_shas]
+    "docs/generate_capability_figures.jl" = "39289a4279a487594dc47d88b249e246379375fd3984df408f72873af4f3510b"
+    "docs/plotting.jl" = "5cbe53d6386667daaf1b7d959f4502c153cf33a3e4af53223d699158d1dcdd76"
+    "examples/demo_coulomb_relaxation.jl" = "8f30a3829f244a0f98f362a90dd0ab113ba545025600c2f344107aabf5be9234"
+
+[figures.fig_curvilinear_gcl]
+params = "verify_gcl_metric_invariants_2d on a polar annulus for P = 3, 4, 5"
+png_sha = "dfb1fbab6423e0f5baba735733a5ed14d6bc09a4a2d1580e013731be44cf3413"
+sources = ["src/Curvilinear.jl", "docs/plotting.jl", "docs/generate_capability_figures.jl"]
+sources_hash = "da48886b8b78e64717a40fe00530876f7d3eb237cb008c8fb76a141ed8c00ae7"
+
+    [figures.fig_curvilinear_gcl.source_shas]
+    "docs/generate_capability_figures.jl" = "39289a4279a487594dc47d88b249e246379375fd3984df408f72873af4f3510b"
+    "docs/plotting.jl" = "5cbe53d6386667daaf1b7d959f4502c153cf33a3e4af53223d699158d1dcdd76"
+    "src/Curvilinear.jl" = "7c046618c96bd186325dedf0dfebe75068923a3f305d67192704c2aba82a01fd"
+
+[figures.fig_degree_sweep]
+params = "measure_degree(P) for P in (3, 4, 5)"
+png_sha = "08ff6681ee1192000c2b806b4e4338ea1c60c242e457be63dc95a934f00681d1"
+sources = ["examples/demo_degree.jl", "docs/plotting.jl", "docs/generate_capability_figures.jl"]
+sources_hash = "7033afdef1011603a6c6288de6f1962557397718c0e1f698b981e1e7c108eb71"
+
+    [figures.fig_degree_sweep.source_shas]
+    "docs/generate_capability_figures.jl" = "39289a4279a487594dc47d88b249e246379375fd3984df408f72873af4f3510b"
+    "docs/plotting.jl" = "5cbe53d6386667daaf1b7d959f4502c153cf33a3e4af53223d699158d1dcdd76"
+    "examples/demo_degree.jl" = "0677ee17b656054ca0d4085b33fc734ba8db64ad997f59e052567c89b0270d71"
+
+[figures.fig_demo_alfven_wave]
+params = "run_demo_alfven_wave(t_end = 0.2, dt = 0.0035)"
+png_sha = "18eee35d5934ca1fd544bb78683623ce133645fb96016335d451039f8c8448fe"
+sources = ["examples/demo_alfven_wave.jl", "docs/plotting.jl", "docs/generate_figures.jl"]
+sources_hash = "fc90076df360cf68e1b0c2eab37ae52f47230ab901a3e7925037c8d461325102"
+
+    [figures.fig_demo_alfven_wave.source_shas]
+    "docs/generate_figures.jl" = "915ec0806632a5955b90cfa03ef77d29d18fab052993e9ccd20c4c85df33eb7f"
+    "docs/plotting.jl" = "5cbe53d6386667daaf1b7d959f4502c153cf33a3e4af53223d699158d1dcdd76"
+    "examples/demo_alfven_wave.jl" = "b01b268e9c4fb3c8c51afdb3559e1d408684ceebf49f457fbb129c635173f39b"
+
+[figures.fig_demo_landau_damping]
+params = "run_demo_landau_damping()"
+png_sha = "28600047f5bbc51e5ba7cd5ea1cae4620a3d744eb0e1ec8107d7e3fca2663c99"
+sources = ["examples/demo_landau_damping.jl", "docs/plotting.jl", "docs/generate_figures.jl"]
+sources_hash = "67391e89275f2f346c16dda34e332cad1e47ff56359ce80debd190cfd6205dd8"
+
+    [figures.fig_demo_landau_damping.source_shas]
+    "docs/generate_figures.jl" = "915ec0806632a5955b90cfa03ef77d29d18fab052993e9ccd20c4c85df33eb7f"
+    "docs/plotting.jl" = "5cbe53d6386667daaf1b7d959f4502c153cf33a3e4af53223d699158d1dcdd76"
+    "examples/demo_landau_damping.jl" = "98cc2fe74e48e836a545a3e96490384b4fe3dfb302dba2ccf8d44b94cd76218f"
+
+[figures.fig_demo_obstacle_2d]
+params = "run_demo_flow_past_obstacle_2d(n_steps = 15, dt = 0.006, eta = 0.008, n_floor = 0.08, n_sub = 8)"
+png_sha = "166201f51096b92462c4707e3a844e7f1663330a474108f33652d064f5dfaa2b"
+sources = ["examples/demo_flow_past_obstacle_2d.jl", "docs/plotting.jl", "docs/generate_figures.jl"]
+sources_hash = "5a3d22c00822a7723463d924135e3e8ccb5f4c17a5fb9109a5f178b759a50dcb"
+
+    [figures.fig_demo_obstacle_2d.source_shas]
+    "docs/generate_figures.jl" = "915ec0806632a5955b90cfa03ef77d29d18fab052993e9ccd20c4c85df33eb7f"
+    "docs/plotting.jl" = "5cbe53d6386667daaf1b7d959f4502c153cf33a3e4af53223d699158d1dcdd76"
+    "examples/demo_flow_past_obstacle_2d.jl" = "f79c0eca9392a67291c814032776a8fe53383a9390de069f8f824414543fd89f"
+
+[figures.fig_demo_shock_tube]
+params = "run_demo_shock_tube(t_end = 0.2, dt = 0.005)"
+png_sha = "dab7bab9d5a812c17789e051204845d1340a8ac7cd17d1c7aa8e29b591ccee48"
+sources = ["examples/demo_shock_tube.jl", "docs/plotting.jl", "docs/generate_figures.jl"]
+sources_hash = "defbf00ed84da8703ebc02d4140c7ed771168d819149cd7275bfc3edf7e4231c"
+
+    [figures.fig_demo_shock_tube.source_shas]
+    "docs/generate_figures.jl" = "915ec0806632a5955b90cfa03ef77d29d18fab052993e9ccd20c4c85df33eb7f"
+    "docs/plotting.jl" = "5cbe53d6386667daaf1b7d959f4502c153cf33a3e4af53223d699158d1dcdd76"
+    "examples/demo_shock_tube.jl" = "e640b3dc38ebeaafdd01516d7367c94da393b29cbc9627c2019665ea424b27f4"
+
+[figures.fig_demo_two_stream]
+params = "run_demo_two_stream()"
+png_sha = "36033717c2c86f13df9c8609d5fca8da47108899d8644cbe63200671df8e9b0d"
+sources = ["examples/demo_two_stream.jl", "docs/plotting.jl", "docs/generate_figures.jl"]
+sources_hash = "555467a688cc921eef77f192d952fa3d71fe92bb8a2835d9cc1cf5ddf3f6c9aa"
+
+    [figures.fig_demo_two_stream.source_shas]
+    "docs/generate_figures.jl" = "915ec0806632a5955b90cfa03ef77d29d18fab052993e9ccd20c4c85df33eb7f"
+    "docs/plotting.jl" = "5cbe53d6386667daaf1b7d959f4502c153cf33a3e4af53223d699158d1dcdd76"
+    "examples/demo_two_stream.jl" = "f9891f990f570c4c1cc0f3191cf1625c01af6497b7353c10016bfac246864f14"
+
+[figures.fig_demo_velocity_rotation]
+params = "run_demo_velocity_rotation()"
+png_sha = "2d0b2557922ae6c3057f51e831145b6806ce846f5d07eba437cd782dacb2f51b"
+sources = ["examples/demo_velocity_rotation.jl", "docs/plotting.jl", "docs/generate_figures.jl"]
+sources_hash = "0f5cec8592a463767c61f57f7480f17fccaf5c580d9c8ecd1329a0d64f50978d"
+
+    [figures.fig_demo_velocity_rotation.source_shas]
+    "docs/generate_figures.jl" = "915ec0806632a5955b90cfa03ef77d29d18fab052993e9ccd20c4c85df33eb7f"
+    "docs/plotting.jl" = "5cbe53d6386667daaf1b7d959f4502c153cf33a3e4af53223d699158d1dcdd76"
+    "examples/demo_velocity_rotation.jl" = "95ed02ea37e940cd005e9d39e77f22b03654a646e082e80b35ca1a9f37287b4b"
+
+[figures.fig_gem_reconnection]
+params = "run_gem_reconnection(n_steps = 20, vtk_interval = 20)"
+png_sha = "c2a77f23402def02ca97a3afc579270ccebd3236255de1d62e7549a57ccd9133"
+sources = ["examples/gem_reconnection.jl", "docs/plotting.jl", "docs/generate_figures.jl"]
+sources_hash = "69033ff94905d491ad08913b460aa5cee38af1e61f6801dcc3469f2a19948f49"
+
+    [figures.fig_gem_reconnection.source_shas]
+    "docs/generate_figures.jl" = "915ec0806632a5955b90cfa03ef77d29d18fab052993e9ccd20c4c85df33eb7f"
+    "docs/plotting.jl" = "5cbe53d6386667daaf1b7d959f4502c153cf33a3e4af53223d699158d1dcdd76"
+    "examples/gem_reconnection.jl" = "1475f61ac2708196ed4c137a52ac66d17b499f8d262e28c909a7cbba1f72d8e8"
+
+[figures.fig_lunar_wake_3d]
+params = "run_lunar_wake_3d(relaxed = true, vtk_output = true)"
+png_sha = "b7d2669e6ceb1bbe3a29d3b5ac6dfa14f27966fdcedc74640613db5d15abd209"
+sources = ["examples/lunar_wake_3d.jl", "docs/plotting.jl", "docs/generate_figures.jl"]
+sources_hash = "7de2f21941d48a12a6e0104266488fb737259074272e61f3d9a9dc459abaceb4"
+
+    [figures.fig_lunar_wake_3d.source_shas]
+    "docs/generate_figures.jl" = "915ec0806632a5955b90cfa03ef77d29d18fab052993e9ccd20c4c85df33eb7f"
+    "docs/plotting.jl" = "5cbe53d6386667daaf1b7d959f4502c153cf33a3e4af53223d699158d1dcdd76"
+    "examples/lunar_wake_3d.jl" = "0b5b805c272a643f90f1082173a338df6512177f1c1cef4403fd7d5e9635967d"
+
+[figures.fig_magnetosphere_2d]
+params = "run_magnetosphere_2d(n_steps = 30, Nx = 16, Ny = 12, Nv = (2, 2, 2), radius = 0.65, dipole_moment = 2.2, u_inflow = 1.4, B_imf = -0.4)"
+png_sha = "2bb783d458d2b6cd1b28535147a5dd41a258e55c711e550534bdb72e7468bf5a"
+sources = ["examples/magnetosphere_2d.jl", "docs/plotting.jl", "docs/generate_figures.jl"]
+sources_hash = "1e5df4c0cc00f883db1d20b31a842d77481661de4a13d430feb4b1c4d099f924"
+
+    [figures.fig_magnetosphere_2d.source_shas]
+    "docs/generate_figures.jl" = "915ec0806632a5955b90cfa03ef77d29d18fab052993e9ccd20c4c85df33eb7f"
+    "docs/plotting.jl" = "5cbe53d6386667daaf1b7d959f4502c153cf33a3e4af53223d699158d1dcdd76"
+    "examples/magnetosphere_2d.jl" = "32cf2bbcdc0b64074758e95af1f89f5a6d36411081e97733790b74578d8d5df6"
+
+[figures.fig_mini_magnetosphere_3d]
+params = "run_mini_magnetosphere_3d(relaxed = true, vtk_output = true)"
+png_sha = "dbe8a0d9552430007d4e7e247a7cd17fad284329a49e8ea3b13a7a37a33b7705"
+sources = ["examples/mini_magnetosphere_3d.jl", "docs/plotting.jl", "docs/generate_figures.jl"]
+sources_hash = "bba5f060ac5cd80c6cfc33c6d0a3e87cd3d5038944bc8be8c437d09d7f996530"
+
+    [figures.fig_mini_magnetosphere_3d.source_shas]
+    "docs/generate_figures.jl" = "915ec0806632a5955b90cfa03ef77d29d18fab052993e9ccd20c4c85df33eb7f"
+    "docs/plotting.jl" = "5cbe53d6386667daaf1b7d959f4502c153cf33a3e4af53223d699158d1dcdd76"
+    "examples/mini_magnetosphere_3d.jl" = "95bc9e0e68b4de35605edce7f2134a25cba43128920436a18eff688aac4c5364"
+
+[figures.fig_multispecies_velocities]
+params = "build_mixture() + compute_multispecies_moments_3d!"
+png_sha = "f96d22440b9e984961b458f9f46d72779a9adc3168d591bf2d03b9190b251bf6"
+sources = ["examples/demo_multispecies_3d.jl", "docs/plotting.jl", "docs/generate_capability_figures.jl"]
+sources_hash = "0a159b99585dcaf2d83178d41dec466bb10b070c4664126501420a1ccff926b1"
+
+    [figures.fig_multispecies_velocities.source_shas]
+    "docs/generate_capability_figures.jl" = "39289a4279a487594dc47d88b249e246379375fd3984df408f72873af4f3510b"
+    "docs/plotting.jl" = "5cbe53d6386667daaf1b7d959f4502c153cf33a3e4af53223d699158d1dcdd76"
+    "examples/demo_multispecies_3d.jl" = "08a62e0d8191515b898f86512e93074d2b45903829ee36dc4285fb46332a3d22"
+[meta]
+fingerprints_sha = "3e38f4f7cfcd956cdd356da5738ac890d67571be1ee92b29b87a9db19ea8919b"
+generated_by = "docs/generate_figures.jl"
+julia = "1.13.2"

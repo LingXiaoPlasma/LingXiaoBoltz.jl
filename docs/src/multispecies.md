@@ -93,6 +93,13 @@ $u_c = 0.5$, $u_m = 1/17$, ratio 8.5 in the analytic limit.) Using `fields.ux` i
 would overestimate the convection of the magnetic field by roughly an order of magnitude for a
 heavy-ion mixture.
 
+![Charge-weighted versus mass-weighted bulk velocity for an H+/O+ mixture](assets/figures/fig_multispecies_velocities.png)
+
+*Figure 1: the same species mixture measured two ways. The charge-weighted velocity is what the Hall
+term needs; the mass-weighted one is what $-\mathbf u\times\mathbf B$ needs. For H⁺ drifting through
+stationary O⁺ they differ by nearly a factor of eight, so substituting one for the other is not a
+round-off-level mistake.*
+
 ## 4. Stepping
 
 ```julia

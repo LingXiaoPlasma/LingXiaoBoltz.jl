@@ -26,6 +26,7 @@ include(joinpath(DOCS_CHECK_DIR, "check_claims.jl"))
 include(joinpath(DOCS_CHECK_DIR, "check_pages.jl"))
 include(joinpath(DOCS_CHECK_DIR, "check_api_coverage.jl"))
 include(joinpath(DOCS_CHECK_DIR, "check_tables.jl"))
+include(joinpath(DOCS_CHECK_DIR, "check_figures.jl"))
 
 """
     julia_code_blocks(dir = DOCS_SRC_DIR) -> Vector{NamedTuple}
@@ -120,6 +121,33 @@ function unreferenced_examples()
     return problems
 end
 
+"""
+    missing_images(dir = DOCS_SRC_DIR) -> Vector{String}
+
+Markdown image references (`![alt](path)`) that do not resolve. A broken figure link is silent in
+the built site, so it needs a gate.
+"""
+function missing_images(dir = DOCS_SRC_DIR)
+    problems = String[]
+    for (root, _, files) in walkdir(dir)
+        for file in files
+            endswith(file, ".md") || continue
+            path = joinpath(root, file)
+            rel = replace(relpath(path, dir), '\\' => '/')
+            for (i, line) in enumerate(readlines(path))
+                for m in eachmatch(r"!\[[^\]]*\]\(([^)\s]+)\)", line)
+                    target = m.captures[1]
+                    (startswith(target, "http") || startswith(target, "#")) && continue
+                    resolved = normpath(joinpath(root, target))
+                    isfile(resolved) ||
+                        push!(problems, "$rel:$i: image `$target` does not exist")
+                end
+            end
+        end
+    end
+    return problems
+end
+
 @testset "Documentation Integrity" begin
     @testset "Claims match the code" begin
         problems = check_claims()
@@ -156,6 +184,19 @@ end
     @testset "Every published number has a source" begin
         problems = check_tables()
         isempty(problems) || foreach(p -> @error("tables", p), problems)
+        @test isempty(problems)
+    end
+
+    @testset "Committed figures match the code" begin
+        problems = check_figures()
+        isempty(problems) || foreach(p -> @error("figure", p), problems)
+        @test isempty(problems)
+        @test length(read_manifest()["figures"]) ≥ 16   # guards against an empty manifest
+    end
+
+    @testset "Embedded images exist" begin
+        problems = missing_images()
+        isempty(problems) || foreach(p -> @error("image", p), problems)
         @test isempty(problems)
     end
 end

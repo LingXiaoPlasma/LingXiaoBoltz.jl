@@ -7,6 +7,11 @@ on:
     tags: ['*']
   pull_request:
   workflow_dispatch:
+  schedule:
+    # Weekly: execute every example script (smoke mode). Pull requests do not run them,
+    # because the demo suite costs minutes; the figures themselves are verified by hash
+    # in the docs-check job instead (see docs/check_figures.jl).
+    - cron: '0 6 * * 1'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -56,10 +61,27 @@ jobs:
           version: '1'
       - uses: julia-actions/cache@v2
       - uses: julia-actions/julia-buildpkg@v1
-      - name: Claims, page registry and docstring coverage
+      - name: Claims, registry, docstrings, snippets, figures
         run: julia --project=. test/test_docs.jl
         continue-on-error: false
-      - name: Example scripts (smoke mode)
+      - name: Figure provenance (hashes only, no simulation)
+        run: julia docs/check_figures.jl
+        continue-on-error: false
+
+  examples-smoke:
+    name: Example scripts (weekly)
+    runs-on: ubuntu-latest
+    # Not on every PR: the demo suite costs several minutes and would dominate the
+    # feedback loop. Weekly + on demand, so a rename or API change still surfaces.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: '1'
+      - uses: julia-actions/cache@v2
+      - uses: julia-actions/julia-buildpkg@v1
+      - name: Run every example in smoke mode
         run: julia --project=. docs/run_examples.jl
 
   jet:

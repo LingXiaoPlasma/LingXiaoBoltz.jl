@@ -92,6 +92,13 @@ covered.
 > `compute_curvilinear_metric_2d(map, Nx, Ny, basis)` takes **element counts** in `Nx`, `Ny`, not node
 > counts. Those stay literal at every degree; only the node axes follow `P`.
 
+![GCL residual of the polar-annulus mapping at P = 3, 4, 5, against the 1e-12 contract](assets/figures/fig_curvilinear_gcl.png)
+
+*Figure 1: the discrete geometric-conservation-law residual of the `AnnularSectorMapping2D`
+(`r ∈ [1, 4]`, `θ ∈ [0, π/2]`) does not depend on the polynomial degree. A metric assembly that
+carried a literal node count would produce an O(1) residual at `P ≠ 4`, not a slightly larger one —
+which is why this is a pass/fail contract rather than a tolerance.*
+
 ---
 
 ## 2. IMEX ARK steppers

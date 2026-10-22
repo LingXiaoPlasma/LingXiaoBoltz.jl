@@ -11,7 +11,9 @@ export plot_bow_shock, plot_gem_reconnection,
     plot_demo_velocity_rotation, plot_demo_alfven_wave,
     plot_demo_shock_tube, plot_demo_obstacle_2d,
     plot_demo_landau_damping, plot_demo_two_stream,
-    plot_magnetosphere_2d
+    plot_magnetosphere_2d,
+    plot_degree_sweep, plot_cgl_mirror_force, plot_coulomb_relaxation,
+    plot_multispecies_velocities, plot_curvilinear_gcl
 
 """
     compute_magnetic_flux(x, y, Bx, By)
@@ -691,6 +693,162 @@ function plot_magnetosphere_2d(data, output_png::String; R_obstacle::Real = 1.0)
 
     colgap!(fig.layout, 15)
     rowgap!(fig.layout, 25)
+
+    mkpath(dirname(output_png))
+    save(output_png, fig, px_per_unit = 2)
+    return output_png
+end
+
+# ==============================================================================
+# Phase 13 capability figures: degree cost, CGL mirror force, Coulomb
+# relaxation, multi-species velocities, curvilinear GCL.
+#
+# These take *data* rather than a simulation object: the producing script returns a
+# named tuple (see examples/demo_*.jl), so a figure can never silently diverge from
+# the numbers a reader is told to expect.
+# ==============================================================================
+
+"""
+    plot_degree_sweep(results, output_png)
+
+Two panels over `P`: host allocation per `step!` (bytes) and wall clock per step (ms), annotated
+with the mass drift at each degree. `results` is the vector returned by `measure_degree` in
+`examples/demo_degree.jl`.
+"""
+function plot_degree_sweep(results, output_png::String)
+    Ps = [r.P for r in results]
+    bytes = [r.bytes for r in results]
+    ms = [r.ms for r in results]
+    drift = [r.mass_drift for r in results]
+
+    fig = Figure(size = (900, 340))
+    Label(fig[0, :], "Degree sweep at fixed grid: what P costs", fontsize = 15, font = :bold)
+
+    ax1 = Axis(fig[1, 1]; xlabel = "nodes per dimension P", ylabel = "kB allocated per step!",
+               xticks = (Ps, string.(Ps)))
+    barplot!(ax1, Ps, bytes ./ 1024; color = (:steelblue, 0.75), strokewidth = 1)
+    ylims!(ax1, 0, 1.22 * maximum(bytes) / 1024)
+    for (i, b) in enumerate(bytes)
+        text!(ax1, Ps[i], b / 1024, text = string(round(b / 1024; digits = 1), " kB"),
+              align = (:center, :bottom), offset = (0, 4), fontsize = 10)
+    end
+
+    ax2 = Axis(fig[1, 2]; xlabel = "nodes per dimension P", ylabel = "ms per step!",
+               xticks = (Ps, string.(Ps)))
+    barplot!(ax2, Ps, ms; color = (:darkorange, 0.75), strokewidth = 1)
+    ylims!(ax2, 0, 1.28 * maximum(ms))
+    for (i, t) in enumerate(ms)
+        text!(ax2, Ps[i], t, text = string(round(t; digits = 1), " ms\n|Δm|= ",
+                                          round(drift[i]; sigdigits = 2)),
+              align = (:center, :bottom), offset = (0, 2), fontsize = 9)
+    end
+
+    mkpath(dirname(output_png))
+    save(output_png, fig, px_per_unit = 2)
+    return output_png
+end
+
+"""
+    plot_cgl_mirror_force(Ns, errors, output_png)
+
+Mirror-force relative error against resolution, with the 2 % acceptance gate drawn in. `Ns` and
+`errors` come from `mirror_force_relative_error` in `examples/demo_electron_cgl.jl`.
+"""
+function plot_cgl_mirror_force(Ns, errors, output_png::String)
+    fig = Figure(size = (620, 380))
+    ax = Axis(fig[1, 1]; xlabel = "spatial elements N", ylabel = "relative mirror-force error",
+              xscale = log10, yscale = log10,
+              title = "CGL tensor divergence vs the analytic mirror force")
+    scatterlines!(ax, Ns, errors; color = :black, marker = :circle, markersize = 10, linewidth = 2)
+    hlines!(ax, [0.02]; color = :red, linestyle = :dash, linewidth = 1.5)
+    text!(ax, Ns[end], 0.02, text = " 2 % gate", color = :red, align = (:right, :bottom),
+          offset = (0, 4), fontsize = 10)
+    for (n, e) in zip(Ns, errors)
+        text!(ax, n, e, text = string(round(100 * e; digits = 3), " %"), align = (:left, :top),
+              offset = (6, -4), fontsize = 9)
+    end
+
+    mkpath(dirname(output_png))
+    save(output_png, fig, px_per_unit = 2)
+    return output_png
+end
+
+"""
+    plot_coulomb_relaxation(trace, output_png)
+
+Per-species temperature (left) and entropy production (right) over the relaxation run. `trace` is
+the return value of `relaxation_trace` in `examples/demo_coulomb_relaxation.jl`.
+"""
+function plot_coulomb_relaxation(trace, output_png::String)
+    steps = trace.steps
+    T1 = [t[1] for t in trace.T]
+    T2 = [t[2] for t in trace.T]
+
+    fig = Figure(size = (980, 360))
+    Label(fig[0, :], "Coulomb relaxation of an H⁺ / O⁺⁺ mixture", fontsize = 15, font = :bold)
+
+    ax1 = Axis(fig[1, 1]; xlabel = "step", ylabel = "temperature",
+               title = "equipartition: gap " * string(round(100 * trace.gap[1]; digits = 1)) *
+                       " % -> " * string(round(100 * trace.gap[end]; digits = 1)) * " %")
+    lines!(ax1, steps, T1; color = :steelblue, linewidth = 2, label = "T(H⁺)")
+    lines!(ax1, steps, T2; color = :firebrick, linewidth = 2, label = "T(O⁺⁺)")
+    axislegend(ax1; position = :rt)
+
+    ax2 = Axis(fig[1, 2]; xlabel = "step", ylabel = "entropy change ΔS",
+               title = trace.entropy_ok ? "H-theorem: monotone" : "H-theorem: VIOLATED")
+    lines!(ax2, steps, trace.entropy; color = :black, linewidth = 2)
+    hlines!(ax2, [0.0]; color = :gray, linestyle = :dot)
+
+    mkpath(dirname(output_png))
+    save(output_png, fig, px_per_unit = 2)
+    return output_png
+end
+
+"""
+    plot_multispecies_velocities(data, output_png)
+
+Charge-weighted (Hall) versus mass-weighted (motional) bulk velocity for a mixture, with the ratio
+annotated. `data` needs `u_charge`, `u_mass`, `u_charge_y`, `u_mass_y` and `ratio`.
+"""
+function plot_multispecies_velocities(data, output_png::String)
+    fig = Figure(size = (560, 400))
+    ax = Axis(fig[1, 1]; ylabel = "bulk velocity component",
+              title = "two averages, one mixture: |u_c| / |u_m| = " *
+                      string(round(data.ratio; digits = 2)))
+    xs = [1, 2]
+    barplot!(ax, xs .- 0.18, [data.u_charge, data.u_charge_y]; width = 0.34,
+             color = (:steelblue, 0.8), label = "charge-weighted (Hall)")
+    barplot!(ax, xs .+ 0.18, [data.u_mass, data.u_mass_y]; width = 0.34,
+             color = (:darkorange, 0.8), label = "mass-weighted (motional)")
+    ax.xticks = (xs, ["u_x", "u_y"])
+    axislegend(ax; position = :rt)
+
+    mkpath(dirname(output_png))
+    save(output_png, fig, px_per_unit = 2)
+    return output_png
+end
+
+"""
+    plot_curvilinear_gcl(Ps, residuals, output_png)
+
+Discrete geometric-conservation-law residual of the polar-annulus mapping against the polynomial
+degree, with the 1e-12 contract drawn in. `residuals` are the `max(res_x, res_y)` values returned by
+`verify_gcl_metric_invariants_2d`.
+"""
+function plot_curvilinear_gcl(Ps, residuals, output_png::String)
+    fig = Figure(size = (600, 380))
+    ax = Axis(fig[1, 1]; xlabel = "nodes per dimension P",
+              ylabel = "max GCL residual", yscale = log10,
+              xticks = (Ps, string.(Ps)),
+              title = "GCL identity holds at every supported degree")
+    barplot!(ax, Ps, max.(residuals, 1.0e-18); color = (:seagreen, 0.75), strokewidth = 1)
+    hlines!(ax, [1.0e-12]; color = :red, linestyle = :dash, linewidth = 1.5)
+    text!(ax, Ps[end], 1.0e-12, text = " 1e-12 contract", color = :red, align = (:right, :bottom),
+          offset = (0, 4), fontsize = 10)
+    for (p, r) in zip(Ps, residuals)
+        text!(ax, p, max(r, 1.0e-18), text = string(round(r; sigdigits = 2)),
+              align = (:center, :bottom), offset = (0, 6), fontsize = 9)
+    end
 
     mkpath(dirname(output_png))
     save(output_png, fig, px_per_unit = 2)

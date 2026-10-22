@@ -131,6 +131,12 @@ Everything else in §4 is exercised at every supported degree by `test/test_degr
 
 ## 6. Choosing a degree
 
+![Degree sweep at a fixed grid: host allocation and wall clock per step grow with P, while mass is conserved to round-off at every degree](assets/figures/fig_degree_sweep.png)
+
+*Figure 1: `examples/demo_degree.jl` at `P = 3, 4, 5` on one fixed grid. The allocation per
+`step!` is grid-independent and grows roughly linearly in `P`; the wall clock grows because the
+number of velocity nodes grows as `P³`.*
+
 The cost model is simple and worth internalising:
 
 - The number of nodes per element is `P^d` in a `d`-dimensional phase-space element. For 1D3V that

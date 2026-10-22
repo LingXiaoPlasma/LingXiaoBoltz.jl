@@ -111,16 +111,21 @@ function total_entropy(state, grid)
     return S
 end
 
-function main()
-    print_header("Cross-species Coulomb relaxation: H+ / O++ temperature equilibration")
+"""
+    relaxation_trace(; nsteps = 200, dt = 1e-4)
 
-    # 200 steps at this Δt is the configuration the test suite validates (monotone
-    # entropy, conserved mass). The explicit operator is stiff: for longer runs reduce
-    # dt or raise `n_sub`, otherwise the run eventually diverges -- which is a property
-    # of the explicit discretisation, not of the physics.
-    nsteps = example_steps(200)
-    dt = 1.0e-4
+Run the H⁺/O⁺⁺ equilibration and return everything a caller (or a plot) needs:
 
+- `steps`: step indices including 0,
+- `T`: `Vector{Vector{Float64}}`, per-species temperature at every recorded step,
+- `gap`: relative temperature gap at every recorded step,
+- `entropy`: kinetic entropy relative to the initial value,
+- `entropy_ok`: whether it was monotone (allowing 1e-10 round-off),
+- `mass_drift`: max relative per-species density drift.
+
+The `main()` entry point prints a table from this; `docs/generate_figures.jl` plots it.
+"""
+function relaxation_trace(; nsteps::Integer = 200, dt::Real = 1.0e-4)
     grid, state = build_two_species()
     op = CoulombCollisionOperator(lnΛ = 10.0, nu_scale = 1.0, n_sub = 1, sigma = 2.0)
     ws = create_coulomb_workspace(state)
@@ -130,22 +135,18 @@ function main()
     # analytic n0: the velocity grid is truncated at vmax, so a Maxwellian with large
     # θ loses a few percent of its tail before the operator is ever called.
     n_ref = measure_species_moments(state, BASIS, grid).n
-    S_prev = total_entropy(state, grid)
-    S0 = S_prev
 
     gap(t) = abs(t[1] - t[2]) / (0.5 * (t[1] + t[2]))
-    gap0 = gap(T0)
 
-    println()
-    println("initial:  T_H+ = ", round(T0[1]; digits = 4),
-            "   T_O++ = ", round(T0[2]; digits = 4),
-            "   gap = ", round(100 * gap0; digits = 2), " %")
-    println()
-    println(rpad("step", 8), rpad("T_H+", 10), rpad("T_O++", 10), rpad("gap [%]", 10), "ΔS")
-    println(rpad(0, 8), rpad(round(T0[1]; digits = 4), 10),
-            rpad(round(T0[2]; digits = 4), 10), rpad(round(100 * gap0; digits = 2), 10), "0")
+    steps = Int[0]
+    Ts = [copy(T0)]
+    gaps = [gap(T0)]
+    entropies = [0.0]
 
+    S_prev = total_entropy(state, grid)
+    S0 = S_prev
     entropy_ok = true
+
     for step in 1:nsteps
         coulomb_collision_step!(state, BASIS, grid, dt; op = op, ws = ws)
 
@@ -153,29 +154,62 @@ function main()
         entropy_ok &= (S - S_prev) >= -1.0e-10 * abs(S0)
         S_prev = S
 
-        if step % max(1, nsteps ÷ 5) == 0 || step == nsteps
-            T = temperatures(state, grid)
-            println(rpad(step, 8), rpad(round(T[1]; digits = 4), 10),
-                    rpad(round(T[2]; digits = 4), 10),
-                    rpad(round(100 * gap(T); digits = 2), 10),
-                    round(S - S0; sigdigits = 3))
-        end
+        T = temperatures(state, grid)
+        push!(steps, step)
+        push!(Ts, copy(T))
+        push!(gaps, gap(T))
+        push!(entropies, S - S0)
     end
 
-    T1 = temperatures(state, grid)
-    gap1 = gap(T1)
-
-    # Mass and energy must be untouched by the conservative projection.
+    # Mass must be untouched by the conservative projection.
     m = measure_species_moments(state, BASIS, grid)
     mass_drift = maximum(abs.(m.n .- n_ref) ./ n_ref)
 
+    return (;
+        steps,
+        T = Ts,
+        gap = gaps,
+        entropy = entropies,
+        entropy_ok,
+        mass_drift,
+        dt,
+    )
+end
+
+function main()
+    print_header("Cross-species Coulomb relaxation: H+ / O++ temperature equilibration")
+
+    # 200 steps at this Δt is the configuration the test suite validates (monotone
+    # entropy, conserved mass). The explicit operator is stiff: for longer runs reduce
+    # dt or raise `n_sub`, otherwise the run eventually diverges -- which is a property
+    # of the explicit discretisation, not of the physics.
+    nsteps = example_steps(200)
+    trace = relaxation_trace(; nsteps)
+    (; steps, T, gap, entropy, entropy_ok, mass_drift) = trace
+
     println()
-    println("temperature gap: ", round(100 * gap0; digits = 2), " % → ",
-            round(100 * gap1; digits = 2), " %")
+    println("initial:  T_H+ = ", round(T[1][1]; digits = 4),
+            "   T_O++ = ", round(T[1][2]; digits = 4),
+            "   gap = ", round(100 * gap[1]; digits = 2), " %")
+    println()
+    println(rpad("step", 8), rpad("T_H+", 10), rpad("T_O++", 10), rpad("gap [%]", 10), "ΔS")
+
+    stride = max(1, nsteps ÷ 5)
+    for (i, step) in enumerate(steps)
+        (step == 0 || step % stride == 0 || step == nsteps) || continue
+        println(rpad(step, 8), rpad(round(T[i][1]; digits = 4), 10),
+                rpad(round(T[i][2]; digits = 4), 10),
+                rpad(round(100 * gap[i]; digits = 2), 10),
+                round(entropy[i]; sigdigits = 3))
+    end
+
+    println()
+    println("temperature gap: ", round(100 * gap[1]; digits = 2), " % → ",
+            round(100 * gap[end]; digits = 2), " %")
     println("entropy non-decreasing: ", entropy_ok)
     println("max per-species density drift: ", round(mass_drift; sigdigits = 3))
 
-    @assert gap1 < gap0 "Coulomb collisions did not relax the temperature gap"
+    @assert gap[end] < gap[1] "Coulomb collisions did not relax the temperature gap"
     @assert entropy_ok "the H-theorem was violated (increase n_sub or reduce dt)"
     @assert mass_drift < 1.0e-10 "the conservative projection did not preserve species mass"
 

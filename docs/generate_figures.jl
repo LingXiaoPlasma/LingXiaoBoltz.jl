@@ -9,7 +9,9 @@ using CairoMakie
 include(joinpath(@__DIR__, "plotting.jl"))
 using .PlottingRecipes
 
-const FIGURES_DIR = joinpath(@__DIR__, "src", "assets", "figures")
+# `figure_manifest.jl` defines FIGURES_DIR, the manifest path and the hashing helpers, and is
+# shared with docs/generate_capability_figures.jl and docs/check_figures.jl.
+include(joinpath(@__DIR__, "figure_manifest.jl"))
 mkpath(FIGURES_DIR)
 
 println("="^75)
@@ -157,3 +159,45 @@ println("\n" * "="^75)
 println("Figure generation pipeline completed successfully!")
 println("All 11 figures generated in $(FIGURES_DIR)")
 println("="^75)
+
+# ----------------------------------------------------------------------------
+# Provenance manifest
+#
+# CI does not regenerate these figures; it checks the hashes in docs/figures.toml
+# instead. Recording the inputs here is what makes that check meaningful.
+# ----------------------------------------------------------------------------
+const FIGURE_SOURCES = Dict(
+    "fig_demo_velocity_rotation" => (
+        ["examples/demo_velocity_rotation.jl"], "run_demo_velocity_rotation()"),
+    "fig_demo_alfven_wave" => (
+        ["examples/demo_alfven_wave.jl"], "run_demo_alfven_wave(t_end = 0.2, dt = 0.0035)"),
+    "fig_demo_shock_tube" => (
+        ["examples/demo_shock_tube.jl"], "run_demo_shock_tube(t_end = 0.2, dt = 0.005)"),
+    "fig_demo_obstacle_2d" => (
+        ["examples/demo_flow_past_obstacle_2d.jl"],
+        "run_demo_flow_past_obstacle_2d(n_steps = 15, dt = 0.006, eta = 0.008, n_floor = 0.08, n_sub = 8)"),
+    "fig_demo_landau_damping" => (
+        ["examples/demo_landau_damping.jl"], "run_demo_landau_damping()"),
+    "fig_demo_two_stream" => (
+        ["examples/demo_two_stream.jl"], "run_demo_two_stream()"),
+    "fig_gem_reconnection" => (
+        ["examples/gem_reconnection.jl"], "run_gem_reconnection(n_steps = 20, vtk_interval = 20)"),
+    "fig_bow_shock_2d" => (
+        ["examples/bow_shock.jl"], "run_bow_shock(n_steps = 10, vtk_interval = 10)"),
+    "fig_magnetosphere_2d" => (
+        ["examples/magnetosphere_2d.jl"],
+        "run_magnetosphere_2d(n_steps = 30, Nx = 16, Ny = 12, Nv = (2, 2, 2), radius = 0.65, dipole_moment = 2.2, u_inflow = 1.4, B_imf = -0.4)"),
+    "fig_mini_magnetosphere_3d" => (
+        ["examples/mini_magnetosphere_3d.jl"], "run_mini_magnetosphere_3d(relaxed = true, vtk_output = true)"),
+    "fig_lunar_wake_3d" => (
+        ["examples/lunar_wake_3d.jl"], "run_lunar_wake_3d(relaxed = true, vtk_output = true)"),
+)
+
+println("\nRecording provenance in $(basename(FIGURE_MANIFEST)) ...")
+recorded = Dict{String, Any}()
+for name in sort(collect(keys(FIGURE_SOURCES)))
+    sources, params = FIGURE_SOURCES[name]
+    record_figure!(recorded, name, vcat(sources, ["docs/plotting.jl", "docs/generate_figures.jl"]),
+        params)
+end
+write_manifest!(recorded; generated_by = "docs/generate_figures.jl")

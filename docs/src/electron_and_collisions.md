@@ -61,6 +61,12 @@ density, which is what `Simulation` does for you when `Te` is given.
 
 ### How to tell it worked
 
+![CGL mirror force error versus spatial resolution, against the 2 % acceptance gate](assets/figures/fig_cgl_mirror_force.png)
+
+*Figure 1: relative error of the discrete parallel mirror force against the analytic identity, at
+`N = 8, 16, 32`. The 2 % gate is the dashed line; the error decreases under refinement, which is
+the signature of a correct tensor divergence rather than a coincidentally small number.*
+
 - **Mirror force.** In a static field with $\lvert\mathbf B\rvert$ varying along $\mathbf b$, the
   discrete parallel force must satisfy
   $\mathbf b\cdot(\nabla\cdot\mathbf P_e) = \partial_s P_{e\parallel} - (P_{e\parallel}-P_{e\perp})\,\mathbf b\cdot\nabla\ln B$.
@@ -139,6 +145,12 @@ step_multispecies_3d!(state, fields, basis, grid, dt; coulomb = coulomb_op, coul
 ```
 
 ### How to tell it worked
+
+![H+/O++ temperature equilibration and monotone entropy production under the Coulomb operator](assets/figures/fig_coulomb_relaxation.png)
+
+*Figure 2: `examples/demo_coulomb_relaxation.jl` over 200 steps. Left: the H⁺ temperature rises
+while O⁺⁺ cools, closing the gap from 173.9 % to 154.2 %. Right: the entropy production is
+monotone, which is the discrete $H$-theorem. Per-species mass drifts by 5e-14 relative.*
 
 | Property | Test | Measured |
 | :--- | :--- | :--- |
