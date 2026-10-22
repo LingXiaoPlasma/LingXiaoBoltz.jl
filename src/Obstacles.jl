@@ -4,6 +4,8 @@ using StaticArrays
 using ..BasisGLL: GLLBasis
 using ..Grids2D: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V
 using ..Grids3D: PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V
+using KernelAbstractions
+using ..KernelsVlasovCPU: _use_native_cpu
 
 export AbstractObstacle,
     SphericalObstacle,
@@ -276,6 +278,9 @@ function apply_obstacle_particles_2d!(
         basis::GLLBasis,
         n_active::Integer
     ) where {FT}
+    if !_use_native_cpu(pool.f)
+        return _obstacle_particles_device!(pool.f, pool.block_coords, obs, (grid.xmin, grid.ymin, zero(FT)), (grid.dx, grid.dy, zero(FT)), basis, n_active, Val(2))
+    end
     block_coords = pool.block_coords
     f = pool.f
     ξ = basis.ξ
@@ -341,6 +346,12 @@ function apply_obstacle_fields_2d!(
     delta = FT(min(characteristic_length(obs), 1.5 * max(dx, dy)))
     is_conducting = (obs.field_bc == :conducting || obs.field_bc == :superconducting)
     decay_rate = FTF(obs.penalization_rate)
+    if !_use_native_cpu(fields.Bx)
+        return _obstacle_fields_device!(
+            (fields.Bx, fields.By, fields.Bz, fields.Ex, fields.Ey, fields.Ez, fields.psi), obs,
+            (grid.xmin, grid.ymin, zero(FT)), (dx, dy, zero(FT)), basis, delta, is_conducting, decay_rate, Val(2)
+        )
+    end
 
     for iy in 1:Ny
         y_cell = grid.ymin + (iy - 1) * dy
@@ -395,6 +406,9 @@ function apply_obstacle_particles_3d!(
         basis::GLLBasis,
         n_active::Integer
     ) where {FT}
+    if !_use_native_cpu(f)
+        return _obstacle_particles_device!(f, block_coords, obs, (FT(xmin), FT(ymin), FT(zmin)), (FT(dx), FT(dy), FT(dz)), basis, n_active, Val(3))
+    end
     ξ = basis.ξ
 
     for b in 1:n_active
@@ -452,6 +466,12 @@ function apply_obstacle_fields_3d!(
     delta = FT(min(characteristic_length(obs), 1.5 * max(dx, dy, dz)))
     is_conducting = (obs.field_bc == :conducting || obs.field_bc == :superconducting)
     decay_rate = FTF(obs.penalization_rate)
+    if !_use_native_cpu(Bx)
+        return _obstacle_fields_device!(
+            (Bx, By, Bz, Ex, Ey, Ez, psi), obs, (FT(xmin), FT(ymin), FT(zmin)), (FT(dx), FT(dy), FT(dz)),
+            basis, delta, is_conducting, decay_rate, Val(3)
+        )
+    end
 
     for iz in 1:Nz
         z_cell = FT(zmin) + (iz - 1) * FT(dz)
@@ -525,6 +545,129 @@ function apply_obstacle_fields_3d!(
         basis::GLLBasis
     )
     return apply_obstacle_fields_3d!(fields.Bx, fields.By, fields.Bz, fields.Ex, fields.Ey, fields.Ez, fields.psi, obs, grid.xmin, grid.ymin, grid.zmin, grid.dx, grid.dy, grid.dz, basis)
+end
+
+# ==============================================================================
+# Device path (Phase 14, M72).  The obstacle structs hold `Symbol`s, which cannot be
+# passed to a GPU kernel, so they are reduced to an isbits descriptor.  The kernels
+# reproduce the host loops' arithmetic (same position, distance and ramp
+# expressions), one work-item per node, so on the KA CPU backend they agree with the
+# host loops bitwise (test/test_cpu_kernels.jl).
+# ==============================================================================
+
+struct _DevObstacle{FT}
+    kind::Int              # 1 sphere, 2 cylinder, 3 ellipsoid
+    axis::Int              # cylinder axis: 1 x, 2 y, 3 z
+    center::SVector{3, FT}
+    a::SVector{3, FT}      # sphere/cylinder: (R, R, R); ellipsoid: semi-axes
+end
+
+_dev_obstacle(o::SphericalObstacle{FT}) where {FT} = _DevObstacle{FT}(1, 0, o.center, SVector(o.radius, o.radius, o.radius))
+_dev_obstacle(o::CylindricalObstacle{FT}) where {FT} =
+    _DevObstacle{FT}(2, o.axis === :x ? 1 : o.axis === :y ? 2 : 3, o.center, SVector(o.radius, o.radius, o.radius))
+_dev_obstacle(o::EllipsoidalObstacle{FT}) where {FT} = _DevObstacle{FT}(3, 0, o.center, o.semi_axes)
+
+# Same expressions as `obstacle_distance` / `is_inside_obstacle` for each shape.
+@inline function _dev_distance(o::_DevObstacle{FT}, x::FT, y::FT, z::FT) where {FT}
+    if o.kind == 3
+        rx = (x - o.center[1]) / o.a[1]
+        ry = (y - o.center[2]) / o.a[2]
+        rz = (z - o.center[3]) / o.a[3]
+        return (sqrt(rx^2 + ry^2 + rz^2) - one(FT)) * minimum(o.a)
+    end
+    rx = x - o.center[1]
+    ry = y - o.center[2]
+    rz = z - o.center[3]
+    if o.kind == 2
+        r = o.axis == 3 ? sqrt(rx^2 + ry^2) : o.axis == 2 ? sqrt(rx^2 + rz^2) : sqrt(ry^2 + rz^2)
+        return r - o.a[1]
+    end
+    return sqrt(rx^2 + ry^2 + rz^2) - o.a[1]
+end
+
+@inline function _dev_inside(o::_DevObstacle{FT}, x::FT, y::FT, z::FT) where {FT}
+    if o.kind == 1
+        rx = x - o.center[1]
+        ry = y - o.center[2]
+        rz = z - o.center[3]
+        return (rx^2 + ry^2 + rz^2) <= o.a[1]^2
+    end
+    return _dev_distance(o, x, y, z) <= zero(FT)
+end
+
+@inline _node_coord(lo::FT, h::FT, ξ, e, a) where {FT} = (lo + (e - 1) * h) + FT(0.5) * (ξ[a] + one(FT)) * h
+
+@kernel function _obstacle_particles_kernel!(
+        f, @Const(block_coords), o::_DevObstacle{FT}, lo, h, basis::GLLBasis{P}, zero_inside::Bool, ::Val{ND}
+    ) where {FT, P, ND}
+    s, b = @index(Global, NTuple)
+    @inbounds begin
+        ξ = basis.ξ
+        ax = (s - 1) % P + 1
+        ay = ND >= 2 ? ((s - 1) ÷ P) % P + 1 : 1
+        az = ND == 3 ? ((s - 1) ÷ (P * P)) % P + 1 : 1
+        x = _node_coord(lo[1], h[1], ξ, Int(block_coords[1, b]), ax)
+        y = _node_coord(lo[2], h[2], ξ, Int(block_coords[2, b]), ay)
+        z = ND == 3 ? _node_coord(lo[3], h[3], ξ, Int(block_coords[3, b]), az) : zero(FT)
+        if zero_inside && _dev_inside(o, x, y, z)
+            for δ in 1:P, γ in 1:P, β in 1:P
+                if ND == 3
+                    f[β, γ, δ, ax, ay, az, b] = zero(FT)
+                else
+                    f[β, γ, δ, ax, ay, b] = zero(FT)
+                end
+            end
+        end
+    end
+end
+
+function _obstacle_particles_device!(f, block_coords, obs, lo, h, basis::GLLBasis{P}, n_active, nd::Val{ND}) where {P, ND}
+    n_active == 0 && return nothing
+    # 2D zeroes only for the three particle models it knows, 3D unconditionally,
+    # as the host loops do.
+    zero_inside = ND == 3 || obs.particle_bc in (:absorbing, :specular, :thermal)
+    _obstacle_particles_kernel!(get_backend(f))(
+        f, block_coords, _dev_obstacle(obs), lo, h, basis, zero_inside, nd; ndrange = (P^ND, Int(n_active))
+    )
+    return nothing
+end
+
+@kernel function _obstacle_fields_kernel!(
+        Bx, By, Bz, Ex, Ey, Ez, psi, o::_DevObstacle{FT}, lo, h, basis::GLLBasis{P},
+        delta::FT, is_conducting::Bool, decay_rate::FTF, ::Val{ND}
+    ) where {FT, P, FTF, ND}
+    I = @index(Global, Cartesian)
+    @inbounds begin
+        t = Tuple(I)
+        ξ = basis.ξ
+        x = _node_coord(lo[1], h[1], ξ, t[ND + 1], t[1])
+        y = _node_coord(lo[2], h[2], ξ, t[ND + 2], t[2])
+        z = ND == 3 ? _node_coord(lo[3], h[3], ξ, t[ND + 3], t[3]) : zero(FT)
+        d = _dev_distance(o, x, y, z)
+        if d < zero(FT)
+            depth = -d
+            chi = depth >= delta ? one(FTF) :
+                FTF(0.5) * (one(FTF) + cos(FTF(pi) * ((delta - depth) / delta)))
+            w = one(FTF) - chi
+            Ex[I] *= w
+            Ey[I] *= w
+            Ez[I] *= w
+            psi[I] *= w
+            if is_conducting
+                b_decay = exp(-decay_rate * chi)
+                Bx[I] *= b_decay
+                By[I] *= b_decay
+                Bz[I] *= b_decay
+            end
+        end
+    end
+end
+
+function _obstacle_fields_device!(F, obs, lo, h, basis, delta, is_conducting, decay_rate, nd)
+    _obstacle_fields_kernel!(get_backend(F[1]))(
+        F..., _dev_obstacle(obs), lo, h, basis, delta, is_conducting, decay_rate, nd; ndrange = size(F[1])
+    )
+    return nothing
 end
 
 end # module Obstacles

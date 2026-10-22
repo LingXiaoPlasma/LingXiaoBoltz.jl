@@ -380,10 +380,72 @@ of 1024. It is now `(P, P, P, P)` with a loop over `y`, like the 3D kernel.
 Device and CPU agree for the stage update, moments and limiter in 1D/2D/3D at `P = 3,4,5`; the worst
 relative error is 1.6e-14.
 
-**Not yet on the device:** the field solvers, Ohm's law, the CGL closure and the boundary/obstacle
-handling are written as host loops. A full `step!` with `CuArray`s stops with a scalar-indexing error
-in `spatial_derivative_gll!`. They are small (field-sized, not phase-space-sized) arrays, so porting
-them as kernels, or staging them through the host once per field solve, is the next step.
+### 7.1 Coupled `step!` on the device (M72)
+
+A full hybrid `step!` now runs on `CuArray`s, with scalar indexing disallowed:
+- the SBP-SAT derivatives and the generalized Ohm's law (isothermal and `:pe` closures) have
+  device kernels in `src/FieldKernels.jl`, written with the host loops' expressions in the same
+  order. On the KA CPU backend they match the host loops **bitwise** (`test/test_cpu_kernels.jl`);
+- the device moment reduction is now barrier-free: one work-item per spatial node and block sums
+  its `P³` velocity nodes. The old kernel let one work-item in `P³` do that sum while the rest
+  idled, which was 60 % of the GPU step; the new one is 15× faster.
+
+After 3–5 coupled steps, device and CPU agree to ≤ 3e-14 relative in `f`, `B`, `E` and `n`, in
+1D/2D/3D, for both steppers, with `Te = 0` and `Te = 0.5`. `test_gpu_backend.jl` checks this
+whenever a device is present.
+
+`benchmark/gpu_kernels.jl`, coupled `step!`, `P = 4`, three runs:
+
+| | native CPU (1 thread) | RTX 5070 | speedup |
+| :--- | ---: | ---: | ---: |
+| 2D3V `:ssprk3`, 4.2 M DOF | 123–128 ms | 15.8–19.2 ms | 7–8× |
+| 2D3V `:lowstorage_rk2`, 4.2 M DOF | 84–87 ms | 12.0–17.2 ms | 5–7× |
+| 3D3V `:ssprk3`, 7.1 M DOF | 225–235 ms | 21.8–28.0 ms | 8–11× |
+| 3D3V `:lowstorage_rk2`, 7.1 M DOF | 155–158 ms | 15.7–20.2 ms | 8–10× |
+
+The device times vary by about 30 % between runs; the card is shared with the WSL desktop.
+
+### 7.2 Fused Faraday subcycle (M72b)
+
+The table above was launch-bound: each SSP-RK3 Faraday stage issued separate derivative passes and
+broadcasts, about 570 launches per 3D step. On the device, a stage is now three kernels
+(`FieldKernels.subcycle_device!`):
+1. Ohm's law with the B and n derivatives evaluated in-kernel;
+2. the Faraday–GLM right-hand side;
+3. the SSP-RK3 combination for all fields.
+
+The right-hand side cannot fuse into the update, because it reads neighbouring nodes the update
+overwrites. On the KA CPU backend a full subcycle reproduces the host subcycler bitwise.
+
+| coupled `step!`, `P = 4`, RTX 5070 | before | fused | vs native CPU (1 thread) |
+| :--- | ---: | ---: | ---: |
+| launches per 3D3V step | 569 | 131 | |
+| 2D3V `:ssprk3`, 4.2 M DOF | 15.8–19.2 ms | 11.5–12.1 ms | 11× |
+| 3D3V `:ssprk3`, 7.1 M DOF | 21.8–28.0 ms | 15.9–17.4 ms | 14–15× |
+| 3D3V `:lowstorage_rk2`, 7.1 M DOF | 15.7–20.2 ms | 10.7–11.0 ms | 15× |
+
+### 7.3 Domain boundaries and obstacles on the device (M72c)
+
+The 1D/2D/3D domain boundaries (inflow, outflow, conducting wall, and the 1D reflecting wall) and the
+immersed obstacles (sphere, cylinder, ellipsoid; absorbing particles; conducting or dielectric
+fields) have device kernels.
+- **Isbits descriptors:** the boundary and obstacle specifications hold `Symbol`s, so they are
+  reduced to isbits descriptors before launch.
+- **Host scalars:** the global reductions (inflow normalisation, block counts) are computed on the
+  host once per call.
+- **Equivalence:** on the KA CPU backend every face type and obstacle shape reproduces the host
+  loops bitwise. The one exception is the inflow ghost Maxwellian, whose `exp` comes from POCL's math
+  library and differs by 1 ulp for some arguments; that check uses `rtol = 1e-14`.
+- **On the RTX 5070:**
+  - the lunar-wake setup (inflow/outflow box with a spherical Moon) agrees with the CPU after 5 steps
+    to ≤ 2e-14;
+  - `test_gpu_backend.jl` checks a 2D inflow/outflow box with a sphere, and a 3D box with
+    inflow/outflow/wall faces and an ellipsoid;
+  - the obstacle keywords of the hybrid and 3D multi-species steppers now accept any
+    `AbstractObstacle`; they previously accepted only `SphericalObstacle`.
+
+**Still host-only:** the `:cgl` and `:inertial` electron closures, which raise an `ArgumentError`
+with device arrays. The LTS, IMEX, Boris and collision steppers have not been tried on the device.
 
 ---
 

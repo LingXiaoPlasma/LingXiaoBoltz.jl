@@ -4,6 +4,9 @@ using KernelAbstractions
 using ..BasisGLL
 using ..Grids
 using ..Workspace: StepWorkspace, validate_electron_model, inertia_workspace!
+using ..FieldKernels: sbp_derivative_device!, ohm_device_1d!, ohm_device_nd!, require_host_closure,
+    subcycle_device!
+using ..KernelsVlasovCPU: _use_native_cpu
 
 export solve_fields_subcycled!, compute_ohm_electric_field!, cgl_pressure_divergence_1d!,
     spatial_derivative_gll!, faraday_rhs!,
@@ -27,6 +30,10 @@ function spatial_derivative_gll!(
     D = basis.D
     w_inv = basis.w_inv
     factor = FT(2 * dx_inv)
+    if !_use_native_cpu(dU, U)
+        sbp_derivative_device!(dU, U, basis, factor, periodic, Val(1), Val(1))
+        return nothing
+    end
 
     for ix in 1:Nx
         # Neighbor cell indices
@@ -196,6 +203,7 @@ function compute_ohm_electric_field!(
         u_bulk = nothing
     ) where {FTF}
     validate_electron_model(electron_model)
+    require_host_closure(electron_model, fields.Ex)
     electron_model === :inertial && !(electron_mass > 0.0) && throw(ArgumentError(
         "electron_model = :inertial requires electron_mass > 0"
     ))
@@ -243,6 +251,15 @@ function compute_ohm_electric_field!(
     ubx = u_bulk === nothing ? fields.ux : u_bulk[1]
     uby = u_bulk === nothing ? fields.uy : u_bulk[2]
     ubz = u_bulk === nothing ? fields.uz : u_bulk[3]
+
+    if !_use_native_cpu(fields.Ex, fields.n)
+        # Device arrays: same expressions as the loop below, one work-item per node.
+        ohm_device_1d!(
+            fields, (ubx, uby, ubz), dBy_dx, dBz_dx, dn_dx, B0_arr,
+            floor_val, Te_val, eta_val, electron_model === :pe
+        )
+        return nothing
+    end
 
     for ix in 1:Nx, α in 1:P
         n_safe = max(fields.n[α, ix], floor_val)
@@ -371,6 +388,17 @@ function solve_fields_subcycled!(
         Bz0 = work.B_sub[3]
         dBy = work.dRHS[2]
         dBz = work.dRHS[3]
+    end
+
+    if !_use_native_cpu(fields.Ex, fields.By) && electron_model in (:isothermal, :pe)
+        # Device arrays: three fused kernels per SSP-RK3 stage instead of ~10 launches
+        # (FieldKernels.subcycle_device!); same arithmetic as the loop below.
+        subcycle_device!(
+            fields, basis, dx_inv, dt_macro, n_sub,
+            (; Te, eta, n_floor, periodic, electron_model, B0_arr, u_bulk),
+            (By0, By0, Bz0, By0), (dBy, dBy, dBz, dBy), nothing
+        )
+        return nothing
     end
 
     inertial = electron_model === :inertial && electron_mass > 0.0

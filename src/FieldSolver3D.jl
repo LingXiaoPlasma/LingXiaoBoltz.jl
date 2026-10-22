@@ -5,6 +5,9 @@ using KernelAbstractions
 using ..BasisGLL
 using ..Grids3D
 using ..Workspace: StepWorkspace, validate_electron_model, inertia_workspace!
+using ..FieldKernels: sbp_derivative_device!, ohm_device_1d!, ohm_device_nd!, require_host_closure,
+    subcycle_device!
+using ..KernelsVlasovCPU: _use_native_cpu
 
 export spatial_derivative_gll_3d_x!,
     spatial_derivative_gll_3d_y!,
@@ -33,6 +36,10 @@ function spatial_derivative_gll_3d_x!(
     D = basis.D
     w_inv = basis.w_inv
     dx2 = FT(2 * dx_inv)
+    if !_use_native_cpu(du_dx, u)
+        sbp_derivative_device!(du_dx, u, basis, dx2, periodic, Val(3), Val(1))
+        return nothing
+    end
 
     for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx, az in 1:P, ay in 1:P
         ix_p = ix < Nx ? ix + 1 : (periodic ? 1 : 0)
@@ -82,6 +89,10 @@ function spatial_derivative_gll_3d_y!(
     D = basis.D
     w_inv = basis.w_inv
     dy2 = FT(2 * dy_inv)
+    if !_use_native_cpu(du_dy, u)
+        sbp_derivative_device!(du_dy, u, basis, dy2, periodic, Val(3), Val(2))
+        return nothing
+    end
 
     for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx, az in 1:P, ax in 1:P
         iy_p = iy < Ny ? iy + 1 : (periodic ? 1 : 0)
@@ -131,6 +142,10 @@ function spatial_derivative_gll_3d_z!(
     D = basis.D
     w_inv = basis.w_inv
     dz2 = FT(2 * dz_inv)
+    if !_use_native_cpu(du_dz, u)
+        sbp_derivative_device!(du_dz, u, basis, dz2, periodic, Val(3), Val(3))
+        return nothing
+    end
 
     for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx, ay in 1:P, ax in 1:P
         iz_p = iz < Nz ? iz + 1 : (periodic ? 1 : 0)
@@ -310,6 +325,7 @@ function compute_ohm_electric_field_3d!(
         u_bulk = nothing
     ) where {FTF}
     validate_electron_model(electron_model)
+    require_host_closure(electron_model, fields.Ex)
     electron_model === :inertial && !(electron_mass > 0.0) && throw(ArgumentError(
         "electron_model = :inertial requires electron_mass > 0"
     ))
@@ -374,6 +390,16 @@ function compute_ohm_electric_field_3d!(
     ubx = u_bulk === nothing ? fields.ux : u_bulk[1]
     uby = u_bulk === nothing ? fields.uy : u_bulk[2]
     ubz = u_bulk === nothing ? fields.uz : u_bulk[3]
+
+    if !_use_native_cpu(fields.Ex, fields.n)
+        # Device arrays: same expressions as the loop below, one work-item per node.
+        ohm_device_nd!(
+            fields, (ubx, uby, ubz), (B0x, B0y, B0z),
+            (dBz_dy, dBy_dz, dBx_dz, dBz_dx, dBy_dx, dBx_dy), (dn_dx, dn_dy, dn_dz),
+            floor_val, Te_val, eta_val, electron_model === :pe, Val(3)
+        )
+        return nothing
+    end
 
     for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx, az in 1:P, ay in 1:P, ax in 1:P
         n_val = fields.n[ax, ay, az, ix, iy, iz]
@@ -565,6 +591,17 @@ function solve_fields_subcycled_3d!(
     else
         Bx0, By0, Bz0, psi0 = work.B_sub
         dBx, dBy, dBz, dpsi = work.dRHS
+    end
+
+    if !_use_native_cpu(fields.Ex, fields.Bx) && electron_model in (:isothermal, :pe)
+        # Device arrays: three fused kernels per SSP-RK3 stage instead of ~27 launches
+        # (FieldKernels.subcycle_device!); same arithmetic as the loop below.
+        subcycle_device!(
+            fields, basis, grid, dt_macro, n_sub,
+            (; Te, eta, n_floor, periodic, electron_model, B0x, B0y, B0z, u_bulk),
+            (Bx0, By0, Bz0, psi0), (dBx, dBy, dBz, dpsi), post_stage_callback!
+        )
+        return nothing
     end
 
     inertial = electron_model === :inertial && electron_mass > 0.0

@@ -5,6 +5,8 @@ using ..BasisGLL
 using ..Grids
 using ..Grids2D: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V
 using ..Grids3D: PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V
+using KernelAbstractions
+using ..KernelsVlasovCPU: _use_native_cpu
 
 export BoundaryCondition1D, apply_boundary_conditions!,
     AbstractBoundaryCondition,
@@ -84,6 +86,9 @@ function apply_boundary_conditions!(
         grid::PhaseGrid1D3V{FT},
         bc::BoundaryCondition1D{FT}
     ) where {P, FTF, FT}
+    if !_use_native_cpu(pool.f, fields.By)
+        return _bc_1d_device!(fields, pool, basis, grid, bc)
+    end
     Nx = size(fields.By, 2)
     total_blocks = size(pool.block_coords, 2)
     coords = pool.block_coords
@@ -301,6 +306,9 @@ function apply_domain_boundaries_2d_fields!(
         fields::HybridFields2D{FTF},
         bcs::DomainBoundaries2D
     ) where {FTF}
+    if !_use_native_cpu(fields.Bx)
+        return _bc_2d_fields_device!(fields, bcs)
+    end
     Nx, Ny = size(fields.Bx, 3), size(fields.Bx, 4)
     # Node count per direction; the arrays carry it, so no basis argument is needed.
     P = size(fields.Bx, 1)
@@ -397,6 +405,9 @@ function apply_domain_boundaries_2d!(
         bcs::DomainBoundaries2D,
         n_active::Integer
     ) where {P, FTF, FT}
+    if !_use_native_cpu(pool.f, fields.Bx)
+        return _bc_2d_device!(fields, pool, basis, grid, bcs, n_active)
+    end
     Nx, Ny = size(fields.Bx, 3), size(fields.Bx, 4)
     ξ = basis.ξ
     coords = pool.block_coords
@@ -843,6 +854,9 @@ function apply_domain_boundaries_3d_fields!(
         fields::HybridFields3D{FTF},
         bcs::DomainBoundaries3D
     ) where {FTF}
+    if !_use_native_cpu(fields.Bx)
+        return _bc_3d_fields_device!(fields, bcs)
+    end
     Bx, By, Bz, psi = fields.Bx, fields.By, fields.Bz, fields.psi
     Ex, Ey, Ez = fields.Ex, fields.Ey, fields.Ez
     P = size(Bx, 1)
@@ -1032,6 +1046,9 @@ function _apply_particle_boundaries_3d!(
             bcs.z_min isa PeriodicBoundary && bcs.z_max isa PeriodicBoundary
         return nothing
     end
+    if !_use_native_cpu(pool.f)
+        return _bc_3d_particles_device!(pool, basis, grid, bcs, n_active)
+    end
 
     f = pool.f
     coords = pool.block_coords
@@ -1149,6 +1166,437 @@ function apply_domain_boundaries_3d!(
     ) where {P}
     apply_domain_boundaries_3d_fields!(fields, bcs)
     _apply_particle_boundaries_3d!(pool, basis, grid, bcs, n_active)
+    return nothing
+end
+
+# ==============================================================================
+# Device paths (Phase 14, M72).  The boundary specifications hold `Symbol`s and
+# abstract types, so each face is reduced to an isbits code before launch:
+#   0 periodic, 1 inflow, 2 outflow, 3 conducting wall  (1D: 3 = reflecting).
+# Every kernel reproduces its host loop's expressions node for node; on the KA CPU
+# backend the device paths agree with the host loops bitwise (test_cpu_kernels.jl).
+# The global reductions the host code performs (inflow normalisation, velocity
+# block counts) are computed on the host from a copy of `block_coords`, once per
+# call, and passed in as scalars.
+# ==============================================================================
+
+_face_code(::PeriodicBoundary) = 0
+_face_code(::InflowBoundary) = 1
+_face_code(::OutflowBoundary) = 2
+_face_code(::ConductingWallBoundary) = 3
+_face_code(s::Symbol) = s === :periodic ? 0 : s === :inflow ? 1 : s === :outflow ? 2 : s === :reflecting ? 3 : -1
+
+# Inflow parameters of a face as isbits values (zeros for non-inflow faces).
+_inflow_par(bc::InflowBoundary{FT}, ::Type{FT}) where {FT} = (bc.n0, bc.u0, bc.T0, bc.B1_ext)
+_inflow_par(_, ::Type{FT}) where {FT} = (zero(FT), zero(SVector{3, FT}), one(FT), zero(SVector{3, FT}))
+
+# ---- 1D -----------------------------------------------------------------------
+
+@kernel function _bc_1d_fields_kernel!(By, Bz, left::Int, right::Int, B_sw, ::Val{P}) where {P}
+    @inbounds begin
+        Nx = size(By, 2)
+        if left == 1
+            By[1, 1] = eltype(By)(B_sw[1])
+            Bz[1, 1] = eltype(Bz)(B_sw[2])
+        elseif left == 2
+            By[1, 1] = By[2, 1]
+            Bz[1, 1] = Bz[2, 1]
+        end
+        if right == 2 || right == 3
+            By[P, Nx] = By[P - 1, Nx]
+            Bz[P, Nx] = Bz[P - 1, Nx]
+        end
+    end
+end
+
+@kernel function _bc_1d_ghost_kernel!(
+        f_bc_left, f_bc_right, @Const(f), @Const(coords), left::Int, right::Int,
+        Nx::Int, nvx::Int, nvy::Int, vmin, dv, dv_inv, u_sw, vth2::FT, norm_const::FT,
+        basis::GLLBasis{P, FT}
+    ) where {P, FT}
+    vn, b = @index(Global, NTuple)
+    @inbounds begin
+        ξ = basis.ξ
+        β = (vn - 1) % P + 1; γ = ((vn - 1) ÷ P) % P + 1; δ = (vn - 1) ÷ (P * P) + 1
+        ix = Int(coords[1, b]); ivx = Int(coords[2, b]); ivy = Int(coords[3, b]); ivz = Int(coords[4, b])
+        if ix == 1 && left != 0
+            if left == 1
+                vx = vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
+                vy = vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
+                vz = vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
+                if vx > zero(FT)
+                    dist2 = (vx - u_sw[1])^2 + (vy - u_sw[2])^2 + (vz - u_sw[3])^2
+                    f_bc_left[β, γ, δ, b] = norm_const * exp(-dist2 / vth2)
+                else
+                    f_bc_left[β, γ, δ, b] = zero(FT)
+                end
+            elseif left == 2
+                f_bc_left[β, γ, δ, b] = f[β, γ, δ, 1, b]
+            end
+        end
+        if ix == Nx && right != 0
+            if right == 2
+                f_bc_right[β, γ, δ, b] = f[β, γ, δ, P, b]
+            elseif right == 3
+                vx = vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
+                if vx < zero(FT)
+                    target_vx = -vx
+                    s = (target_vx - vmin[1]) * dv_inv[1]
+                    if zero(FT) <= s <= FT(nvx)
+                        target_ivx = clamp(floor(Int, s) + 1, 1, nvx)
+                        xi_loc = clamp(FT(2) * (s - FT(target_ivx - 1)) - one(FT), -one(FT), one(FT))
+                        wts = _lagrange_weights(ξ, xi_loc)
+                        b_target = Nx + Nx * ((target_ivx - 1) + nvx * ((ivy - 1) + nvy * (ivz - 1)))
+                        f_val = zero(FT)
+                        for k in 1:P
+                            f_val += wts[k] * f[k, γ, δ, P, b_target]
+                        end
+                        f_bc_right[β, γ, δ, b] = max(zero(FT), f_val)
+                    else
+                        f_bc_right[β, γ, δ, b] = zero(FT)
+                    end
+                else
+                    f_bc_right[β, γ, δ, b] = f[β, γ, δ, P, b]
+                end
+            end
+        end
+    end
+end
+
+function _bc_1d_device!(fields, pool, basis::GLLBasis{P, FT}, grid, bc) where {P, FT}
+    be = get_backend(pool.f)
+    left, right = _face_code(bc.left), _face_code(bc.right)
+    _bc_1d_fields_kernel!(be)(fields.By, fields.Bz, left, right, bc.B_sw, Val(P); ndrange = 1)
+    coords_h = Array(pool.block_coords)
+    nvx = Int(maximum(@view coords_h[2, :])); nvy = Int(maximum(@view coords_h[3, :]))
+    vth2 = FT(2) * bc.vth_sw^2
+    norm_const = FT(bc.n_sw / ((2 * π * bc.vth_sw^2)^1.5))
+    _bc_1d_ghost_kernel!(be)(
+        pool.f_bc_left, pool.f_bc_right, pool.f, pool.block_coords, left, right,
+        size(fields.By, 2), nvx, nvy, grid.vmin, grid.dv, grid.dv_inv, bc.u_sw, vth2, norm_const, basis;
+        ndrange = (P^3, size(pool.block_coords, 2))
+    )
+    return nothing
+end
+
+# ---- 2D -----------------------------------------------------------------------
+
+# One work-item per face node: (ay, iy) on x faces, (ax, ix) on y faces.  The four
+# faces are applied in the host order (x_min, x_max, y_min, y_max) by four launches,
+# because the corner nodes are written by both an x and a y face.
+@kernel function _bc_2d_face_kernel!(Bx, By, Bz, Ez, Ey, code::Int, b1, ez_inflow, ::Val{FACE}) where {FACE}
+    a, e = @index(Global, NTuple)
+    @inbounds begin
+        FTF = eltype(Bx)
+        P = size(Bx, 1); hi = size(Bx, 2)
+        Nx, Ny = size(Bx, 3), size(Bx, 4)
+        if FACE == 1        # x_min: node (1, a, 1, e)
+            if code == 1
+                Bx[1, a, 1, e] = FTF(b1[1]); By[1, a, 1, e] = FTF(b1[2]); Bz[1, a, 1, e] = FTF(b1[3])
+                Ez[1, a, 1, e] = ez_inflow
+            elseif code == 2
+                Bx[1, a, 1, e] = Bx[2, a, 1, e]; By[1, a, 1, e] = By[2, a, 1, e]; Bz[1, a, 1, e] = Bz[2, a, 1, e]
+            end
+        elseif FACE == 2    # x_max: node (hi, a, Nx, e)
+            if code == 1
+                Bx[hi, a, Nx, e] = FTF(b1[1]); By[hi, a, Nx, e] = FTF(b1[2]); Bz[hi, a, Nx, e] = FTF(b1[3])
+            elseif code == 2
+                Bx[hi, a, Nx, e] = Bx[hi - 1, a, Nx, e]; By[hi, a, Nx, e] = By[hi - 1, a, Nx, e]
+                Bz[hi, a, Nx, e] = Bz[hi - 1, a, Nx, e]
+            elseif code == 3
+                Bx[hi, a, Nx, e] = zero(FTF)
+                By[hi, a, Nx, e] = By[hi - 1, a, Nx, e]
+                Bz[hi, a, Nx, e] = Bz[hi - 1, a, Nx, e]
+                Ey[hi, a, Nx, e] = zero(FTF)
+                Ez[hi, a, Nx, e] = zero(FTF)
+            end
+        elseif FACE == 3    # y_min: node (a, 1, e, 1)
+            if code == 1
+                Bx[a, 1, e, 1] = FTF(b1[1]); By[a, 1, e, 1] = FTF(b1[2]); Bz[a, 1, e, 1] = FTF(b1[3])
+            elseif code == 2
+                Bx[a, 1, e, 1] = Bx[a, 2, e, 1]; By[a, 1, e, 1] = By[a, 2, e, 1]; Bz[a, 1, e, 1] = Bz[a, 2, e, 1]
+            end
+        else                # y_max: node (a, hi, e, Ny)
+            if code == 1
+                Bx[a, hi, e, Ny] = FTF(b1[1]); By[a, hi, e, Ny] = FTF(b1[2]); Bz[a, hi, e, Ny] = FTF(b1[3])
+            elseif code == 2
+                Bx[a, hi, e, Ny] = Bx[a, hi - 1, e, Ny]; By[a, hi, e, Ny] = By[a, hi - 1, e, Ny]
+                Bz[a, hi, e, Ny] = Bz[a, hi - 1, e, Ny]
+            end
+        end
+    end
+end
+
+function _bc_2d_fields_device!(fields, bcs)
+    be = get_backend(fields.Bx)
+    FTF = eltype(fields.Bx)
+    P = size(fields.Bx, 1); Nx, Ny = size(fields.Bx, 3), size(fields.Bx, 4)
+    for (face, bc, n) in ((1, bcs.x_min, Ny), (2, bcs.x_max, Ny), (3, bcs.y_min, Nx), (4, bcs.y_max, Nx))
+        code = _face_code(bc)
+        code == 0 && continue
+        # x_max supports inflow/outflow/wall; the others inflow/outflow (host semantics).
+        (face != 2 && code == 3) && continue
+        b1 = code == 1 ? bc.B1_ext : zero(SVector{3, FTF})
+        ez = (face == 1 && code == 1) ? -FTF(bc.u0[1] * bc.B1_ext[2] - bc.u0[2] * bc.B1_ext[1]) : zero(FTF)
+        _bc_2d_face_kernel!(be)(fields.Bx, fields.By, fields.Bz, fields.Ez, fields.Ey, code, b1, ez, Val(face); ndrange = (P, n))
+    end
+    return nothing
+end
+
+@kernel function _bc_2d_ghost_kernel!(
+        fxl, fxr, fyl, fyr, @Const(f), @Const(coords), codes, Nx::Int, Ny::Int,
+        vmin, dv, par_l, par_r, norm_l::FT, norm_r::FT, basis::GLLBasis{P, FT}
+    ) where {P, FT}
+    vn, a, b = @index(Global, NTuple)
+    @inbounds begin
+        ξ = basis.ξ
+        β = (vn - 1) % P + 1; γ = ((vn - 1) ÷ P) % P + 1; δ = (vn - 1) ÷ (P * P) + 1
+        ix = Int(coords[1, b]); iy = Int(coords[2, b])
+        ivx = Int(coords[3, b]); ivy = Int(coords[4, b]); ivz = Int(coords[5, b])
+        # x faces (a = ay)
+        if ix == 1 && codes[1] != 0
+            if codes[1] == 1
+                u0 = par_l[2]; vth2 = FT(2) * par_l[3]
+                vx = vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
+                vy = vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
+                vz = vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
+                if vx > zero(FT)
+                    dist2 = (vx - u0[1])^2 + (vy - u0[2])^2 + (vz - u0[3])^2
+                    fxl[β, γ, δ, a, b] = norm_l * exp(-dist2 / vth2)
+                else
+                    fxl[β, γ, δ, a, b] = zero(FT)
+                end
+            elseif codes[1] == 2
+                fxl[β, γ, δ, a, b] = f[β, γ, δ, 1, a, b]
+            end
+        end
+        if ix == Nx && codes[2] != 0
+            if codes[2] == 1
+                u0 = par_r[2]; vth2 = FT(2) * par_r[3]
+                vx = vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
+                vy = vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
+                vz = vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
+                if vx < zero(FT)
+                    dist2 = (vx - u0[1])^2 + (vy - u0[2])^2 + (vz - u0[3])^2
+                    fxr[β, γ, δ, a, b] = norm_r * exp(-dist2 / vth2)
+                else
+                    fxr[β, γ, δ, a, b] = zero(FT)
+                end
+            elseif codes[2] == 2
+                fxr[β, γ, δ, a, b] = f[β, γ, δ, P, a, b]
+            end
+        end
+        # y faces (a = ax): outflow only, as on the host
+        if iy == 1 && codes[3] == 2
+            fyl[β, γ, δ, a, b] = f[β, γ, δ, a, 1, b]
+        end
+        if iy == Ny && codes[4] == 2
+            fyr[β, γ, δ, a, b] = f[β, γ, δ, a, P, b]
+        end
+    end
+end
+
+# Host-side inflow normalisation for the 2D x faces (the host loop's expression).
+function _inflow_norm_2d(bc::InflowBoundary, grid, basis::GLLBasis{P, FT}, Nvx, Nvy, Nvz) where {P, FT}
+    ξ = basis.ξ
+    n0 = bc.n0; u0 = bc.u0; T0 = bc.T0; vth2 = FT(2) * T0
+    qx = zero(FT)
+    for ivx in 1:Nvx, β in 1:P
+        vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
+        qx += basis.w[β] * exp(-(vx - u0[1])^2 / vth2)
+    end
+    qx *= FT(0.5) * grid.dv[1]
+    qy = zero(FT)
+    for ivy in 1:Nvy, γ in 1:P
+        vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
+        qy += basis.w[γ] * exp(-(vy - u0[2])^2 / vth2)
+    end
+    qy *= FT(0.5) * grid.dv[2]
+    qz = zero(FT)
+    for ivz in 1:Nvz, δ in 1:P
+        vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
+        qz += basis.w[δ] * exp(-(vz - u0[3])^2 / vth2)
+    end
+    qz *= FT(0.5) * grid.dv[3]
+    q_prod = qx * qy * qz
+    return q_prod > 1.0e-12 ? FT(n0 / q_prod) : FT(n0 / ((2 * π * T0)^1.5))
+end
+_inflow_norm_2d(_, grid, basis::GLLBasis{P, FT}, args...) where {P, FT} = zero(FT)
+
+function _bc_2d_device!(fields, pool, basis::GLLBasis{P, FT}, grid, bcs, n_active) where {P, FT}
+    _bc_2d_fields_device!(fields, bcs)
+    codes = (_face_code(bcs.x_min), _face_code(bcs.x_max), _face_code(bcs.y_min), _face_code(bcs.y_max))
+    all(==(0), codes) && return nothing
+    coords_h = Array(@view pool.block_coords[:, 1:n_active])
+    Nvx = maximum(@view coords_h[3, :]); Nvy = maximum(@view coords_h[4, :]); Nvz = maximum(@view coords_h[5, :])
+    norm_l = _inflow_norm_2d(bcs.x_min, grid, basis, Nvx, Nvy, Nvz)
+    norm_r = _inflow_norm_2d(bcs.x_max, grid, basis, Nvx, Nvy, Nvz)
+    Nx, Ny = size(fields.Bx, 3), size(fields.Bx, 4)
+    _bc_2d_ghost_kernel!(get_backend(pool.f))(
+        pool.f_bc_x_left, pool.f_bc_x_right, pool.f_bc_y_left, pool.f_bc_y_right, pool.f, pool.block_coords,
+        codes, Nx, Ny, grid.vmin, grid.dv, _inflow_par(bcs.x_min, FT), _inflow_par(bcs.x_max, FT),
+        norm_l, norm_r, basis; ndrange = (P^3, P, n_active)
+    )
+    return nothing
+end
+
+# ---- 3D -----------------------------------------------------------------------
+
+# Field faces.  AX is the normal axis (1 x, 2 y, 3 z), HI selects the high face.  One
+# work-item per face node (two tangential node indices, two tangential element
+# indices); the six faces are launched in the host order.
+@kernel function _bc_3d_face_kernel!(Bx, By, Bz, Ex, Ey, Ez, psi, code::Int, b1, e1, e2, ::Val{AX}, ::Val{HI}) where {AX, HI}
+    a1, a2, e1i, e2i = @index(Global, NTuple)
+    @inbounds begin
+        FTF = eltype(Bx)
+        P = size(Bx, 1)
+        Nax = size(Bx, 3 + AX)
+        nf = HI ? P : 1                 # face node
+        ni = HI ? P - 1 : 2             # adjacent interior node
+        ef = HI ? Nax : 1               # face element
+        # Build the 6-tuple index with the normal slots set to (node, element).
+        tan = AX == 1 ? (0, a1, a2, 0, e1i, e2i) : AX == 2 ? (a1, 0, a2, e1i, 0, e2i) : (a1, a2, 0, e1i, e2i, 0)
+        If = CartesianIndex(Base.setindex(Base.setindex(tan, nf, AX), ef, 3 + AX))
+        Ii = CartesianIndex(Base.setindex(Base.setindex(tan, ni, AX), ef, 3 + AX))
+        Bn = AX == 1 ? Bx : AX == 2 ? By : Bz          # normal B component
+        if code == 1
+            Bx[If] = FTF(b1[1]); By[If] = FTF(b1[2]); Bz[If] = FTF(b1[3])
+            # tangential E pinned to -u0 × B1 (e1, e2 in the host's component order)
+            if AX == 1
+                Ey[If] = e1; Ez[If] = e2
+            elseif AX == 2
+                Ex[If] = e1; Ez[If] = e2
+            else
+                Ex[If] = e1; Ey[If] = e2
+            end
+        elseif code == 2 || code == 3
+            wall = code == 3
+            Bx[If] = (wall && AX == 1) ? zero(FTF) : Bx[Ii]
+            By[If] = (wall && AX == 2) ? zero(FTF) : By[Ii]
+            Bz[If] = (wall && AX == 3) ? zero(FTF) : Bz[Ii]
+            psi[If] = psi[Ii]
+            if wall
+                if AX == 1
+                    Ey[If] = zero(FTF); Ez[If] = zero(FTF)
+                elseif AX == 2
+                    Ex[If] = zero(FTF); Ez[If] = zero(FTF)
+                else
+                    Ex[If] = zero(FTF); Ey[If] = zero(FTF)
+                end
+            end
+        end
+    end
+end
+
+function _bc_3d_fields_device!(fields, bcs)
+    be = get_backend(fields.Bx)
+    FTF = eltype(fields.Bx)
+    F = (fields.Bx, fields.By, fields.Bz, fields.Ex, fields.Ey, fields.Ez, fields.psi)
+    P = size(fields.Bx, 1); N = (size(fields.Bx, 4), size(fields.Bx, 5), size(fields.Bx, 6))
+    for (ax, hi, bc) in ((1, false, bcs.x_min), (1, true, bcs.x_max), (2, false, bcs.y_min),
+                         (2, true, bcs.y_max), (3, false, bcs.z_min), (3, true, bcs.z_max))
+        code = _face_code(bc)
+        code == 0 && continue
+        b1 = code == 1 ? bc.B1_ext : zero(SVector{3, FTF})
+        e1, e2 = zero(FTF), zero(FTF)
+        if code == 1
+            u0 = bc.u0
+            ex = -FTF(u0[2] * b1[3] - u0[3] * b1[2])
+            ey = -FTF(u0[3] * b1[1] - u0[1] * b1[3])
+            ez = -FTF(u0[1] * b1[2] - u0[2] * b1[1])
+            e1, e2 = ax == 1 ? (ey, ez) : ax == 2 ? (ex, ez) : (ex, ey)
+        end
+        tN = ax == 1 ? (N[2], N[3]) : ax == 2 ? (N[1], N[3]) : (N[1], N[2])
+        _bc_3d_face_kernel!(be)(F..., code, b1, e1, e2, Val(ax), Val(hi); ndrange = (P, P, tN[1], tN[2]))
+    end
+    return nothing
+end
+
+# Distribution-function ghost planes.  One work-item per (velocity node, face node pair,
+# block); each face is handled by the work-items of the blocks touching it, using the
+# same per-node expressions as `_ghost_plane_{inflow,outflow,wall}!`.
+@kernel function _bc_3d_ghost_kernel!(
+        bufs, @Const(f), @Const(coords), codes, N, nv, nblocks::Int, vmin, dv, dv_inv,
+        pars, norms, basis::GLLBasis{P, FT}
+    ) where {P, FT}
+    vn, t, b = @index(Global, NTuple)
+    @inbounds begin
+        ξ = basis.ξ
+        β = (vn - 1) % P + 1; γ = ((vn - 1) ÷ P) % P + 1; δ = (vn - 1) ÷ (P * P) + 1
+        p1 = (t - 1) % P + 1; p2 = (t - 1) ÷ P + 1
+        ix = Int(coords[1, b]); iy = Int(coords[2, b]); iz = Int(coords[3, b])
+        ivx = Int(coords[4, b]); ivy = Int(coords[5, b]); ivz = Int(coords[6, b])
+        iv = (ivx, ivy, ivz)
+        el = (ix, iy, iz)
+        for k in 1:6
+            ax = (k + 1) ÷ 2
+            hi = iseven(k)
+            code = codes[k]
+            (code == 0 || el[ax] != (hi ? N[ax] : 1)) && continue
+            buf = bufs[k]
+            face = hi ? P : 1
+            # spatial index with the normal slot = face node
+            sp = ax == 1 ? (face, p1, p2) : ax == 2 ? (p1, face, p2) : (p1, p2, face)
+            vidx = (β, γ, δ)
+            vn_node = vidx[ax]
+            v_n = vmin[ax] + dv[ax] * (FT(iv[ax] - 1) + (ξ[vn_node] + one(FT)) * FT(0.5))
+            if code == 2
+                buf[β, γ, δ, p1, p2, b] = f[β, γ, δ, sp..., b]
+            elseif code == 1
+                par = pars[k]; u0 = par[2]; inv2T = one(FT) / (FT(2) * par[3])
+                v0 = (vmin[1] + dv[1] * FT(ivx - 1), vmin[2] + dv[2] * FT(ivy - 1), vmin[3] + dv[3] * FT(ivz - 1))
+                h = (FT(0.5) * dv[1], FT(0.5) * dv[2], FT(0.5) * dv[3])
+                vx = v0[1] + h[1] * (ξ[β] + one(FT))
+                vy = v0[2] + h[2] * (ξ[γ] + one(FT))
+                vz = v0[3] + h[3] * (ξ[δ] + one(FT))
+                vnorm = ax == 1 ? vx : ax == 2 ? vy : vz
+                if (hi ? vnorm < zero(FT) : vnorm > zero(FT))
+                    d2 = (vx - u0[1])^2 + (vy - u0[2])^2 + (vz - u0[3])^2
+                    buf[β, γ, δ, p1, p2, b] = norms[k] * exp(-d2 * inv2T)
+                else
+                    buf[β, γ, δ, p1, p2, b] = zero(FT)
+                end
+            else    # conducting wall: specular reflection
+                v0n = vmin[ax] + dv[ax] * FT(iv[ax] - 1)
+                hn = FT(0.5) * dv[ax]
+                vnn = v0n + hn * (ξ[vn_node] + one(FT))
+                incoming = hi ? vnn < zero(FT) : vnn > zero(FT)
+                if incoming
+                    val = zero(FT)
+                    ivt, xl = _mirror_cell(-vnn, vmin[ax], dv_inv[ax], nv[ax])
+                    if ivt != 0
+                        ivr = Base.setindex(iv, ivt, ax)
+                        bt = _block_index(N[1], N[2], N[3], nv[1], nv[2], nv[3], ix, iy, iz, ivr[1], ivr[2], ivr[3])
+                        if bt <= nblocks && coords[4, bt] == ivr[1] && coords[5, bt] == ivr[2] && coords[6, bt] == ivr[3]
+                            wts = _lagrange_weights(ξ, xl)
+                            for kk in 1:P
+                                vk = Base.setindex(vidx, kk, ax)
+                                val += wts[kk] * f[vk..., sp..., bt]
+                            end
+                        end
+                    end
+                    buf[β, γ, δ, p1, p2, b] = max(zero(FT), val)
+                else
+                    buf[β, γ, δ, p1, p2, b] = f[β, γ, δ, sp..., b]
+                end
+            end
+        end
+    end
+end
+
+function _bc_3d_particles_device!(pool, basis::GLLBasis{P, FT}, grid, bcs, n_active) where {P, FT}
+    faces = (bcs.x_min, bcs.x_max, bcs.y_min, bcs.y_max, bcs.z_min, bcs.z_max)
+    codes = map(_face_code, faces)
+    coords_h = Array(@view pool.block_coords[:, 1:n_active])
+    N = (Int(maximum(@view coords_h[1, :])), Int(maximum(@view coords_h[2, :])), Int(maximum(@view coords_h[3, :])))
+    nv = (Int(maximum(@view coords_h[4, :])), Int(maximum(@view coords_h[5, :])), Int(maximum(@view coords_h[6, :])))
+    norms = map(bc -> bc isa InflowBoundary ? _inflow_norm(bc, grid, basis, nv...) : zero(FT), faces)
+    pars = map(bc -> _inflow_par(bc, FT), faces)
+    bufs = (pool.f_bc_x_left, pool.f_bc_x_right, pool.f_bc_y_left, pool.f_bc_y_right, pool.f_bc_z_left, pool.f_bc_z_right)
+    _bc_3d_ghost_kernel!(get_backend(pool.f))(
+        bufs, pool.f, pool.block_coords, codes, N, nv, size(pool.block_coords, 2),
+        grid.vmin, grid.dv, grid.dv_inv, pars, norms, basis; ndrange = (P^3, P * P, n_active)
+    )
     return nothing
 end
 

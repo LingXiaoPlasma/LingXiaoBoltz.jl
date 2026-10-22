@@ -234,3 +234,181 @@ _stage_1d(sim, dest) = vlasov_dg_stage_update!(
     @test isapprox(a.pool.f, b.pool.f; rtol = 1.0e-13)
     @test isapprox(a.fields.By, b.fields.By; rtol = 1.0e-13)
 end
+
+# ------------------------------------------------------------------------------
+# Device field kernels (M72).  `_FORCE_KA_CPU[] = true` sends the field operators
+# through the device kernels of `FieldKernels` on the KA CPU backend, so they are
+# checked against the host loops without a GPU.
+# ------------------------------------------------------------------------------
+
+function _ohm_both(sim, ohm!; Te = 0.5, eta = 0.01)
+    F = sim.fields
+    rng = Xoshiro(31)
+    for nm in propertynames(F)
+        a = getproperty(F, nm)
+        a isa AbstractArray || continue
+        a .= nm === :n ? 1 .+ 0.3 .* rand(rng, size(a)...) : 0.3 .* (rand(rng, size(a)...) .- 0.5)
+    end
+    run(force) = _with_ka(force) do
+        ohm!(F; Te, eta)
+        map(copy, (F.Ex, F.Ey, F.Ez))
+    end
+    return run(true), run(false)
+end
+
+@testset "Device field kernels == host field loops" begin
+    for P in (3, 4)
+        s1 = _random_1d(P)
+        ka, host = _ohm_both(s1, (F; kw...) -> compute_ohm_electric_field!(F, s1.basis, s1.grid.dx_inv; kw...))
+        @test all(ka .== host)
+
+        s2 = _random_2d(P)
+        ka, host = _ohm_both(s2, (F; kw...) -> compute_ohm_electric_field_2d!(F, s2.basis, s2.grid.dx_inv, s2.grid.dy_inv; kw...))
+        @test all(ka .== host)
+
+        s3 = _random_3d(P)
+        ka, host = _ohm_both(s3, (F; kw...) -> compute_ohm_electric_field_3d!(F, s3.basis, s3.grid.dx_inv, s3.grid.dy_inv, s3.grid.dz_inv; kw...))
+        @test all(ka .== host)
+
+        # Non-periodic SBP derivative, all axes.
+        for (sim, derivs) in (
+                (s2, (VlasovDG.FieldSolver2D.spatial_derivative_gll_2d_x!, VlasovDG.FieldSolver2D.spatial_derivative_gll_2d_y!)),
+                (s3, (VlasovDG.FieldSolver3D.spatial_derivative_gll_3d_x!, VlasovDG.FieldSolver3D.spatial_derivative_gll_3d_y!,
+                    VlasovDG.FieldSolver3D.spatial_derivative_gll_3d_z!)),
+            )
+            u = sim.fields.By
+            for d! in derivs, periodic in (true, false)
+                a, b = similar(u), similar(u)
+                _with_ka(() -> d!(a, u, sim.basis, 3.0; periodic), true)
+                _with_ka(() -> d!(b, u, sim.basis, 3.0; periodic), false)
+                @test a == b
+            end
+        end
+    end
+
+    # Closures without a device implementation fail clearly, not with scalar indexing.
+    @test VlasovDG.FieldKernels.require_host_closure(:cgl, zeros(2)) === nothing
+    @test_throws ArgumentError VlasovDG.FieldKernels.require_host_closure(:cgl, view(zeros(4), 1:2))
+end
+
+# Fused device subcycler (M72): forced onto the KA CPU backend, a whole Faraday
+# subcycle must reproduce the host loops bitwise, with and without Te and :pe.
+@testset "Fused device subcycler == host subcycler (bitwise)" begin
+    for (sim, sub!) in (
+            (_random_1d(4), (s; kw...) -> solve_fields_subcycled!(s.fields, s.basis, s.grid.dx_inv, 0.01; n_sub = 3, kw...)),
+            (_random_2d(4), (s; kw...) -> solve_fields_subcycled_2d!(s.fields, s.basis, s.grid, 0.01; n_sub = 3, kw...)),
+            (_random_3d(4), (s; kw...) -> solve_fields_subcycled_3d!(s.fields, s.basis, s.grid, 0.01; n_sub = 3, kw...)),
+        ), kw in ((; Te = 0.0), (; Te = 0.5, eta = 0.02), (; electron_model = :pe, Te = 0.5)), periodic in (true, false)
+        F = sim.fields
+        rng = Xoshiro(41)
+        for nm in propertynames(F)
+            a = getproperty(F, nm)
+            a isa AbstractArray || continue
+            a .= nm === :n ? 1 .+ 0.3 .* rand(rng, size(a)...) : 0.2 .* (rand(rng, size(a)...) .- 0.5)
+        end
+        init = Dict(nm => copy(getproperty(F, nm)) for nm in propertynames(F) if getproperty(F, nm) isa AbstractArray)
+        run(force) = _with_ka(force) do
+            for (nm, v) in init
+                copyto!(getproperty(F, nm), v)
+            end
+            sub!(sim; periodic, kw...)
+            Dict(nm => copy(getproperty(F, nm)) for nm in keys(init))
+        end
+        ka, host = run(true), run(false)
+        @test all(ka[k] == host[k] for k in keys(init))
+    end
+end
+
+# ------------------------------------------------------------------------------
+# Device boundary and obstacle kernels (M72): forced onto the KA CPU backend they
+# must reproduce the host loops for every face type and obstacle shape — bitwise,
+# except the inflow Maxwellian's `exp` (see `_ka_vs_host`).
+# ------------------------------------------------------------------------------
+
+function _snapshot(sim)
+    out = Dict{Symbol, Any}()
+    for nm in propertynames(sim.fields)
+        a = getproperty(sim.fields, nm)
+        a isa AbstractArray && (out[nm] = copy(a))
+    end
+    for nm in propertynames(sim.pool)
+        a = getproperty(sim.pool, nm)
+        (a isa AbstractArray && eltype(a) <: AbstractFloat) && (out[Symbol(:pool_, nm)] = copy(a))
+    end
+    return out
+end
+
+function _restore!(sim, snap)
+    for (k, v) in snap
+        s = string(k)
+        dst = startswith(s, "pool_") ? getproperty(sim.pool, Symbol(s[6:end])) : getproperty(sim.fields, k)
+        copyto!(dst, v)
+    end
+end
+
+# `rtol = 0` demands bitwise equality.  Only the inflow ghost Maxwellian gets
+# `rtol = 1e-14`: its `exp` runs in POCL's math library on the KA CPU backend, which
+# differs from Julia's by 1 ulp for some arguments (a device math library can too).
+# The obstacle ramp (`cos`, `exp`) happens to be bitwise and is tested as such.
+function _ka_vs_host(sim, op!; rtol = 0.0)
+    init = _snapshot(sim)
+    run(force) = (_restore!(sim, init); _with_ka(op!, force); _snapshot(sim))
+    a, b = run(true), run(false)
+    _restore!(sim, init)
+    same(x, y) = rtol == 0 ? x == y : isapprox(x, y; rtol, atol = rtol * max(maximum(abs, y), eps()))
+    return all(same(a[k], b[k]) for k in keys(init))
+end
+
+@testset "Device boundary kernels == host loops (bitwise)" begin
+    inflow = InflowBoundary(; n0 = 1.2, u0 = (0.8, 0.1, -0.05), T0 = 0.4, B1_ext = (0.1, -0.2, 0.3))
+    faces = (PeriodicBoundary(), inflow, OutflowBoundary(), ConductingWallBoundary())
+
+    # 1D: every left/right combination.
+    for left in (:periodic, :inflow, :outflow), right in (:periodic, :outflow, :reflecting)
+        sim = _random_1d(4; periodic = false)
+        bc = BoundaryCondition1D(; left, right, n_sw = 1.1, u_sw = (0.7, 0.0, 0.1), vth_sw = 0.6, B_sw = (0.2, -0.1))
+        @test _ka_vs_host(sim, () -> VlasovDG.Boundaries.apply_boundary_conditions!(sim.fields, sim.pool, sim.basis, sim.grid, bc);
+            rtol = left === :inflow ? 1.0e-14 : 0.0)
+    end
+
+    # 2D: each face type on each face (others periodic), plus a magnetosphere-like mix.
+    cases2 = Any[DomainBoundaries2D(; x_min = fc) for fc in faces[2:3]]
+    append!(cases2, [DomainBoundaries2D(; x_max = fc) for fc in faces[2:4]])
+    append!(cases2, [DomainBoundaries2D(; y_min = fc, y_max = fc) for fc in faces[2:3]])
+    push!(cases2, DomainBoundaries2D(; x_min = inflow, x_max = OutflowBoundary(), y_min = OutflowBoundary(), y_max = OutflowBoundary()))
+    for bcs in cases2
+        sim = _random_2d(4; seed = 3)
+        has_inflow = any(fc -> fc isa InflowBoundary, (bcs.x_min, bcs.x_max, bcs.y_min, bcs.y_max))
+        @test _ka_vs_host(sim, () -> apply_domain_boundaries_2d!(sim.fields, sim.pool, sim.basis, sim.grid, bcs, size(sim.pool.f, 6));
+            rtol = has_inflow ? 1.0e-14 : 0.0)
+    end
+
+    # 3D: each face type on each of the six faces, plus an all-wall box.
+    names3 = (:x_min, :x_max, :y_min, :y_max, :z_min, :z_max)
+    for nm in names3, fc in faces[2:4]
+        bcs = DomainBoundaries3D(; NamedTuple{(nm,)}((fc,))...)
+        sim = _random_3d(4; seed = 5, periodic = false)
+        @test _ka_vs_host(sim, () -> apply_domain_boundaries_3d!(sim.fields, sim.pool, sim.basis, sim.grid, bcs, size(sim.pool.f, 7));
+            rtol = fc isa InflowBoundary ? 1.0e-14 : 0.0)
+    end
+    walls = DomainBoundaries3D(; NamedTuple{names3}(ntuple(_ -> ConductingWallBoundary(), 6))...)
+    sim = _random_3d(3; seed = 6, periodic = false)
+    @test _ka_vs_host(sim, () -> apply_domain_boundaries_3d!(sim.fields, sim.pool, sim.basis, sim.grid, walls, size(sim.pool.f, 7)))
+end
+
+@testset "Device obstacle kernels == host loops (bitwise)" begin
+    shapes = (
+        SphericalObstacle(; center = (0.5, 0.5, 0.5), radius = 0.3),
+        SphericalObstacle(; center = (0.5, 0.5, 0.5), radius = 0.3, field_bc = :dielectric),
+        CylindricalObstacle(; center = (0.5, 0.5, 0.5), radius = 0.25, axis = :y),
+        EllipsoidalObstacle(; center = (0.5, 0.5, 0.5), semi_axes = (0.35, 0.25, 0.3)),
+    )
+    for obs in shapes
+        s2 = _random_2d(4; seed = 7)
+        @test _ka_vs_host(s2, () -> apply_obstacle_particles_2d!(s2.pool, obs, s2.grid, s2.basis, size(s2.pool.f, 6)))
+        @test _ka_vs_host(s2, () -> apply_obstacle_fields_2d!(s2.fields, obs, s2.grid, s2.basis))
+        s3 = _random_3d(4; seed = 8)
+        @test _ka_vs_host(s3, () -> apply_obstacle_particles_3d!(s3.pool, obs, s3.grid, s3.basis, size(s3.pool.f, 7)))
+        @test _ka_vs_host(s3, () -> apply_obstacle_fields_3d!(s3.fields, obs, s3.grid, s3.basis))
+    end
+end

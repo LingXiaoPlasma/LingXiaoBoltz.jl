@@ -1,5 +1,5 @@
 # ==============================================================================
-# Phase 14, Milestone 71 — CUDA device vs CPU agreement and timing
+# Phase 14, Milestones 71/72 — CUDA device vs CPU agreement and timing
 #
 #   julia --project=test/gpu benchmark/gpu_kernels.jl
 #
@@ -10,8 +10,9 @@
 # the CPU result on random data and reports the relative error; then it times the
 # fused stage update on the device against the native CPU path (1 thread).
 #
-# Only the kernels run on the device.  The field solvers, Ohm's law and boundary
-# handling are host loops, so a full `step!` with `CuArray`s is not supported yet.
+# Finally it times one coupled hybrid `step!` (P = 4) on the device against the native
+# CPU path.  Domain boundaries (`bcs`), obstacles and the :cgl/:inertial closures are
+# still host-only and raise an ArgumentError with device arrays.
 # ==============================================================================
 using CUDA
 using KernelAbstractions
@@ -71,4 +72,22 @@ for (dim, sz) in ((2, (8, 8, 4)), (3, (4, 4, 4, 3)))
     tc = minimum([@elapsed(runc()) for _ in 1:5]); tg = minimum([@elapsed(rung()) for _ in 1:20])
     @printf("%dD3V fused stage, %d blocks (%.1f M DOF): native CPU %.2f ms   RTX 5070 %.3f ms   %.0fx\n",
         dim, nb(c), length(c.pool.f) / 1e6, 1e3tc, 1e3tg, tc / tg)
+end
+
+# Coupled hybrid step!, P = 4: device vs native CPU (1 thread).
+println()
+using Statistics: median
+for (dim, kw) in ((2, (; Nx = 8, Ny = 8, Nv = 4, x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0))),
+                  (3, (; Nx = 4, Ny = 4, Nz = 4, Nv = 3, x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), z_bounds = (0.0, 1.0))))
+    for st in (:ssprk3, :lowstorage_rk2)
+        c = Simulation(CPU(); dim, kw..., v_bounds = V, stepper = st)
+        g = Simulation(CUDABackend(); dim, kw..., v_bounds = V, stepper = st)
+        c.pool.f .= 0.1; g.pool.f .= 0.1
+        sc() = step!(c; dt = 1.0e-4)
+        sg() = (step!(g; dt = 1.0e-4); CUDA.synchronize())
+        for _ in 1:3; sc(); sg(); end
+        tc = median([@elapsed(sc()) for _ in 1:5]); tg = median([@elapsed(sg()) for _ in 1:15])
+        @printf("%dD3V coupled step! %-15s %.2f M DOF: native CPU %7.1f ms   RTX 5070 %6.2f ms   %.0fx\n",
+            dim, st, length(c.pool.f) / 1e6, 1e3tc, 1e3tg, tc / tg)
+    end
 end
