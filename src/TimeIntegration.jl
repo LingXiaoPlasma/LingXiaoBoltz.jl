@@ -727,6 +727,8 @@ const _HS3 = _HybridStep{<:PhaseSpacePool3D3V}
 const _HS23 = Union{_HS2, _HS3}
 
 @inline _has_B0(o) = (o.B0x !== nothing) || (o.B0y !== nothing) || (o.B0z !== nothing)
+# Multi-species runs put the mass-weighted bulk velocity in the motional term of Ohm's law.
+@inline _u_bulk(o) = haskey(o, :u_bulk) ? o.u_bulk : nothing
 
 # Field used by the Vlasov force term: the evolved field itself, or B0 + B1 in a
 # scratch triple when a background field is split off.
@@ -784,7 +786,7 @@ function _hs_ohm!(h::_HS1)
     return compute_ohm_electric_field!(
         h.fields, h.basis, h.grid.dx_inv;
         Te = o.Te, eta = o.eta, n_floor = o.n_floor, periodic = o.periodic, work = o.work,
-        electron_model = o.electron_model, electron_mass = o.electron_mass
+        electron_model = o.electron_model, electron_mass = o.electron_mass, u_bulk = _u_bulk(o)
     )
 end
 function _hs_ohm!(h::_HS2)
@@ -793,7 +795,7 @@ function _hs_ohm!(h::_HS2)
         h.fields, h.basis, h.grid.dx_inv, h.grid.dy_inv;
         Te = o.Te, eta = o.eta, n_floor = o.n_floor, periodic = o.periodic,
         B0x = o.B0x, B0y = o.B0y, B0z = o.B0z, work = o.work,
-        electron_model = o.electron_model, electron_mass = o.electron_mass
+        electron_model = o.electron_model, electron_mass = o.electron_mass, u_bulk = _u_bulk(o)
     )
 end
 function _hs_ohm!(h::_HS3)
@@ -802,7 +804,7 @@ function _hs_ohm!(h::_HS3)
         h.fields, h.basis, h.grid.dx_inv, h.grid.dy_inv, h.grid.dz_inv;
         Te = o.Te, eta = o.eta, n_floor = o.n_floor, periodic = o.periodic,
         B0x = o.B0x, B0y = o.B0y, B0z = o.B0z, work = o.work,
-        electron_model = o.electron_model, electron_mass = o.electron_mass
+        electron_model = o.electron_model, electron_mass = o.electron_mass, u_bulk = _u_bulk(o)
     )
 end
 
@@ -811,7 +813,7 @@ function _hs_faraday!(h::_HS1, τ, m)
     return solve_fields_subcycled!(
         h.fields, h.basis, h.grid.dx_inv, τ;
         n_sub = m, Te = o.Te, eta = o.eta, n_floor = o.n_floor, periodic = o.periodic,
-        work = o.work, electron_model = o.electron_model, electron_mass = o.electron_mass
+        work = o.work, electron_model = o.electron_model, electron_mass = o.electron_mass, u_bulk = _u_bulk(o)
     )
 end
 function _hs_faraday!(h::_HS2, τ, m)
@@ -820,7 +822,7 @@ function _hs_faraday!(h::_HS2, τ, m)
         h.fields, h.basis, h.grid, τ;
         n_sub = m, Te = o.Te, eta = o.eta, n_floor = o.n_floor, periodic = o.periodic,
         B0x = o.B0x, B0y = o.B0y, B0z = o.B0z, post_stage_callback! = h.post, work = o.work,
-        electron_model = o.electron_model, electron_mass = o.electron_mass
+        electron_model = o.electron_model, electron_mass = o.electron_mass, u_bulk = _u_bulk(o)
     )
 end
 function _hs_faraday!(h::_HS3, τ, m)
@@ -829,7 +831,7 @@ function _hs_faraday!(h::_HS3, τ, m)
         h.fields, h.basis, h.grid, τ;
         n_sub = m, Te = o.Te, eta = o.eta, n_floor = o.n_floor, periodic = o.periodic,
         B0x = o.B0x, B0y = o.B0y, B0z = o.B0z, post_stage_callback! = h.post, work = o.work,
-        electron_model = o.electron_model, electron_mass = o.electron_mass
+        electron_model = o.electron_model, electron_mass = o.electron_mass, u_bulk = _u_bulk(o)
     )
 end
 
@@ -865,79 +867,106 @@ end
 
 # --- the generic step -----------------------------------------------------------
 
-# One Vlasov stage of Φ_A: E from the moments of `pool.f` (which holds `src`) and the
-# frozen B, then dest = c_base * base + c_src * src + c_dt * L(src).
-function _hs_vlasov_stage!(h, dest, src, base, c_base, c_src, c_dt)
-    tok = _hs_halo_begin(h)
-    _hs_boundaries!(h)
-    @optional_timeit h.o.timer "Moment Reductions" _hs_moments!(h)
-    @optional_timeit h.o.timer "Field Solver (Ohm's Law)" _hs_ohm!(h)
-    _hs_halo_wait(h, tok)
-    _hs_post!(h)
-    _hs_sync_B_tot!(h)
-    @optional_timeit h.o.timer "Vlasov DG RHS" _hs_update!(h, dest, src, base, c_base, c_src, c_dt)
+# The step operates on a collection `hs` of `_HybridStep`s that share one `fields`
+# object: one entry for a single-species run, one per ion species for a multi-species
+# run.  Field-side hooks (Ohm, Faraday, halo, post-stage mask, B_tot, CGL) run once
+# through `first(hs)`; particle-side hooks (ghost fill, stage update, limiter) run per
+# species.  `moments!(hs)` fills `fields.n`/`fields.u`: the species' own moments, or the
+# composite (quasineutral, charge-weighted) moments of all species.
+
+struct _OwnMoments end
+(::_OwnMoments)(hs) = _hs_moments!(first(hs))
+
+# One Vlasov stage of Φ_A for every species: E from the moments of each `pool.f` (which
+# holds `S`) and the frozen B, then `D = c_base * B + c_src * S + c_dt * L(S)`, with
+# `D`, `S`, `B` naming pool registers.
+function _hs_vlasov_stage!(hs, moments!, ::Val{D}, ::Val{S}, ::Val{B}, c_base, c_src, c_dt) where {D, S, B}
+    h1 = first(hs)
+    tok = _hs_halo_begin(h1)
+    foreach(_hs_boundaries!, hs)
+    @optional_timeit h1.o.timer "Moment Reductions" moments!(hs)
+    @optional_timeit h1.o.timer "Field Solver (Ohm's Law)" _hs_ohm!(h1)
+    _hs_halo_wait(h1, tok)
+    _hs_post!(h1)
+    _hs_sync_B_tot!(h1)
+    @optional_timeit h1.o.timer "Vlasov DG RHS" for h in hs
+        p = h.pool
+        _hs_update!(h, getfield(p, D), getfield(p, S), getfield(p, B), c_base, c_src, c_dt)
+    end
     return nothing
 end
 
+_hs_limit_all!(hs, ::Val{R}) where {R} = foreach(h -> _hs_limit!(h, getfield(h.pool, R)), hs)
+_hs_copy_all!(hs, ::Val{Dst}, ::Val{Src}) where {Dst, Src} =
+    foreach(h -> _copy_active!(getfield(h.pool, Dst), getfield(h.pool, Src), h.n_active), hs)
+
 # Shu–Osher SSP-RK3.  Stages 2 and 3 write `pool.rhs` (the update must not run in
 # place) and copy back, because every hook reads `pool.f`.
-function _hs_vlasov_flow!(::Val{:ssprk3}, h, Δt::FT) where {FT}
-    p = h.pool
-    copyto!(p.f0, p.f)
-    _hs_vlasov_stage!(h, p.f, p.f0, p.f0, one(FT), zero(FT), Δt)
-    _hs_limit!(h, p.f)
-    _hs_vlasov_stage!(h, p.rhs, p.f, p.f0, FT(0.75), FT(0.25), FT(0.25) * Δt)
-    _copy_active!(p.f, p.rhs, h.n_active)
-    _hs_limit!(h, p.f)
-    _hs_vlasov_stage!(h, p.rhs, p.f, p.f0, FT(1 / 3), FT(2 / 3), FT(2 / 3) * Δt)
-    _copy_active!(p.f, p.rhs, h.n_active)
-    _hs_limit!(h, p.f)
+function _hs_vlasov_flow!(::Val{:ssprk3}, hs, moments!, Δt::FT) where {FT}
+    foreach(h -> copyto!(h.pool.f0, h.pool.f), hs)
+    _hs_vlasov_stage!(hs, moments!, Val(:f), Val(:f0), Val(:f0), one(FT), zero(FT), Δt)
+    _hs_limit_all!(hs, Val(:f))
+    _hs_vlasov_stage!(hs, moments!, Val(:rhs), Val(:f), Val(:f0), FT(0.75), FT(0.25), FT(0.25) * Δt)
+    _hs_copy_all!(hs, Val(:f), Val(:rhs))
+    _hs_limit_all!(hs, Val(:f))
+    _hs_vlasov_stage!(hs, moments!, Val(:rhs), Val(:f), Val(:f0), FT(1 / 3), FT(2 / 3), FT(2 / 3) * Δt)
+    _hs_copy_all!(hs, Val(:f), Val(:rhs))
+    _hs_limit_all!(hs, Val(:f))
     return nothing
 end
 
 # Two-register SSP-RK2 (Heun): only `pool.f` and `pool.f0` are touched.
-function _hs_vlasov_flow!(::Val{:lowstorage_rk2}, h, Δt::FT) where {FT}
-    p = h.pool
-    copyto!(p.f0, p.f)
-    _hs_vlasov_stage!(h, p.f, p.f0, p.f0, one(FT), zero(FT), Δt)
-    _hs_limit!(h, p.f)
-    _hs_vlasov_stage!(h, p.f0, p.f, p.f0, FT(0.5), FT(0.5), FT(0.5) * Δt)
-    _hs_limit!(h, p.f0)
-    copyto!(p.f, p.f0)
+function _hs_vlasov_flow!(::Val{:lowstorage_rk2}, hs, moments!, Δt::FT) where {FT}
+    foreach(h -> copyto!(h.pool.f0, h.pool.f), hs)
+    _hs_vlasov_stage!(hs, moments!, Val(:f), Val(:f0), Val(:f0), one(FT), zero(FT), Δt)
+    _hs_limit_all!(hs, Val(:f))
+    _hs_vlasov_stage!(hs, moments!, Val(:f0), Val(:f), Val(:f0), FT(0.5), FT(0.5), FT(0.5) * Δt)
+    _hs_limit_all!(hs, Val(:f0))
+    foreach(h -> copyto!(h.pool.f, h.pool.f0), hs)
     return nothing
 end
 
 # Φ_B(τ): moments of the current f, then `m` subcycled Faraday/GLM substeps.  The
 # subcycler leaves E consistent with the updated B.
-function _hs_field_half_step!(h, τ, m)
-    _hs_boundaries!(h)
-    @optional_timeit h.o.timer "Moment Reductions" _hs_moments!(h)
-    @optional_timeit h.o.timer "Faraday Subcycling" _hs_faraday!(h, τ, m)
+function _hs_field_half_step!(hs, moments!, τ, m)
+    h1 = first(hs)
+    foreach(_hs_boundaries!, hs)
+    @optional_timeit h1.o.timer "Moment Reductions" moments!(hs)
+    @optional_timeit h1.o.timer "Faraday Subcycling" _hs_faraday!(h1, τ, m)
     return nothing
 end
 
 """
     _strang_hybrid_step!(scheme, pool, fields, basis, grid, n_active, dt, o)
+    _strang_hybrid_step!(scheme, hs, moments!, dt)
 
 Advance the hybrid state by `dt` as `Φ_B(dt/2) ∘ Φ_A(dt) ∘ Φ_B(dt/2)`, where `Φ_A` is the
 Vlasov flow with `B` frozen (`scheme = Val(:ssprk3)` or `Val(:lowstorage_rk2)`) and
 `Φ_B` the subcycled Faraday/GLM flow with the ion moments frozen.  Second order in `dt`.
 `o` is the named tuple of stepper options assembled by the public steppers.
+
+The second form advances several ion species that share `fields`: `hs` holds one
+`_HybridStep` per species (each with its own `qm` in its grid) and `moments!(hs)` fills the
+composite moments.  All species take each Vlasov stage together with the same E.
 """
 function _strang_hybrid_step!(scheme::Val, pool, fields, basis, grid, n_active::Integer, dt::Real, o)
-    scheme isa Val{:ssprk3} && _require_rhs(pool)
-    h = _hybrid_step(pool, fields, basis, grid, Int(n_active), o)
-    n_half = max(1, cld(o.n_sub, 2))
+    return _strang_hybrid_step!(scheme, (_hybrid_step(pool, fields, basis, grid, Int(n_active), o),), _OwnMoments(), dt)
+end
+
+function _strang_hybrid_step!(scheme::Val, hs, moments!, dt::Real)
+    scheme isa Val{:ssprk3} && foreach(h -> _require_rhs(h.pool), hs)
+    h1 = first(hs)
+    n_half = max(1, cld(h1.o.n_sub, 2))
     τ = dt / 2
 
-    _hs_field_half_step!(h, τ, n_half)
-    _hs_vlasov_flow!(scheme, h, eltype(pool.f)(dt))
-    _hs_field_half_step!(h, τ, n_half)
+    _hs_field_half_step!(hs, moments!, τ, n_half)
+    _hs_vlasov_flow!(scheme, hs, moments!, eltype(h1.pool.f)(dt))
+    _hs_field_half_step!(hs, moments!, τ, n_half)
 
-    if o.electron_model === :cgl
-        _hs_cgl!(h, dt)
+    if h1.o.electron_model === :cgl
+        _hs_cgl!(h1, dt)
     end
-    KernelAbstractions.synchronize(get_backend(pool.f))
+    KernelAbstractions.synchronize(get_backend(h1.pool.f))
     return nothing
 end
 

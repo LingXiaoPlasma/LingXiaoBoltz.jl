@@ -116,14 +116,25 @@ step_multispecies_3d!(
 )
 ```
 
-The 1D and 2D twins (`step_multispecies_1d!`, `step_multispecies_2d!`) take the same keywords. What
-the stepper does per step:
+The 1D and 2D twins (`step_multispecies_1d!`, `step_multispecies_2d!`) take the same keywords, apart
+from the 3D-only `electron_model`, `bcs` and `obstacle`. What the stepper does per step:
 
 1. half-step Coulomb collisions (Strang), if an operator is supplied;
-2. sub-cycled Faraday–GLM with `N_sub_fields` substeps;
-3. Ohm's law with the **mass-weighted** `u_bulk` in the motional term and the **charge-weighted**
-   `fields.u` in the Hall term;
-4. kinetic Vlasov stages for every species, followed by the second half-step of collisions.
+2. a field half step: composite moments, then `cld(N_sub_fields, 2)` Faraday–GLM substeps over `dt/2`;
+3. a two-register SSP-RK2 Vlasov step in which **all species take each stage together**. Before each
+   stage, Ohm's law is re-evaluated from the composite moments, with the **mass-weighted** `u_bulk` in
+   the motional term and the **charge-weighted** `fields.u` in the Hall term;
+4. a second field half step, then the second half-step of collisions.
+
+This is the Strang coupling of the single-species steppers
+([Mathematical Formulation](mathematical_formulation.md) §5.1), so the step is **second order** in
+`dt` (orders 1.98–2.11 for each species and for `By` in 1D, 2D and 3D,
+`test/test_temporal_convergence.jl`). With one species it reproduces `ssp_rk2_lowstorage_hybrid_step*!`
+to $10^{-12}$.
+
+Before Phase 14, the 2D and 3D steppers called the single-species hybrid stepper once per species.
+That advanced `B` by an extra `dt` for every species, and computed E from one species' moments
+instead of the composite ones. Results from those versions overstate the field evolution.
 
 Strang splitting is also available directly:
 

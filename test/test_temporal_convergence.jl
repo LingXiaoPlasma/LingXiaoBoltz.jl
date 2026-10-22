@@ -119,3 +119,66 @@ end
         end
     end
 end
+
+# ------------------------------------------------------------------------------
+# Multi-species steps (Phase 14, M68).  They share the Strang driver: composite
+# moments, one E per Vlasov stage for all species, B advanced only in the two field
+# half steps.  Before M68 the 2D/3D steps advanced B once more per species.
+# ------------------------------------------------------------------------------
+
+_ms_scratch(dim, sim) = dim == 1 ? allocate_fields_1d(CPU(), size(sim.fields.By, 2)) :
+    dim == 2 ? allocate_fields_2d(CPU(), size(sim.fields.By)[3:4]...) :
+    allocate_fields_3d(CPU(), size(sim.fields.By)[4:6]...)
+
+function _ms_state(dim, sims, species)
+    d = [_ms_scratch(dim, s) for s in sims]
+    args = (species, [s.pool for s in sims])
+    rest = ([x.n for x in d], [x.ux for x in d], [x.uy for x in d], [x.uz for x in d])
+    return dim == 1 ? MultiSpeciesState1D(args..., [s.mgr for s in sims], rest...) :
+        dim == 2 ? MultiSpeciesState2D(args..., rest...) :
+        MultiSpeciesState3D(args..., [s.mgr for s in sims], rest...)
+end
+
+const _MS_STEP = (step_multispecies_1d!, step_multispecies_2d!, step_multispecies_3d!)
+const _RK2_STEP = (ssp_rk2_lowstorage_hybrid_step!, ssp_rk2_lowstorage_hybrid_step_2d!, ssp_rk2_lowstorage_hybrid_step_3d!)
+
+@testset "Multi-species step with one species == single-species step" begin
+    for dim in (1, 2, 3)
+        a = _tc_init!(_tc_sim(dim, :lowstorage_rk2))
+        b = _tc_init!(_tc_sim(dim, :lowstorage_rk2))
+        _RK2_STEP[dim](a.pool, a.fields, a.basis, a.grid, a.mgr; dt = 0.01, n_sub = 4, Te = 0.5)
+        _MS_STEP[dim](_ms_state(dim, [b], [Proton(Float64)]), b.fields, b.basis, b.grid, 0.01; N_sub_fields = 4, T_e = 0.5)
+        @test maximum(abs, a.pool.f .- b.pool.f) < 1.0e-12
+        @test maximum(abs, a.fields.By .- b.fields.By) < 1.0e-12
+    end
+end
+
+function _ms_run(dim, dt; T = 0.2)
+    p = _tc_init!(_tc_sim(dim, :lowstorage_rk2))
+    a = _tc_init!(_tc_sim(dim, :lowstorage_rk2))
+    a.pool.f .*= 0.05                                    # alphas: 5 % of the proton density
+    # Limiter off, as in the single-species gate: on this coarse velocity grid it clips
+    # slightly negative tail values, which reduces the measured order to ~1.
+    st = _ms_state(dim, [p, a], [Proton(Float64), Alpha(Float64)])
+    for _ in 1:round(Int, T / dt)
+        _MS_STEP[dim](st, p.fields, p.basis, p.grid, dt; N_sub_fields = 4, T_e = 0.5, use_limiter = false)
+    end
+    return copy(p.pool.f), copy(a.pool.f), copy(p.fields.By)
+end
+
+@testset "Temporal order of the multi-species steps (H⁺ + He²⁺)" begin
+    for dim in (1, 2, 3)
+        dts = (0.02, 0.01, 0.005)
+        ref = _ms_run(dim, dts[end] / 4)
+        runs = map(dt -> _ms_run(dim, dt), dts)
+        orders = map(1:3) do k                           # f_p, f_α, By
+            e = [maximum(abs, r[k] .- ref[k]) for r in runs]
+            log2.(e[1:2] ./ e[2:3])
+        end
+        @info @sprintf(
+            "%dD multi-species  order f_p = %.2f %.2f   f_α = %.2f %.2f   By = %.2f %.2f",
+            dim, orders[1]..., orders[2]..., orders[3]...
+        )
+        @test minimum(minimum.(orders)) >= 1.8
+    end
+end

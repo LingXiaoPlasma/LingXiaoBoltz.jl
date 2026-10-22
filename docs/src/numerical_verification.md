@@ -69,9 +69,10 @@ weakening the test — a scheme that drops one full order still fails by a wide 
   order-of-accuracy gate; they are checked by smoke tests and $P=4$ fingerprints
   (`test_imex_degree.jl`, `test_cfl_degree.jl`). The LTS step has a temporal gate (order
   $\ge 0.9$, first-order shell coupling) in `test_stepper_integrity.jl`.
-- Temporal order is gated for the six Strang-coupled hybrid steppers only (§9). The
-  multi-species, IMEX and LTS *hybrid* steps are Lie-split: E is evaluated once from the
-  step-start moments and B is advanced over the full step. They have no temporal gate.
+- Temporal order is gated for the six Strang-coupled hybrid steppers and the three
+  multi-species steps (§9). The IMEX and LTS *hybrid* steps are Lie-split: E is evaluated
+  once from the step-start moments and B is advanced over the full step. They have no
+  temporal gate.
 - Multi-species moment and step entry points are `P = 4`-typed
   (`compute_multispecies_moments_*!`, `step_multispecies_*!` in `src/MultiSpecies.jl`), so
   multi-species runs have no $p$-refinement gate.
@@ -192,6 +193,14 @@ order at $\ge 1.8$ for both `f` and `By`.
 | 2D `:lowstorage_rk2` | 2.00, 2.07 | 2.02, 2.07 |
 | 3D `:ssprk3` | 2.02, 2.07 | 2.01, 2.07 |
 | 3D `:lowstorage_rk2` | 2.06, 2.09 | 2.03, 2.08 |
+
+| 1D multi-species (H⁺ + He²⁺) | 2.03, 2.08 (H⁺); 2.03, 2.07 (He²⁺) | 2.09, 2.11 |
+| 2D multi-species (H⁺ + He²⁺) | 1.98, 2.06 (H⁺); 2.03, 2.08 (He²⁺) | 2.00, 2.06 |
+| 3D multi-species (H⁺ + He²⁺) | 2.05, 2.09 (H⁺); 2.04, 2.08 (He²⁺) | 2.02, 2.07 |
+
+The multi-species rows run with `use_limiter = false`, like the single-species ones. On this
+deliberately coarse velocity grid, the Zhang–Shu limiter clips slightly negative tail values,
+which lowers the measured order to about 1.
 
 The Vlasov stages are SSP-RK3 or SSP-RK2, but the coupled step is **second order** for both, because
 of the Strang composition ([Mathematical Formulation](mathematical_formulation.md) §5.1). The

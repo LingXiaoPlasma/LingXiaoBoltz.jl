@@ -9,13 +9,9 @@ using ..Grids3D: PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V
 using ..KernelsMoments: compute_moments!
 using ..KernelsMoments2D: compute_moments_2d!
 using ..KernelsMoments3D: compute_moments_3d!
-using ..FieldSolver: solve_fields_subcycled!, compute_ohm_electric_field!
-using ..FieldSolver2D: solve_fields_subcycled_2d!, compute_ohm_electric_field_2d!
-using ..FieldSolver3D: solve_fields_subcycled_3d!, compute_ohm_electric_field_3d!
 using ..Boundaries: DomainBoundaries3D
 using ..Obstacles: SphericalObstacle
-using ..TimeIntegration: ssp_rk2_lowstorage_vlasov_step!, ssp_rk2_lowstorage_hybrid_step_2d!,
-    ssp_rk2_lowstorage_hybrid_step_3d!
+using ..TimeIntegration: _strang_hybrid_step!, _hybrid_step
 using ..Collisions: CoulombCollisionOperator, CoulombWorkspace, coulomb_collision_step!,
     create_coulomb_workspace
 
@@ -309,15 +305,31 @@ function compute_multispecies_moments_2d!(
     return nothing
 end
 
+# Composite moments for the shared-field Strang step: quasineutral `n_e = Σ Z_s n_s`, the
+# charge-weighted Hall velocity in `fields.u`, the mass-weighted velocity in `ubulk`.
+struct _CompositeMoments{S, B, G, U}
+    state::S
+    basis::B
+    grid::G
+    ubulk::U
+end
+
+(m::_CompositeMoments{<:MultiSpeciesState1D})(hs) =
+    compute_multispecies_moments_1d!(first(hs).fields, m.state, m.basis, m.grid; ubulk = m.ubulk)
+(m::_CompositeMoments{<:MultiSpeciesState2D})(hs) =
+    compute_multispecies_moments_2d!(first(hs).fields, m.state, m.basis, m.grid; ubulk = m.ubulk)
+(m::_CompositeMoments{<:MultiSpeciesState3D})(hs) =
+    compute_multispecies_moments_3d!(first(hs).fields, m.state, m.basis, m.grid; ubulk = m.ubulk)
+
 """
     step_multispecies_1d!(state, fields, basis, grid, dt; N_sub_fields=4, gamma_e=5/3, T_e=0.5, eta=0.0,
-                          coulomb=nothing, coulomb_ws=nothing)
+                          coulomb=nothing, coulomb_ws=nothing, ws=nothing, use_limiter=true)
 
-Advance a multi-ion species 1D3V hybrid plasma by time step dt:
-1. Subcycled Faraday update of B
-2. Generalized Ohm's law update of E with multi-species current
-3. Advance each ion distribution function f_s using species-specific q_s / m_s
-4. Recompute composite moments
+Advance a multi-ion species 1D3V hybrid plasma by time step dt with the Strang coupling of
+the single-species steppers, second order in `dt`: a subcycled field half step, a
+two-register SSP-RK2 Vlasov step in which **all species take each stage together** with E
+from the composite moments (mass-weighted bulk velocity in the motional term), and a second
+field half step.  B is advanced only in the two half steps.
 
 When a `CoulombCollisionOperator` is supplied the step becomes a Strang splitting
 (`coulomb_collision_step!` with `dt/2`, the Vlasov/field update, then `dt/2` of collisions);
@@ -335,7 +347,8 @@ function step_multispecies_1d!(
         eta::Real = 0.0,
         coulomb::Union{Nothing, CoulombCollisionOperator} = nothing,
         coulomb_ws::Union{Nothing, CoulombWorkspace} = nothing,
-        ws::Union{Nothing, MultiSpeciesWorkspace} = nothing
+        ws::Union{Nothing, MultiSpeciesWorkspace} = nothing,
+        use_limiter::Bool = true
     ) where {FT}
     Δt = FT(dt)
     mws = ws === nothing ? create_multispecies_workspace(fields) : ws
@@ -346,33 +359,20 @@ function step_multispecies_1d!(
         coulomb_collision_step!(state, basis, grid, FT(0.5) * Δt; op = coulomb, ws = cws)
     end
 
-    solve_fields_subcycled!(
-        fields, basis, grid.dx_inv, Δt;
-        n_sub = N_sub_fields,
-        Te = FT(T_e),
-        eta = FT(eta),
-        u_bulk = ubulk
+    o = (;
+        n_sub = N_sub_fields, Te = FT(T_e), electron_model = :isothermal, electron_mass = 0.0,
+        eta = FT(eta), n_floor = 1.0e-4, use_limiter = use_limiter, periodic = true, bc = nothing,
+        timer = nothing, work = nothing, u_bulk = ubulk,
     )
+    hs = [
+        _hybrid_step(
+            state.pools[s], fields, basis,
+            PhaseGrid1D3V(grid.xmin, grid.dx, grid.dx_inv, grid.vmin, grid.dv, grid.dv_inv, sp.qm, grid.Bx),
+            state.mgrs[s].n_active, o
+        ) for (s, sp) in enumerate(state.species)
+    ]
 
-    compute_ohm_electric_field!(
-        fields, basis, grid.dx_inv;
-        Te = FT(T_e),
-        eta = FT(eta),
-        u_bulk = ubulk
-    )
-
-    for (s_idx, sp) in enumerate(state.species)
-        pool = state.pools[s_idx]
-        mgr = state.mgrs[s_idx]
-
-        sp_grid = PhaseGrid1D3V(
-            grid.xmin, grid.dx, grid.dx_inv,
-            grid.vmin, grid.dv, grid.dv_inv,
-            sp.qm, grid.Bx
-        )
-
-        ssp_rk2_lowstorage_vlasov_step!(pool, fields, basis, sp_grid, mgr; dt = Δt)
-    end
+    _strang_hybrid_step!(Val(:lowstorage_rk2), hs, _CompositeMoments(state, basis, grid, ubulk), Δt)
 
     if cws !== nothing
         coulomb_collision_step!(state, basis, grid, FT(0.5) * Δt; op = coulomb, ws = cws)
@@ -408,9 +408,10 @@ end
 
 """
     step_multispecies_2d!(state, fields, basis, grid, dt; N_sub_fields=4, gamma_e=5/3, T_e=0.5, eta=0.0,
-                          coulomb=nothing, coulomb_ws=nothing)
+                          coulomb=nothing, coulomb_ws=nothing, ws=nothing, use_limiter=true)
 
-Advance a multi-ion species 2D3V hybrid plasma by time step dt.  A `CoulombCollisionOperator`
+Advance a multi-ion species 2D3V hybrid plasma by time step dt, with the shared-field
+Strang coupling of [`step_multispecies_1d!`](@ref).  A `CoulombCollisionOperator`
 turns the update into a Strang splitting; see [`strang_coulomb_step_2d!`](@ref).
 """
 function step_multispecies_2d!(
@@ -425,7 +426,8 @@ function step_multispecies_2d!(
         eta::Real = 0.0,
         coulomb::Union{Nothing, CoulombCollisionOperator} = nothing,
         coulomb_ws::Union{Nothing, CoulombWorkspace} = nothing,
-        ws::Union{Nothing, MultiSpeciesWorkspace} = nothing
+        ws::Union{Nothing, MultiSpeciesWorkspace} = nothing,
+        use_limiter::Bool = true
     ) where {FT}
     Δt = FT(dt)
     mws = ws === nothing ? create_multispecies_workspace(fields) : ws
@@ -436,38 +438,24 @@ function step_multispecies_2d!(
         coulomb_collision_step!(state, basis, grid, FT(0.5) * Δt; op = coulomb, ws = cws)
     end
 
-    solve_fields_subcycled_2d!(
-        fields, basis, grid, Δt;
-        n_sub = N_sub_fields,
-        Te = FT(T_e),
-        eta = FT(eta),
-        u_bulk = ubulk
+    o = (;
+        n_sub = N_sub_fields, Te = FT(T_e), electron_model = :isothermal, electron_mass = 0.0,
+        eta = FT(eta), n_floor = 1.0e-4, use_limiter = use_limiter, periodic = true,
+        B0x = nothing, B0y = nothing, B0z = nothing, obstacle = nothing, bcs = nothing,
+        halo_begin = nothing, halo_wait = nothing, timer = nothing, work = nothing, u_bulk = ubulk,
     )
+    hs = [
+        _hybrid_step(
+            state.pools[s], fields, basis,
+            PhaseGrid2D3V(
+                grid.xmin, grid.dx, grid.dx_inv, grid.ymin, grid.dy, grid.dy_inv,
+                grid.vmin, grid.dv, grid.dv_inv, sp.qm, grid.ch, grid.cp
+            ),
+            size(state.pools[s].f, 6), o
+        ) for (s, sp) in enumerate(state.species)
+    ]
 
-    compute_ohm_electric_field_2d!(
-        fields, basis, grid.dx_inv, grid.dy_inv;
-        Te = FT(T_e),
-        eta = FT(eta),
-        u_bulk = ubulk
-    )
-
-    for (s_idx, sp) in enumerate(state.species)
-        pool = state.pools[s_idx]
-
-        sp_grid = PhaseGrid2D3V(
-            grid.xmin, grid.dx, grid.dx_inv,
-            grid.ymin, grid.dy, grid.dy_inv,
-            grid.vmin, grid.dv, grid.dv_inv,
-            sp.qm, grid.ch, grid.cp
-        )
-
-        ssp_rk2_lowstorage_hybrid_step_2d!(
-            pool, fields, basis, sp_grid, Δt;
-            n_sub = 1,
-            Te = T_e,
-            eta = eta
-        )
-    end
+    _strang_hybrid_step!(Val(:lowstorage_rk2), hs, _CompositeMoments(state, basis, grid, ubulk), Δt)
 
     if cws !== nothing
         coulomb_collision_step!(state, basis, grid, FT(0.5) * Δt; op = coulomb, ws = cws)
@@ -581,9 +569,10 @@ end
                           electron_model=:isothermal, coulomb=nothing, coulomb_ws=nothing,
                           ws=nothing, bcs=nothing, obstacle=nothing, use_limiter=true)
 
-Advance a multi-ion species 3D3V hybrid plasma by one time step: subcycled Faraday update,
-composite Ohm's law (with the mass-weighted bulk velocity in the motional term), the
-per-species kinetic update, and a final composite moment reduction.  Passing a
+Advance a multi-ion species 3D3V hybrid plasma by one time step, with the shared-field
+Strang coupling of [`step_multispecies_1d!`](@ref): composite Ohm's law (mass-weighted bulk
+velocity in the motional term) re-evaluated at every Vlasov stage, B advanced only in the
+two field half steps.  Passing a
 `CoulombCollisionOperator` turns the update into a Strang splitting.
 """
 function step_multispecies_3d!(
@@ -614,49 +603,25 @@ function step_multispecies_3d!(
         coulomb_collision_step!(state, basis, grid, FT(0.5) * Δt; op = coulomb, ws = cws)
     end
 
-    solve_fields_subcycled_3d!(
-        fields, basis, grid, Δt;
-        n_sub = N_sub_fields,
-        Te = FT(T_e),
-        eta = FT(eta),
-        electron_model = electron_model,
-        u_bulk = ubulk
+    o = (;
+        n_sub = N_sub_fields, Te = FT(T_e), electron_model = electron_model, electron_mass = 0.0,
+        eta = FT(eta), n_floor = 1.0e-4, use_limiter = use_limiter, periodic = true,
+        B0x = nothing, B0y = nothing, B0z = nothing, obstacle = obstacle, bcs = bcs,
+        halo_begin = halo_begin, halo_wait = halo_wait, timer = nothing, work = nothing, u_bulk = ubulk,
     )
+    hs = [
+        _hybrid_step(
+            state.pools[s], fields, basis,
+            PhaseGrid3D3V(
+                grid.xmin, grid.dx, grid.dx_inv, grid.ymin, grid.dy, grid.dy_inv,
+                grid.zmin, grid.dz, grid.dz_inv, grid.vmin, grid.dv, grid.dv_inv,
+                sp.qm, grid.ch, grid.cp
+            ),
+            state.mgrs[s].n_active, o
+        ) for (s, sp) in enumerate(state.species)
+    ]
 
-    compute_ohm_electric_field_3d!(
-        fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
-        Te = FT(T_e),
-        eta = FT(eta),
-        electron_model = electron_model,
-        u_bulk = ubulk
-    )
-
-    for (s_idx, sp) in enumerate(state.species)
-        pool = state.pools[s_idx]
-        mgr = state.mgrs[s_idx]
-
-        sp_grid = PhaseGrid3D3V(
-            grid.xmin, grid.dx, grid.dx_inv,
-            grid.ymin, grid.dy, grid.dy_inv,
-            grid.zmin, grid.dz, grid.dz_inv,
-            grid.vmin, grid.dv, grid.dv_inv,
-            sp.qm, grid.ch, grid.cp
-        )
-
-        ssp_rk2_lowstorage_hybrid_step_3d!(
-            pool, fields, basis, sp_grid, mgr;
-            dt = Δt,
-            n_sub = 1,
-            Te = FT(T_e),
-            eta = FT(eta),
-            electron_model = electron_model,
-            bcs = bcs,
-            obstacle = obstacle,
-            use_limiter = use_limiter,
-            halo_begin = halo_begin,
-            halo_wait = halo_wait
-        )
-    end
+    _strang_hybrid_step!(Val(:lowstorage_rk2), hs, _CompositeMoments(state, basis, grid, ubulk), Δt)
 
     if cws !== nothing
         coulomb_collision_step!(state, basis, grid, FT(0.5) * Δt; op = coulomb, ws = cws)
