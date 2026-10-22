@@ -139,14 +139,16 @@ macro _vlasov_subset_kernels(P)
         grid::PhaseGrid1D3V{FT}
     ) where {FT}
     β, γ, δ, α = @index(Local, NTuple)
-    subset_idx = @index(Group, NTuple)[4]
-    b = subset_indices[subset_idx]
+    subset_idx = @index(Group, Linear)
 
     sh = @localmem FT ($P, $P, $P, $P)
-    @inbounds sh[β, γ, δ, α] = f_src[β, γ, δ, α, b]
+    @inbounds sh[β, γ, δ, α] = f_src[β, γ, δ, α, subset_indices[subset_idx]]
     @synchronize
 
     @inbounds begin
+        # Derived after the barrier: KernelAbstractions 0.9's CPU backend does not carry
+        # plain variables across `@synchronize` (indices from `@index` are re-derived).
+        b = subset_indices[subset_idx]
         ix = block_coords[1, b]
         ivx = block_coords[2, b]
         ivy = block_coords[3, b]
@@ -422,30 +424,30 @@ macro _vlasov_subset_2d_kernels(P)
         grid::PhaseGrid2D3V{FT}
     ) where {FT}
     β, γ, δ, ax = @index(Local, NTuple)
-    subset_idx = @index(Group, NTuple)[4]
-    b = subset_indices[subset_idx]
-
-    ix = block_coords[1, b]
-    iy = block_coords[2, b]
-    ivx = block_coords[3, b]
-    ivy = block_coords[4, b]
-    ivz = block_coords[5, b]
-
-    ξ = basis.ξ
-    Dw = basis.D_weak
-    winv = basis.w_inv
-
-    vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
-    vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
-    vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
-
+    subset_idx = @index(Group, Linear)
     sh = @localmem FT ($P, $P, $P, $P)
 
     for ay in 1:$P
-        @inbounds sh[β, γ, δ, ax] = f_src[β, γ, δ, ax, ay, b]
+        @inbounds sh[β, γ, δ, ax] = f_src[β, γ, δ, ax, ay, subset_indices[subset_idx]]
         @synchronize
 
         @inbounds begin
+            # Derived after the barrier (KernelAbstractions 0.9 CPU scoping, see above).
+            b = subset_indices[subset_idx]
+            ix = block_coords[1, b]
+            iy = block_coords[2, b]
+            ivx = block_coords[3, b]
+            ivy = block_coords[4, b]
+            ivz = block_coords[5, b]
+
+            ξ = basis.ξ
+            Dw = basis.D_weak
+            winv = basis.w_inv
+
+            vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
+            vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
+            vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
+
             ex = FT(Ex[ax, ay, ix, iy])
             ey = FT(Ey[ax, ay, ix, iy])
             ez = FT(Ez[ax, ay, ix, iy])
@@ -686,7 +688,7 @@ macro _boris_1d_kernels(P)
                 nvz::Int
             ) where {FT}
     β, γ, δ, α = @index(Local, NTuple)
-    b = @index(Group, NTuple)[4]
+    b = @index(Group, Linear)
 
     @inbounds begin
         ix = block_coords[1, b]
@@ -811,7 +813,7 @@ macro _vlasov_es_kernels(P)
         grid::PhaseGrid1D3V{FT}
     ) where {FT}
     β, γ, δ, α = @index(Local, NTuple)
-    b = @index(Group, NTuple)[4]
+    b = @index(Group, Linear)
 
     sh = @localmem FT ($P, $P, $P, $P)
     @inbounds sh[β, γ, δ, α] = f_src[β, γ, δ, α, b]
@@ -998,7 +1000,7 @@ macro _boris_2d_kernels(P)
                 nvz::Int
             ) where {FT}
     β, γ, δ, α_x = @index(Local, NTuple)
-    b = @index(Group, NTuple)[4]
+    b = @index(Group, Linear)
 
     @inbounds begin
         ix = block_coords[1, b]
@@ -1167,7 +1169,7 @@ macro _boris_3d_kernels(P)
                 nvz::Int
             ) where {FT}
     β, γ, δ, α_x = @index(Local, NTuple)
-    b = @index(Group, NTuple)[4]
+    b = @index(Group, Linear)
 
     @inbounds begin
         ix = block_coords[1, b]

@@ -46,23 +46,7 @@ macro _vlasov_2d_kernels(P)
                 grid::PhaseGrid2D3V{FT}
             ) where {FT}
             β, γ, δ, ax = @index(Local, NTuple)
-            b = @index(Group, NTuple)[4]
-
-            ix = block_coords[1, b]
-            iy = block_coords[2, b]
-            ivx = block_coords[3, b]
-            ivy = block_coords[4, b]
-            ivz = block_coords[5, b]
-
-            ξ = basis.ξ
-            Dw = basis.D_weak
-            winv = basis.w_inv
-
-            # Velocity coordinates
-            vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
-            vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
-            vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
-
+            b = @index(Group, Linear)
             sh = @localmem FT ($P, $P, $P, $P)
 
             # Process each spatial y-node
@@ -71,6 +55,21 @@ macro _vlasov_2d_kernels(P)
                 @synchronize
 
                 @inbounds begin
+                    ix = block_coords[1, b]
+                    iy = block_coords[2, b]
+                    ivx = block_coords[3, b]
+                    ivy = block_coords[4, b]
+                    ivz = block_coords[5, b]
+
+                    ξ = basis.ξ
+                    Dw = basis.D_weak
+                    winv = basis.w_inv
+
+                    # Velocity coordinates
+                    vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
+                    vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
+                    vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
+
                     ex = FT(Ex[ax, ay, ix, iy])
                     ey = FT(Ey[ax, ay, ix, iy])
                     ez = FT(Ez[ax, ay, ix, iy])
@@ -203,22 +202,7 @@ macro _vlasov_2d_kernels(P)
                 grid::PhaseGrid2D3V{FT}
             ) where {FT}
             β, γ, δ, ax = @index(Local, NTuple)
-            b = @index(Group, NTuple)[4]
-
-            ix = block_coords[1, b]
-            iy = block_coords[2, b]
-            ivx = block_coords[3, b]
-            ivy = block_coords[4, b]
-            ivz = block_coords[5, b]
-
-            ξ = basis.ξ
-            Dw = basis.D_weak
-            winv = basis.w_inv
-
-            vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
-            vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
-            vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
-
+            b = @index(Group, Linear)
             sh = @localmem FT ($P, $P, $P, $P)
 
             for ay in 1:$P
@@ -226,6 +210,20 @@ macro _vlasov_2d_kernels(P)
                 @synchronize
 
                 @inbounds begin
+                    ix = block_coords[1, b]
+                    iy = block_coords[2, b]
+                    ivx = block_coords[3, b]
+                    ivy = block_coords[4, b]
+                    ivz = block_coords[5, b]
+
+                    ξ = basis.ξ
+                    Dw = basis.D_weak
+                    winv = basis.w_inv
+
+                    vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
+                    vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
+                    vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
+
                     ex = FT(Ex[ax, ay, ix, iy])
                     ey = FT(Ey[ax, ay, ix, iy])
                     ez = FT(Ez[ax, ay, ix, iy])

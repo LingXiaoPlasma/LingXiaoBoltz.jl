@@ -43,7 +43,7 @@ macro _vlasov_1d_kernels(P)
             ) where {FT}
             # Local coordinates inside the 4D spectral element
             β, γ, δ, α = @index(Local, NTuple)
-            b = @index(Group, NTuple)[4]
+            b = @index(Group, Linear)
 
             # Shared memory tile for the 4D element
             sh = @localmem FT ($P, $P, $P, $P)
@@ -176,7 +176,7 @@ macro _vlasov_1d_kernels(P)
                 grid::PhaseGrid1D3V{FT}
             ) where {FT}
             β, γ, δ, α = @index(Local, NTuple)
-            b = @index(Group, NTuple)[4]
+            b = @index(Group, Linear)
 
             sh = @localmem FT ($P, $P, $P, $P)
             @inbounds sh[β, γ, δ, α] = f_src[β, γ, δ, α, b]

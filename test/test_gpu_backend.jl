@@ -31,7 +31,7 @@ cuda_available = _cuda_available()
             @test ws isa CUDA.CuArray
             @test size(ws) == (4, 4)
 
-            hb = pinned_buffer(Float32, 8)
+            hb = pinned_buffer(CUDA.CUDABackend(), Float32, 8)
             @test length(hb) == 8
 
             src = CUDA.zeros(Float64, 4)
@@ -52,7 +52,9 @@ cuda_available = _cuda_available()
 
             vlasov_dg_rhs!(sim_c.pool, sim_c.fields, sim_c.basis, sim_c.grid, sim_c.mgr.n_active)
             vlasov_dg_rhs!(sim_g.pool, sim_g.fields, sim_g.basis, sim_g.grid, sim_g.mgr.n_active)
-            device_synchronize(backend_gpu)
+            # Qualified: CUDA.jl 6 also exports `device_synchronize`, so the bare name is
+            # ambiguous once both packages are loaded.
+            VlasovDG.device_synchronize(backend_gpu)
 
             rhs_cpu = Array(sim_c.pool.rhs)
             rhs_gpu = Array(sim_g.pool.rhs)

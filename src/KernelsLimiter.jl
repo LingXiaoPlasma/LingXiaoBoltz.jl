@@ -28,7 +28,7 @@ macro _limiter_1d_kernels(P)
             ) where {FT}
             # One workgroup per 4D element b
             β, γ, δ, α = @index(Local, NTuple)
-            b = @index(Group, NTuple)[4]
+            b = @index(Group, Linear)
 
             sh = @localmem FT ($P, $P, $P, $P)
             sh_w = @localmem FT ($P, $P, $P, $P)
@@ -69,7 +69,11 @@ macro _limiter_1d_kernels(P)
             theta = sh[1, 1, 1, 1]
             f_bar = sh[1, 1, 1, 2]
 
-            # Rescale nodal values
+            # Rescale nodal values.  `f` is re-read rather than reusing `val`: the
+            # KernelAbstractions 0.9 CPU backend does not carry plain variables across
+            # `@synchronize`.  No work-item writes `f` before this point, so it is the
+            # same value.
+            val = f[β, γ, δ, α, b]
             f[β, γ, δ, α, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
         end
 
@@ -108,7 +112,7 @@ macro _limiter_2d_kernels(P)
             ) where {FT}
             # One workgroup per 5D element b
             β, γ, δ, α_x = @index(Local, NTuple)
-            b = @index(Group, NTuple)[4]
+            b = @index(Group, Linear)
 
             w = basis.w
             w_spatial_x = w[α_x]
@@ -193,7 +197,7 @@ macro _limiter_3d_kernels(P)
             ) where {FT}
             # One workgroup per 6D element b
             β, γ, δ, α_x = @index(Local, NTuple)
-            b = @index(Group, NTuple)[4]
+            b = @index(Group, Linear)
 
             w = basis.w
             w_spatial_x = w[α_x]

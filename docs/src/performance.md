@@ -360,7 +360,34 @@ The throughput tables in §5 were measured with the KernelAbstractions kernels a
 
 ---
 
-## 7. Backend Support Matrix
+## 7. CUDA device kernels (local-only)
+
+KernelAbstractions 0.9, which CUDA.jl 6 requires, only lets a work-item keep a plain variable across
+`@synchronize` on GPU backends; on its CPU backend such variables are undefined after the barrier.
+The kernels now re-derive every per-work-item value inside each barrier-separated region, and use
+`@index(Group, Linear)` for the block index. They load and run on both KA 0.9 and 0.10, and the CPU
+results are unchanged (the bitwise native-vs-KA tests and the fingerprints pass on 0.10). The 2D3V
+moment kernel's workgroup was `(P, P, P, P²)`, i.e. 3125 work-items at `P = 5`, above CUDA's limit
+of 1024. It is now `(P, P, P, P)` with a loop over `y`, like the 3D kernel.
+
+`benchmark/gpu_kernels.jl`, RTX 5070, CUDA.jl 6.4.2, KA 0.9.45, `Float64`:
+
+| | native CPU (1 thread) | RTX 5070 | speedup |
+| :--- | ---: | ---: | ---: |
+| 2D3V fused stage, 4096 blocks, `P = 4` (4.2 M DOF) | 20.5 ms | 1.70 ms | 12× |
+| 3D3V fused stage, 1728 blocks, `P = 4` (7.1 M DOF) | 45.4 ms | 2.91 ms | 16× |
+
+Device and CPU agree for the stage update, moments and limiter in 1D/2D/3D at `P = 3,4,5`; the worst
+relative error is 1.6e-14.
+
+**Not yet on the device:** the field solvers, Ohm's law, the CGL closure and the boundary/obstacle
+handling are written as host loops. A full `step!` with `CuArray`s stops with a scalar-indexing error
+in `spatial_derivative_gll!`. They are small (field-sized, not phase-space-sized) arrays, so porting
+them as kernels, or staging them through the host once per field solve, is the next step.
+
+---
+
+## 8. Backend Support Matrix
 
 | Backend | Status | Notes |
 | :--- | :--- | :--- |

@@ -33,34 +33,27 @@ macro _moment_3d_kernels(P)
                 vol_factor::FT
             ) where {FT}
             β, γ, δ, ax = @index(Local, NTuple)
-            b = @index(Group, NTuple)[4]
-            FTF = eltype(n)
+            b = @index(Group, Linear)
 
             sh_m0 = @localmem FT ($P, $P, $P, $P)
             sh_m1x = @localmem FT ($P, $P, $P, $P)
             sh_m1y = @localmem FT ($P, $P, $P, $P)
             sh_m1z = @localmem FT ($P, $P, $P, $P)
 
-            @inbounds begin
-                ix = block_coords[1, b]
-                iy = block_coords[2, b]
-                iz = block_coords[3, b]
-                ivx = block_coords[4, b]
-                ivy = block_coords[5, b]
-                ivz = block_coords[6, b]
-
-                ξ = basis.ξ
-                w = basis.w
-
-                vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
-                vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
-                vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
-
-                weight = w[β] * w[γ] * w[δ]
-            end
-
             for az in 1:$P, ay in 1:$P
                 @inbounds begin
+                    # Per-work-item values are recomputed inside each barrier-separated
+                    # region: KernelAbstractions 0.9's CPU backend does not carry plain
+                    # variables across `@synchronize`.
+                    ivx = block_coords[4, b]
+                    ivy = block_coords[5, b]
+                    ivz = block_coords[6, b]
+                    ξ = basis.ξ
+                    w = basis.w
+                    vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
+                    vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
+                    vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
+                    weight = w[β] * w[γ] * w[δ]
                     val = f[β, γ, δ, ax, ay, az, b]
                     m0 = val * weight
 
@@ -75,6 +68,10 @@ macro _moment_3d_kernels(P)
                 # (ax, ay, az).
                 if β == 1 && γ == 1 && δ == 1
                     @inbounds begin
+                        FTF = eltype(n)
+                        ix = block_coords[1, b]
+                        iy = block_coords[2, b]
+                        iz = block_coords[3, b]
                         sum0 = zero(FT)
                         sum1x = zero(FT)
                         sum1y = zero(FT)

@@ -22,8 +22,7 @@ macro _moments_1d_kernels(P)
                 vol_factor::FT
             ) where {FT}
             β, γ, δ, α = @index(Local, NTuple)
-            b = @index(Group, NTuple)[4]
-            FTF = eltype(n)
+            b = @index(Group, Linear)
 
             sh_m0 = @localmem FT ($P, $P, $P, $P)
             sh_m1x = @localmem FT ($P, $P, $P, $P)
@@ -56,6 +55,7 @@ macro _moments_1d_kernels(P)
             # Thread (1, 1, 1, α) reduces the P³ velocity nodes and accumulates
             if β == 1 && γ == 1 && δ == 1
                 @inbounds begin
+                    FTF = eltype(n)
                     ix = block_coords[1, b]
                     sum0 = zero(FT)
                     sum1x = zero(FT)

@@ -17,12 +17,15 @@ device_workspace(backend, ::Type{T}, dims::Integer...) where {T} =
 
 """
     pinned_buffer(::Type{T}, dims...) -> AbstractArray
+    pinned_buffer(backend, ::Type{T}, dims...) -> AbstractArray
 
 Allocate a host staging buffer. The fallback returns an ordinary `Array`; the
-CUDA extension returns page-locked (pinned) memory to make device-to-host
-transfers asynchronous.
+CUDA extension returns page-locked (pinned) memory for `CUDABackend()` to make
+device-to-host transfers asynchronous.  The backend-free form is kept for
+existing callers and dispatches on `CPU()`.
 """
-pinned_buffer(::Type{T}, dims::Integer...) where {T} = zeros(T, dims...)
+pinned_buffer(::Type{T}, dims::Integer...) where {T} = pinned_buffer(CPU(), T, dims...)
+pinned_buffer(backend, ::Type{T}, dims::Integer...) where {T} = zeros(T, dims...)
 
 """
     stage_to_host!(dst, src)
