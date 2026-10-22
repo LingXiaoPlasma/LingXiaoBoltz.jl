@@ -112,10 +112,10 @@ end
             dim, stepper, ef..., of..., oB...
         )
         @testset "$(dim)D $(stepper)" begin
-            @test minimum(of) > 0.8        # convergent at all
-            # M66 gate: second order in time. Broken until the coupling is fixed (M67).
-            @test_broken minimum(of) >= 1.8
-            @test_broken minimum(oB) >= 1.8
+            # Second order in time (M67 Strang coupling; the per-stage interleaving it
+            # replaced measured 1.0-1.25).
+            @test minimum(of) >= 1.8
+            @test minimum(oB) >= 1.8
         end
     end
 end
