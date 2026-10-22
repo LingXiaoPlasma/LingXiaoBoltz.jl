@@ -432,6 +432,7 @@ function vlasov_dg_stage_update_3d!(
         By = fields.By,
         Bz = fields.Bz
     ) where {FT}
+    dest === f_src && throw(ArgumentError("fused stage update cannot run in place: `dest` and `f_src` must be distinct arrays"))
     backend = get_backend(pool.f)
     kernel! = $(stage_name)(backend, ($P, $P, $P, $P))
     kernel!(

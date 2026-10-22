@@ -254,6 +254,7 @@ function vlasov_dg_stage_update_subset!(
         subset_indices::AbstractVector{Int32}, pool::PhaseSpacePool1D3V,
         fields::HybridFields1D, basis::GLLBasis{$P, FT}, grid::PhaseGrid1D3V{FT}
     ) where {FT}
+    dest === f_src && throw(ArgumentError("fused stage update cannot run in place: `dest` and `f_src` must be distinct arrays"))
     n_sub = length(subset_indices)
     n_sub == 0 && return nothing
     backend = get_backend(pool.f)
@@ -275,6 +276,13 @@ end
 @_vlasov_subset_kernels 5
 
 const vlasov_dg_stage_subset_kernel! = vlasov_dg_stage_subset_kernel_4
+
+@inline function _copy_blocks!(dst, src, blocks)
+    isempty(blocks) && return nothing
+    length(src) == 0 && throw(ArgumentError("LTS needs `pool.rhs` as a staging register; build the pool with `low_storage = false`"))
+    selectdim(dst, ndims(dst), blocks) .= selectdim(src, ndims(src), blocks)
+    return nothing
+end
 
 """
     lts_vlasov_step_1d!(pool, fields, basis, grid, shells; dt)
@@ -299,10 +307,13 @@ function lts_vlasov_step_1d!(
     )
 
     # 2. Tail Substep 2: [t + Δt/2 -> t + Δt]
+    # Written to `pool.rhs` (the update reads neighbour nodes of its source), then the
+    # tail blocks are copied back.
     vlasov_dg_stage_update_subset!(
-        pool.f, pool.f, pool.f0, FT(0.5), FT(0.5), FT(0.5) * Δt,
+        pool.rhs, pool.f, pool.f0, FT(0.5), FT(0.5), FT(0.5) * Δt,
         shells.tail_blocks, pool, fields, basis, grid
     )
+    _copy_blocks!(pool.f, pool.rhs, shells.tail_blocks)
 
     # 3. Core Macro Step: [t -> t + Δt]
     vlasov_dg_stage_update_subset!(
@@ -501,6 +512,7 @@ function vlasov_dg_stage_update_subset_2d!(
         subset_indices::AbstractVector{Int32}, pool::PhaseSpacePool2D3V,
         fields::HybridFields2D, basis::GLLBasis{$P, FT}, grid::PhaseGrid2D3V{FT}
     ) where {FT}
+    dest === f_src && throw(ArgumentError("fused stage update cannot run in place: `dest` and `f_src` must be distinct arrays"))
     n_sub = length(subset_indices)
     n_sub == 0 && return nothing
     backend = get_backend(pool.f)
@@ -545,10 +557,13 @@ function lts_vlasov_step_2d!(
     )
 
     # 2. Tail Substep 2: [t + Δt/2 -> t + Δt]
+    # Written to `pool.rhs` (the update reads neighbour nodes of its source), then the
+    # tail blocks are copied back.
     vlasov_dg_stage_update_subset_2d!(
-        pool.f, pool.f, pool.f0, FT(0.5), FT(0.5), FT(0.5) * Δt,
+        pool.rhs, pool.f, pool.f0, FT(0.5), FT(0.5), FT(0.5) * Δt,
         shells.tail_blocks, pool, fields, basis, grid
     )
+    _copy_blocks!(pool.f, pool.rhs, shells.tail_blocks)
 
     # 3. Core Macro Step: [t -> t + Δt]
     vlasov_dg_stage_update_subset_2d!(

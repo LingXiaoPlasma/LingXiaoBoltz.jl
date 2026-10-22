@@ -62,6 +62,20 @@ export ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, compute_vlasov_dt,
     return nothing
 end
 
+# The fused stage update reads neighbour (and, in 3D3V, own-element) nodes of `f_src`
+# from global memory, so it must never write into `f_src`.  SSP-RK3 therefore stages
+# through `pool.rhs` and copies the active blocks back, because moments, ghost filling,
+# obstacle masks and the limiter all read `pool.f`.
+@inline function _copy_active!(dst, src, n_active)
+    selectdim(dst, ndims(dst), 1:n_active) .= selectdim(src, ndims(src), 1:n_active)
+    return nothing
+end
+
+@inline function _require_rhs(pool)
+    length(pool.rhs) == 0 && throw(ArgumentError("SSP-RK3 needs `pool.rhs` as a third register; this pool was built with `low_storage = true` (use the low-storage RK2 stepper instead)"))
+    return nothing
+end
+
 # Inter-rank ghost exchange hook.  `nothing` compiles to a no-op, so the serial path is
 # untouched; a distributed run passes a callable (see `DistributedHaloExchange`).
 @inline _apply_halo!(::Nothing) = nothing
@@ -802,6 +816,7 @@ function ssp_rk3_hybrid_step_2d!(
     n_active = mgr.n_active
     Δt = FT(dt)
 
+    _require_rhs(pool)
     copyto!(pool.f0, pool.f)
     if work === nothing
         Bx0 = copy(fields.Bx)
@@ -880,10 +895,11 @@ function ssp_rk3_hybrid_step_2d!(
         _update_B_tot!(Bx_tot, By_tot, Bz_tot, fields, B0x, B0y, B0z)
     end
     @optional_timeit timer "Vlasov DG RHS" vlasov_dg_stage_update_2d!(
-        pool.f, pool.f, pool.f0, FT(0.75), FT(0.25), FT(0.25) * Δt,
+        pool.rhs, pool.f, pool.f0, FT(0.75), FT(0.25), FT(0.25) * Δt,
         pool, fields, basis, grid, n_active;
         Bx = Bx_tot, By = By_tot, Bz = Bz_tot
     )
+    _copy_active!(pool.f, pool.rhs, n_active)
     if use_limiter
         @optional_timeit timer "Positivity Limiter" zhang_shu_limiter_2d!(pool.f, basis, n_active)
     end
@@ -914,10 +930,11 @@ function ssp_rk3_hybrid_step_2d!(
         _update_B_tot!(Bx_tot, By_tot, Bz_tot, fields, B0x, B0y, B0z)
     end
     @optional_timeit timer "Vlasov DG RHS" vlasov_dg_stage_update_2d!(
-        pool.f, pool.f, pool.f0, FT(1 / 3), FT(2 / 3), FT(2 / 3) * Δt,
+        pool.rhs, pool.f, pool.f0, FT(1 / 3), FT(2 / 3), FT(2 / 3) * Δt,
         pool, fields, basis, grid, n_active;
         Bx = Bx_tot, By = By_tot, Bz = Bz_tot
     )
+    _copy_active!(pool.f, pool.rhs, n_active)
     if use_limiter
         @optional_timeit timer "Positivity Limiter" zhang_shu_limiter_2d!(pool.f, basis, n_active)
     end
@@ -1007,6 +1024,7 @@ function ssp_rk3_hybrid_step_3d!(
     n_active = mgr.n_active
     Δt = FT(dt)
 
+    _require_rhs(pool)
     copyto!(pool.f0, pool.f)
     if work === nothing
         Bx0 = copy(fields.Bx)
@@ -1085,10 +1103,11 @@ function ssp_rk3_hybrid_step_3d!(
         _update_B_tot!(Bx_tot, By_tot, Bz_tot, fields, B0x, B0y, B0z)
     end
     @optional_timeit timer "Vlasov DG RHS" vlasov_dg_stage_update_3d!(
-        pool.f, pool.f, pool.f0, FT(0.75), FT(0.25), FT(0.25) * Δt,
+        pool.rhs, pool.f, pool.f0, FT(0.75), FT(0.25), FT(0.25) * Δt,
         pool, fields, basis, grid, n_active;
         Bx = Bx_tot, By = By_tot, Bz = Bz_tot
     )
+    _copy_active!(pool.f, pool.rhs, n_active)
     if use_limiter
         @optional_timeit timer "Positivity Limiter" zhang_shu_limiter_3d!(pool.f, basis, n_active)
     end
@@ -1119,10 +1138,11 @@ function ssp_rk3_hybrid_step_3d!(
         _update_B_tot!(Bx_tot, By_tot, Bz_tot, fields, B0x, B0y, B0z)
     end
     @optional_timeit timer "Vlasov DG RHS" vlasov_dg_stage_update_3d!(
-        pool.f, pool.f, pool.f0, FT(1 / 3), FT(2 / 3), FT(2 / 3) * Δt,
+        pool.rhs, pool.f, pool.f0, FT(1 / 3), FT(2 / 3), FT(2 / 3) * Δt,
         pool, fields, basis, grid, n_active;
         Bx = Bx_tot, By = By_tot, Bz = Bz_tot
     )
+    _copy_active!(pool.f, pool.rhs, n_active)
     if use_limiter
         @optional_timeit timer "Positivity Limiter" zhang_shu_limiter_3d!(pool.f, basis, n_active)
     end
