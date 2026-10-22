@@ -73,3 +73,36 @@ _update!(sim, args...) = _dim(sim) == 1 ? vlasov_dg_stage_update!(args..., sim.p
         sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr; dt = 1.0e-3
     )
 end
+
+const _HYBRID_STEPPERS = (
+    (1, :ssprk3, ssp_rk3_hybrid_step!),
+    (1, :lowstorage_rk2, ssp_rk2_lowstorage_hybrid_step!),
+    (2, :ssprk3, ssp_rk3_hybrid_step_2d!),
+    (2, :lowstorage_rk2, ssp_rk2_lowstorage_hybrid_step_2d!),
+    (3, :ssprk3, ssp_rk3_hybrid_step_3d!),
+    (3, :lowstorage_rk2, ssp_rk2_lowstorage_hybrid_step_3d!),
+)
+
+function _hybrid_state(dim, stepper, step!, use_work; nsteps = 3)
+    sim = _randomise!(_sim(dim; stepper = stepper))
+    if dim > 1
+        sim.fields.Bx .= 1 .+ 0.1 .* (rand(Xoshiro(11), size(sim.fields.Bx)...) .- 0.5)
+    end
+    work = use_work ? create_step_workspace(CPU(), sim.fields, sim.pool) : nothing
+    for _ in 1:nsteps
+        step!(sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr; dt = 2.0e-3, n_sub = 3, work = work)
+    end
+    names = dim == 1 ? (:By, :Bz, :Ex, :Ey, :Ez) : (:Bx, :By, :Bz, :psi, :Ex, :Ey, :Ez)
+    return copy(sim.pool.f), map(nm -> copy(getfield(sim.fields, nm)), names)
+end
+
+@testset "Stepper integrity (M65: workspace path == allocating path)" begin
+    for (dim, stepper, step!) in _HYBRID_STEPPERS
+        f_w, F_w = _hybrid_state(dim, stepper, step!, true)
+        f_n, F_n = _hybrid_state(dim, stepper, step!, false)
+        @testset "$(dim)D $(stepper)" begin
+            @test f_w == f_n
+            @test all(F_w .== F_n)
+        end
+    end
+end

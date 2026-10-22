@@ -33,7 +33,9 @@ allocation.
 Field-sized buffers (element type `A`) are grouped as
 
 - `B_tot`: total magnetic field used by the Ohm solver when a background field is split off,
-- `B_old`: snapshots of `(Bx, By, Bz, psi)` for the SSP-RK convex combinations,
+- `B_old`: snapshots of `(Bx, By, Bz, psi)` for the time steppers' convex combinations,
+- `B_sub`: the same snapshots for the Faraday subcyclers.  They must be separate from
+  `B_old`: a stepper keeps the step-start field in `B_old` across a subcycler call,
 - `dRHS`: Faraday/GLM right-hand sides `(dBx, dBy, dBz, dpsi)`,
 - `d_dx`, `d_dy`, `d_dz` plus `d_extra`: twelve SBP derivative scratch slots.  The Ohm and
   Faraday solvers are evaluated sequentially, so they share this pool.
@@ -44,6 +46,7 @@ Field-sized buffers (element type `A`) are grouped as
 mutable struct StepWorkspace{FT, A, F}
     B_tot::NTuple{3, A}
     B_old::NTuple{4, A}
+    B_sub::NTuple{4, A}
     dRHS::NTuple{4, A}
     d_dx::A
     d_dy::A
@@ -76,6 +79,7 @@ function create_step_workspace(backend, fields, pool)
         (make(), make(), make()),
         (make(), make(), make(), make()),
         (make(), make(), make(), make()),
+        (make(), make(), make(), make()),
         make(), make(), make(),
         ntuple(_ -> make(), 12),
         nothing, nothing,
@@ -92,7 +96,7 @@ dense-grid scratch storage.
 function empty_step_workspace(FT::Type = Float64)
     e = Vector{FT}()
     return StepWorkspace{FT, Vector{FT}, Array{FT, 5}}(
-        (e, e, e), (e, e, e, e), (e, e, e, e),
+        (e, e, e), (e, e, e, e), (e, e, e, e), (e, e, e, e),
         e, e, e, ntuple(_ -> e, 12), nothing, nothing, nothing, nothing
     )
 end
