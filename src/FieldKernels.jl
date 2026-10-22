@@ -19,7 +19,7 @@ using Atomix
 using ..BasisGLL: GLLBasis
 
 export sbp_derivative_device!, ohm_device_1d!, ohm_device_nd!, require_host_closure,
-    require_host_arrays, moments_device!, subcycle_device!
+    require_host_arrays, moments_device!, subcycle_device!, foreach_node!
 
 # SBP-SAT derivative along spatial axis `A` of an array laid out as `ND` node
 # dimensions followed by `ND` element dimensions, central interface flux.  Same
@@ -569,6 +569,33 @@ function subcycle_device!(fields, basis::GLLBasis{P}, geom, dt_macro, n_sub::Int
         end
     end
     ohm!(); post()
+    return nothing
+end
+
+# ==============================================================================
+# Generic per-node launch (M73)
+#
+# `foreach_node!(f, A)` calls `f(i...)` once per index of `A`: on the device as one
+# work-item per node, on host `Array`s as the plain nested loop (column-major order).
+# Point-wise host loops whose iterations are independent (no reduction, no write to
+# a neighbour) become device code by wrapping their unchanged body in a `do` block;
+# the closure captures the arrays and scalars it uses.  Call it inside a function:
+# a closure over global variables does not compile for the GPU.
+# ==============================================================================
+
+@kernel function _foreach_node_kernel!(f)
+    I = @index(Global, Cartesian)
+    f(Tuple(I)...)
+end
+
+function foreach_node!(f, A::AbstractArray)
+    if A isa Array
+        for I in CartesianIndices(A)
+            f(Tuple(I)...)
+        end
+    else
+        _foreach_node_kernel!(get_backend(A))(f; ndrange = size(A))
+    end
     return nothing
 end
 

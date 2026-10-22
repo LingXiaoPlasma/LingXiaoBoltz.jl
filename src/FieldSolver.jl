@@ -5,7 +5,7 @@ using ..BasisGLL
 using ..Grids
 using ..Workspace: StepWorkspace, validate_electron_model, inertia_workspace!
 using ..FieldKernels: sbp_derivative_device!, ohm_device_1d!, ohm_device_nd!, require_host_closure,
-    subcycle_device!
+    subcycle_device!, foreach_node!
 using ..KernelsVlasovCPU: _use_native_cpu
 
 export solve_fields_subcycled!, compute_ohm_electric_field!, cgl_pressure_divergence_1d!,
@@ -118,19 +118,25 @@ function cgl_pressure_divergence_1d!(
     end
 
     # Store b in the outputs (scratch) and the pressure anisotropy in D.
-    for ix in 1:Nx, α in 1:P
-        b0x = B0_arr === nothing ? zero(eltype(fields.By)) : eltype(fields.By)(B0_arr[α, ix, 1])
-        b0y = B0_arr === nothing ? zero(eltype(fields.By)) : eltype(fields.By)(B0_arr[α, ix, 2])
-        b0z = B0_arr === nothing ? zero(eltype(fields.By)) : eltype(fields.By)(B0_arr[α, ix, 3])
-        bx = fields.Bx + b0x
-        by = fields.By[α, ix] + b0y
-        bz = fields.Bz[α, ix] + b0z
-        Bmag = sqrt(bx * bx + by * by + bz * bz)
-        invB = inv(max(Bmag, floatmin(eltype(fields.By))))
-        Ppx[α, ix] = bx * invB
-        Ppy[α, ix] = by * invB
-        Ppz[α, ix] = bz * invB
-        D[α, ix] = Ppar[α, ix] - Pperp[α, ix]
+    _f_Bx = fields.Bx
+    _f_By = fields.By
+    _f_Bz = fields.Bz
+    let B0_arr = B0_arr, D = D, Ppar = Ppar, Pperp = Pperp, Ppx = Ppx, Ppy = Ppy, Ppz = Ppz, _f_By = _f_By, _f_Bz = _f_Bz
+        foreach_node!(fields.By) do α, ix
+            local b0x, b0y, b0z, bx, by, bz, Bmag, invB
+            b0x = B0_arr === nothing ? zero(eltype(_f_By)) : eltype(_f_By)(B0_arr[α, ix, 1])
+            b0y = B0_arr === nothing ? zero(eltype(_f_By)) : eltype(_f_By)(B0_arr[α, ix, 2])
+            b0z = B0_arr === nothing ? zero(eltype(_f_By)) : eltype(_f_By)(B0_arr[α, ix, 3])
+            bx = _f_Bx + b0x
+            by = _f_By[α, ix] + b0y
+            bz = _f_Bz[α, ix] + b0z
+            Bmag = sqrt(bx * bx + by * by + bz * bz)
+            invB = inv(max(Bmag, floatmin(eltype(_f_By))))
+            Ppx[α, ix] = bx * invB
+            Ppy[α, ix] = by * invB
+            Ppz[α, ix] = bz * invB
+            D[α, ix] = Ppar[α, ix] - Pperp[α, ix]
+        end
     end
 
     spatial_derivative_gll!(dPperp, Pperp, basis, dx_inv; periodic = periodic)
@@ -139,16 +145,19 @@ function cgl_pressure_divergence_1d!(
     spatial_derivative_gll!(dby, Ppy, basis, dx_inv; periodic = periodic)
     spatial_derivative_gll!(dbz, Ppz, basis, dx_inv; periodic = periodic)
 
-    for ix in 1:Nx, α in 1:P
-        bx = Ppx[α, ix]
-        by = Ppy[α, ix]
-        bz = Ppz[α, ix]
-        Dv = D[α, ix]
-        divb = dbx[α, ix]                    # variation along x only
-        bsD = bx * dD[α, ix]
-        Ppx[α, ix] = dPperp[α, ix] + bx * bsD + Dv * (divb * bx + bx * dbx[α, ix])
-        Ppy[α, ix] = by * bsD + Dv * (divb * by + bx * dby[α, ix])
-        Ppz[α, ix] = bz * bsD + Dv * (divb * bz + bx * dbz[α, ix])
+    let D = D, Ppx = Ppx, Ppy = Ppy, Ppz = Ppz, dD = dD, dPperp = dPperp, dbx = dbx, dby = dby, dbz = dbz
+        foreach_node!(fields.By) do α, ix
+            local bx, by, bz, Dv, divb, bsD
+            bx = Ppx[α, ix]
+            by = Ppy[α, ix]
+            bz = Ppz[α, ix]
+            Dv = D[α, ix]
+            divb = dbx[α, ix]                    # variation along x only
+            bsD = bx * dD[α, ix]
+            Ppx[α, ix] = dPperp[α, ix] + bx * bsD + Dv * (divb * bx + bx * dbx[α, ix])
+            Ppy[α, ix] = by * bsD + Dv * (divb * by + bx * dby[α, ix])
+            Ppz[α, ix] = bz * bsD + Dv * (divb * bz + bx * dbz[α, ix])
+        end
     end
     return nothing
 end
@@ -203,7 +212,6 @@ function compute_ohm_electric_field!(
         u_bulk = nothing
     ) where {FTF}
     validate_electron_model(electron_model)
-    require_host_closure(electron_model, fields.Ex)
     electron_model === :inertial && !(electron_mass > 0.0) && throw(ArgumentError(
         "electron_model = :inertial requires electron_mass > 0"
     ))
@@ -252,8 +260,9 @@ function compute_ohm_electric_field!(
     uby = u_bulk === nothing ? fields.uy : u_bulk[2]
     ubz = u_bulk === nothing ? fields.uz : u_bulk[3]
 
-    if !_use_native_cpu(fields.Ex, fields.n)
-        # Device arrays: same expressions as the loop below, one work-item per node.
+    if !_use_native_cpu(fields.Ex, fields.n) && !(cgl || inertial)
+        # Device arrays, isothermal/:pe: a dedicated kernel with the same expressions as
+        # the loop below.  :cgl and :inertial run the loop itself through `foreach_node!`.
         ohm_device_1d!(
             fields, (ubx, uby, ubz), dBy_dx, dBz_dx, dn_dx, B0_arr,
             floor_val, Te_val, eta_val, electron_model === :pe
@@ -261,72 +270,88 @@ function compute_ohm_electric_field!(
         return nothing
     end
 
-    for ix in 1:Nx, α in 1:P
-        n_safe = max(fields.n[α, ix], floor_val)
-        inv_n = inv(n_safe)
+    # Closure-captured flag: a Symbol cannot be passed to a device kernel.
+    pe_model = electron_model === :pe
+    _f_Bx = fields.Bx
+    _f_By = fields.By
+    _f_Bz = fields.Bz
+    _f_Ex = fields.Ex
+    _f_Ey = fields.Ey
+    _f_Ez = fields.Ez
+    _f_n = fields.n
+    # Optional arrays enter the closure as concrete arrays (`fields.n` stands in when
+    # absent, never read); indexing a `nothing` would not compile for the GPU.
+    _Jp = J_prev === nothing ? (fields.n, fields.n, fields.n) : J_prev
+    _pd = pdiv === nothing ? (fields.n, fields.n, fields.n) : pdiv
+    let B0_arr = B0_arr, _Jp = _Jp, _f_By = _f_By, _f_Bz = _f_Bz, _f_Ex = _f_Ex, _f_Ey = _f_Ey, _f_Ez = _f_Ez, _f_n = _f_n, dBy_dx = dBy_dx, dBz_dx = dBz_dx, dn_dx = dn_dx, _pd = _pd, ubx = ubx, uby = uby, ubz = ubz
+        foreach_node!(fields.By) do α, ix
+            local n_safe, inv_n, ux, uy, uz, b0x_val, b0y_val, b0z_val, Bx, by, bz, jy, jz, e_in_x, e_in_y, e_in_z, m_e, dtv, vxB_x, vxB_y, vxB_z, hall_x, hall_y, hall_z, pe_x, pe_y, pe_z, res_y, res_z
+            n_safe = max(_f_n[α, ix], floor_val)
+            inv_n = inv(n_safe)
 
-        ux = ubx[α, ix]
-        uy = uby[α, ix]
-        uz = ubz[α, ix]
+            ux = ubx[α, ix]
+            uy = uby[α, ix]
+            uz = ubz[α, ix]
 
-        b0x_val = B0_arr === nothing ? zero(FTF) : FTF(B0_arr[α, ix, 1])
-        b0y_val = B0_arr === nothing ? zero(FTF) : FTF(B0_arr[α, ix, 2])
-        b0z_val = B0_arr === nothing ? zero(FTF) : FTF(B0_arr[α, ix, 3])
+            b0x_val = B0_arr === nothing ? zero(FTF) : FTF(B0_arr[α, ix, 1])
+            b0y_val = B0_arr === nothing ? zero(FTF) : FTF(B0_arr[α, ix, 2])
+            b0z_val = B0_arr === nothing ? zero(FTF) : FTF(B0_arr[α, ix, 3])
 
-        Bx = fields.Bx + b0x_val
-        by = fields.By[α, ix] + b0y_val
-        bz = fields.Bz[α, ix] + b0z_val
+            Bx = _f_Bx + b0x_val
+            by = _f_By[α, ix] + b0y_val
+            bz = _f_Bz[α, ix] + b0z_val
 
-        # J = (0, -dBz/dx, dBy/dx)
-        jy = -dBz_dx[α, ix]
-        jz = dBy_dx[α, ix]
+            # J = (0, -dBz/dx, dBy/dx)
+            jy = -dBz_dx[α, ix]
+            jz = dBy_dx[α, ix]
 
-        # Electron inertia: E += (m_e / n) ∂_t J, with a backward difference over the
-        # current Faraday sub-step.  The buffer is advanced node by node.
-        e_in_x = zero(FTF)
-        e_in_y = zero(FTF)
-        e_in_z = zero(FTF)
-        if inertial
-            m_e = FTF(electron_mass)
-            dtv = FTF(dt_sub)
-            e_in_y = m_e * inv_n * (jy - J_prev[2][α, ix]) / dtv
-            e_in_z = m_e * inv_n * (jz - J_prev[3][α, ix]) / dtv
-            J_prev[2][α, ix] = jy
-            J_prev[3][α, ix] = jz
+            # Electron inertia: E += (m_e / n) ∂_t J, with a backward difference over the
+            # current Faraday sub-step.  The buffer is advanced node by node.
+            e_in_x = zero(FTF)
+            e_in_y = zero(FTF)
+            e_in_z = zero(FTF)
+            if inertial
+                m_e = FTF(electron_mass)
+                dtv = FTF(dt_sub)
+                e_in_y = m_e * inv_n * (jy - _Jp[2][α, ix]) / dtv
+                e_in_z = m_e * inv_n * (jz - _Jp[3][α, ix]) / dtv
+                _Jp[2][α, ix] = jy
+                _Jp[3][α, ix] = jz
+            end
+
+            # -u_i × B_tot
+            vxB_x = -(uy * bz - uz * by)
+            vxB_y = -(uz * Bx - ux * bz)
+            vxB_z = -(ux * by - uy * Bx)
+
+            # Hall term: (J × B_tot) / n
+            hall_x = (jy * bz - jz * by) * inv_n
+            hall_y = (jz * Bx) * inv_n
+            hall_z = (-jy * Bx) * inv_n
+
+            # Electron pressure: - ∇Pe / n = - Te (∇n / n)
+            if cgl
+                pe_x = -_pd[1][α, ix] * inv_n
+                pe_y = -_pd[2][α, ix] * inv_n
+                pe_z = -_pd[3][α, ix] * inv_n
+            elseif pe_model
+                pe_x = -dn_dx[α, ix] * inv_n
+                pe_y = zero(FTF)
+                pe_z = zero(FTF)
+            else
+                pe_x = Te_val > 0.0 ? -Te_val * dn_dx[α, ix] * inv_n : zero(FTF)
+                pe_y = zero(FTF)
+                pe_z = zero(FTF)
+            end
+
+            # Resistivity: η J
+            res_y = eta_val * jy
+            res_z = eta_val * jz
+
+            _f_Ex[α, ix] = vxB_x + hall_x + pe_x + e_in_x
+            _f_Ey[α, ix] = vxB_y + hall_y + res_y + pe_y + e_in_y
+            _f_Ez[α, ix] = vxB_z + hall_z + res_z + pe_z + e_in_z
         end
-
-        # -u_i × B_tot
-        vxB_x = -(uy * bz - uz * by)
-        vxB_y = -(uz * Bx - ux * bz)
-        vxB_z = -(ux * by - uy * Bx)
-
-        # Hall term: (J × B_tot) / n
-        hall_x = (jy * bz - jz * by) * inv_n
-        hall_y = (jz * Bx) * inv_n
-        hall_z = (-jy * Bx) * inv_n
-
-        # Electron pressure: - ∇Pe / n = - Te (∇n / n)
-        if cgl
-            pe_x = -pdiv[1][α, ix] * inv_n
-            pe_y = -pdiv[2][α, ix] * inv_n
-            pe_z = -pdiv[3][α, ix] * inv_n
-        elseif electron_model === :pe
-            pe_x = -dn_dx[α, ix] * inv_n
-            pe_y = zero(FTF)
-            pe_z = zero(FTF)
-        else
-            pe_x = Te_val > 0.0 ? -Te_val * dn_dx[α, ix] * inv_n : zero(FTF)
-            pe_y = zero(FTF)
-            pe_z = zero(FTF)
-        end
-
-        # Resistivity: η J
-        res_y = eta_val * jy
-        res_z = eta_val * jz
-
-        fields.Ex[α, ix] = vxB_x + hall_x + pe_x + e_in_x
-        fields.Ey[α, ix] = vxB_y + hall_y + res_y + pe_y + e_in_y
-        fields.Ez[α, ix] = vxB_z + hall_z + res_z + pe_z + e_in_z
     end
 
     return nothing
