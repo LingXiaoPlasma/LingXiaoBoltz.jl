@@ -64,6 +64,7 @@ cuda_available = _cuda_available()
             # Coupled hybrid step on the device (M72): field solvers, Ohm's law and the
             # moment reduction run as device kernels, scalar indexing disallowed.
             CUDA.allowscalar(false)
+            rel(a, b) = maximum(abs.(Array(a) .- Array(b))) / max(maximum(abs.(Array(b))), eps())
             vb = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0))
             for dim in (1, 2, 3), stepper in (:ssprk3, :lowstorage_rk2)
                 kw = dim == 1 ? (; Nx = 4, Nv = 2, x_bounds = (0.0, 2π)) :
@@ -80,10 +81,40 @@ cuda_available = _cuda_available()
                     step!(g; dt = 1.0e-3, Te = 0.5)
                 end
                 VlasovDG.device_synchronize(backend_gpu)
-                rel(a, b) = maximum(abs.(Array(a) .- Array(b))) / max(maximum(abs.(Array(b))), eps())
                 @test rel(g.pool.f, c.pool.f) <= 1.0e-12
                 @test rel(g.fields.By, c.fields.By) <= 1.0e-12
                 @test rel(g.fields.Ex, c.fields.Ex) <= 1.0e-12
+            end
+
+            # Domain boundaries and immersed obstacles on the device (M72): open
+            # domains with inflow/outflow/wall faces and a body, CPU vs device.
+            inflow = InflowBoundary(; n0 = 1.0, u0 = (1.0, 0.0, 0.0), T0 = 0.3, B1_ext = (0.0, 0.4, 0.0))
+            cases = (
+                (2, (; Nx = 6, Ny = 4, Nv = 2, x_bounds = (-3.0, 3.0), y_bounds = (-2.0, 2.0)),
+                    DomainBoundaries2D(; x_min = inflow, x_max = OutflowBoundary(), y_min = OutflowBoundary(), y_max = OutflowBoundary()),
+                    SphericalObstacle(; center = (0.0, 0.0, 0.0), radius = 0.8)),
+                (3, (; Nx = 3, Ny = 3, Nz = 3, Nv = 2, x_bounds = (-3.0, 3.0), y_bounds = (-3.0, 3.0), z_bounds = (-3.0, 3.0)),
+                    DomainBoundaries3D(; x_min = inflow, x_max = OutflowBoundary(), y_min = ConductingWallBoundary(),
+                        y_max = ConductingWallBoundary(), z_min = OutflowBoundary(), z_max = OutflowBoundary()),
+                    EllipsoidalObstacle(; center = (0.0, 0.0, 0.0), semi_axes = (1.0, 0.8, 0.9), field_bc = :dielectric)),
+            )
+            for (dim, kw, bcs, obs) in cases
+                common = (; dim, kw..., v_bounds = vb, periodic_x = false, periodic_y = false)
+                common = dim == 3 ? (; common..., periodic_z = false) : common
+                c = Simulation(backend_cpu; common...)
+                g = Simulation(backend_gpu; common...)
+                c.pool.f .= 0.1 .* (1 .+ 0.1 .* sin.(reshape(1:length(c.pool.f), size(c.pool.f))))
+                c.fields.By .= 0.4
+                copyto!(g.pool.f, c.pool.f)
+                copyto!(g.fields.By, c.fields.By)
+                for _ in 1:3
+                    step!(c; dt = 2.0e-3, Te = 0.3, obstacle = obs, boundary_cond = bcs)
+                    step!(g; dt = 2.0e-3, Te = 0.3, obstacle = obs, boundary_cond = bcs)
+                end
+                VlasovDG.device_synchronize(backend_gpu)
+                @test rel(g.pool.f, c.pool.f) <= 1.0e-12
+                @test rel(g.fields.By, c.fields.By) <= 1.0e-12
+                @test rel(g.fields.n, c.fields.n) <= 1.0e-12
             end
     end
 end

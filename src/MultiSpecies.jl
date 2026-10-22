@@ -10,7 +10,7 @@ using ..KernelsMoments: compute_moments!
 using ..KernelsMoments2D: compute_moments_2d!
 using ..KernelsMoments3D: compute_moments_3d!
 using ..Boundaries: DomainBoundaries3D
-using ..Obstacles: SphericalObstacle
+using ..Obstacles: AbstractObstacle
 using ..TimeIntegration: _strang_hybrid_step!, _hybrid_step
 using ..Collisions: CoulombCollisionOperator, CoulombWorkspace, coulomb_collision_step!,
     create_coulomb_workspace
@@ -589,7 +589,7 @@ function step_multispecies_3d!(
         coulomb_ws::Union{Nothing, CoulombWorkspace} = nothing,
         ws::Union{Nothing, MultiSpeciesWorkspace} = nothing,
         bcs::Union{Nothing, DomainBoundaries3D} = nothing,
-        obstacle::Union{Nothing, SphericalObstacle} = nothing,
+        obstacle::Union{Nothing, AbstractObstacle} = nothing,
         use_limiter::Bool = true,
         halo_begin = nothing,
         halo_wait = nothing
