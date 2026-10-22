@@ -5,6 +5,7 @@ using StaticArrays
 using Atomix
 using ..BasisGLL
 using ..Grids3D
+using ..KernelsVlasovCPU: cpu_moments_3d!, _use_native_cpu
 
 export compute_moments_3d!, compute_moments_3d_kernel!
 
@@ -119,20 +120,30 @@ macro _moment_3d_kernels(P)
 
             vol_factor = (grid.dv[1] * grid.dv[2] * grid.dv[3]) * FT(0.125)
 
-            kernel! = $(kernel_name)(backend, ($P, $P, $P, $P))
-            kernel!(
-                fields.n,
-                fields.ux,
-                fields.uy,
-                fields.uz,
-                pool.f,
-                pool.block_coords,
-                basis,
-                grid,
-                vol_factor;
-                ndrange = ($P, $P, $P, $P * n_active)
-            )
-            KernelAbstractions.synchronize(backend)
+            if _use_native_cpu(fields.n, pool.f, pool.block_coords)
+                # Host arrays: deterministic element loop (KernelsVlasovCPU), blocks in
+                # index order.  The KA kernel accumulates with atomics, whose order is
+                # backend-dependent, so in general the paths agree to round-off.
+                cpu_moments_3d!(
+                    fields.n, fields.ux, fields.uy, fields.uz, pool.f, pool.block_coords,
+                    basis, grid, vol_factor, n_active
+                )
+            else
+                kernel! = $(kernel_name)(backend, ($P, $P, $P, $P))
+                kernel!(
+                    fields.n,
+                    fields.ux,
+                    fields.uy,
+                    fields.uz,
+                    pool.f,
+                    pool.block_coords,
+                    basis,
+                    grid,
+                    vol_factor;
+                    ndrange = ($P, $P, $P, $P * n_active)
+                )
+                KernelAbstractions.synchronize(backend)
+            end
 
             floor_val = FTF(n_floor)
             @. fields.ux = fields.ux / max(fields.n, floor_val)

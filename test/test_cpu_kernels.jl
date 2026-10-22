@@ -1,0 +1,174 @@
+using Test
+using Random
+using KernelAbstractions
+using VlasovDG
+
+# ==============================================================================
+# Native CPU Vlasov kernels (Phase 14, M70)
+#
+# Host arrays dispatch to the element-loop kernels in `src/KernelsVlasovCPU.jl`;
+# the KernelAbstractions kernels stay in use for device arrays.  The native path
+# reproduces the KA arithmetic term for term, so the two must agree *bitwise*, on
+# random data with random fields and ghost planes, at every supported degree.
+# ==============================================================================
+
+const _K2 = VlasovDG.KernelsVlasovCPU
+
+function _random_2d(P; seed = 1)
+    sim = Simulation(
+        CPU(); dim = 2, Nx = 3, Ny = 2, Nv = (2, 3, 2), P = P,
+        x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0))
+    )
+    p, F, rng = sim.pool, sim.fields, Xoshiro(seed)
+    p.f .= 1 .+ 0.1 .* rand(rng, size(p.f)...)
+    p.f0 .= 1 .+ 0.1 .* rand(rng, size(p.f)...)
+    for a in (F.Ex, F.Ey, F.Ez, F.Bx, F.By, F.Bz)
+        a .= 0.4 .* (rand(rng, size(a)...) .- 0.5)
+    end
+    for a in (p.f_bc_x_left, p.f_bc_x_right, p.f_bc_y_left, p.f_bc_y_right)
+        a .= rand(rng, size(a)...)
+    end
+    return sim
+end
+
+function _stage_2d(sim, dest; force_ka)
+    _K2._FORCE_KA_CPU[] = force_ka
+    try
+        vlasov_dg_stage_update_2d!(
+            dest, sim.pool.f, sim.pool.f0, 0.75, 0.25, 0.0025,
+            sim.pool, sim.fields, sim.basis, sim.grid, size(sim.pool.f, 6)
+        )
+    finally
+        _K2._FORCE_KA_CPU[] = false
+    end
+    return dest
+end
+
+@testset "Native CPU 2D3V stage update == KernelAbstractions kernel (bitwise)" begin
+    for P in (2, 3, 4, 5)
+        sim = _random_2d(P)
+        ka = _stage_2d(sim, similar(sim.pool.f); force_ka = true)
+        native = _stage_2d(sim, similar(sim.pool.f); force_ka = false)
+        @test native == ka
+    end
+
+    # Non-periodic: physical ghost planes and zero-velocity-boundary faces are exercised.
+    sim = Simulation(
+        CPU(); dim = 2, Nx = 2, Ny = 2, Nv = 2, periodic_x = false, periodic_y = false,
+        x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0))
+    )
+    rng = Xoshiro(9)
+    sim.pool.f .= rand(rng, size(sim.pool.f)...)
+    sim.pool.f_bc_x_left .= rand(rng, size(sim.pool.f_bc_x_left)...)
+    sim.pool.f_bc_y_right .= rand(rng, size(sim.pool.f_bc_y_right)...)
+    sim.fields.Ex .= 0.2
+    sim.fields.Bz .= -0.3
+    @test _stage_2d(sim, similar(sim.pool.f); force_ka = false) ==
+        _stage_2d(sim, similar(sim.pool.f); force_ka = true)
+
+    # Moments: deterministic element loop vs atomic KA kernel, equal to round-off.
+    for P in (3, 4, 5)
+        sim = _random_2d(P)
+        F = sim.fields
+        mom(force) = begin
+            _K2._FORCE_KA_CPU[] = force
+            try
+                compute_moments_2d!(F, sim.pool, sim.basis, sim.grid, size(sim.pool.f, 6))
+            finally
+                _K2._FORCE_KA_CPU[] = false
+            end
+            map(copy, (F.n, F.ux, F.uy, F.uz))
+        end
+        ka, native = mom(true), mom(false)
+        @test all(isapprox.(native, ka; rtol = 1.0e-13))
+    end
+
+    # A full coupled step through the public API is unchanged by the dispatch.
+    a, b = _random_2d(4; seed = 3), _random_2d(4; seed = 3)
+    _K2._FORCE_KA_CPU[] = true
+    try
+        step!(a; dt = 1.0e-3)
+    finally
+        _K2._FORCE_KA_CPU[] = false
+    end
+    step!(b; dt = 1.0e-3)
+    @test isapprox(a.pool.f, b.pool.f; rtol = 1.0e-13)
+    @test isapprox(a.fields.By, b.fields.By; rtol = 1.0e-13)
+end
+
+# ------------------------------------------------------------------------------
+# 3D3V (M70b)
+# ------------------------------------------------------------------------------
+
+function _random_3d(P; seed = 1, periodic = true)
+    sim = Simulation(
+        CPU(); dim = 3, Nx = 2, Ny = 2, Nz = 2, Nv = (2, 1, 2), P = P,
+        periodic_x = periodic, periodic_y = periodic, periodic_z = periodic,
+        x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), z_bounds = (0.0, 1.0),
+        v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0))
+    )
+    p, F, rng = sim.pool, sim.fields, Xoshiro(seed)
+    p.f .= 1 .+ 0.1 .* rand(rng, size(p.f)...)
+    p.f0 .= 1 .+ 0.1 .* rand(rng, size(p.f)...)
+    for a in (F.Ex, F.Ey, F.Ez, F.Bx, F.By, F.Bz)
+        a .= 0.4 .* (rand(rng, size(a)...) .- 0.5)
+    end
+    for a in (p.f_bc_x_left, p.f_bc_x_right, p.f_bc_y_left, p.f_bc_y_right, p.f_bc_z_left, p.f_bc_z_right)
+        a .= rand(rng, size(a)...)
+    end
+    return sim
+end
+
+function _with_ka(f, force)
+    _K2._FORCE_KA_CPU[] = force
+    try
+        return f()
+    finally
+        _K2._FORCE_KA_CPU[] = false
+    end
+end
+
+_stage_3d(sim, dest) = vlasov_dg_stage_update_3d!(
+    dest, sim.pool.f, sim.pool.f0, 0.75, 0.25, 0.0025,
+    sim.pool, sim.fields, sim.basis, sim.grid, size(sim.pool.f, 7)
+)
+
+@testset "Native CPU 3D3V kernels == KernelAbstractions kernels" begin
+    for P in (2, 3, 4, 5), periodic in (true, false)
+        sim = _random_3d(P; periodic)
+        ka = _with_ka(() -> (d = similar(sim.pool.f); _stage_3d(sim, d); d), true)
+        native = _with_ka(() -> (d = similar(sim.pool.f); _stage_3d(sim, d); d), false)
+        @test native == ka
+    end
+
+    for P in (3, 4, 5)
+        sim = _random_3d(P)
+        F = sim.fields
+        mom(force) = _with_ka(force) do
+            compute_moments_3d!(F, sim.pool, sim.basis, sim.grid, size(sim.pool.f, 7))
+            map(copy, (F.n, F.ux, F.uy, F.uz))
+        end
+        @test all(isapprox.(mom(false), mom(true); rtol = 1.0e-13))
+    end
+
+    a, b = _random_3d(4; seed = 5), _random_3d(4; seed = 5)
+    _with_ka(() -> step!(a; dt = 1.0e-3), true)
+    step!(b; dt = 1.0e-3)
+    @test isapprox(a.pool.f, b.pool.f; rtol = 1.0e-13)
+    @test isapprox(a.fields.By, b.fields.By; rtol = 1.0e-13)
+end
+
+@testset "Native CPU 3D3V limiter == KernelAbstractions kernel (bitwise)" begin
+    for P in (2, 3, 4, 5)
+        sim = _random_3d(P; seed = 11)
+        # Mix of blocks: some with negative nodes (limited), some all-positive.
+        sim.pool.f .-= 0.95 .* rand(Xoshiro(12), size(sim.pool.f)...) .* (rand(Xoshiro(13), size(sim.pool.f)...) .< 0.05)
+        sim.pool.f[:, :, :, :, :, :, 1] .-= 2.0                    # a block with f̄ < 0 (θ = 0)
+        a, b = copy(sim.pool.f), copy(sim.pool.f)
+        n = size(a, 7)
+        _with_ka(() -> zhang_shu_limiter_3d!(a, sim.basis, n), true)
+        _with_ka(() -> zhang_shu_limiter_3d!(b, sim.basis, n), false)
+        @test a == b
+        @test minimum(b) >= 0
+    end
+end

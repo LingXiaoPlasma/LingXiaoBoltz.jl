@@ -4,6 +4,8 @@ using KernelAbstractions
 using StaticArrays
 using ..BasisGLL
 using ..Grids3D
+# Host arrays use the native element loops of `KernelsVlasovCPU`; see `_use_native_cpu`.
+using ..KernelsVlasovCPU: cpu_stage_update_3d!, _use_native_cpu
 
 export vlasov_dg_rhs_3d!, vlasov_dg_rhs_3d_kernel!,
     vlasov_dg_stage_update_3d!, vlasov_dg_stage_update_3d_kernel!
@@ -433,6 +435,15 @@ function vlasov_dg_stage_update_3d!(
         Bz = fields.Bz
     ) where {FT}
     dest === f_src && throw(ArgumentError("fused stage update cannot run in place: `dest` and `f_src` must be distinct arrays"))
+    if _use_native_cpu(dest, f_src, f_base, fields.Ex, Bx, By, Bz, pool.block_coords)
+        cpu_stage_update_3d!(
+            dest, f_src, f_base, FT(c_base), FT(c_src), FT(c_dt),
+            fields.Ex, fields.Ey, fields.Ez, Bx, By, Bz, pool.block_coords, pool.neighbors,
+            pool.f_bc_x_left, pool.f_bc_x_right, pool.f_bc_y_left, pool.f_bc_y_right,
+            pool.f_bc_z_left, pool.f_bc_z_right, basis, grid, n_active
+        )
+        return nothing
+    end
     backend = get_backend(pool.f)
     kernel! = $(stage_name)(backend, ($P, $P, $P, $P))
     kernel!(
