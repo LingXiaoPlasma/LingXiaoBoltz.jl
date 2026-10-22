@@ -4,7 +4,8 @@ using KernelAbstractions
 using ..BasisGLL
 using ..Grids
 using ..Workspace: StepWorkspace, validate_electron_model, inertia_workspace!
-using ..FieldKernels: sbp_derivative_device!, ohm_device_1d!, ohm_device_nd!, require_host_closure
+using ..FieldKernels: sbp_derivative_device!, ohm_device_1d!, ohm_device_nd!, require_host_closure,
+    subcycle_device!
 using ..KernelsVlasovCPU: _use_native_cpu
 
 export solve_fields_subcycled!, compute_ohm_electric_field!, cgl_pressure_divergence_1d!,
@@ -387,6 +388,17 @@ function solve_fields_subcycled!(
         Bz0 = work.B_sub[3]
         dBy = work.dRHS[2]
         dBz = work.dRHS[3]
+    end
+
+    if !_use_native_cpu(fields.Ex, fields.By) && electron_model in (:isothermal, :pe)
+        # Device arrays: three fused kernels per SSP-RK3 stage instead of ~10 launches
+        # (FieldKernels.subcycle_device!); same arithmetic as the loop below.
+        subcycle_device!(
+            fields, basis, dx_inv, dt_macro, n_sub,
+            (; Te, eta, n_floor, periodic, electron_model, B0_arr, u_bulk),
+            (By0, By0, Bz0, By0), (dBy, dBy, dBz, dBy), nothing
+        )
+        return nothing
     end
 
     inertial = electron_model === :inertial && electron_mass > 0.0

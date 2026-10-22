@@ -19,17 +19,15 @@ using Atomix
 using ..BasisGLL: GLLBasis
 
 export sbp_derivative_device!, ohm_device_1d!, ohm_device_nd!, require_host_closure,
-    require_host_arrays, moments_device!
+    require_host_arrays, moments_device!, subcycle_device!
 
 # SBP-SAT derivative along spatial axis `A` of an array laid out as `ND` node
 # dimensions followed by `ND` element dimensions, central interface flux.  Same
 # arithmetic as `spatial_derivative_gll!` and its 2D/3D variants.
-@kernel function _sbp_derivative_kernel!(
-        du, @Const(u), basis::GLLBasis{P, FT}, factor::FT, periodic::Bool, ::Val{ND}, ::Val{A}
-    ) where {P, FT, ND, A}
-    I = @index(Global, Cartesian)
+# SBP-SAT derivative at one node `t` (all `2ND` indices) along axis `A`.  Shared by the
+# derivative kernel and the fused field kernels, so every path does identical arithmetic.
+@inline function _sbp_at(u, t, basis::GLLBasis{P, FT}, factor::FT, periodic::Bool, ::Val{ND}, ::Val{A}) where {P, FT, ND, A}
     @inbounds begin
-        t = Tuple(I)
         a = t[A]
         e = t[ND + A]
         Ne = size(u, ND + A)
@@ -56,9 +54,15 @@ export sbp_derivative_device!, ohm_device_1d!, ohm_device_nd!, require_host_clos
         elseif a == 1
             sat -= flux_jump_L * basis.w_inv[1]
         end
-
-        du[I] = factor * (vol + sat)
+        return factor * (vol + sat)
     end
+end
+
+@kernel function _sbp_derivative_kernel!(
+        du, @Const(u), basis::GLLBasis{P, FT}, factor::FT, periodic::Bool, nd::Val{ND}, ax::Val{A}
+    ) where {P, FT, ND, A}
+    I = @index(Global, Cartesian)
+    @inbounds du[I] = _sbp_at(u, Tuple(I), basis, factor, periodic, nd, ax)
 end
 
 """
@@ -286,6 +290,285 @@ function moments_device!(n, nux, nuy, nuz, f, block_coords, basis::GLLBasis{P, F
         n, nux, nuy, nuz, f, block_coords, basis, grid.vmin, grid.dv, FT(vol_factor), nd;
         ndrange = (P^ND, n_active)
     )
+    return nothing
+end
+
+# ==============================================================================
+# Fused Faraday subcycling (M72, launch fusion)
+#
+# The host subcyclers call ~27 small operations per SSP-RK3 stage (separate
+# derivative passes, broadcasts).  On a device each is a kernel launch, and a 3D
+# step spent most of its time launching.  Here one stage is three kernels:
+#
+#   _ohm_fused_*      E from Ohm's law, with the B and n derivatives evaluated
+#                     in-kernel by `_sbp_at` (the same arithmetic as the
+#                     derivative passes, so values are identical);
+#   _faraday_rhs_*    (dB, dψ) from Faraday–GLM, derivatives in-kernel;
+#   _rk_update_*      the SSP-RK3 combination, written exactly as the host's
+#                     broadcast for that stage.
+#
+# The RHS cannot be fused with the update: it reads B and ψ at neighbouring nodes,
+# which the update overwrites.  The result is bitwise identical to the host loops
+# (test/test_cpu_kernels.jl runs this path on the KA CPU backend).
+# ==============================================================================
+
+@kernel function _ohm_fused_1d!(
+        Ex, Ey, Ez, @Const(n), @Const(ubx), @Const(uby), @Const(ubz), @Const(By), @Const(Bz),
+        @Const(Pe), @Const(B0), basis::GLLBasis{P, FTF}, fx::FTF, periodic::Bool,
+        Bx_const::FTF, floor_val::FTF, Te_val::FTF, eta_val::FTF, ::Val{HB0}, ::Val{CL}
+    ) where {P, FTF, HB0, CL}
+    α, ix = @index(Global, NTuple)
+    @inbounds begin
+        t = (α, ix)
+        v1 = Val(1)
+        dBy_dx = _sbp_at(By, t, basis, fx, periodic, v1, v1)
+        dBz_dx = _sbp_at(Bz, t, basis, fx, periodic, v1, v1)
+        n_safe = max(n[α, ix], floor_val)
+        inv_n = inv(n_safe)
+        ux = ubx[α, ix]; uy = uby[α, ix]; uz = ubz[α, ix]
+        b0x_val = HB0 ? FTF(B0[α, ix, 1]) : zero(FTF)
+        b0y_val = HB0 ? FTF(B0[α, ix, 2]) : zero(FTF)
+        b0z_val = HB0 ? FTF(B0[α, ix, 3]) : zero(FTF)
+        bx = Bx_const + b0x_val
+        by = By[α, ix] + b0y_val
+        bz = Bz[α, ix] + b0z_val
+        jy = -dBz_dx
+        jz = dBy_dx
+        vxB_x = -(uy * bz - uz * by)
+        vxB_y = -(uz * bx - ux * bz)
+        vxB_z = -(ux * by - uy * bx)
+        hall_x = (jy * bz - jz * by) * inv_n
+        hall_y = (jz * bx) * inv_n
+        hall_z = (-jy * bx) * inv_n
+        if CL === :pe
+            pe_x = -_sbp_at(Pe, t, basis, fx, periodic, v1, v1) * inv_n
+        elseif CL === :te
+            pe_x = -Te_val * _sbp_at(n, t, basis, fx, periodic, v1, v1) * inv_n
+        else
+            pe_x = zero(FTF)
+        end
+        pe_y = zero(FTF); pe_z = zero(FTF)
+        res_y = eta_val * jy
+        res_z = eta_val * jz
+        e_in = zero(FTF)
+        Ex[α, ix] = vxB_x + hall_x + pe_x + e_in
+        Ey[α, ix] = vxB_y + hall_y + res_y + pe_y + e_in
+        Ez[α, ix] = vxB_z + hall_z + res_z + pe_z + e_in
+    end
+end
+
+@kernel function _ohm_fused_nd!(
+        Ex, Ey, Ez, @Const(n), @Const(ubx), @Const(uby), @Const(ubz),
+        @Const(Bx), @Const(By), @Const(Bz), @Const(B0x), @Const(B0y), @Const(B0z), @Const(Pe),
+        basis::GLLBasis{P, FTF}, fac, periodic::Bool,
+        floor_val::FTF, Te_val::FTF, eta_val::FTF, ::Val{HB0}, ::Val{CL}, nd::Val{ND}
+    ) where {P, FTF, HB0, CL, ND}
+    I = @index(Global, Cartesian)
+    @inbounds begin
+        t = Tuple(I)
+        vx, vy = Val(1), Val(2)
+        if ND == 3
+            vz = Val(3)
+            jx = _sbp_at(Bz, t, basis, fac[2], periodic, nd, vy) - _sbp_at(By, t, basis, fac[3], periodic, nd, vz)
+            jy = _sbp_at(Bx, t, basis, fac[3], periodic, nd, vz) - _sbp_at(Bz, t, basis, fac[1], periodic, nd, vx)
+            jz = _sbp_at(By, t, basis, fac[1], periodic, nd, vx) - _sbp_at(Bx, t, basis, fac[2], periodic, nd, vy)
+        else
+            jx = _sbp_at(Bz, t, basis, fac[2], periodic, nd, vy)
+            jy = -_sbp_at(Bz, t, basis, fac[1], periodic, nd, vx)
+            jz = _sbp_at(By, t, basis, fac[1], periodic, nd, vx) - _sbp_at(Bx, t, basis, fac[2], periodic, nd, vy)
+        end
+        n_val = n[I]
+        w_hall = n_val > zero(FTF) ? FTF(n_val / (n_val^2 + floor_val)) : zero(FTF)
+        ux = ubx[I]; uy = uby[I]; uz = ubz[I]
+        b0x_val = HB0 ? FTF(B0x[I]) : zero(FTF)
+        b0y_val = HB0 ? FTF(B0y[I]) : zero(FTF)
+        b0z_val = HB0 ? FTF(B0z[I]) : zero(FTF)
+        bx = Bx[I] + b0x_val
+        by = By[I] + b0y_val
+        bz = Bz[I] + b0z_val
+        e_in_x = zero(FTF); e_in_y = zero(FTF); e_in_z = zero(FTF)
+        vxB_x = -(uy * bz - uz * by)
+        vxB_y = -(uz * bx - ux * bz)
+        vxB_z = -(ux * by - uy * bx)
+        hall_x = (jy * bz - jz * by) * w_hall
+        hall_y = (jz * bx - jx * bz) * w_hall
+        hall_z = (jx * by - jy * bx) * w_hall
+        if CL === :pe
+            pe_x = -_sbp_at(Pe, t, basis, fac[1], periodic, nd, vx) * w_hall
+            pe_y = -_sbp_at(Pe, t, basis, fac[2], periodic, nd, vy) * w_hall
+            pe_z = ND == 3 ? -_sbp_at(Pe, t, basis, fac[3], periodic, nd, Val(3)) * w_hall : zero(FTF)
+        elseif CL === :te
+            pe_x = -Te_val * _sbp_at(n, t, basis, fac[1], periodic, nd, vx) * w_hall
+            pe_y = -Te_val * _sbp_at(n, t, basis, fac[2], periodic, nd, vy) * w_hall
+            pe_z = ND == 3 ? -Te_val * _sbp_at(n, t, basis, fac[3], periodic, nd, Val(3)) * w_hall : zero(FTF)
+        else
+            pe_x = zero(FTF); pe_y = zero(FTF); pe_z = zero(FTF)
+        end
+        res_x = eta_val * jx
+        res_y = eta_val * jy
+        res_z = eta_val * jz
+        if ND == 3
+            Ex[I] = vxB_x + hall_x + pe_x + res_x + e_in_x
+            Ey[I] = vxB_y + hall_y + pe_y + res_y + e_in_y
+            Ez[I] = vxB_z + hall_z + pe_z + res_z + e_in_z
+        else
+            Ex[I] = vxB_x + hall_x + pe_x + res_x + e_in_x
+            Ey[I] = vxB_y + hall_y + pe_y + res_y + e_in_y
+            Ez[I] = vxB_z + hall_z + res_z + pe_z + e_in_z
+        end
+    end
+end
+
+# Faraday (1D: By, Bz only) and Faraday–GLM (2D/3D) right-hand sides.
+@kernel function _faraday_rhs_1d!(dBy, dBz, @Const(Ez), @Const(Ey), basis::GLLBasis{P, FTF}, fx::FTF, periodic::Bool) where {P, FTF}
+    α, ix = @index(Global, NTuple)
+    @inbounds begin
+        t = (α, ix); v1 = Val(1)
+        dBy[α, ix] = _sbp_at(Ez, t, basis, fx, periodic, v1, v1)
+        dBz[α, ix] = -_sbp_at(Ey, t, basis, fx, periodic, v1, v1)
+    end
+end
+
+@kernel function _faraday_glm_rhs_nd!(
+        dBx, dBy, dBz, dpsi, @Const(Ex), @Const(Ey), @Const(Ez), @Const(psi),
+        @Const(Bx), @Const(By), @Const(Bz), basis::GLLBasis{P, FTF}, fac, periodic::Bool,
+        ch2::FTF, damping::FTF, nd::Val{ND}
+    ) where {P, FTF, ND}
+    I = @index(Global, Cartesian)
+    @inbounds begin
+        t = Tuple(I); vx, vy = Val(1), Val(2)
+        if ND == 3
+            vz = Val(3)
+            dEz_dy = _sbp_at(Ez, t, basis, fac[2], periodic, nd, vy)
+            dEy_dz = _sbp_at(Ey, t, basis, fac[3], periodic, nd, vz)
+            dEx_dz = _sbp_at(Ex, t, basis, fac[3], periodic, nd, vz)
+            dEz_dx = _sbp_at(Ez, t, basis, fac[1], periodic, nd, vx)
+            dEy_dx = _sbp_at(Ey, t, basis, fac[1], periodic, nd, vx)
+            dEx_dy = _sbp_at(Ex, t, basis, fac[2], periodic, nd, vy)
+            dpsi_dx = _sbp_at(psi, t, basis, fac[1], periodic, nd, vx)
+            dpsi_dy = _sbp_at(psi, t, basis, fac[2], periodic, nd, vy)
+            dpsi_dz = _sbp_at(psi, t, basis, fac[3], periodic, nd, vz)
+            dBx_dx = _sbp_at(Bx, t, basis, fac[1], periodic, nd, vx)
+            dBy_dy = _sbp_at(By, t, basis, fac[2], periodic, nd, vy)
+            dBz_dz = _sbp_at(Bz, t, basis, fac[3], periodic, nd, vz)
+            dBx[I] = -(dEz_dy - dEy_dz) - dpsi_dx
+            dBy[I] = -(dEx_dz - dEz_dx) - dpsi_dy
+            dBz[I] = -(dEy_dx - dEx_dy) - dpsi_dz
+            dpsi[I] = -ch2 * (dBx_dx + dBy_dy + dBz_dz) - damping * psi[I]
+        else
+            dEz_dy = _sbp_at(Ez, t, basis, fac[2], periodic, nd, vy)
+            dEz_dx = _sbp_at(Ez, t, basis, fac[1], periodic, nd, vx)
+            dEx_dy = _sbp_at(Ex, t, basis, fac[2], periodic, nd, vy)
+            dEy_dx = _sbp_at(Ey, t, basis, fac[1], periodic, nd, vx)
+            dpsi_dx = _sbp_at(psi, t, basis, fac[1], periodic, nd, vx)
+            dpsi_dy = _sbp_at(psi, t, basis, fac[2], periodic, nd, vy)
+            dBx_dx = _sbp_at(Bx, t, basis, fac[1], periodic, nd, vx)
+            dBy_dy = _sbp_at(By, t, basis, fac[2], periodic, nd, vy)
+            dBx[I] = -dEz_dy - dpsi_dx
+            dBy[I] = dEz_dx - dpsi_dy
+            dBz[I] = dEx_dy - dEy_dx
+            dpsi[I] = -ch2 * (dBx_dx + dBy_dy) - damping * psi[I]
+        end
+    end
+end
+
+# SSP-RK3 stage combination for up to four fields, in the host broadcasts' exact form:
+#   stage 1:  X = X0 + dt dX
+#   stage 2:  X = 3/4 X0 + 1/4 (X + dt dX)
+#   stage 3:  X = 1/3 X0 + 2/3 (X + dt dX)
+@kernel function _rk_update!(X1, X2, X3, X4, @Const(Y1), @Const(Y2), @Const(Y3), @Const(Y4),
+        @Const(D1), @Const(D2), @Const(D3), @Const(D4), dt::FTF, ::Val{S}, ::Val{NF}) where {FTF, S, NF}
+    I = @index(Global, Linear)
+    @inbounds begin
+        if S == 1
+            X1[I] = Y1[I] + dt * D1[I]
+            X2[I] = Y2[I] + dt * D2[I]
+            NF >= 3 && (X3[I] = Y3[I] + dt * D3[I])
+            NF >= 4 && (X4[I] = Y4[I] + dt * D4[I])
+        elseif S == 2
+            X1[I] = FTF(0.75) * Y1[I] + FTF(0.25) * (X1[I] + dt * D1[I])
+            X2[I] = FTF(0.75) * Y2[I] + FTF(0.25) * (X2[I] + dt * D2[I])
+            NF >= 3 && (X3[I] = FTF(0.75) * Y3[I] + FTF(0.25) * (X3[I] + dt * D3[I]))
+            NF >= 4 && (X4[I] = FTF(0.75) * Y4[I] + FTF(0.25) * (X4[I] + dt * D4[I]))
+        else
+            X1[I] = FTF(1 / 3) * Y1[I] + FTF(2 / 3) * (X1[I] + dt * D1[I])
+            X2[I] = FTF(1 / 3) * Y2[I] + FTF(2 / 3) * (X2[I] + dt * D2[I])
+            NF >= 3 && (X3[I] = FTF(1 / 3) * Y3[I] + FTF(2 / 3) * (X3[I] + dt * D3[I]))
+            NF >= 4 && (X4[I] = FTF(1 / 3) * Y4[I] + FTF(2 / 3) * (X4[I] + dt * D4[I]))
+        end
+    end
+end
+
+@kernel function _copy4!(Y1, Y2, Y3, Y4, @Const(X1), @Const(X2), @Const(X3), @Const(X4), ::Val{NF}) where {NF}
+    I = @index(Global, Linear)
+    @inbounds begin
+        Y1[I] = X1[I]; Y2[I] = X2[I]
+        NF >= 3 && (Y3[I] = X3[I])
+        NF >= 4 && (Y4[I] = X4[I])
+    end
+end
+
+_closure_tag(electron_model, Te) = electron_model === :pe ? :pe : (Te > 0.0 ? :te : :none)
+
+"""
+    subcycle_device!(fields, basis, grid_or_dxinv, dt_macro, n_sub, opts, snapshots, rhs, post!)
+
+Device implementation of `solve_fields_subcycled{,_2d,_3d}!` (isothermal and `:pe`
+closures): `n_sub` SSP-RK3 substeps of Faraday(–GLM) with Ohm's law, then a final Ohm
+evaluation, using three fused kernels per stage.  `opts` carries `Te`, `eta`, `n_floor`,
+`periodic`, the background field and the bulk velocity; `post!` is the post-stage
+field callback (or `nothing`).
+"""
+function subcycle_device!(fields, basis::GLLBasis{P}, geom, dt_macro, n_sub::Int, o, snap, rhs, post!) where {P}
+    FTF = eltype(fields.Ex)
+    be = get_backend(fields.Ex)
+    nd = ndims(fields.Ex) ÷ 2
+    dt_sub = FTF(dt_macro / n_sub)
+    floor_val = FTF(o.n_floor); Te_val = FTF(o.Te); eta_val = FTF(o.eta)
+    cl = Val(_closure_tag(o.electron_model, o.Te))
+    ub = o.u_bulk === nothing ? (fields.ux, fields.uy, fields.uz) : o.u_bulk
+    Pe = o.electron_model === :pe ? fields.Pe : fields.n
+    N = length(fields.Ex)
+
+    if nd == 1
+        fx = FTF(2 * geom)                                  # geom = dx_inv
+        B0 = o.B0_arr === nothing ? fields.n : o.B0_arr
+        hb0 = Val(o.B0_arr !== nothing)
+        ohm! = () -> _ohm_fused_1d!(be)(
+            fields.Ex, fields.Ey, fields.Ez, fields.n, ub[1], ub[2], ub[3], fields.By, fields.Bz, Pe, B0,
+            basis, fx, o.periodic, FTF(fields.Bx), floor_val, Te_val, eta_val, hb0, cl; ndrange = size(fields.Ex)
+        )
+        rhs! = () -> _faraday_rhs_1d!(be)(rhs[2], rhs[3], fields.Ez, fields.Ey, basis, fx, o.periodic; ndrange = size(fields.Ex))
+        X = (fields.By, fields.Bz, fields.By, fields.By); Y = (snap[2], snap[3], snap[2], snap[2])
+        D = (rhs[2], rhs[3], rhs[2], rhs[2]); nf = Val(2)
+    else
+        g = geom
+        fac = nd == 3 ? (FTF(2 * g.dx_inv), FTF(2 * g.dy_inv), FTF(2 * g.dz_inv)) : (FTF(2 * g.dx_inv), FTF(2 * g.dy_inv))
+        hb = o.B0x !== nothing || o.B0y !== nothing || o.B0z !== nothing
+        b0(a) = a === nothing ? fields.n : a
+        ohm! = () -> _ohm_fused_nd!(be)(
+            fields.Ex, fields.Ey, fields.Ez, fields.n, ub[1], ub[2], ub[3], fields.Bx, fields.By, fields.Bz,
+            b0(o.B0x), b0(o.B0y), b0(o.B0z), Pe, basis, fac, o.periodic, floor_val, Te_val, eta_val,
+            Val(hb), cl, Val(nd); ndrange = size(fields.Ex)
+        )
+        ch2 = FTF(g.ch^2); damping = FTF(g.ch^2 / (g.cp^2 + 1.0e-12))
+        rhs! = () -> _faraday_glm_rhs_nd!(be)(
+            rhs[1], rhs[2], rhs[3], rhs[4], fields.Ex, fields.Ey, fields.Ez, fields.psi,
+            fields.Bx, fields.By, fields.Bz, basis, fac, o.periodic, ch2, damping, Val(nd); ndrange = size(fields.Ex)
+        )
+        X = (fields.Bx, fields.By, fields.Bz, fields.psi); Y = snap; D = rhs; nf = Val(4)
+    end
+    upd! = s -> _rk_update!(be)(X..., Y..., D..., dt_sub, Val(s), nf; ndrange = N)
+    post = () -> (post! === nothing || post!(fields); nothing)
+
+    for _ in 1:n_sub
+        _copy4!(be)(Y..., X..., nf; ndrange = N)
+        for s in 1:3
+            ohm!(); post()
+            rhs!(); upd!(s); post()
+        end
+    end
+    ohm!(); post()
     return nothing
 end
 

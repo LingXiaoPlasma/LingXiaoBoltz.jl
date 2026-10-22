@@ -290,3 +290,31 @@ end
     @test VlasovDG.FieldKernels.require_host_closure(:cgl, zeros(2)) === nothing
     @test_throws ArgumentError VlasovDG.FieldKernels.require_host_closure(:cgl, view(zeros(4), 1:2))
 end
+
+# Fused device subcycler (M72): forced onto the KA CPU backend, a whole Faraday
+# subcycle must reproduce the host loops bitwise, with and without Te and :pe.
+@testset "Fused device subcycler == host subcycler (bitwise)" begin
+    for (sim, sub!) in (
+            (_random_1d(4), (s; kw...) -> solve_fields_subcycled!(s.fields, s.basis, s.grid.dx_inv, 0.01; n_sub = 3, kw...)),
+            (_random_2d(4), (s; kw...) -> solve_fields_subcycled_2d!(s.fields, s.basis, s.grid, 0.01; n_sub = 3, kw...)),
+            (_random_3d(4), (s; kw...) -> solve_fields_subcycled_3d!(s.fields, s.basis, s.grid, 0.01; n_sub = 3, kw...)),
+        ), kw in ((; Te = 0.0), (; Te = 0.5, eta = 0.02), (; electron_model = :pe, Te = 0.5)), periodic in (true, false)
+        F = sim.fields
+        rng = Xoshiro(41)
+        for nm in propertynames(F)
+            a = getproperty(F, nm)
+            a isa AbstractArray || continue
+            a .= nm === :n ? 1 .+ 0.3 .* rand(rng, size(a)...) : 0.2 .* (rand(rng, size(a)...) .- 0.5)
+        end
+        init = Dict(nm => copy(getproperty(F, nm)) for nm in propertynames(F) if getproperty(F, nm) isa AbstractArray)
+        run(force) = _with_ka(force) do
+            for (nm, v) in init
+                copyto!(getproperty(F, nm), v)
+            end
+            sub!(sim; periodic, kw...)
+            Dict(nm => copy(getproperty(F, nm)) for nm in keys(init))
+        end
+        ka, host = run(true), run(false)
+        @test all(ka[k] == host[k] for k in keys(init))
+    end
+end
