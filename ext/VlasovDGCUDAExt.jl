@@ -24,12 +24,14 @@ device_workspace(::CUDABackend, ::Type{T}, dims::Integer...) where {T} =
     CUDA.zeros(T, dims...)
 
 """
-    pinned_buffer(T, dims...)
+    pinned_buffer(::CUDABackend, T, dims...)
 
 Page-locked host memory for VTK/JLD2 export and MPI halo staging. Pinned
-buffers make `copyto!` between host and device asynchronous.
+buffers make `copyto!` between host and device asynchronous.  (Dispatching on
+the backend, rather than redefining the generic method, keeps the extension
+precompilable: overwriting a method of the parent package is not allowed.)
 """
-pinned_buffer(::Type{T}, dims::Integer...) where {T} = CUDA.pin(zeros(T, dims...))
+pinned_buffer(::CUDABackend, ::Type{T}, dims::Integer...) where {T} = CUDA.pin(zeros(T, dims...))
 
 """
     stage_to_host!(dst, src)

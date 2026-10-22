@@ -52,24 +52,7 @@ macro _vlasov_3d_kernels(P)
         grid::PhaseGrid3D3V{FT}
     ) where {FT}
     β, γ, δ, ax = @index(Local, NTuple)
-    b = @index(Group, NTuple)[4]
-
-    ix = block_coords[1, b]
-    iy = block_coords[2, b]
-    iz = block_coords[3, b]
-    ivx = block_coords[4, b]
-    ivy = block_coords[5, b]
-    ivz = block_coords[6, b]
-
-    ξ = basis.ξ
-    Dw = basis.D_weak
-    winv = basis.w_inv
-
-    # Velocity coordinates
-    vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
-    vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
-    vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
-
+    b = @index(Group, Linear)
     sh = @localmem FT ($P, $P, $P, $P)
 
     for az in 1:$P, ay in 1:$P
@@ -77,6 +60,22 @@ macro _vlasov_3d_kernels(P)
         @synchronize
 
         @inbounds begin
+            ix = block_coords[1, b]
+            iy = block_coords[2, b]
+            iz = block_coords[3, b]
+            ivx = block_coords[4, b]
+            ivy = block_coords[5, b]
+            ivz = block_coords[6, b]
+
+            ξ = basis.ξ
+            Dw = basis.D_weak
+            winv = basis.w_inv
+
+            # Velocity coordinates
+            vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
+            vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
+            vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
+
             ex = FT(Ex[ax, ay, az, ix, iy, iz])
             ey = FT(Ey[ax, ay, az, ix, iy, iz])
             ez = FT(Ez[ax, ay, az, ix, iy, iz])
@@ -272,23 +271,7 @@ Fused 6D DG-GLL Vlasov kernel evaluating dest = c_base * f_base + c_src * f_src 
         grid::PhaseGrid3D3V{FT}
     ) where {FT}
     β, γ, δ, ax = @index(Local, NTuple)
-    b = @index(Group, NTuple)[4]
-
-    ix = block_coords[1, b]
-    iy = block_coords[2, b]
-    iz = block_coords[3, b]
-    ivx = block_coords[4, b]
-    ivy = block_coords[5, b]
-    ivz = block_coords[6, b]
-
-    ξ = basis.ξ
-    Dw = basis.D_weak
-    winv = basis.w_inv
-
-    vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
-    vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
-    vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
-
+    b = @index(Group, Linear)
     sh = @localmem FT ($P, $P, $P, $P)
 
     for az in 1:$P, ay in 1:$P
@@ -296,6 +279,21 @@ Fused 6D DG-GLL Vlasov kernel evaluating dest = c_base * f_base + c_src * f_src 
         @synchronize
 
         @inbounds begin
+            ix = block_coords[1, b]
+            iy = block_coords[2, b]
+            iz = block_coords[3, b]
+            ivx = block_coords[4, b]
+            ivy = block_coords[5, b]
+            ivz = block_coords[6, b]
+
+            ξ = basis.ξ
+            Dw = basis.D_weak
+            winv = basis.w_inv
+
+            vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
+            vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
+            vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
+
             ex = FT(Ex[ax, ay, az, ix, iy, iz])
             ey = FT(Ey[ax, ay, az, ix, iy, iz])
             ez = FT(Ez[ax, ay, az, ix, iy, iz])

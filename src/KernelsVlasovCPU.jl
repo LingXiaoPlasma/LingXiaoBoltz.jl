@@ -1,8 +1,8 @@
 module KernelsVlasovCPU
 
 # ==============================================================================
-# Native CPU paths for the 2D3V and 3D3V fused Vlasov stage updates and moment
-# reductions (Phase 14, M70 / M70b).
+# Native CPU paths for the 1D3V, 2D3V and 3D3V fused Vlasov stage updates, moment
+# reductions and (1D3V, 3D3V) positivity limiters (Phase 14, M70 / M70b / M70c).
 #
 # The KernelAbstractions kernels are written for GPUs: one work-item per node, a
 # `@localmem` tile and `@synchronize` barriers.  On the CPU backend that pattern
@@ -18,10 +18,12 @@ module KernelsVlasovCPU
 
 using StaticArrays
 using ..BasisGLL: GLLBasis
+using ..Grids: PhaseGrid1D3V
 using ..Grids2D: PhaseGrid2D3V
 using ..Grids3D: PhaseGrid3D3V
 
-export cpu_stage_update_2d!, cpu_moments_2d!, cpu_stage_update_3d!, cpu_moments_3d!,
+export cpu_stage_update_1d!, cpu_moments_1d!, cpu_limiter_1d!,
+    cpu_stage_update_2d!, cpu_moments_2d!, cpu_stage_update_3d!, cpu_moments_3d!,
     cpu_limiter_3d!
 
 # Host arrays use these element loops (same arithmetic as the KernelAbstractions kernels,
@@ -34,6 +36,7 @@ function __init__()
     return nothing
 end
 @inline _use_native_cpu(arrays...) = !_FORCE_KA_CPU[] && all(a -> a isa Array, arrays)
+
 
 @inline upwind_flux(a::FT, fm::FT, fp::FT) where {FT} = ifelse(a > zero(FT), a * fm, a * fp)
 
@@ -468,6 +471,204 @@ end
         end
         # Always rewrite, as the kernel does: with θ = 1, (val - f̄) + f̄ need not equal val.
         for i in CartesianIndices(ntuple(_ -> P, Val(6)))
+            val = f[i, b]
+            f[i, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
+        end
+    end
+    return nothing
+end
+
+# ------------------------------------------------------------------------------
+# 1D3V (M70c).  Same structure: threads over blocks, rows of β as `SVector{P}`, each
+# lane doing the KA kernel's operations in its order (bitwise identical).  In 1D the
+# magnetic field has a constant `grid.Bx` and evolved `By`, `Bz`.
+# ------------------------------------------------------------------------------
+
+@inline _row(f, γ, δ, α, b, ::Val{P}) where {P} = SVector{P}(ntuple(β -> @inbounds(f[β, γ, δ, α, b]), Val(P)))
+
+"""
+    cpu_stage_update_1d!(dest, f_src, f_base, c_base, c_src, c_dt, Ex, Ey, Ez, By, Bz,
+                         block_coords, neighbors, f_bc_left, f_bc_right, basis, grid, n_active)
+
+1D3V counterpart of [`cpu_stage_update_2d!`](@ref): bitwise the operator of
+`vlasov_dg_stage_update!`'s KernelAbstractions kernel, threaded over blocks.
+"""
+function cpu_stage_update_1d!(
+        dest::Array{FT, 5}, f_src::Array{FT, 5}, f_base::Array{FT, 5},
+        c_base::FT, c_src::FT, c_dt::FT, Ex, Ey, Ez, By, Bz, block_coords, neighbors,
+        f_bc_left, f_bc_right, basis::GLLBasis{P, FT}, grid::PhaseGrid1D3V{FT}, n_active::Int
+    ) where {P, FT}
+    Threads.@threads :static for b in 1:n_active
+        _stage_block_1d!(
+            dest, f_src, f_base, c_base, c_src, c_dt, Ex, Ey, Ez, By, Bz,
+            block_coords, neighbors, f_bc_left, f_bc_right, basis, grid, b, Val(P)
+        )
+    end
+    return nothing
+end
+
+@inline function _stage_block_1d!(
+        dest, f, f_base, c_base::FT, c_src::FT, c_dt::FT, Ex, Ey, Ez, By, Bz,
+        block_coords, neighbors, f_bc_left, f_bc_right, basis, grid, b, vp::Val{P}
+    ) where {FT, P}
+    @inbounds begin
+        ix = Int(block_coords[1, b])
+        ivx = block_coords[2, b]; ivy = block_coords[3, b]; ivz = block_coords[4, b]
+        n_xp = Int(neighbors[1, b]); n_xm = Int(neighbors[2, b])
+        n_vxp = Int(neighbors[3, b]); n_vxm = Int(neighbors[4, b])
+        n_vyp = Int(neighbors[5, b]); n_vym = Int(neighbors[6, b])
+        n_vzp = Int(neighbors[7, b]); n_vzm = Int(neighbors[8, b])
+        ξ = basis.ξ; Dw = basis.D_weak; winv = basis.w_inv
+        two = FT(2); half = FT(0.5); z = zero(SVector{P, FT})
+        vmin = grid.vmin; dv = grid.dv; qm = grid.qm; bx = grid.Bx
+        cx = two * grid.dx_inv
+        cvx = two * grid.dv_inv[1]; cvy = two * grid.dv_inv[2]; cvz = two * grid.dv_inv[3]
+        vx = SVector{P}(ntuple(β -> vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * half), vp))
+        lane1 = SVector{P}(ntuple(β -> β == 1, vp)); laneP = SVector{P}(ntuple(β -> β == P, vp))
+
+        for α in 1:P
+            ex = FT(Ex[α, ix]); ey = FT(Ey[α, ix]); ez = FT(Ez[α, ix])
+            by = FT(By[α, ix]); bz = FT(Bz[α, ix])
+            for δ in 1:P, γ in 1:P
+                vy = vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * half)
+                vz = vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * half)
+                a_x = fill(qm * (ex + vy * bz - vz * by), SVector{P, FT})
+                a_y = qm .* (ey .+ vz * bx .- vx .* bz)
+                a_z = qm .* (ez .+ vx .* by .- vy * bx)
+
+                Lx = z; Lvx = z; Lvy = z; Lvz = z
+                for m in 1:P
+                    Lx = Lx .+ Dw[α, m] .* _row(f, γ, δ, m, b, vp)
+                    Lvx = Lvx .+ Dw[:, m] .* f[m, γ, δ, α, b]
+                    Lvy = Lvy .+ Dw[γ, m] .* _row(f, m, δ, α, b, vp)
+                    Lvz = Lvz .+ Dw[δ, m] .* _row(f, γ, m, α, b, vp)
+                end
+                Lx = Lx .* vx; Lvx = Lvx .* a_x; Lvy = Lvy .* a_y; Lvz = Lvz .* a_z
+
+                fpx = n_vxp == 0 ? zero(FT) : f[1, γ, δ, α, n_vxp]
+                fmx = n_vxm == 0 ? zero(FT) : f[P, γ, δ, α, n_vxm]
+                tP = (a_x[P] > 0 ? a_x[P] * f[P, γ, δ, α, b] : a_x[P] * fpx) * winv[P]
+                t1 = (a_x[1] > 0 ? a_x[1] * fmx : a_x[1] * f[1, γ, δ, α, b]) * winv[1]
+                Lvx = ifelse.(laneP, Lvx .+ tP, ifelse.(lane1, Lvx .- t1, Lvx))
+
+                own = _row(f, γ, δ, α, b, vp)
+                if γ == P
+                    nbr = n_vyp == 0 ? z : _row(f, 1, δ, α, n_vyp, vp)
+                    Lvy = Lvy .+ _upwind(a_y, own, nbr) .* winv[P]
+                elseif γ == 1
+                    nbr = n_vym == 0 ? z : _row(f, P, δ, α, n_vym, vp)
+                    Lvy = Lvy .- _upwind(a_y, nbr, own) .* winv[1]
+                end
+                if δ == P
+                    nbr = n_vzp == 0 ? z : _row(f, γ, 1, α, n_vzp, vp)
+                    Lvz = Lvz .+ _upwind(a_z, own, nbr) .* winv[P]
+                elseif δ == 1
+                    nbr = n_vzm == 0 ? z : _row(f, γ, P, α, n_vzm, vp)
+                    Lvz = Lvz .- _upwind(a_z, nbr, own) .* winv[1]
+                end
+                if α == P
+                    nbr = n_xp == 0 ? _row(f_bc_right, γ, δ, b, vp) : _row(f, γ, δ, 1, n_xp, vp)
+                    Lx = Lx .+ _upwind(vx, own, nbr) .* winv[P]
+                elseif α == 1
+                    nbr = n_xm == 0 ? _row(f_bc_left, γ, δ, b, vp) : _row(f, γ, δ, P, n_xm, vp)
+                    Lx = Lx .- _upwind(vx, nbr, own) .* winv[1]
+                end
+
+                val = .-(cx .* Lx .+ cvx .* Lvx .+ cvy .* Lvy .+ cvz .* Lvz)
+                res = c_base .* _row(f_base, γ, δ, α, b, vp) .+ c_src .* own .+ c_dt .* val
+                for β in 1:P
+                    dest[β, γ, δ, α, b] = res[β]
+                end
+            end
+        end
+    end
+    return nothing
+end
+
+@inline _row(a, γ, δ, b, ::Val{P}) where {P} = SVector{P}(ntuple(β -> @inbounds(a[β, γ, δ, b]), Val(P)))
+
+"""
+    cpu_moments_1d!(n, nux, nuy, nuz, f, block_coords, basis, grid, vol_factor, n_active)
+
+1D3V counterpart of [`cpu_moments_2d!`](@ref): deterministic and thread-count independent.
+"""
+function cpu_moments_1d!(
+        n::AbstractArray{FTF, 2}, nux::AbstractArray{FTF, 2}, nuy::AbstractArray{FTF, 2}, nuz::AbstractArray{FTF, 2},
+        f::Array{FT, 5}, block_coords, basis::GLLBasis{P, FT}, grid::PhaseGrid1D3V{FT},
+        vol_factor::FT, n_active::Int
+    ) where {FTF, FT, P}
+    part = _moment_scratch(FT, 4 * P * n_active)
+    Threads.@threads :static for b in 1:n_active
+        _block_moments_1d!(part, f, block_coords, basis, grid, b, Val(P))
+    end
+    @inbounds for b in 1:n_active
+        ix = Int(block_coords[1, b])
+        o = 4 * P * (b - 1)
+        for α in 1:P
+            k = o + 4 * (α - 1)
+            n[α, ix] += FTF(part[k + 1] * vol_factor)
+            nux[α, ix] += FTF(part[k + 2] * vol_factor)
+            nuy[α, ix] += FTF(part[k + 3] * vol_factor)
+            nuz[α, ix] += FTF(part[k + 4] * vol_factor)
+        end
+    end
+    return nothing
+end
+
+@inline function _block_moments_1d!(part, f, block_coords, basis, grid, b, ::Val{P}) where {P}
+    FT = eltype(f)
+    ξ = basis.ξ; w = basis.w; half = FT(0.5)
+    @inbounds begin
+        ivx = block_coords[2, b]; ivy = block_coords[3, b]; ivz = block_coords[4, b]
+        o = 4 * P * (b - 1)
+        for α in 1:P
+            s0 = zero(FT); s1x = zero(FT); s1y = zero(FT); s1z = zero(FT)
+            for δ in 1:P, γ in 1:P, β in 1:P
+                vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * half)
+                vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * half)
+                vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * half)
+                m0 = f[β, γ, δ, α, b] * (w[β] * w[γ] * w[δ])
+                s0 += m0; s1x += vx * m0; s1y += vy * m0; s1z += vz * m0
+            end
+            k = o + 4 * (α - 1)
+            part[k + 1] = s0; part[k + 2] = s1x; part[k + 3] = s1y; part[k + 4] = s1z
+        end
+    end
+    return nothing
+end
+
+"""
+    cpu_limiter_1d!(f, basis, n_active, eps_tiny)
+
+Zhang–Shu positivity limiter for 1D3V blocks, threaded over blocks.  The KA kernel's
+single thread reduces the P⁴ weighted values in `(α, δ, γ, β)` order; this does the same,
+so the result is bitwise identical.
+"""
+function cpu_limiter_1d!(f::Array{FT, 5}, basis::GLLBasis{P, FT}, n_active::Int, eps_tiny::FT) where {FT, P}
+    Threads.@threads :static for b in 1:n_active
+        _limit_block_1d!(f, basis, b, eps_tiny, Val(P))
+    end
+    return nothing
+end
+
+@inline function _limit_block_1d!(f, basis, b, eps_tiny::FT, ::Val{P}) where {FT, P}
+    w = basis.w
+    @inbounds begin
+        sum_w = zero(FT)
+        f_min = f[1, 1, 1, 1, b]
+        for a in 1:P, d in 1:P, c in 1:P, r in 1:P
+            v = f[r, c, d, a, b]
+            sum_w += v * (w[r] * w[c] * w[d] * w[a])
+            f_min = min(f_min, v)
+        end
+        f_bar = sum_w * FT(1 / 2^4)
+        theta = one(FT)
+        if f_min < zero(FT) && f_bar > zero(FT)
+            theta = min(one(FT), f_bar / (f_bar - f_min + eps_tiny))
+        elseif f_bar <= zero(FT)
+            theta = zero(FT)
+        end
+        for i in CartesianIndices(ntuple(_ -> P, Val(4)))
             val = f[i, b]
             f[i, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
         end

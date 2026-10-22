@@ -4,6 +4,8 @@ using KernelAbstractions
 using StaticArrays
 using ..BasisGLL
 using ..Grids
+# Host arrays use the native element loops of `KernelsVlasovCPU`; see `_use_native_cpu`.
+using ..KernelsVlasovCPU: cpu_stage_update_1d!, _use_native_cpu
 
 export vlasov_dg_rhs!, vlasov_dg_rhs_kernel!,
     vlasov_dg_stage_update!, vlasov_dg_stage_update_kernel!
@@ -41,7 +43,7 @@ macro _vlasov_1d_kernels(P)
             ) where {FT}
             # Local coordinates inside the 4D spectral element
             β, γ, δ, α = @index(Local, NTuple)
-            b = @index(Group, NTuple)[4]
+            b = @index(Group, Linear)
 
             # Shared memory tile for the 4D element
             sh = @localmem FT ($P, $P, $P, $P)
@@ -174,7 +176,7 @@ macro _vlasov_1d_kernels(P)
                 grid::PhaseGrid1D3V{FT}
             ) where {FT}
             β, γ, δ, α = @index(Local, NTuple)
-            b = @index(Group, NTuple)[4]
+            b = @index(Group, Linear)
 
             sh = @localmem FT ($P, $P, $P, $P)
             @inbounds sh[β, γ, δ, α] = f_src[β, γ, δ, α, b]
@@ -327,6 +329,15 @@ macro _vlasov_1d_kernels(P)
                 n_active::Int
             ) where {FT}
             dest === f_src && throw(ArgumentError("fused stage update cannot run in place: `dest` and `f_src` must be distinct arrays"))
+            if _use_native_cpu(dest, f_src, f_base, fields.Ex, fields.By, pool.block_coords)
+                cpu_stage_update_1d!(
+                    dest, f_src, f_base, FT(c_base), FT(c_src), FT(c_dt),
+                    fields.Ex, fields.Ey, fields.Ez, fields.By, fields.Bz,
+                    pool.block_coords, pool.neighbors, pool.f_bc_left, pool.f_bc_right,
+                    basis, grid, n_active
+                )
+                return nothing
+            end
             backend = get_backend(pool.f)
             kernel! = $(stage_name)(backend, ($P, $P, $P, $P))
             kernel!(
