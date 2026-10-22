@@ -94,7 +94,8 @@ themselves were allocation-free.
 ```julia
 mutable struct StepWorkspace{FT, A, F}
     B_tot::NTuple{3, A}     # total field for Ohm's law (split background field)
-    B_old::NTuple{4, A}     # (Bx, By, Bz, psi) snapshots for SSP-RK convex combinations
+    B_old::NTuple{4, A}     # (Bx, By, Bz, psi) snapshots owned by the time steppers
+    B_sub::NTuple{4, A}     # the same, owned by the Faraday subcyclers (must not alias B_old)
     dRHS::NTuple{4, A}      # Faraday/GLM right-hand sides
     d_dx::A; d_dy::A; d_dz::A; d_extra::NTuple{9, A}  # 12 shared SBP derivative slots
     R_raw; coll_bufs; A_solve                          # lazily allocated collision buffers

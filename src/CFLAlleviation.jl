@@ -284,10 +284,43 @@ const vlasov_dg_stage_subset_kernel! = vlasov_dg_stage_subset_kernel_4
     return nothing
 end
 
+# Velocity multi-rate step shared by `lts_vlasov_step_{1d,2d}!` (rewritten in Phase 14,
+# M68).  The tail takes two Heun steps of dt/2 with its core neighbours frozen at fⁿ;
+# the core takes one Heun step of dt with its tail neighbours frozen at fⁿ.  Each shell
+# is second order internally; the shell interface is coupled at first order and its
+# fluxes are not matched, so mass is conserved only to the interface coupling error.
+#
+# `pool.rhs` is the stage register.  Before each group of stages its untouched blocks
+# are set to fⁿ, because the update reads neighbour nodes from its source array.
+#
+# The previous version used dt/2 in the first tail stage and dt in the second, which
+# advanced the tail by (3/4) dt, and advanced the core by a forward-Euler step.
+function _lts_step!(update!, pool, fields, basis, grid, shells, Δt::FT) where {FT}
+    f, f0, r = pool.f, pool.f0, pool.rhs
+    tail, core = shells.tail_blocks, shells.core_blocks
+    h = Δt / 2
+    copyto!(f0, f)
+
+    # Tail: two Heun steps of length h.
+    _copy_blocks!(r, f0, core)
+    update!(r, f0, f0, one(FT), zero(FT), h, tail, pool, fields, basis, grid)
+    update!(f, r, f0, FT(0.5), FT(0.5), FT(0.5) * h, tail, pool, fields, basis, grid)
+    update!(r, f, f, zero(FT), one(FT), h, tail, pool, fields, basis, grid)
+    update!(f, r, f, FT(0.5), FT(0.5), FT(0.5) * h, tail, pool, fields, basis, grid)
+
+    # Core: one Heun step of length Δt.
+    _copy_blocks!(r, f0, tail)
+    update!(r, f0, f0, one(FT), zero(FT), Δt, core, pool, fields, basis, grid)
+    update!(f, r, f0, FT(0.5), FT(0.5), FT(0.5) * Δt, core, pool, fields, basis, grid)
+    return nothing
+end
+
 """
     lts_vlasov_step_1d!(pool, fields, basis, grid, shells; dt)
 
-Advance 1D3V Vlasov distribution function using Velocity Multi-Rate LTS.
+Advance 1D3V Vlasov distribution function using Velocity Multi-Rate LTS: two Heun
+substeps of `dt/2` on the tail shell, one Heun step of `dt` on the core shell, with each
+shell's neighbours in the other shell frozen at the start of the step.  Needs `pool.rhs`.
 """
 function lts_vlasov_step_1d!(
         pool::PhaseSpacePool1D3V,
@@ -297,30 +330,7 @@ function lts_vlasov_step_1d!(
         shells::VelocityShells;
         dt::Real
     ) where {FT}
-    Δt = FT(dt)
-    copyto!(pool.f0, pool.f)
-
-    # 1. Tail Substep 1: [t -> t + Δt/2]
-    vlasov_dg_stage_update_subset!(
-        pool.f, pool.f0, pool.f0, one(FT), zero(FT), FT(0.5) * Δt,
-        shells.tail_blocks, pool, fields, basis, grid
-    )
-
-    # 2. Tail Substep 2: [t + Δt/2 -> t + Δt]
-    # Written to `pool.rhs` (the update reads neighbour nodes of its source), then the
-    # tail blocks are copied back.
-    vlasov_dg_stage_update_subset!(
-        pool.rhs, pool.f, pool.f0, FT(0.5), FT(0.5), FT(0.5) * Δt,
-        shells.tail_blocks, pool, fields, basis, grid
-    )
-    _copy_blocks!(pool.f, pool.rhs, shells.tail_blocks)
-
-    # 3. Core Macro Step: [t -> t + Δt]
-    vlasov_dg_stage_update_subset!(
-        pool.f, pool.f0, pool.f0, one(FT), zero(FT), Δt,
-        shells.core_blocks, pool, fields, basis, grid
-    )
-
+    _lts_step!(vlasov_dg_stage_update_subset!, pool, fields, basis, grid, shells, FT(dt))
     KernelAbstractions.synchronize(get_backend(pool.f))
     return nothing
 end
@@ -537,7 +547,9 @@ const vlasov_dg_stage_subset_2d_kernel! = vlasov_dg_stage_subset_2d_kernel_4
 """
     lts_vlasov_step_2d!(pool, fields, basis, grid, shells; dt)
 
-Advance 2D3V Vlasov distribution function using Velocity Multi-Rate LTS.
+Advance 2D3V Vlasov distribution function using Velocity Multi-Rate LTS: two Heun
+substeps of `dt/2` on the tail shell, one Heun step of `dt` on the core shell, with each
+shell's neighbours in the other shell frozen at the start of the step.  Needs `pool.rhs`.
 """
 function lts_vlasov_step_2d!(
         pool::PhaseSpacePool2D3V,
@@ -547,30 +559,7 @@ function lts_vlasov_step_2d!(
         shells::VelocityShells;
         dt::Real
     ) where {FT}
-    Δt = FT(dt)
-    copyto!(pool.f0, pool.f)
-
-    # 1. Tail Substep 1: [t -> t + Δt/2]
-    vlasov_dg_stage_update_subset_2d!(
-        pool.f, pool.f0, pool.f0, one(FT), zero(FT), FT(0.5) * Δt,
-        shells.tail_blocks, pool, fields, basis, grid
-    )
-
-    # 2. Tail Substep 2: [t + Δt/2 -> t + Δt]
-    # Written to `pool.rhs` (the update reads neighbour nodes of its source), then the
-    # tail blocks are copied back.
-    vlasov_dg_stage_update_subset_2d!(
-        pool.rhs, pool.f, pool.f0, FT(0.5), FT(0.5), FT(0.5) * Δt,
-        shells.tail_blocks, pool, fields, basis, grid
-    )
-    _copy_blocks!(pool.f, pool.rhs, shells.tail_blocks)
-
-    # 3. Core Macro Step: [t -> t + Δt]
-    vlasov_dg_stage_update_subset_2d!(
-        pool.f, pool.f0, pool.f0, one(FT), zero(FT), Δt,
-        shells.core_blocks, pool, fields, basis, grid
-    )
-
+    _lts_step!(vlasov_dg_stage_update_subset_2d!, pool, fields, basis, grid, shells, FT(dt))
     KernelAbstractions.synchronize(get_backend(pool.f))
     return nothing
 end

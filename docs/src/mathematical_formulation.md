@@ -173,7 +173,24 @@ This imposes a severe time-step restriction $\Delta t_B \propto \Delta x^2$. To 
 
 $$\Delta t_B = \frac{\Delta t}{N_{\text{sub}}}$$
 
-This decouples the whistler CFL restriction from the kinetic ion time step with zero loss of kinetic accuracy.
+This decouples the whistler CFL restriction from the kinetic ion time step.
+
+### 5.1 Coupling the field and particle updates
+
+The hybrid steppers (`ssp_rk3_hybrid_step*!`, `ssp_rk2_lowstorage_hybrid_step*!`) split the system
+$U = (f, \mathbf{B})$ into two sub-flows and compose them with Strang splitting:
+
+$$U^{n+1} = \Phi_B\!\left(\tfrac{\Delta t}{2}\right) \circ \Phi_A(\Delta t) \circ \Phi_B\!\left(\tfrac{\Delta t}{2}\right) U^n,$$
+
+- $\Phi_A$: the Vlasov equation with $\mathbf{B}$ frozen. $\mathbf{E}$ is recomputed from Ohm's law with
+  the moments of the current $f$ at **every** RK stage, so the SSP-RK3 or SSP-RK2 stages are consistent;
+- $\Phi_B$: Faraday/GLM with the ion moments frozen, integrated by the SSP-RK3 subcycler with
+  $\lceil N_\text{sub}/2 \rceil$ substeps per half step. A substep never exceeds $\Delta t / N_\text{sub}$.
+
+The composition is **second order** in $\Delta t$. The measured orders are in
+[Numerical Verification](numerical_verification.md) §9. Earlier versions advanced $\mathbf{B}$ over a
+whole sub-interval after every Vlasov stage; that interleaving was first order. The CGL pressure update
+is applied once at the end of the step and is first order.
 
 ---
 

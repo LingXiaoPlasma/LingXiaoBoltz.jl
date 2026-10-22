@@ -11,47 +11,48 @@ When resolving diffuse shock foreshocks or magnetic reconnection outflows where 
 ## 1. Velocity-Space Multi-Rate Local Time Stepping (LTS)
 
 ### Physical Rationale
-Over $85\%$ of phase-space degrees of freedom reside in the thermal core ($v \le 1.5\,v_A$), where acceleration $a_\perp = \Omega_{ci} v_\perp$ is small. Subcycling the entire phase space is computationally wasteful.
+Acceleration $a_\perp = \Omega_{ci} v_\perp$ grows with $|v|$, so the velocity-space CFL limit is set
+by the outermost blocks. When most of `f` sits in slow blocks, advancing the whole phase space at the
+step the tail needs wastes work.
 
 ### Shell Classification
-`VlasovDG.jl` dynamically classifies velocity blocks into concentric shells:
-
-```text
-               Shell 3: Tail (r_v > 3.5 v_A) -> 4 Substeps (Δt / 4)
-           +-------------------------------------------------------+
-           |   Shell 2: Intermediate (1.5 < r_v ≤ 3.5) -> 2 Substeps|
-           |   +-----------------------------------------------+   |
-           |   |      Shell 1: Core (r_v ≤ 1.5 v_A)            |   |
-           |   |      1 Macro Step (Δt)                        |   |
-           |   |                                               |   |
-           |   +-----------------------------------------------+   |
-           +-------------------------------------------------------+
-```
+`classify_velocity_shells` splits the active velocity blocks into two shells by the speed at the block
+centre: **core** ($|v| \le r_\text{core}$) and **tail** ($|v| > r_\text{core}$).
 
 ```julia
 using VlasovDG
 
-# Classify blocks into shells based on velocity magnitude
-shells = classify_velocity_shells(pool, grid; r_core = 1.5, r_inter = 3.5)
-
-println("Core blocks: ", length(shells.core_blocks))
-println("Intermediate blocks: ", length(shells.inter_blocks))
-println("Tail blocks: ", length(shells.tail_blocks))
+shells = classify_velocity_shells(grid, pool, mgr; r_core = 1.5)
+println("core blocks: ", shells.n_core, ", tail blocks: ", shells.n_tail)
 ```
 
 ### Multi-Rate Integration
-Evolve the system using the multi-rate hybrid stepper:
+`lts_vlasov_step_{1d,2d}!` advances both shells by the same `dt` at a 2:1 rate:
+
+- **tail**: two Heun (SSP-RK2) steps of `dt/2`, with its core neighbours frozen at $f^n$;
+- **core**: one Heun step of `dt`, with its tail neighbours frozen at $f^n$.
+
 ```julia
-lts_hybrid_step_1d!(
-    pool, fields, basis, grid, shells, dt;
-    N_sub_fields = 4,
-    gamma_e = 5/3,
-    T_e = 0.5,
-    eta = 0.0
-)
+lts_vlasov_step_1d!(pool, fields, basis, grid, shells; dt = dt)
+lts_hybrid_step_1d!(pool, fields, basis, grid, mgr, shells; dt = dt, n_sub = 4)
 ```
 
-Numerical fluxes across shell boundary interfaces are accumulated in dedicated flux buffers during subcycling, guaranteeing **mass conservation to $< 10^{-6}$** while delivering a **$3\times\text{--}5\times$ speedup** in overall runtime.
+**Accuracy and conservation.** Each shell is second order internally. Each shell sees the other's
+values frozen at $f^n$, so the shell interface is coupled at **first order**, and the two sides'
+interface fluxes don't match. Mass is therefore conserved only up to that coupling error, **not** to
+round-off. `test/test_stepper_integrity.jl` checks that an all-tail step equals two Heun steps of `dt/2`,
+and an all-core step one Heun step of `dt`, to $10^{-13}$. On a mixed-shell problem it measures observed
+orders of 2.06 then 1.21 under `dt` refinement, and a mass difference from the single-rate step of
+$2.7\times10^{-5}$ after four steps.
+
+`lts_hybrid_step_{1d,2d}!` is Lie-split: E is evaluated once from the step-start moments, then the
+LTS Vlasov step runs, then B is subcycled over the full `dt`. Unlike the Strang-coupled
+`ssp_*_hybrid_step*!` steppers, it has no temporal-order gate (see
+[Numerical Verification](numerical_verification.md) §6, §9).
+
+No speedup has been measured for this scheme. A tail step costs 4 stage evaluations per block and a
+core step 2, against 2 for the single-rate step at the tail's stable `dt/2`. The gain is the
+fraction of blocks in the core, minus the extra copies.
 
 ---
 
@@ -103,7 +104,7 @@ Three mechanisms remove three different restrictions, and they compose badly if 
 | :--- | :--- | :--- | :--- |
 | Gyrofrequency $\Omega_{ci} \Delta t \le 2$ | **Boris rotational splitting** — exact Rodrigues rotation, projected back to the GLL nodes | `boris_strang_step_{1d,2d}!`, `boris_rotation_step_{1d,2d,3d}!` | one rotation + one interpolation |
 | Gyrofrequency, but you want a single consistent integrator | **IMEX ARK** — implicit velocity stage, explicit spatial advection | `imex_ark2_hybrid_step_{1d,2d}!`, `imex_ark3_vlasov_step_1d!` | one implicit solve per stage |
-| High-velocity tails dominating the advective CFL | **Velocity multi-rate LTS** — subcycle concentric shells | `lts_vlasov_step_{1d,2d}!`, `lts_hybrid_step_{1d,2d}!` | shell-dependent |
+| High-velocity tails dominating the advective CFL | **Velocity multi-rate LTS** — tail at `dt/2`, core at `dt` (first-order shell coupling) | `lts_vlasov_step_{1d,2d}!`, `lts_hybrid_step_{1d,2d}!` | shell-dependent |
 | Nothing pathological | plain SSP-RK (`:ssprk3`, `:lowstorage_rk2`) | `ssp_rk3_hybrid_step_*!`, `ssp_rk2_lowstorage_hybrid_step_*!` | cheapest |
 
 Rules of thumb:
