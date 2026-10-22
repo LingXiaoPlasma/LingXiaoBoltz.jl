@@ -1,14 +1,15 @@
 # ==============================================================================
-# Phase 14, Milestone 70 — native CPU kernels vs the KernelAbstractions CPU backend
+# Phase 14, Milestones 70/70b — native CPU kernels vs the KernelAbstractions CPU backend
 #
 #   julia --project=. benchmark/cpu_kernels.jl            # 1 thread
 #   julia -t 8 --project=. benchmark/cpu_kernels.jl       # 8 threads
 #
 # Host arrays dispatch to the element-loop kernels in src/KernelsVlasovCPU.jl;
-# `VlasovDG.KernelsVlasov2D._FORCE_KA_CPU[] = true` (or VLASOVDG_KA_CPU=1 at load)
-# selects the KernelAbstractions kernels instead.  Reports, on a 4×4×(4,4,4) 2D3V
-# grid with random data: the fused stage update at P = 3, 4, 5 (bitwise check
-# included), the moment reduction, and one coupled `step!` at P = 4.
+# `VlasovDG.KernelsVlasovCPU._FORCE_KA_CPU[] = true` (or VLASOVDG_KA_CPU=1 at load)
+# selects the KernelAbstractions kernels instead.  Reports, with random data, the
+# fused stage update at P = 3, 4, 5 (bitwise check included), the moment reduction,
+# and one coupled `step!` at P = 4, on a 4×4×(4,4,4) 2D3V grid and a 3³×(3,3,3)
+# 3D3V grid.
 # ==============================================================================
 
 using VlasovDG
@@ -17,7 +18,7 @@ using Random
 using Printf
 using Statistics: median
 
-const K = VlasovDG.KernelsVlasov2D
+const K = VlasovDG.KernelsVlasovCPU
 const V3 = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0))
 
 function sim2d(P)
@@ -70,4 +71,48 @@ for stepper in (:ssprk3, :lowstorage_rk2)
     t_ka = with_ka(() -> timed(st), true)
     t_nat = with_ka(() -> timed(st), false)
     @printf("  %-15s KA %6.1f ms   native %5.1f ms   %.1fx\n", stepper, 1e3t_ka, 1e3t_nat, t_ka / t_nat)
+end
+
+function sim3d(P)
+    sim = Simulation(CPU(); dim = 3, Nx = 3, Ny = 3, Nz = 3, Nv = 3, P = P,
+        x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), z_bounds = (0.0, 1.0), v_bounds = V3)
+    rng = Xoshiro(1)
+    sim.pool.f .= 1 .+ 0.1 .* rand(rng, size(sim.pool.f)...)
+    sim.pool.f0 .= 1 .+ 0.1 .* rand(rng, size(sim.pool.f)...)
+    for a in (sim.fields.Ex, sim.fields.Ey, sim.fields.Ez, sim.fields.Bx, sim.fields.By, sim.fields.Bz)
+        a .= 0.4 .* (rand(rng, size(a)...) .- 0.5)
+    end
+    return sim
+end
+
+println("\nFused 3D3V stage update, 3³×(3,3,3) blocks")
+for P in (3, 4, 5)
+    s = sim3d(P)
+    p, n = s.pool, size(s.pool.f, 7)
+    out_ka, out_nat = similar(p.f), similar(p.f)
+    run(dest) = vlasov_dg_stage_update_3d!(dest, p.f, p.f0, 0.75, 0.25, 0.0025, p, s.fields, s.basis, s.grid, n)
+    t_ka = with_ka(() -> timed(() -> run(out_ka); reps = 7), true)
+    t_nat = with_ka(() -> timed(() -> run(out_nat); reps = 7), false)
+    @printf("  P = %d   KA %7.1f ms   native %6.1f ms   %.1fx   bitwise = %s   (%.1f ns/DOF native)\n",
+        P, 1e3t_ka, 1e3t_nat, t_ka / t_nat, out_ka == out_nat, 1e9t_nat / length(p.f))
+end
+
+println("\n3D3V moment reduction")
+for P in (3, 4, 5)
+    s = sim3d(P)
+    m() = compute_moments_3d!(s.fields, s.pool, s.basis, s.grid, size(s.pool.f, 7))
+    t_ka = with_ka(() -> timed(m; reps = 7), true)
+    t_nat = with_ka(() -> timed(m; reps = 7), false)
+    @printf("  P = %d   KA %6.1f ms   native %5.1f ms   %.1fx\n", P, 1e3t_ka, 1e3t_nat, t_ka / t_nat)
+end
+
+println("\nCoupled 3D3V hybrid step!, P = 4, 3³×(3,3,3)")
+for stepper in (:ssprk3, :lowstorage_rk2)
+    s = Simulation(CPU(); dim = 3, Nx = 3, Ny = 3, Nz = 3, Nv = 3, x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0),
+        z_bounds = (0.0, 1.0), v_bounds = V3, stepper = stepper)
+    s.pool.f .= 0.1
+    st() = step!(s; dt = 1.0e-4)
+    t_ka = with_ka(() -> timed(st; reps = 5), true)
+    t_nat = with_ka(() -> timed(st; reps = 5), false)
+    @printf("  %-15s KA %7.1f ms   native %6.1f ms   %.1fx\n", stepper, 1e3t_ka, 1e3t_nat, t_ka / t_nat)
 end

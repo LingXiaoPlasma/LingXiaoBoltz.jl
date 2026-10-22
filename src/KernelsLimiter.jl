@@ -6,6 +6,7 @@ using ..BasisGLL
 using ..Grids
 using ..Grids2D
 using ..Grids3D
+using ..KernelsVlasovCPU: cpu_limiter_3d!, _use_native_cpu
 
 export zhang_shu_limiter!, zhang_shu_limiter_kernel!,
     zhang_shu_limiter_2d!, zhang_shu_limiter_2d_kernel!,
@@ -248,6 +249,10 @@ macro _limiter_3d_kernels(P)
         Preserves total ion mass while strictly ensuring f >= 0.
         """
         function zhang_shu_limiter_3d!(f_array::AbstractArray{FT, 7}, basis::GLLBasis{$P, FT}, n_active::Int; eps_tiny::Real = 1.0e-10) where {FT}
+            if _use_native_cpu(f_array)
+                cpu_limiter_3d!(f_array, basis, n_active, FT(eps_tiny))
+                return nothing
+            end
             backend = get_backend(f_array)
             kernel! = $(kname)(backend, ($P, $P, $P, $P))
             kernel!(f_array, basis, n_active, FT(eps_tiny); ndrange = ($P, $P, $P, $P * n_active))

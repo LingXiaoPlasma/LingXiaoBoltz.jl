@@ -4,7 +4,8 @@ using KernelAbstractions
 using StaticArrays
 using ..BasisGLL
 using ..Grids2D
-using ..KernelsVlasovCPU: cpu_stage_update_2d!
+# Host arrays use the native element loops of `KernelsVlasovCPU`; see `_use_native_cpu`.
+using ..KernelsVlasovCPU: cpu_stage_update_2d!, _use_native_cpu
 
 export vlasov_dg_rhs_2d!, vlasov_dg_rhs_2d_kernel!,
     vlasov_dg_stage_update_2d!, vlasov_dg_stage_update_2d_kernel!
@@ -16,16 +17,6 @@ end
 # Degree-specialized 2D3V kernels: one 5D element per workgroup, with the
 # spatial y-node looped inside the kernel. See KernelsVlasov.jl for the rationale
 # behind parse-time specialization.
-# Host arrays use the native element loop of `KernelsVlasovCPU` (same arithmetic, bitwise
-# identical, several times faster than the KernelAbstractions CPU backend); device arrays
-# use the KernelAbstractions kernel.  `VLASOVDG_KA_CPU=1` forces the KA kernel on the host.
-const _FORCE_KA_CPU = Ref(false)
-function __init__()
-    _FORCE_KA_CPU[] = get(ENV, "VLASOVDG_KA_CPU", "0") == "1"
-    return nothing
-end
-@inline _use_native_cpu(arrays...) = !_FORCE_KA_CPU[] && all(a -> a isa Array, arrays)
-
 macro _vlasov_2d_kernels(P)
     P isa Integer || error("@_vlasov_2d_kernels requires an integer literal")
     rhs_name = Symbol("vlasov_dg_rhs_2d_kernel_", P)

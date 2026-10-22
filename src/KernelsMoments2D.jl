@@ -5,8 +5,7 @@ using StaticArrays
 using Atomix
 using ..BasisGLL
 using ..Grids2D
-using ..KernelsVlasovCPU: cpu_moments_2d!
-using ..KernelsVlasov2D: _use_native_cpu
+using ..KernelsVlasovCPU: cpu_moments_2d!, _use_native_cpu
 
 export compute_moments_2d!, compute_moments_2d_kernel!
 
