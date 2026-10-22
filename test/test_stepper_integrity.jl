@@ -107,8 +107,9 @@ end
     end
 end
 
-# D4 (M68): the multi-rate LTS step must advance every shell by the full `dt`.
-# Before the rewrite the tail moved (3/4) dt and the core took a forward-Euler step.
+# D4 (M68): the multi-rate LTS step must advance every shell by the full `dt`, with a
+# second-order shell interface.  Before the rewrite the tail moved (3/4) dt and the core
+# took a forward-Euler step; an intermediate version froze the interface at fⁿ (order 1).
 _lts_sim(dim) = dim == 1 ?
     Simulation(CPU(); dim = 1, Nx = 4, Nv = 4, x_bounds = (0.0, 1.0), v_bounds = _V3) :
     Simulation(CPU(); dim = 2, Nx = 2, Ny = 2, Nv = 4, x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), v_bounds = _V3)
@@ -146,8 +147,8 @@ end
     b = _lts!(_randomise!(_lts_sim(2)), 10.0, dt / 2; nsteps = 2)
     @test maximum(abs, a.pool.f .- b.pool.f) < 1.0e-13
 
-    # Mixed shells converge to the single-rate solution as dt -> 0.  The shell
-    # interface is coupled at first order, so the gate is order >= 0.9.
+    # Mixed shells converge to the single-rate solution as dt -> 0, at second order:
+    # the tail sees time-interpolated core values and the core sees the final tail.
     T = 0.04
     ref = _rk2!(_randomise!(_lts_sim(1)), T / 64; nsteps = 64).pool.f
     errs = map((0.02, 0.01, 0.005)) do τ
@@ -163,5 +164,5 @@ end
     m_rk2 = sum(_rk2!(_randomise!(_lts_sim(1)), 0.01; nsteps = 4).pool.f)
     mass_drift = abs(m_lts - m_rk2) / m0
     @info "LTS mixed-shell temporal convergence" errs orders mass_drift
-    @test minimum(orders) >= 0.9
+    @test minimum(orders) >= 1.8
 end

@@ -7,11 +7,8 @@ using ..Grids: PhaseGrid1D3V, HybridFields1D, PhaseSpacePool1D3V, BlockManager
 using ..Grids2D: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V
 using ..Grids3D: PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V
 using ..KernelsVlasov: upwind_flux
-using ..KernelsMoments: compute_moments!
-using ..KernelsMoments2D: compute_moments_2d!
-using ..FieldSolver: solve_fields_subcycled!, compute_ohm_electric_field!
-using ..FieldSolver2D: solve_fields_subcycled_2d!, compute_ohm_electric_field_2d!
-using ..TimeIntegration: ssp_rk2_lowstorage_hybrid_step_2d!
+using ..TimeIntegration: ssp_rk2_lowstorage_hybrid_step_2d!, _strang_hybrid_step!, _hs_refresh_E!
+import ..TimeIntegration: _hs_vlasov_flow!
 
 export VelocityShells, classify_velocity_shells,
     lagrange4, rodrigues_rotate,
@@ -284,34 +281,61 @@ const vlasov_dg_stage_subset_kernel! = vlasov_dg_stage_subset_kernel_4
     return nothing
 end
 
-# Velocity multi-rate step shared by `lts_vlasov_step_{1d,2d}!` (rewritten in Phase 14,
-# M68).  The tail takes two Heun steps of dt/2 with its core neighbours frozen at fⁿ;
-# the core takes one Heun step of dt with its tail neighbours frozen at fⁿ.  Each shell
-# is second order internally; the shell interface is coupled at first order and its
-# fluxes are not matched, so mass is conserved only to the interface coupling error.
+# Velocity multi-rate step shared by `lts_vlasov_step_{1d,2d}!` and the LTS hybrid
+# steps (rewritten in Phase 14, M68).  The tail takes two Heun steps of h = dt/2, the
+# core one Heun step of dt, and each sees the other at the right time:
 #
-# `pool.rhs` is the stage register.  Before each group of stages its untouched blocks
-# are set to fⁿ, because the update reads neighbour nodes from its source array.
+#   * the core takes its Heun predictor `fc = fⁿ + dt L(fⁿ)` first; the tail stages then
+#     see core values linearly interpolated in time (fⁿ at t, (fⁿ + fc)/2 at t + h,
+#     fc at t + dt), which are accurate to O(dt²);
+#   * the core's corrector sees the tail's final values.
 #
-# The previous version used dt/2 in the first tail stage and dt in the second, which
-# advanced the tail by (3/4) dt, and advanced the core by a forward-Euler step.
-function _lts_step!(update!, pool, fields, basis, grid, shells, Δt::FT) where {FT}
+# With these neighbour states the shell interface is second order, like the shells.
+# `pool.f` and `pool.rhs` swap roles so that every stage reads a register holding the
+# state of *both* shells at that stage's time; no fourth register is needed.
+#
+# `refresh!(arr)` is called before every stage that evaluates the operator at a new
+# state, with the register holding it, so a hybrid step can re-evaluate E from that
+# state's moments.  The pure Vlasov step passes a no-op.
+#
+# Earlier versions froze each shell's neighbours at fⁿ (first-order interface), and
+# before that used dt/2 then dt in the two tail stages, advancing the tail by (3/4) dt.
+_no_refresh(_) = nothing
+
+function _lts_step!(update!, pool, fields, basis, grid, shells, Δt::FT; refresh! = _no_refresh) where {FT}
     f, f0, r = pool.f, pool.f0, pool.rhs
     tail, core = shells.tail_blocks, shells.core_blocks
     h = Δt / 2
     copyto!(f0, f)
+    up!(dest, src, base, cb, cs, cdt, blocks) =
+        update!(dest, src, base, FT(cb), FT(cs), cdt, blocks, pool, fields, basis, grid)
 
-    # Tail: two Heun steps of length h.
-    _copy_blocks!(r, f0, core)
-    update!(r, f0, f0, one(FT), zero(FT), h, tail, pool, fields, basis, grid)
-    update!(f, r, f0, FT(0.5), FT(0.5), FT(0.5) * h, tail, pool, fields, basis, grid)
-    update!(r, f, f, zero(FT), one(FT), h, tail, pool, fields, basis, grid)
-    update!(f, r, f, FT(0.5), FT(0.5), FT(0.5) * h, tail, pool, fields, basis, grid)
+    # Core predictor at t + dt (E from fⁿ), and the core midpoint for the tail.
+    up!(r, f0, f0, 1, 0, Δt, core)                      # r[core] = fc
+    _mid_blocks!(f, f0, r, core)                         # f[core] = (fⁿ + fc)/2
 
-    # Core: one Heun step of length Δt.
-    _copy_blocks!(r, f0, tail)
-    update!(r, f0, f0, one(FT), zero(FT), Δt, core, pool, fields, basis, grid)
-    update!(f, r, f0, FT(0.5), FT(0.5), FT(0.5) * Δt, core, pool, fields, basis, grid)
+    # Tail, first Heun step: t -> t + h.
+    up!(f, f0, f0, 1, 0, h, tail)                        # f = (tail predictor, core midpoint)
+    refresh!(f)
+    up!(r, f, f0, 0.5, 0.5, 0.5 * h, tail)               # r[tail] = tail(t + h)
+    _copy_blocks!(f, r, tail)                            # f = (tail(t + h), core midpoint)
+
+    # Tail, second Heun step: t + h -> t + dt.
+    refresh!(f)
+    up!(r, f, f, 0, 1, h, tail)                          # r = (tail predictor, fc)
+    refresh!(r)
+    up!(f, r, f, 0.5, 0.5, 0.5 * h, tail)                # f[tail] = tail(t + dt)
+
+    # Core corrector, seeing the final tail.
+    _copy_blocks!(r, f, tail)                            # r = (tail(t + dt), fc)
+    refresh!(r)
+    up!(f, r, f0, 0.5, 0.5, 0.5 * Δt, core)              # f[core] = core(t + dt)
+    return nothing
+end
+
+@inline function _mid_blocks!(dst, a, b, blocks)
+    isempty(blocks) && return nothing
+    selectdim(dst, ndims(dst), blocks) .= (selectdim(a, ndims(a), blocks) .+ selectdim(b, ndims(b), blocks)) ./ 2
     return nothing
 end
 
@@ -319,8 +343,9 @@ end
     lts_vlasov_step_1d!(pool, fields, basis, grid, shells; dt)
 
 Advance 1D3V Vlasov distribution function using Velocity Multi-Rate LTS: two Heun
-substeps of `dt/2` on the tail shell, one Heun step of `dt` on the core shell, with each
-shell's neighbours in the other shell frozen at the start of the step.  Needs `pool.rhs`.
+substeps of `dt/2` on the tail shell, one Heun step of `dt` on the core shell, each seeing
+the other shell at the right time (interpolated core, final tail), so the step is second
+order including the shell interface.  Needs `pool.rhs`.
 """
 function lts_vlasov_step_1d!(
         pool::PhaseSpacePool1D3V,
@@ -338,8 +363,18 @@ end
 """
     lts_hybrid_step_1d!(pool, fields, basis, grid, mgr, shells; dt, n_sub=5, Te=0.0, eta=0.0)
 
-Coupled 1D3V Hybrid step with Multi-Rate LTS in velocity space.
+Coupled 1D3V Hybrid step with Multi-Rate LTS in velocity space, Strang-coupled to the
+subcycled field solver (field half step, LTS Vlasov step with E re-evaluated from the
+moments of every stage's state, field half step).  Second order in `dt`.
 """
+
+# The Vlasov flow of the LTS hybrid step (see `_strang_hybrid_step!`).
+function _hs_vlasov_flow!(::Val{:lts}, hs, moments!, Δt)
+    h = only(hs)
+    update! = h.pool isa PhaseSpacePool1D3V ? vlasov_dg_stage_update_subset! : vlasov_dg_stage_update_subset_2d!
+    _lts_step!(update!, h.pool, h.fields, h.basis, h.grid, h.o.shells, Δt; refresh! = arr -> _hs_refresh_E!(h, moments!, arr))
+    return nothing
+end
 function lts_hybrid_step_1d!(
         pool::PhaseSpacePool1D3V,
         fields::HybridFields1D,
@@ -352,17 +387,11 @@ function lts_hybrid_step_1d!(
         Te::Real = 0.0,
         eta::Real = 0.0
     ) where {FT}
-    compute_moments!(fields, pool, basis, grid, mgr.n_active)
-    compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te = Te, eta = eta)
-
-    lts_vlasov_step_1d!(pool, fields, basis, grid, shells; dt = dt)
-
-    solve_fields_subcycled!(fields, basis, grid.dx_inv, dt; n_sub = n_sub, Te = Te, eta = eta)
-
-    compute_moments!(fields, pool, basis, grid, mgr.n_active)
-    compute_ohm_electric_field!(fields, basis, grid.dx_inv; Te = Te, eta = eta)
-
-    return nothing
+    o = (;
+        n_sub, Te, electron_model = :isothermal, electron_mass = 0.0, eta, n_floor = 1.0e-4,
+        use_limiter = false, periodic = true, bc = nothing, timer = nothing, work = nothing, shells,
+    )
+    return _strang_hybrid_step!(Val(:lts), pool, fields, basis, grid, mgr.n_active, dt, o)
 end
 
 # --- Subsection: 2D3V Multi-Rate Subset Stage Update Kernels ---
@@ -548,8 +577,9 @@ const vlasov_dg_stage_subset_2d_kernel! = vlasov_dg_stage_subset_2d_kernel_4
     lts_vlasov_step_2d!(pool, fields, basis, grid, shells; dt)
 
 Advance 2D3V Vlasov distribution function using Velocity Multi-Rate LTS: two Heun
-substeps of `dt/2` on the tail shell, one Heun step of `dt` on the core shell, with each
-shell's neighbours in the other shell frozen at the start of the step.  Needs `pool.rhs`.
+substeps of `dt/2` on the tail shell, one Heun step of `dt` on the core shell, each seeing
+the other shell at the right time (interpolated core, final tail), so the step is second
+order including the shell interface.  Needs `pool.rhs`.
 """
 function lts_vlasov_step_2d!(
         pool::PhaseSpacePool2D3V,
@@ -567,7 +597,8 @@ end
 """
     lts_hybrid_step_2d!(pool, fields, basis, grid, mgr, shells; dt, n_sub=5, Te=0.0, eta=0.0, periodic=true)
 
-Coupled 2D3V Hybrid step with Multi-Rate LTS in velocity space.
+Coupled 2D3V Hybrid step with Multi-Rate LTS in velocity space, Strang-coupled to the
+subcycled field solver as in [`lts_hybrid_step_1d!`](@ref).  Second order in `dt`.
 """
 function lts_hybrid_step_2d!(
         pool::PhaseSpacePool2D3V,
@@ -582,17 +613,13 @@ function lts_hybrid_step_2d!(
         eta::Real = 0.0,
         periodic::Bool = true
     ) where {FT}
-    compute_moments_2d!(fields, pool, basis, grid, mgr.n_active)
-    compute_ohm_electric_field_2d!(fields, basis, grid.dx_inv, grid.dy_inv; Te = Te, eta = eta, periodic = periodic)
-
-    lts_vlasov_step_2d!(pool, fields, basis, grid, shells; dt = dt)
-
-    solve_fields_subcycled_2d!(fields, basis, grid, dt; n_sub = n_sub, Te = Te, eta = eta, periodic = periodic)
-
-    compute_moments_2d!(fields, pool, basis, grid, mgr.n_active)
-    compute_ohm_electric_field_2d!(fields, basis, grid.dx_inv, grid.dy_inv; Te = Te, eta = eta, periodic = periodic)
-
-    return nothing
+    o = (;
+        n_sub, Te, electron_model = :isothermal, electron_mass = 0.0, eta, n_floor = 1.0e-4,
+        use_limiter = false, periodic, B0x = nothing, B0y = nothing, B0z = nothing,
+        obstacle = nothing, bcs = nothing, halo_begin = nothing, halo_wait = nothing,
+        timer = nothing, work = nothing, shells,
+    )
+    return _strang_hybrid_step!(Val(:lts), pool, fields, basis, grid, mgr.n_active, dt, o)
 end
 
 # --- Subsection: Exact Boris Rotational Operator Splitting ---

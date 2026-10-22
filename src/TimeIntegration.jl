@@ -874,6 +874,24 @@ end
 # species.  `moments!(hs)` fills `fields.n`/`fields.u`: the species' own moments, or the
 # composite (quasineutral, charge-weighted) moments of all species.
 
+# The same pool with `f` replaced by another register of the same type (no copy), so
+# that moment and ghost kernels, which read `pool.f`, can be applied to stage registers.
+@inline function _pool_with_f(pool::T, f) where {T}
+    return T(ntuple(i -> fieldname(T, i) === :f ? f : getfield(pool, i), fieldcount(T))...)
+end
+
+# Re-evaluate E (Ohm's law, then the post-stage field mask) from the moments of the
+# register `arr` with B frozen.  Used by Vlasov flows whose stages are not all held in
+# `pool.f` (IMEX implicit stages, LTS shell registers).  Single-species steps only.
+function _hs_refresh_E!(h::_HybridStep, moments!, arr)
+    h2 = arr === h.pool.f ? h :
+        _HybridStep(_pool_with_f(h.pool, arr), h.fields, h.basis, h.grid, h.n_active, h.o, h.post, h.B_tot)
+    @optional_timeit h.o.timer "Moment Reductions" moments!((h2,))
+    @optional_timeit h.o.timer "Field Solver (Ohm's Law)" _hs_ohm!(h2)
+    _hs_post!(h2)
+    return nothing
+end
+
 struct _OwnMoments end
 (::_OwnMoments)(hs) = _hs_moments!(first(hs))
 

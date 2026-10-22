@@ -187,7 +187,7 @@ $$U^{n+1} = \Phi_B\!\left(\tfrac{\Delta t}{2}\right) \circ \Phi_A(\Delta t) \cir
 - $\Phi_B$: Faraday/GLM with the ion moments frozen, integrated by the SSP-RK3 subcycler with
   $\lceil N_\text{sub}/2 \rceil$ substeps per half step. A substep never exceeds $\Delta t / N_\text{sub}$.
 
-The composition is **second order** in $\Delta t$. The measured orders are in
+The same composition drives the multi-species, IMEX and LTS hybrid steps; only $\Phi_A$ differs. The composition is **second order** in $\Delta t$. The measured orders are in
 [Numerical Verification](numerical_verification.md) §9. Earlier versions advanced $\mathbf{B}$ over a
 whole sub-interval after every Vlasov stage; that interleaving was first order. The CGL pressure update
 is applied once at the end of the step and is first order.

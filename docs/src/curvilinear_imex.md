@@ -8,8 +8,9 @@ grid plus an explicit step handles badly:
 - **IMEX ARK steppers** treat the velocity-space acceleration implicitly and the spatial advection
   explicitly, removing the gyrofrequency restriction on `dt`.
 
-Both are degree-parameterised. Neither is a default code path, and neither has an order-of-accuracy
-gate — see the [Support Matrix](support_matrix.md) §1.
+Both are degree-parameterised and neither is a default code path ([Support Matrix](support_matrix.md)
+§1). The IMEX *hybrid* steps have a temporal-order gate (§2.2); the curvilinear operators have no
+order-of-accuracy gate.
 
 ---
 
@@ -138,8 +139,21 @@ imex_ark2_hybrid_step_1d!(
 )
 ```
 
+The hybrid steps are Strang-coupled to the subcycled field solver, like the explicit hybrid steppers
+([Mathematical Formulation](mathematical_formulation.md) §5.1): field half step, ARS(2,2,2) Vlasov step
+with B frozen, field half step. Inside the Vlasov step, E is re-evaluated from the moments of every
+stage state. Each implicit stage is solved with E from its predictor, then E is recomputed from the
+solution and the stage solved once more. That predictor–corrector pass makes the coupled step
+**second order** (orders 2.02–2.10 for `f` and `By` in 1D and 2D, `test/test_temporal_convergence.jl`,
+limiter off) at the cost of four implicit solves per step instead of two. `use_limiter` (default
+`true`) controls the positivity limiter applied after the Vlasov step.
+
+Before Phase 14 these steps evaluated E once from the step-start moments and advanced B over the
+full step. They measured order ≈ 1, with errors about 300× larger at `dt = 0.02` on the same test.
+
 The implicit velocity stage is `solve_implicit_velocity_stage_{1d,2d}!`; call it directly only if you
-are building your own tableau.
+are building your own tableau. The `refresh_E!` keyword of `imex_ark2_vlasov_step_{1d,2d}!` is the hook
+the hybrid steps use; leave it unset for a fixed-field Vlasov step.
 
 ### 2.3 Super-CFL stability
 
@@ -158,7 +172,7 @@ The explicit step is expected to blow up (`explicit_unstable = true`) at `Ω_ci 
 
 `src/IMEX.jl` is parametrised on `length(basis.ξ)`; the tableau stage count is a separate,
 degree-independent literal (4). Verified at `P = 3, 4, 5` (`test/test_imex_degree.jl`), `P = 4`
-bitwise unchanged. Not covered: 3D IMEX, and any order-of-accuracy measurement.
+bitwise unchanged. Not covered: 3D IMEX, and spatial order-of-accuracy measurement.
 
 ---
 
