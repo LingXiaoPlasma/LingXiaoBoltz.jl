@@ -27,23 +27,55 @@ For high-dimensional kinetic simulations, device global memory (DRAM / HBM) capa
 `VlasovDG.jl` implements a fused 2-register Low-Storage SSP-RK2 integrator (`:lowstorage_rk2`):
 
 ```text
-Standard 3-Register SSP-RK3:
-  Memory: f (state) + f0 (stage base) + rhs (global residual) = 3 registers
-  Traffic: Requires writing global RHS to DRAM on each stage.
+SSP-RK3:
+  Memory: f (state) + f0 (stage base) + rhs (stage register) = 3 registers
+  Stages 2 and 3 write the fused update into rhs and copy back, because the
+  update reads neighbour nodes of its source and cannot run in place (M64).
 
-Fused Low-Storage SSP-RK2:
+Low-storage SSP-RK2:
   Memory: f (state) + f0 (stage base) = 2 registers (rhs = 0 bytes)
-  Traffic: Fuses DG spatial/velocity contractions directly into registers.
+  Stage 1 writes f from f0, stage 2 writes f0 from f, then f0 is copied to f.
 ```
 
-### Performance & Memory Comparison
+Both use the same fused stage-update kernel
+`dest = c_base·f_base + c_src·f_src + c_dt·L(f_src)`, so neither writes a separate RHS array.
 
-| Integrator | State Registers | RHS Memory | Peak Memory (GB) | Relative Memory | Throughput (MDOF/s) | Speedup |
-|---|---|---|---|---|---|---|
-| **Standard SSP-RK3** | $f, f_0$ | Full Global Array | 6.12 GB | 100% | 15.25 MDOF/s | 1.00x |
-| **Low-Storage SSP-RK2** | $f, f_0$ | **0 Bytes (Eliminated)** | 4.08 GB | **66.7% (-33.3%)** | **19.37 MDOF/s** | **1.27x** |
+### Memory, cost per step, and time to solution
 
-By eliminating the separate global RHS array and fusing the stage contractions directly into CPU/GPU registers, memory consumption is reduced by **33.3%** and computational throughput increases by **1.27x**.
+Low-storage RK2 removes one phase-space register: `pool.rhs` is allocated as an empty array, so
+the stepper holds two copies of `f` instead of three, **33 % less distribution-function memory**.
+That is the reliable benefit of `:lowstorage_rk2`.
+
+Whether it is also *faster* depends on how `dt` is chosen. `benchmark/stepper_cost.jl` measures
+both effects:
+
+| Quantity (P = 4 unless noted) | SSP-RK3 | LS SSP-RK2 | RK2 / RK3 |
+| :--- | ---: | ---: | ---: |
+| Vlasov stages per step | 3 | 2 | 0.67 |
+| Largest stable `c_cfl` (`compute_vlasov_dt`), P = 3 / 4 / 5 | 2.51 / 1.93 / 1.59 | 2.00 / 1.54 / 1.26 | 0.80 |
+| Coupled 1D3V hybrid step, ms/step | 10.34 | 7.39 | 0.72 |
+| Coupled 2D3V hybrid step, ms/step | 110.7 | 78.8 | 0.71 |
+| Time to solution, **both at their own stability limit** | | | **0.89–0.90** |
+| Time to solution, **same `dt`** (e.g. the default `cfl = 0.4`) | | | **0.71–0.72** |
+
+So:
+
+- at the default `cfl = 0.4`, far below both limits, the two steppers take the same `dt` and RK2
+  is about **28 % cheaper** per unit simulated time;
+- run each stepper at its own stability limit and RK3's 25 % larger stable step recovers most of
+  that gap: RK2 is then only about **10 % cheaper**;
+- both steppers are **second order** in time when coupled to the fields (the Strang coupling,
+  [Numerical Verification](numerical_verification.md) §9), so RK3's extra stage buys stability,
+  not accuracy.
+
+Measurement: Linux (WSL2), Julia 1.13.1, 1 thread, KernelAbstractions CPU backend, `Float64`.
+The stability limit is a bisection on `c_cfl`: stable means `sum(f²)` grows by less than 1 % over
+1000 steps of a pure-Vlasov 1D3V problem, periodic in `x` and `v`. The per-step times are medians of
+20 coupled hybrid steps on 8×(4,4,4) (1D) and 4×4×(4,4,4) (2D) grids.
+
+An earlier version of this page reported a "1.27× throughput speedup" for RK2. That compared MDOF/s
+per *step* against a 3-register RK3 baseline. It counted RK2's smaller number of stages as a speedup
+and ignored the step-size difference.
 
 ---
 
