@@ -28,10 +28,23 @@ const FINGERPRINT_FILE = joinpath(REPO_ROOT, "test", "reference_fingerprints.jl"
 "Absolute path for a repository-relative path used in the manifest."
 repo_path(rel::AbstractString) = normpath(joinpath(REPO_ROOT, rel))
 
-"SHA-256 of a file's bytes, or `\"missing\"` if it does not exist."
+"SHA-256 of a file's bytes, or `\"missing\"` if it does not exist.  Used for the PNGs."
 function file_sha(path::AbstractString)
     isfile(path) || return "missing"
     return bytes2hex(sha256(read(path)))
+end
+
+"""
+    source_sha(path) -> String
+
+SHA-256 of a text source with CRLF line endings normalised to LF, or `"missing"`.  Git stores
+the sources with LF, but a Windows checkout with `core.autocrlf` has CRLF in the working tree,
+so hashing raw bytes made the manifest depend on the platform that generated it.
+"""
+function source_sha(path::AbstractString)
+    isfile(path) || return "missing"
+    text = read(path, String)
+    return bytes2hex(sha256(replace(text, "\r\n" => "\n")))
 end
 
 """
@@ -41,7 +54,7 @@ Combined hash over the manifest's `sources` list, order independent. A change to
 invalidates every figure that lists it.
 """
 function sources_hash(sources)
-    parts = sort(["$(rel):$(file_sha(repo_path(rel)))" for rel in sources])
+    parts = sort(["$(rel):$(source_sha(repo_path(rel)))" for rel in sources])
     return bytes2hex(sha256(join(parts, '\n')))
 end
 
@@ -53,7 +66,7 @@ reader can reproduce it by hand. `source_shas` keeps the per-file hash so that a
 name the file that changed instead of dumping the whole list.
 """
 function figure_entry(; sources::Vector{String}, params::AbstractString)
-    shas = Dict{String, String}(rel => file_sha(repo_path(rel)) for rel in sources)
+    shas = Dict{String, String}(rel => source_sha(repo_path(rel)) for rel in sources)
     return (; sources, source_shas = shas, sources_hash = sources_hash(sources), params,
         png_sha = "missing")
 end
@@ -99,7 +112,7 @@ function write_manifest!(figures::AbstractDict; generated_by::AbstractString)
     end
     data["meta"]["generated_by"] = generated_by
     data["meta"]["julia"] = string(VERSION)
-    data["meta"]["fingerprints_sha"] = file_sha(FINGERPRINT_FILE)
+    data["meta"]["fingerprints_sha"] = source_sha(FINGERPRINT_FILE)
     open(FIGURE_MANIFEST, "w") do io
         TOML.print(io, data; sorted = true)
     end

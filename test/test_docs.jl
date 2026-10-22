@@ -194,6 +194,16 @@ end
         @test length(read_manifest()["figures"]) ≥ 16   # guards against an empty manifest
     end
 
+    @testset "Source hashes are line-ending independent" begin
+        mktempdir() do dir
+            lf, crlf = joinpath(dir, "lf.jl"), joinpath(dir, "crlf.jl")
+            write(lf, "a = 1\nb = 2\n")
+            write(crlf, "a = 1\r\nb = 2\r\n")
+            @test source_sha(lf) == source_sha(crlf)
+            @test file_sha(lf) != file_sha(crlf)          # PNGs keep the raw byte hash
+        end
+    end
+
     @testset "Embedded images exist" begin
         problems = missing_images()
         isempty(problems) || foreach(p -> @error("image", p), problems)
