@@ -130,6 +130,7 @@ find a number's source in this table, treat it as unverified.
 | 2-/4-rank agreement and cross-rank conservation | `distributed_mpi.md` §7 | `test/test_mpi_ghost.jl` |
 | Temporal order of the hybrid steppers | this page §9 | `test/test_temporal_convergence.jl` |
 | RK2 vs RK3 stability limit, cost per step, time to solution | `performance.md` §2 | `benchmark/stepper_cost.jl` |
+| Native CPU vs KernelAbstractions kernel timings | `performance.md` §6 | `benchmark/cpu_kernels.jl`, `test/test_cpu_kernels.jl` |
 | LTS shell consistency, mixed-shell order, mass difference | `cfl_alleviation.md` §1 | `test/test_stepper_integrity.jl` |
 
 `docs/check_tables.jl` enforces that every path in the `Source` column exists and that every script

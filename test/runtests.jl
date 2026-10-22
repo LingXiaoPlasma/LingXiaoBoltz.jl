@@ -210,6 +210,10 @@ using VlasovDG
         include("test_stepper_integrity.jl")
     end
 
+    @testset "Native CPU Kernels" begin
+        include("test_cpu_kernels.jl")
+    end
+
     @testset "Temporal Order of Hybrid Steppers" begin
         include("test_temporal_convergence.jl")
     end

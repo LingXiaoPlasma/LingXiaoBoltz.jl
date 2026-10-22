@@ -288,7 +288,48 @@ value: store (or maintain) the face values contiguously so pack becomes a `copyt
 staging on device runs; and only then consider exchanging fewer values. At NX = 4 the pack alone
 costs 4 × 7.3 ms ≈ 29 ms per step, i.e. ~10 % of a 279 ms step.
 
-## 6. Backend Support Matrix
+## 6. Native CPU kernels for 2D3V
+
+The KernelAbstractions kernels are written for GPUs: one work-item per node, a `@localmem` tile and
+`@synchronize` barriers. On the KernelAbstractions CPU backend that costs about 25 ns per degree of
+freedom per fused stage. For host `Array`s, the 2D3V fused stage update and the moment reduction
+instead run as element loops (`src/KernelsVlasovCPU.jl`):
+- threads over blocks;
+- each row of the contiguous velocity index processed as a `StaticArrays` vector;
+- the moments formed per block in parallel, then accumulated in block order.
+
+Device arrays keep the KernelAbstractions kernels.
+
+The stage update reproduces the KernelAbstractions arithmetic term for term, so it is **bitwise
+identical** at `P = 2…5` (`test/test_cpu_kernels.jl`). The moment reduction is deterministic and
+independent of the thread count. The KernelAbstractions version accumulates with atomics, whose
+order depends on the backend, so the two agree to $10^{-13}$, not bitwise.
+
+`benchmark/cpu_kernels.jl`, 4×4×(4,4,4) 2D3V blocks, random data:
+
+| | 1 thread: KA | native | speedup | 8 threads: KA | native | speedup |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| fused stage, `P = 3` | 4.39 ms | 1.92 ms | 2.3× | 0.94 ms | 0.62 ms | 1.5× |
+| fused stage, `P = 4` | 25.7 ms | 5.27 ms | 4.9× | 3.69 ms | 1.17 ms | 3.2× |
+| fused stage, `P = 5` | 81.1 ms | 18.8 ms | 4.3× | 11.6 ms | 3.16 ms | 3.7× |
+| moments, `P = 4` | 4.02 ms | 0.71 ms | 5.7× | 0.65 ms | 0.16 ms | 4.0× |
+| coupled `step!`, `:ssprk3`, `P = 4` | 108.2 ms | 29.4 ms | 3.7× | 18.2 ms | 7.2 ms | 2.5× |
+| coupled `step!`, `:lowstorage_rk2`, `P = 4` | 75.8 ms | 19.9 ms | 3.8× | 12.8 ms | 5.1 ms | 2.5× |
+
+At `P = 4` the native stage update runs at 5.0 ns/DOF on one thread (1.1 ns/DOF on eight). Linux
+(WSL2), Julia 1.13.1, `Float64`, medians of 15 calls after 3 warm-up calls.
+
+Scope: only the 2D3V stage update and moments have native versions so far. The 1D3V and 3D3V
+kernels, the limiter, the field solvers and the boundary/ghost kernels still use the
+KernelAbstractions CPU backend. On a single thread, what remains of a 2D3V step is mostly those.
+To force the KernelAbstractions kernels on the host, e.g. to compare, set `VLASOVDG_KA_CPU=1`
+before loading the package, or `VlasovDG.KernelsVlasov2D._FORCE_KA_CPU[] = true` at run time.
+
+The throughput tables in §5 were measured with the KernelAbstractions kernels and predate this change.
+
+---
+
+## 7. Backend Support Matrix
 
 | Backend | Status | Notes |
 | :--- | :--- | :--- |

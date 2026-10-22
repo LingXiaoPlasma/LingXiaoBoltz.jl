@@ -4,6 +4,7 @@ using KernelAbstractions
 using StaticArrays
 using ..BasisGLL
 using ..Grids2D
+using ..KernelsVlasovCPU: cpu_stage_update_2d!
 
 export vlasov_dg_rhs_2d!, vlasov_dg_rhs_2d_kernel!,
     vlasov_dg_stage_update_2d!, vlasov_dg_stage_update_2d_kernel!
@@ -15,6 +16,16 @@ end
 # Degree-specialized 2D3V kernels: one 5D element per workgroup, with the
 # spatial y-node looped inside the kernel. See KernelsVlasov.jl for the rationale
 # behind parse-time specialization.
+# Host arrays use the native element loop of `KernelsVlasovCPU` (same arithmetic, bitwise
+# identical, several times faster than the KernelAbstractions CPU backend); device arrays
+# use the KernelAbstractions kernel.  `VLASOVDG_KA_CPU=1` forces the KA kernel on the host.
+const _FORCE_KA_CPU = Ref(false)
+function __init__()
+    _FORCE_KA_CPU[] = get(ENV, "VLASOVDG_KA_CPU", "0") == "1"
+    return nothing
+end
+@inline _use_native_cpu(arrays...) = !_FORCE_KA_CPU[] && all(a -> a isa Array, arrays)
+
 macro _vlasov_2d_kernels(P)
     P isa Integer || error("@_vlasov_2d_kernels requires an integer literal")
     rhs_name = Symbol("vlasov_dg_rhs_2d_kernel_", P)
@@ -384,6 +395,16 @@ macro _vlasov_2d_kernels(P)
                 Bz = fields.Bz
             ) where {FT}
             dest === f_src && throw(ArgumentError("fused stage update cannot run in place: `dest` and `f_src` must be distinct arrays"))
+            if _use_native_cpu(dest, f_src, f_base, fields.Ex, Bx, By, Bz, pool.block_coords)
+                cpu_stage_update_2d!(
+                    dest, f_src, f_base, FT(c_base), FT(c_src), FT(c_dt),
+                    fields.Ex, fields.Ey, fields.Ez, Bx, By, Bz,
+                    pool.block_coords, pool.neighbors,
+                    pool.f_bc_x_left, pool.f_bc_x_right, pool.f_bc_y_left, pool.f_bc_y_right,
+                    basis, grid, n_active
+                )
+                return nothing
+            end
             backend = get_backend(pool.f)
             kernel! = $(stage_name)(backend, ($P, $P, $P, $P))
             kernel!(
