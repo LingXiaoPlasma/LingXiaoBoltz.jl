@@ -14,31 +14,50 @@
 `VlasovDG.jl` is a production-grade, high-order Discontinuous Galerkin Eulerian plasma solver for collisionless space and astrophysical plasmas. By treating ions kinetically through the Vlasov equation and electrons as a massless neutralizing fluid governed by Generalized Ohm's Law and Faraday's Law, `VlasovDG.jl` captures ion-scale kinetic dynamics without the numerical particle noise typical of Particle-in-Cell (PIC) codes.
 
 ```mermaid
-mindmap
-  root((VlasovDG.jl))
-    Mathematical Core
-      Degree-Parameterised Nodal GLL (P = 2..5, default P = 4)
-      Strict SBP-SAT Energy Stability
-      Collocated Diagonal Mass Matrix
-      Machine-Precision Free-Stream Preservation
-    Physical Solvers
-      1D3V, 2D3V & 3D3V Vlasov-Maxwell Hybrid
-      Generalized Ohm's Law (Hall, electron pressure, eta)
-      Isothermal / CGL / Inertial Electron Closures
-      Dougherty & Cross-Species Coulomb Collisions
-      Dedner Hyperbolic GLM Divergence Cleaning
-      Subcycled Dispersive Whistler Stepping
-    Performance & HPC
-      Dynamic Block-Sparse Phase Space (>500x memory compression)
-      2-Register Low-Storage Integrator (33.3% memory reduction)
-      Grid-Size-Independent Allocation Hot Path
-      Portable GPU Kernels (KernelAbstractions, CUDA extension)
-    CFL Alleviation & Scaling
-      Velocity-Space Multi-Rate LTS
-      Exact Boris Rotational Operator Splitting (5x-10x super-CFL)
-      IMEX ARK (ARS-222 / ARS-443) Super-CFL Stepping
-      Quadtree Spatial AMR with 2:1 Mortar Projections
-      MPI Ghost-Element Halos (1/2/4 ranks)
+flowchart TB
+    subgraph SETUP["1 · Set up a problem"]
+        GRID["Phase-space grid<br/>1D3V · 2D3V · 3D3V"]
+        BASIS["Nodal DG basis<br/>degree P = 2…5"]
+        SPEC["Ion species<br/>single or multi"]
+        BC["Boundaries & bodies<br/>inflow · outflow · obstacles"]
+        GRID ~~~ BASIS ~~~ SPEC ~~~ BC
+    end
+
+    subgraph STEP["2 · Time step"]
+        VLASOV["Kinetic ions<br/>Vlasov equation"]
+        MOM["Moments<br/>density · velocity"]
+        OHM["Fluid electrons<br/>Ohm's law"]
+        FARADAY["Magnetic field<br/>Faraday's law"]
+        VLASOV --> MOM --> OHM --> FARADAY --> VLASOV
+    end
+
+    subgraph OPTIONS["Physics options"]
+        STEPPERS["Time steppers<br/>RK · IMEX · LTS · Boris"]
+        CLOSURE["Electron closures<br/>isothermal · CGL · inertial"]
+        COLL["Collisions<br/>Dougherty · Coulomb"]
+        STEPPERS ~~~ CLOSURE ~~~ COLL
+    end
+
+    subgraph BACKENDS["Hardware"]
+        CPU["CPU<br/>threaded"]
+        GPU["GPU<br/>CUDA"]
+        MPI["Cluster<br/>MPI"]
+        CPU ~~~ GPU ~~~ MPI
+    end
+
+    subgraph OUT["3 · Analyse"]
+        DIAG["Diagnostics<br/>conservation · VDFs"]
+        IO["Output<br/>JLD2 · ParaView VTK"]
+        CB["Callbacks<br/>custom hooks"]
+        DIAG ~~~ IO ~~~ CB
+    end
+
+    SETUP --> STEP
+    OPTIONS -.-> STEP
+    BACKENDS -.-> STEP
+    STEP --> OUT
+    SETUP ~~~ OPTIONS
+    OPTIONS ~~~ BACKENDS
 ```
 
 ---
