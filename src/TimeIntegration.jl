@@ -944,6 +944,17 @@ function _hs_vlasov_flow!(::Val{:lowstorage_rk2}, hs, moments!, Δt::FT) where {
     return nothing
 end
 
+# Φ_P(τ): moments of the current f (the electron velocity uses n and u_i), then the CGL
+# invariant advance.  Without the moment update, the half step at the start of a step
+# would use the moments left over from the previous step's last field half step.
+function _hs_pressure_half_step!(hs, moments!, τ)
+    h1 = first(hs)
+    foreach(_hs_boundaries!, hs)
+    @optional_timeit h1.o.timer "Moment Reductions" moments!(hs)
+    @optional_timeit h1.o.timer "CGL Pressure" _hs_cgl!(h1, τ)
+    return nothing
+end
+
 # Φ_B(τ): moments of the current f, then `m` subcycled Faraday/GLM substeps.  The
 # subcycler leaves E consistent with the updated B.
 function _hs_field_half_step!(hs, moments!, τ, m)
@@ -977,13 +988,16 @@ function _strang_hybrid_step!(scheme::Val, hs, moments!, dt::Real)
     n_half = max(1, cld(h1.o.n_sub, 2))
     τ = dt / 2
 
+    # The CGL electron pressures are a third sub-flow Φ_P (advect the double-adiabatic
+    # invariants with u_e, ion moments and B frozen).  Composing it symmetrically,
+    # Φ_P(dt/2) Φ_B(dt/2) Φ_A(dt) Φ_B(dt/2) Φ_P(dt/2), keeps the step second order; the
+    # earlier single Φ_P(dt) at the end of the step was first order in the pressures.
+    cgl = h1.o.electron_model === :cgl
+    cgl && _hs_pressure_half_step!(hs, moments!, τ)
     _hs_field_half_step!(hs, moments!, τ, n_half)
     _hs_vlasov_flow!(scheme, hs, moments!, eltype(h1.pool.f)(dt))
     _hs_field_half_step!(hs, moments!, τ, n_half)
-
-    if h1.o.electron_model === :cgl
-        _hs_cgl!(h1, dt)
-    end
+    cgl && _hs_pressure_half_step!(hs, moments!, τ)
     KernelAbstractions.synchronize(get_backend(h1.pool.f))
     return nothing
 end

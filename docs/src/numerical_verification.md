@@ -69,8 +69,8 @@ weakening the test — a scheme that drops one full order still fails by a wide 
   order-of-accuracy gate; they are checked by smoke tests and $P=4$ fingerprints
   (`test_imex_degree.jl`, `test_cfl_degree.jl`). Their temporal order is gated (§9, and the
   pure LTS step in `test_stepper_integrity.jl`).
-- Every hybrid step is gated at temporal order $\ge 1.8$ (§9). The CGL electron-pressure
-  update is a final Lie sub-step and is not under a temporal gate.
+- Every hybrid step is gated at temporal order $\ge 1.8$ (§9), including the CGL electron
+  pressures.
 - Multi-species moment and step entry points are `P = 4`-typed
   (`compute_multispecies_moments_*!`, `step_multispecies_*!` in `src/MultiSpecies.jl`), so
   multi-species runs have no $p$-refinement gate.
@@ -202,6 +202,10 @@ order at $\ge 1.8$ for both `f` and `By`.
 | 2D IMEX ARS(2,2,2) hybrid | 2.03, 2.07 | 2.02, 2.07 |
 | 1D LTS hybrid (core + tail) | 2.07, 2.10 | 2.08, 2.10 |
 | 2D LTS hybrid (core + tail) | 2.06, 2.09 | 2.01, 2.07 |
+| 1D `:ssprk3`, CGL closure | 2.06, 2.09 | 2.04, 2.08 (`Pe_par`, `Pe_perp`: 2.01, 2.07) |
+| 2D `:ssprk3`, CGL closure | 2.02, 2.07 | 2.02, 2.07 (`Pe_par`, `Pe_perp`: 2.02, 2.07) |
+| 2D `:lowstorage_rk2`, CGL closure | 2.01, 2.06 | 2.02, 2.07 (`Pe_par`, `Pe_perp`: 2.01–2.02, 2.07) |
+| 3D `:ssprk3`, CGL closure | 2.05, 2.00 | 2.02, 2.07 (`Pe_par`, `Pe_perp`: 2.02, 2.07) |
 
 The multi-species and IMEX rows run with `use_limiter = false`, like the single-species ones (the LTS steps have no limiter). The IMEX and LTS rows use `Nv = 3`, so that `r_core = 1.5` gives both shells. On this
 deliberately coarse velocity grid, the Zhang–Shu limiter clips slightly negative tail values,

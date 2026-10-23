@@ -220,3 +220,43 @@ end
         @test minimum(minimum.(orders)) >= 1.8
     end
 end
+
+# ------------------------------------------------------------------------------
+# CGL electron pressures (Phase 14, M74).  The double-adiabatic invariant advance is
+# a third sub-flow, composed symmetrically: Φ_P(dt/2) Φ_B(dt/2) Φ_A(dt) Φ_B(dt/2)
+# Φ_P(dt/2), with Heun inside Φ_P and fresh moments before each half step.  Before
+# M74 it was one forward-Euler Φ_P(dt) at the end of the step, first order in the
+# pressures (and, in 2D, in f and B through Ohm's law: measured 1.1-1.3).
+# ------------------------------------------------------------------------------
+
+function _cgl_sim(dim, stepper)
+    kw = dim == 1 ? (; dim = 1, Nx = 3, Nv = 3, x_bounds = (0.0, _TC_L)) :
+        dim == 2 ? (; dim = 2, Nx = 3, Ny = 2, Nv = 2, x_bounds = (0.0, _TC_L), y_bounds = (0.0, _TC_L)) :
+        (; dim = 3, Nx = 2, Ny = 2, Nz = 2, Nv = 2, x_bounds = (0.0, _TC_L), y_bounds = (0.0, _TC_L), z_bounds = (0.0, _TC_L))
+    s = _tc_init!(Simulation(CPU(); kw..., v_bounds = _TC_V, stepper, electron_model = :cgl))
+    s.fields.Pe_par .= 0.3 .+ 0.5 .* s.fields.By       # smooth anisotropic pressure
+    s.fields.Pe_perp .= 0.25 .+ 0.5 .* s.fields.Bz
+    return s
+end
+
+function _cgl_run(dim, stepper, dt; T = 0.2)
+    s = _cgl_sim(dim, stepper)
+    for _ in 1:round(Int, T / dt)
+        step!(s; dt, Te = 0.3, electron_model = :cgl, apply_limiter = false)
+    end
+    return copy(s.pool.f), copy(s.fields.By), copy(s.fields.Pe_par), copy(s.fields.Pe_perp)
+end
+
+@testset "Temporal order with the CGL electron closure" begin
+    for (dim, stepper) in ((1, :ssprk3), (2, :ssprk3), (2, :lowstorage_rk2), (3, :ssprk3))
+        ref = _cgl_run(dim, stepper, 0.00125)
+        rs = map(dt -> _cgl_run(dim, stepper, dt), (0.02, 0.01, 0.005))
+        orders = map(1:4) do k                            # f, By, Pe_par, Pe_perp
+            e = [maximum(abs, r[k] .- ref[k]) for r in rs]
+            log2.(e[1:2] ./ e[2:3])
+        end
+        @info @sprintf("%dD %-15s CGL  order f = %.2f %.2f  By = %.2f %.2f  Pe_par = %.2f %.2f  Pe_perp = %.2f %.2f",
+            dim, stepper, orders[1]..., orders[2]..., orders[3]..., orders[4]...)
+        @test minimum(minimum.(orders)) >= 1.8
+    end
+end
