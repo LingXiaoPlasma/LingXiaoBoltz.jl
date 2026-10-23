@@ -444,8 +444,44 @@ fields) have device kernels.
   - the obstacle keywords of the hybrid and 3D multi-species steppers now accept any
     `AbstractObstacle`; they previously accepted only `SphericalObstacle`.
 
-**Still host-only:** the `:cgl` and `:inertial` electron closures, which raise an `ArgumentError`
-with device arrays. The LTS, IMEX, Boris and collision steppers have not been tried on the device.
+### 7.4 Remaining steppers and closures (M73)
+
+| Path | Device status | Agreement with CPU (RTX 5070) |
+| :--- | :--- | :--- |
+| LTS hybrid (1D, 2D) | worked unchanged | ≤ 9e-16 after 3 steps |
+| Boris–Strang (1D, 2D) | worked unchanged | ≤ 2e-15 |
+| Dougherty collisions (1D, 2D, 3D) | worked unchanged | ≤ 6e-16 |
+| `:cgl` closure (1D, 2D, 3D) | ported (`foreach_node!`) | ≤ 1.4e-14 incl. `Pe_par`, `Pe_perp` |
+| `:inertial` closure (1D, 2D, 3D) | ported (`foreach_node!`) | ≤ 8.1e-14 |
+| IMEX ARS(2,2,2) hybrid (1D, 2D) | ported, new implicit solver | ≤ 1.2e-14 at `dt = 1e-3` |
+
+`FieldKernels.foreach_node!(f, A)` runs an unchanged point-wise loop body once per index, on the
+device or as the original loop on the host. The closure and IMEX explicit loops use it.
+
+**The IMEX implicit velocity stage** needs a different algorithm on the device. On the host each
+spatial node's `P³ × P³` system is factorised with LAPACK, and the velocity blocks are coupled by
+Gauss–Seidel sweeps. On the device, each (spatial node, block) work-item instead factorises its
+system in private memory with unpivoted Gaussian elimination, and the block coupling is iterated
+Jacobi-style with `max(n_sweeps, 16)` sweeps. Measured against a fully converged solve:
+
+| stage step `c_dt` | host, 3 Gauss–Seidel sweeps (default) | device, 16 Jacobi sweeps |
+| :--- | ---: | ---: |
+| 1e-3 | 2e-12 | 2e-15 |
+| 2e-2 | 2e-6 | 2e-15 |
+| 1e-1 | 2e-4 | 3e-15 |
+
+So at larger stage steps the device solve is *more* converged than the host default, and the two
+differ by the host's iteration error (1e-8 to 2e-8 relative after 3 IMEX steps at `dt = 0.02`). At
+matched, converged iteration counts they agree to round-off; `test_gpu_backend.jl` checks this. The
+device solver holds the local system in a 64 × 64 private matrix, so it supports `P ≤ 4`; `P = 5`
+raises an `ArgumentError` on device arrays.
+
+While porting, a host bug turned up: the 2D implicit stage sized its LU cache for 16 spatial nodes
+per block, which is correct only at `P = 4`. At `P = 5` a 2D IMEX step failed with a `BoundsError`.
+It is now sized `P²`.
+
+**Still host-only:** the Coulomb collision operator and the multi-species 1D/2D steps have not been
+tried on the device.
 
 ---
 

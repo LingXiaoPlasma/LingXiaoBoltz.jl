@@ -26,7 +26,7 @@ using ..Grids
 using ..Grids2D
 using ..Grids3D
 using ..FieldSolver: spatial_derivative_gll!
-using ..FieldKernels: foreach_node!
+using ..FieldKernels: foreach_node!, _Conv
 using ..FieldSolver2D: spatial_derivative_gll_2d_x!, spatial_derivative_gll_2d_y!
 using ..FieldSolver3D: spatial_derivative_gll_3d_x!, spatial_derivative_gll_3d_y!,
     spatial_derivative_gll_3d_z!
@@ -58,12 +58,6 @@ function initialize_electron_pressure!(fields, Te::Real)
 end
 
 @inline _safe_inv(x, floor_val) = inv(max(x, floor_val))
-
-# Zero-size converter: `_Conv{T}()(x) == T(x)`.  Device closures capture this instead of
-# the type `T`, since a `Type` value is not isbits.
-struct _Conv{T} end
-@inline (::_Conv{T})(x) where {T} = T(x)
-@inline Base.zero(::_Conv{T}) where {T} = zero(T)
 
 # ---------------------------------------------------------------------------
 # 1D3V: variation along x only
