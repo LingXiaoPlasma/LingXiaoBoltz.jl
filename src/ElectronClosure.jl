@@ -26,6 +26,7 @@ using ..Grids
 using ..Grids2D
 using ..Grids3D
 using ..FieldSolver: spatial_derivative_gll!
+using ..FieldKernels: foreach_node!, _Conv
 using ..FieldSolver2D: spatial_derivative_gll_2d_x!, spatial_derivative_gll_2d_y!
 using ..FieldSolver3D: spatial_derivative_gll_3d_x!, spatial_derivative_gll_3d_y!,
     spatial_derivative_gll_3d_z!
@@ -77,6 +78,7 @@ function advance_electron_pressure_cgl!(
     P = length(basis.ξ)
     Nx = size(fields.By, 2)
     FT = eltype(fields.By)
+    _FT = _Conv{FT}()     # captured instead of the type `FT`, which is not isbits
     Ppar, Pperp = fields.Pe_par, fields.Pe_perp
     dt_sub = FT(dt) / FT(n_sub)
     floor = FT(n_floor)
@@ -94,35 +96,49 @@ function advance_electron_pressure_cgl!(
     for _ in 1:n_sub
         spatial_derivative_gll!(dBy, fields.By, basis, grid.dx_inv; periodic = periodic)
         spatial_derivative_gll!(dBz, fields.Bz, basis, grid.dx_inv; periodic = periodic)
-        for ix in 1:Nx, α in 1:P
-            n_val = fields.n[α, ix]
-            n_safe = max(n_val, floor)
-            inv_n = inv(n_safe)
-            b0x = B0_arr === nothing ? zero(FT) : FT(B0_arr[α, ix, 1])
-            b0y = B0_arr === nothing ? zero(FT) : FT(B0_arr[α, ix, 2])
-            b0z = B0_arr === nothing ? zero(FT) : FT(B0_arr[α, ix, 3])
-            bx = fields.Bx + b0x
-            by = fields.By[α, ix] + b0y
-            bz = fields.Bz[α, ix] + b0z
-            Bm = sqrt(bx * bx + by * by + bz * bz)
-            Bs = max(Bm, floor)
-            Bmag[α, ix] = Bs
-            jy = -dBz[α, ix]
-            jz = dBy[α, ix]
-            uex[α, ix] = fields.ux[α, ix]
-            uey[α, ix] = fields.uy[α, ix] - jy * inv_n
-            uez[α, ix] = fields.uz[α, ix] - jz * inv_n
-            A_par[α, ix] = Ppar[α, ix] * Bs * Bs / (n_safe * n_safe * n_safe)
-            A_perp[α, ix] = Pperp[α, ix] / (n_safe * Bs)
+        _f_Bx = fields.Bx
+        _f_By = fields.By
+        _f_Bz = fields.Bz
+        _f_n = fields.n
+        _f_ux = fields.ux
+        _f_uy = fields.uy
+        _f_uz = fields.uz
+        let A_par = A_par, A_perp = A_perp, B0_arr = B0_arr, Bmag = Bmag, Ppar = Ppar, Pperp = Pperp, _f_By = _f_By, _f_Bz = _f_Bz, _f_n = _f_n, _f_ux = _f_ux, _f_uy = _f_uy, _f_uz = _f_uz, dBy = dBy, dBz = dBz, uex = uex, uey = uey, uez = uez
+            foreach_node!(fields.By) do α, ix
+                local n_val, n_safe, inv_n, b0x, b0y, b0z, bx, by, bz, Bm, Bs, jy, jz
+                n_val = _f_n[α, ix]
+                n_safe = max(n_val, floor)
+                inv_n = inv(n_safe)
+                b0x = B0_arr === nothing ? zero(_FT) : _FT(B0_arr[α, ix, 1])
+                b0y = B0_arr === nothing ? zero(_FT) : _FT(B0_arr[α, ix, 2])
+                b0z = B0_arr === nothing ? zero(_FT) : _FT(B0_arr[α, ix, 3])
+                bx = _f_Bx + b0x
+                by = _f_By[α, ix] + b0y
+                bz = _f_Bz[α, ix] + b0z
+                Bm = sqrt(bx * bx + by * by + bz * bz)
+                Bs = max(Bm, floor)
+                Bmag[α, ix] = Bs
+                jy = -dBz[α, ix]
+                jz = dBy[α, ix]
+                uex[α, ix] = _f_ux[α, ix]
+                uey[α, ix] = _f_uy[α, ix] - jy * inv_n
+                uez[α, ix] = _f_uz[α, ix] - jz * inv_n
+                A_par[α, ix] = Ppar[α, ix] * Bs * Bs / (n_safe * n_safe * n_safe)
+                A_perp[α, ix] = Pperp[α, ix] / (n_safe * Bs)
+            end
         end
         # Advect both invariants with u_e.
         _advect_1d!(dA, A_par, uex, basis, grid.dx_inv, dt_sub, periodic)
         _advect_1d!(dA, A_perp, uex, basis, grid.dx_inv, dt_sub, periodic)
-        for ix in 1:Nx, α in 1:P
-            n_val = fields.n[α, ix]
-            Bs = Bmag[α, ix]
-            Ppar[α, ix] = max(A_par[α, ix] * max(n_val, floor)^3 / (Bs * Bs), zero(FT))
-            Pperp[α, ix] = max(A_perp[α, ix] * max(n_val, floor) * Bs, zero(FT))
+        _f_n = fields.n
+        let A_par = A_par, A_perp = A_perp, Bmag = Bmag, Ppar = Ppar, Pperp = Pperp, _f_n = _f_n
+            foreach_node!(fields.By) do α, ix
+                local n_val, Bs
+                n_val = _f_n[α, ix]
+                Bs = Bmag[α, ix]
+                Ppar[α, ix] = max(A_par[α, ix] * max(n_val, floor)^3 / (Bs * Bs), zero(_FT))
+                Pperp[α, ix] = max(A_perp[α, ix] * max(n_val, floor) * Bs, zero(_FT))
+            end
         end
     end
     return nothing
@@ -156,6 +172,7 @@ function advance_electron_pressure_cgl!(
     P = length(basis.ξ)
     Nx, Ny = size(fields.Bx, 3), size(fields.Bx, 4)
     FT = eltype(fields.Bx)
+    _FT = _Conv{FT}()     # captured instead of the type `FT`, which is not isbits
     Ppar, Pperp = fields.Pe_par, fields.Pe_perp
     dt_sub = FT(dt) / FT(n_sub)
     floor = FT(n_floor)
@@ -171,34 +188,48 @@ function advance_electron_pressure_cgl!(
         spatial_derivative_gll_2d_y!(dBx_dy, fields.Bx, basis, grid.dy_inv; periodic = periodic)
         spatial_derivative_gll_2d_x!(dBz_dx, fields.Bz, basis, grid.dx_inv; periodic = periodic)
         spatial_derivative_gll_2d_y!(dBz_dy, fields.Bz, basis, grid.dy_inv; periodic = periodic)
-        for iy in 1:Ny, ix in 1:Nx, ay in 1:P, ax in 1:P
-            n_val = fields.n[ax, ay, ix, iy]
-            n_safe = max(n_val, floor)
-            inv_n = inv(n_safe)
-            b0x = B0x === nothing ? zero(FT) : FT(B0x[ax, ay, ix, iy])
-            b0y = B0y === nothing ? zero(FT) : FT(B0y[ax, ay, ix, iy])
-            b0z = B0z === nothing ? zero(FT) : FT(B0z[ax, ay, ix, iy])
-            bx = fields.Bx[ax, ay, ix, iy] + b0x
-            by = fields.By[ax, ay, ix, iy] + b0y
-            bz = fields.Bz[ax, ay, ix, iy] + b0z
-            Bs = max(sqrt(bx * bx + by * by + bz * bz), floor)
-            Bmag[ax, ay, ix, iy] = Bs
-            jx = dBz_dy[ax, ay, ix, iy]
-            jy = -dBz_dx[ax, ay, ix, iy]
-            jz = dBy_dx[ax, ay, ix, iy] - dBx_dy[ax, ay, ix, iy]
-            uex[ax, ay, ix, iy] = fields.ux[ax, ay, ix, iy] - jx * inv_n
-            uey[ax, ay, ix, iy] = fields.uy[ax, ay, ix, iy] - jy * inv_n
-            uez[ax, ay, ix, iy] = fields.uz[ax, ay, ix, iy] - jz * inv_n
-            A_par[ax, ay, ix, iy] = Ppar[ax, ay, ix, iy] * Bs * Bs / (n_safe * n_safe * n_safe)
-            A_perp[ax, ay, ix, iy] = Pperp[ax, ay, ix, iy] / (n_safe * Bs)
+        _f_Bx = fields.Bx
+        _f_By = fields.By
+        _f_Bz = fields.Bz
+        _f_n = fields.n
+        _f_ux = fields.ux
+        _f_uy = fields.uy
+        _f_uz = fields.uz
+        let A_par = A_par, A_perp = A_perp, B0x = B0x, B0y = B0y, B0z = B0z, Bmag = Bmag, Ppar = Ppar, Pperp = Pperp, _f_Bx = _f_Bx, _f_By = _f_By, _f_Bz = _f_Bz, _f_n = _f_n, _f_ux = _f_ux, _f_uy = _f_uy, _f_uz = _f_uz, dBx_dy = dBx_dy, dBy_dx = dBy_dx, dBz_dx = dBz_dx, dBz_dy = dBz_dy, uex = uex, uey = uey, uez = uez
+            foreach_node!(fields.Bx) do ax, ay, ix, iy
+                local n_val, n_safe, inv_n, b0x, b0y, b0z, bx, by, bz, Bs, jx, jy, jz
+                n_val = _f_n[ax, ay, ix, iy]
+                n_safe = max(n_val, floor)
+                inv_n = inv(n_safe)
+                b0x = B0x === nothing ? zero(_FT) : _FT(B0x[ax, ay, ix, iy])
+                b0y = B0y === nothing ? zero(_FT) : _FT(B0y[ax, ay, ix, iy])
+                b0z = B0z === nothing ? zero(_FT) : _FT(B0z[ax, ay, ix, iy])
+                bx = _f_Bx[ax, ay, ix, iy] + b0x
+                by = _f_By[ax, ay, ix, iy] + b0y
+                bz = _f_Bz[ax, ay, ix, iy] + b0z
+                Bs = max(sqrt(bx * bx + by * by + bz * bz), floor)
+                Bmag[ax, ay, ix, iy] = Bs
+                jx = dBz_dy[ax, ay, ix, iy]
+                jy = -dBz_dx[ax, ay, ix, iy]
+                jz = dBy_dx[ax, ay, ix, iy] - dBx_dy[ax, ay, ix, iy]
+                uex[ax, ay, ix, iy] = _f_ux[ax, ay, ix, iy] - jx * inv_n
+                uey[ax, ay, ix, iy] = _f_uy[ax, ay, ix, iy] - jy * inv_n
+                uez[ax, ay, ix, iy] = _f_uz[ax, ay, ix, iy] - jz * inv_n
+                A_par[ax, ay, ix, iy] = Ppar[ax, ay, ix, iy] * Bs * Bs / (n_safe * n_safe * n_safe)
+                A_perp[ax, ay, ix, iy] = Pperp[ax, ay, ix, iy] / (n_safe * Bs)
+            end
         end
         _advect_2d!(dA, A_par, uex, uey, basis, grid, dt_sub, periodic)
         _advect_2d!(dA, A_perp, uex, uey, basis, grid, dt_sub, periodic)
-        for iy in 1:Ny, ix in 1:Nx, ay in 1:P, ax in 1:P
-            n_val = fields.n[ax, ay, ix, iy]
-            Bs = Bmag[ax, ay, ix, iy]
-            Ppar[ax, ay, ix, iy] = max(A_par[ax, ay, ix, iy] * max(n_val, floor)^3 / (Bs * Bs), zero(FT))
-            Pperp[ax, ay, ix, iy] = max(A_perp[ax, ay, ix, iy] * max(n_val, floor) * Bs, zero(FT))
+        _f_n = fields.n
+        let A_par = A_par, A_perp = A_perp, Bmag = Bmag, Ppar = Ppar, Pperp = Pperp, _f_n = _f_n
+            foreach_node!(fields.Bx) do ax, ay, ix, iy
+                local n_val, Bs
+                n_val = _f_n[ax, ay, ix, iy]
+                Bs = Bmag[ax, ay, ix, iy]
+                Ppar[ax, ay, ix, iy] = max(A_par[ax, ay, ix, iy] * max(n_val, floor)^3 / (Bs * Bs), zero(_FT))
+                Pperp[ax, ay, ix, iy] = max(A_perp[ax, ay, ix, iy] * max(n_val, floor) * Bs, zero(_FT))
+            end
         end
     end
     return nothing
@@ -233,6 +264,7 @@ function advance_electron_pressure_cgl!(
     P = length(basis.ξ)
     Nx, Ny, Nz = size(fields.Bx, 4), size(fields.Bx, 5), size(fields.Bx, 6)
     FT = eltype(fields.Bx)
+    _FT = _Conv{FT}()     # captured instead of the type `FT`, which is not isbits
     Ppar, Pperp = fields.Pe_par, fields.Pe_perp
     dt_sub = FT(dt) / FT(n_sub)
     floor = FT(n_floor)
@@ -251,34 +283,48 @@ function advance_electron_pressure_cgl!(
         spatial_derivative_gll_3d_x!(dBz_dx, fields.Bz, basis, grid.dx_inv; periodic = periodic)
         spatial_derivative_gll_3d_y!(dBz_dy, fields.Bz, basis, grid.dy_inv; periodic = periodic)
         spatial_derivative_gll_3d_z!(dBy_dz, fields.By, basis, grid.dz_inv; periodic = periodic)
-        for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx, az in 1:P, ay in 1:P, ax in 1:P
-            n_val = fields.n[ax, ay, az, ix, iy, iz]
-            n_safe = max(n_val, floor)
-            inv_n = inv(n_safe)
-            b0x = B0x === nothing ? zero(FT) : FT(B0x[ax, ay, az, ix, iy, iz])
-            b0y = B0y === nothing ? zero(FT) : FT(B0y[ax, ay, az, ix, iy, iz])
-            b0z = B0z === nothing ? zero(FT) : FT(B0z[ax, ay, az, ix, iy, iz])
-            bx = fields.Bx[ax, ay, az, ix, iy, iz] + b0x
-            by = fields.By[ax, ay, az, ix, iy, iz] + b0y
-            bz = fields.Bz[ax, ay, az, ix, iy, iz] + b0z
-            Bs = max(sqrt(bx * bx + by * by + bz * bz), floor)
-            Bmag[ax, ay, az, ix, iy, iz] = Bs
-            jx = dBz_dy[ax, ay, az, ix, iy, iz] - dBy_dz[ax, ay, az, ix, iy, iz]
-            jy = dBx_dz[ax, ay, az, ix, iy, iz] - dBz_dx[ax, ay, az, ix, iy, iz]
-            jz = dBy_dx[ax, ay, az, ix, iy, iz] - dBx_dy[ax, ay, az, ix, iy, iz]
-            uex[ax, ay, az, ix, iy, iz] = fields.ux[ax, ay, az, ix, iy, iz] - jx * inv_n
-            uey[ax, ay, az, ix, iy, iz] = fields.uy[ax, ay, az, ix, iy, iz] - jy * inv_n
-            uez[ax, ay, az, ix, iy, iz] = fields.uz[ax, ay, az, ix, iy, iz] - jz * inv_n
-            A_par[ax, ay, az, ix, iy, iz] = Ppar[ax, ay, az, ix, iy, iz] * Bs * Bs / (n_safe * n_safe * n_safe)
-            A_perp[ax, ay, az, ix, iy, iz] = Pperp[ax, ay, az, ix, iy, iz] / (n_safe * Bs)
+        _f_Bx = fields.Bx
+        _f_By = fields.By
+        _f_Bz = fields.Bz
+        _f_n = fields.n
+        _f_ux = fields.ux
+        _f_uy = fields.uy
+        _f_uz = fields.uz
+        let A_par = A_par, A_perp = A_perp, B0x = B0x, B0y = B0y, B0z = B0z, Bmag = Bmag, Ppar = Ppar, Pperp = Pperp, _f_Bx = _f_Bx, _f_By = _f_By, _f_Bz = _f_Bz, _f_n = _f_n, _f_ux = _f_ux, _f_uy = _f_uy, _f_uz = _f_uz, dBx_dy = dBx_dy, dBx_dz = dBx_dz, dBy_dx = dBy_dx, dBy_dz = dBy_dz, dBz_dx = dBz_dx, dBz_dy = dBz_dy, uex = uex, uey = uey, uez = uez
+            foreach_node!(fields.Bx) do ax, ay, az, ix, iy, iz
+                local n_val, n_safe, inv_n, b0x, b0y, b0z, bx, by, bz, Bs, jx, jy, jz
+                n_val = _f_n[ax, ay, az, ix, iy, iz]
+                n_safe = max(n_val, floor)
+                inv_n = inv(n_safe)
+                b0x = B0x === nothing ? zero(_FT) : _FT(B0x[ax, ay, az, ix, iy, iz])
+                b0y = B0y === nothing ? zero(_FT) : _FT(B0y[ax, ay, az, ix, iy, iz])
+                b0z = B0z === nothing ? zero(_FT) : _FT(B0z[ax, ay, az, ix, iy, iz])
+                bx = _f_Bx[ax, ay, az, ix, iy, iz] + b0x
+                by = _f_By[ax, ay, az, ix, iy, iz] + b0y
+                bz = _f_Bz[ax, ay, az, ix, iy, iz] + b0z
+                Bs = max(sqrt(bx * bx + by * by + bz * bz), floor)
+                Bmag[ax, ay, az, ix, iy, iz] = Bs
+                jx = dBz_dy[ax, ay, az, ix, iy, iz] - dBy_dz[ax, ay, az, ix, iy, iz]
+                jy = dBx_dz[ax, ay, az, ix, iy, iz] - dBz_dx[ax, ay, az, ix, iy, iz]
+                jz = dBy_dx[ax, ay, az, ix, iy, iz] - dBx_dy[ax, ay, az, ix, iy, iz]
+                uex[ax, ay, az, ix, iy, iz] = _f_ux[ax, ay, az, ix, iy, iz] - jx * inv_n
+                uey[ax, ay, az, ix, iy, iz] = _f_uy[ax, ay, az, ix, iy, iz] - jy * inv_n
+                uez[ax, ay, az, ix, iy, iz] = _f_uz[ax, ay, az, ix, iy, iz] - jz * inv_n
+                A_par[ax, ay, az, ix, iy, iz] = Ppar[ax, ay, az, ix, iy, iz] * Bs * Bs / (n_safe * n_safe * n_safe)
+                A_perp[ax, ay, az, ix, iy, iz] = Pperp[ax, ay, az, ix, iy, iz] / (n_safe * Bs)
+            end
         end
         _advect_3d!(dA, A_par, uex, uey, uez, basis, grid, dt_sub, periodic)
         _advect_3d!(dA, A_perp, uex, uey, uez, basis, grid, dt_sub, periodic)
-        for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx, az in 1:P, ay in 1:P, ax in 1:P
-            n_val = fields.n[ax, ay, az, ix, iy, iz]
-            Bs = Bmag[ax, ay, az, ix, iy, iz]
-            Ppar[ax, ay, az, ix, iy, iz] = max(A_par[ax, ay, az, ix, iy, iz] * max(n_val, floor)^3 / (Bs * Bs), zero(FT))
-            Pperp[ax, ay, az, ix, iy, iz] = max(A_perp[ax, ay, az, ix, iy, iz] * max(n_val, floor) * Bs, zero(FT))
+        _f_n = fields.n
+        let A_par = A_par, A_perp = A_perp, Bmag = Bmag, Ppar = Ppar, Pperp = Pperp, _f_n = _f_n
+            foreach_node!(fields.Bx) do ax, ay, az, ix, iy, iz
+                local n_val, Bs
+                n_val = _f_n[ax, ay, az, ix, iy, iz]
+                Bs = Bmag[ax, ay, az, ix, iy, iz]
+                Ppar[ax, ay, az, ix, iy, iz] = max(A_par[ax, ay, az, ix, iy, iz] * max(n_val, floor)^3 / (Bs * Bs), zero(_FT))
+                Pperp[ax, ay, az, ix, iy, iz] = max(A_perp[ax, ay, az, ix, iy, iz] * max(n_val, floor) * Bs, zero(_FT))
+            end
         end
     end
     return nothing

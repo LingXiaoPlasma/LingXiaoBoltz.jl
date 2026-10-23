@@ -127,3 +127,19 @@ using VlasovDG
         @test diff < 5.0e-14
     end
 end
+
+# The 2D implicit velocity stage sized its LU cache for 16 spatial nodes per block,
+# correct only at P = 4: a 2D IMEX step at P = 5 failed with a BoundsError (found in
+# Phase 14, M73).  Exercise the full 2D step at every degree.
+@testset "2D3V IMEX hybrid step runs at P = $P" for P in (3, 4, 5)
+    sim = Simulation(
+        CPU(); dim = 2, Nx = 2, Ny = 2, Nv = 2, P = P,
+        x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0))
+    )
+    sim.pool.f .= 0.1
+    sim.fields.By .= 0.3
+    m0 = sum(sim.pool.f)
+    imex_ark2_hybrid_step_2d!(sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr; dt = 1.0e-3)
+    @test all(isfinite, sim.pool.f)
+    @test isapprox(sum(sim.pool.f), m0; rtol = 1.0e-2)
+end

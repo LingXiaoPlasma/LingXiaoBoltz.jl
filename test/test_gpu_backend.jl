@@ -116,5 +116,79 @@ cuda_available = _cuda_available()
                 @test rel(g.fields.By, c.fields.By) <= 1.0e-12
                 @test rel(g.fields.n, c.fields.n) <= 1.0e-12
             end
+
+            # IMEX implicit velocity stage (M73).  The device solves each local system
+            # by Gaussian elimination and iterates the block coupling Jacobi-style; the
+            # host uses LAPACK and Gauss–Seidel.  At matched (converged) iteration counts
+            # both reach the same solution.
+            for (dim, solve!) in ((1, solve_implicit_velocity_stage_1d!), (2, solve_implicit_velocity_stage_2d!)), c_dt in (2.0e-2, 1.0e-1)
+                kw = dim == 1 ? (; Nx = 4, Nv = 3, x_bounds = (0.0, 2π)) :
+                    (; Nx = 3, Ny = 2, Nv = 3, x_bounds = (0.0, 2π), y_bounds = (0.0, 2π))
+                c = Simulation(backend_cpu; dim, kw..., v_bounds = vb)
+                g = Simulation(backend_gpu; dim, kw..., v_bounds = vb)
+                fstar = 0.2 .+ 0.05 .* sin.(reshape(1:length(c.pool.f), size(c.pool.f)))
+                c.fields.Ex .= 0.1 .* cos.(reshape(1:length(c.fields.Ex), size(c.fields.Ex)))
+                c.fields.By .= 0.5
+                c.fields.Bz .= 0.3
+                dim == 2 && (c.fields.Bx .= 1.0)
+                for nm in (:Ex, :By, :Bz)
+                    copyto!(getproperty(g.fields, nm), getproperty(c.fields, nm))
+                end
+                dim == 2 && copyto!(g.fields.Bx, c.fields.Bx)
+                out_c = similar(fstar)
+                solve!(out_c, fstar, c.fields, c.pool, c.grid, c.basis, c.mgr, c_dt; n_sweeps = 40)
+                fs_g = CUDA.CuArray(fstar)
+                out_g = similar(fs_g)
+                solve!(out_g, fs_g, g.fields, g.pool, g.grid, g.basis, g.mgr, c_dt; n_sweeps = 40)
+                VlasovDG.device_synchronize(backend_gpu)
+                @test rel(out_g, out_c) <= 1.0e-12
+            end
+
+            # Full IMEX hybrid step, and the :cgl / :inertial closures, on the device.
+            for (dim, st!) in ((1, imex_ark2_hybrid_step_1d!), (2, imex_ark2_hybrid_step_2d!))
+                kw = dim == 1 ? (; Nx = 4, Nv = 3, x_bounds = (0.0, 2π)) :
+                    (; Nx = 3, Ny = 2, Nv = 3, x_bounds = (0.0, 2π), y_bounds = (0.0, 2π))
+                c = Simulation(backend_cpu; dim, kw..., v_bounds = vb)
+                g = Simulation(backend_gpu; dim, kw..., v_bounds = vb)
+                c.pool.f .= 0.2 .+ 0.05 .* sin.(reshape(1:length(c.pool.f), size(c.pool.f)))
+                c.fields.By .= 0.5
+                copyto!(g.pool.f, c.pool.f)
+                copyto!(g.fields.By, c.fields.By)
+                for _ in 1:3
+                    st!(c.pool, c.fields, c.basis, c.grid, c.mgr; dt = 1.0e-3, Te = 0.3)
+                    st!(g.pool, g.fields, g.basis, g.grid, g.mgr; dt = 1.0e-3, Te = 0.3)
+                end
+                VlasovDG.device_synchronize(backend_gpu)
+                @test rel(g.pool.f, c.pool.f) <= 1.0e-12
+            end
+            for dim in (1, 2, 3), em in (:cgl, :inertial)
+                kw = dim == 1 ? (; Nx = 4, Nv = 3, x_bounds = (0.0, 2π)) :
+                    dim == 2 ? (; Nx = 3, Ny = 2, Nv = 2, x_bounds = (0.0, 2π), y_bounds = (0.0, 2π)) :
+                    (; Nx = 2, Ny = 2, Nz = 2, Nv = 2, x_bounds = (0.0, 2π), y_bounds = (0.0, 2π), z_bounds = (0.0, 2π))
+                me = em === :inertial ? 0.01 : 0.0
+                c = Simulation(backend_cpu; dim, kw..., v_bounds = vb, electron_model = em, electron_mass = me)
+                g = Simulation(backend_gpu; dim, kw..., v_bounds = vb, electron_model = em, electron_mass = me)
+                c.pool.f .= 0.2 .+ 0.05 .* sin.(reshape(1:length(c.pool.f), size(c.pool.f)))
+                c.fields.By .= 0.1 .* cos.(reshape(1:length(c.fields.By), size(c.fields.By)))
+                dim > 1 && (c.fields.Bx .= 1.0)
+                if em === :cgl
+                    c.fields.Pe_par .= 0.3
+                    c.fields.Pe_perp .= 0.3 .+ 0.02 .* sin.(reshape(1:length(c.fields.Pe_perp), size(c.fields.Pe_perp)))
+                end
+                for nm in propertynames(c.fields)
+                    a = getproperty(c.fields, nm)
+                    a isa AbstractArray && copyto!(getproperty(g.fields, nm), a)
+                end
+                copyto!(g.pool.f, c.pool.f)
+                skw = (; dt = 1.0e-3, Te = 0.3, electron_model = em, electron_mass = me)
+                for _ in 1:3
+                    step!(c; skw...)
+                    step!(g; skw...)
+                end
+                VlasovDG.device_synchronize(backend_gpu)
+                @test rel(g.pool.f, c.pool.f) <= 1.0e-12
+                @test rel(g.fields.By, c.fields.By) <= 1.0e-12
+                em === :cgl && @test rel(g.fields.Pe_perp, c.fields.Pe_perp) <= 1.0e-12
+            end
     end
 end
