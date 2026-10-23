@@ -145,9 +145,14 @@ function advance_electron_pressure_cgl!(
 end
 
 # Advect `A` in place: A -= dt * ue_x * ∂x A
-function _advect_1d!(dA, A, uex, basis, dx_inv, dt, periodic)
+# SSP-RK2 (Heun) for ∂A/∂t = -u_e·∇A at frozen u_e (Phase 14, M74).  `A0` holds the
+# initial state.  Forward Euler here made the CGL pressures first order in time.
+function _advect_1d!(dA, A, uex, basis, dx_inv, dt, periodic, A0 = similar(A))
+    copyto!(A0, A)
     spatial_derivative_gll!(dA, A, basis, dx_inv; periodic = periodic)
     @. A = A - dt * uex * dA
+    spatial_derivative_gll!(dA, A, basis, dx_inv; periodic = periodic)
+    @. A = 0.5 * A0 + 0.5 * (A - dt * uex * dA)
     return nothing
 end
 
@@ -235,11 +240,21 @@ function advance_electron_pressure_cgl!(
     return nothing
 end
 
-function _advect_2d!(dA, A, uex, uey, basis, grid, dt, periodic)
+# One forward-Euler step of the full operator u_e·∇ (both directions from the same state;
+# the previous version applied the x and y updates sequentially, i.e. dimensional
+# splitting inside a first-order step).
+function _advect_euler_2d!(Aout, A, dA, uex, uey, basis, grid, dt, periodic)
     spatial_derivative_gll_2d_x!(dA, A, basis, grid.dx_inv; periodic = periodic)
-    @. A = A - dt * uex * dA
+    @. Aout = A - dt * uex * dA
     spatial_derivative_gll_2d_y!(dA, A, basis, grid.dy_inv; periodic = periodic)
-    @. A = A - dt * uey * dA
+    @. Aout = Aout - dt * uey * dA
+    return nothing
+end
+function _advect_2d!(dA, A, uex, uey, basis, grid, dt, periodic, A0 = similar(A), A1 = similar(A))
+    copyto!(A0, A)
+    _advect_euler_2d!(A1, A0, dA, uex, uey, basis, grid, dt, periodic)
+    _advect_euler_2d!(A, A1, dA, uex, uey, basis, grid, dt, periodic)
+    @. A = 0.5 * A0 + 0.5 * A
     return nothing
 end
 
@@ -330,13 +345,20 @@ function advance_electron_pressure_cgl!(
     return nothing
 end
 
-function _advect_3d!(dA, A, uex, uey, uez, basis, grid, dt, periodic)
+function _advect_euler_3d!(Aout, A, dA, uex, uey, uez, basis, grid, dt, periodic)
     spatial_derivative_gll_3d_x!(dA, A, basis, grid.dx_inv; periodic = periodic)
-    @. A = A - dt * uex * dA
+    @. Aout = A - dt * uex * dA
     spatial_derivative_gll_3d_y!(dA, A, basis, grid.dy_inv; periodic = periodic)
-    @. A = A - dt * uey * dA
+    @. Aout = Aout - dt * uey * dA
     spatial_derivative_gll_3d_z!(dA, A, basis, grid.dz_inv; periodic = periodic)
-    @. A = A - dt * uez * dA
+    @. Aout = Aout - dt * uez * dA
+    return nothing
+end
+function _advect_3d!(dA, A, uex, uey, uez, basis, grid, dt, periodic, A0 = similar(A), A1 = similar(A))
+    copyto!(A0, A)
+    _advect_euler_3d!(A1, A0, dA, uex, uey, uez, basis, grid, dt, periodic)
+    _advect_euler_3d!(A, A1, dA, uex, uey, uez, basis, grid, dt, periodic)
+    @. A = 0.5 * A0 + 0.5 * A
     return nothing
 end
 

@@ -189,8 +189,17 @@ $$U^{n+1} = \Phi_B\!\left(\tfrac{\Delta t}{2}\right) \circ \Phi_A(\Delta t) \cir
 
 The same composition drives the multi-species, IMEX and LTS hybrid steps; only $\Phi_A$ differs. The composition is **second order** in $\Delta t$. The measured orders are in
 [Numerical Verification](numerical_verification.md) §9. Earlier versions advanced $\mathbf{B}$ over a
-whole sub-interval after every Vlasov stage; that interleaving was first order. The CGL pressure update
-is applied once at the end of the step and is first order.
+whole sub-interval after every Vlasov stage; that interleaving was first order.
+
+With the CGL closure, the advance of the double-adiabatic invariants $P_\parallel B^2/n^3$ and
+$P_\perp/(nB)$ by the electron velocity is a third sub-flow $\Phi_P$, with the ion moments and
+$\mathbf{B}$ frozen and SSP-RK2 inside. It is composed symmetrically:
+
+$$U^{n+1} = \Phi_P\!\left(\tfrac{\Delta t}{2}\right)\Phi_B\!\left(\tfrac{\Delta t}{2}\right)\Phi_A(\Delta t)\Phi_B\!\left(\tfrac{\Delta t}{2}\right)\Phi_P\!\left(\tfrac{\Delta t}{2}\right) U^n,$$
+
+with fresh moments before each $\Phi_P$ half step. This keeps the step second order in the pressures
+too. Before Phase 14 M74 the pressures took one forward-Euler step at the end of the step: first
+order in $P_\parallel, P_\perp$, and in 2D also in $f$ and $\mathbf{B}$, through Ohm's law.
 
 ---
 

@@ -1143,14 +1143,14 @@ function CoulombCollisionOperator(;
 end
 
 """
-    CoulombWorkspace{FT, A, R}
+    CoulombWorkspace{FT, A, R, H}
 
 Pre-allocated scratch storage for the cross-species Coulomb operator: one RHS/stage buffer
 per species plus the per-node moment buffers of the conservative projection.  Create it once
 with [`create_coulomb_workspace`](@ref) and pass it to every collision evaluation so that a
 step performs no allocation proportional to the phase-space size.
 """
-struct CoulombWorkspace{FT, A, R}
+struct CoulombWorkspace{FT, A, R, H}
     blocks::Array{Vector{Int}, R}
     charge::Vector{FT}
     mass::Vector{FT}
@@ -1163,17 +1163,13 @@ struct CoulombWorkspace{FT, A, R}
     M2::Vector{FT}
     B0::Vector{FT}
     K::Matrix{FT}
-    f_all::Vector{A}
-    rhs_host::Vector{A}
+    f_all::Vector{H}      # host copies of the species distributions (aliases for host arrays)
+    rhs_host::Vector{H}   # host accumulation buffers for the operator
     rhs::Vector{A}
     k2::Vector{A}
     f0::Vector{A}
 end
 
-# `Array(a::Array)` copies; the collision operators only need a host view for scalar
-# indexing, so stay on the original array whenever it already lives on the host.
-@inline _host_array(a::Array) = a
-@inline _host_array(a) = Array(a)
 
 """
     create_coulomb_workspace(state) -> CoulombWorkspace
@@ -1205,13 +1201,17 @@ function create_coulomb_workspace(state)
     end
 
     A = typeof(f1)
-    return CoulombWorkspace{FT, A, R}(
+    # Host staging: for host arrays these are placeholders that get aliased to the pool
+    # arrays on every call; for device arrays they are real host buffers, allocated once.
+    H = Array{FT, ndims(f1)}
+    host_buf() = f1 isa Array ? f1 : Array{FT}(undef, size(f1))
+    return CoulombWorkspace{FT, A, R, H}(
         blocks,
         zeros(FT, S), zeros(FT, S), fill(false, S),
         zeros(FT, S), zeros(FT, 3, S), zeros(FT, S),
         zeros(FT, S), zeros(FT, 3, S), zeros(FT, S), zeros(FT, S),
         zeros(FT, 4, 4),
-        [similar(f1) for _ in 1:S], [similar(f1) for _ in 1:S],
+        H[host_buf() for _ in 1:S], H[host_buf() for _ in 1:S],
         [similar(f1) for _ in 1:S], [similar(f1) for _ in 1:S],
         [similar(f1) for _ in 1:S]
     )
@@ -1272,11 +1272,21 @@ function compute_coulomb_collisions!(
     coords = Array(pools[1].block_coords)
     neigh = Array(pools[1].neighbors)
 
+    # Host staging.  The operator below is a host loop (per-node 4×4 Gram solves of the
+    # conservative projection).  Host arrays are used in place; device arrays are copied
+    # into the workspace's persistent host buffers and the result copied back.  The
+    # operator is field-sized work applied once per collision substep, so the transfer
+    # is small next to a Vlasov stage (Phase 14, M74).
     f_all = work.f_all
     rhs_host = work.rhs_host
     for s in 1:S
-        f_all[s] = _host_array(pools[s].f)
-        rhs_host[s] = _host_array(rhs[s])
+        if pools[s].f isa Array
+            f_all[s] = pools[s].f
+            rhs_host[s] = rhs[s]
+        else
+            copyto!(f_all[s], pools[s].f)
+            copyto!(rhs_host[s], rhs[s])
+        end
     end
 
     Z = work.charge
