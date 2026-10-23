@@ -190,5 +190,36 @@ cuda_available = _cuda_available()
                 @test rel(g.fields.By, c.fields.By) <= 1.0e-12
                 em === :cgl && @test rel(g.fields.Pe_perp, c.fields.Pe_perp) <= 1.0e-12
             end
+
+            # Coulomb collisions with device pools (M74): the operator runs on the host
+            # through persistent staging buffers; results must match the host-array run.
+            function _coulomb_state(be)
+                specs = [Proton(Float64), Alpha(Float64)]
+                mk() = create_dense_grid_1d3v(be; Nx = 2, Nv = (3, 3, 3), x_bounds = (0.0, 1.0),
+                    v_bounds = ((-4.0, 4.0), (-4.0, 4.0), (-4.0, 4.0)), FT = Float64, FTF = Float64)
+                grid, p1, _, m1 = mk()
+                _, p2, _, m2 = mk()
+                fl = [allocate_fields_1d(be, 2; FTF = Float64) for _ in specs]
+                st = MultiSpeciesState1D(specs, [p1, p2], [m1, m2], [f.n for f in fl], [f.ux for f in fl],
+                    [f.uy for f in fl], [f.uz for f in fl])
+                return grid, st
+            end
+            gcpu, scpu = _coulomb_state(backend_cpu)
+            ggpu, sgpu = _coulomb_state(backend_gpu)
+            for s in 1:2
+                scpu.pools[s].f .= (0.3 / s) .* (1 .+ 0.2 .* sin.(reshape(1:length(scpu.pools[s].f), size(scpu.pools[s].f))))
+                copyto!(sgpu.pools[s].f, scpu.pools[s].f)
+            end
+            cop = CoulombCollisionOperator(lnΛ = 10.0, nu_scale = 1.0)
+            bas = gll_basis(Val(4), Float64)
+            wc, wg = create_coulomb_workspace(scpu), create_coulomb_workspace(sgpu)
+            for _ in 1:3
+                coulomb_collision_step!(scpu, bas, gcpu, 1.0e-3; op = cop, ws = wc)
+                coulomb_collision_step!(sgpu, bas, ggpu, 1.0e-3; op = cop, ws = wg)
+            end
+            VlasovDG.device_synchronize(backend_gpu)
+            @test sgpu.pools[1].f isa CUDA.CuArray
+            @test rel(sgpu.pools[1].f, scpu.pools[1].f) <= 1.0e-12
+            @test rel(sgpu.pools[2].f, scpu.pools[2].f) <= 1.0e-12
     end
 end

@@ -486,8 +486,14 @@ While porting, a host bug turned up: the 2D implicit stage sized its LU cache fo
 per block, which is correct only at `P = 4`. At `P = 5` a 2D IMEX step failed with a `BoundsError`.
 It is now sized `P²`.
 
-**Still host-only:** the Coulomb collision operator and the multi-species 1D/2D steps have not been
-tried on the device.
+**Coulomb collisions with device pools (M74).** The cross-species Coulomb operator is a host loop:
+its conservative projection solves a 4 × 4 Gram system per spatial node and species set. With device
+pools, the species distributions are copied once per evaluation into persistent host buffers in the
+`CoulombWorkspace`, the operator runs on the host, and the result is copied back. Before M74 the
+operator indexed the device arrays directly and failed. With device pools it agrees with the
+host-array run to ≤ 2e-14 after three collision steps (`test_gpu_backend.jl`). It does not *run* on
+the device; the transfer costs a host round trip of the distribution per evaluation. The
+multi-species 1D/2D steps have not been tried on the device.
 
 ---
 
