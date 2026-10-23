@@ -543,12 +543,9 @@ end
 # I + c_dt · (upwind transport), strictly diagonally dominant for the stage sizes
 # the IMEX steps use), and solves; inter-block coupling is iterated Jacobi-style,
 # every block reading its neighbours from the previous sweep.  With enough sweeps
-# both converge to the same fixed point (measured: to 3e-15 at c_dt = 0.1).  Jacobi
-# needs more sweeps than Gauss–Seidel, so the device uses max(n_sweeps, 16), which
-# is converged to round-off in every case measured.  Note that the host default of 3
-# Gauss–Seidel sweeps is not converged at larger stage steps (2e-6 at c_dt = 0.02,
-# 2e-4 at c_dt = 0.1 relative to the converged solve), so device and host differ by
-# the host's iteration error there; at matched convergence they agree to round-off
+# both converge to the same fixed point (measured: to 3e-15 at c_dt = 0.1).  Both
+# paths iterate until a sweep changes the solution by less than `sweep_tol` (relative
+# to max |f*|), up to `n_sweeps` sweeps, so they agree to round-off
 # (test_gpu_backend.jl).
 # Only P ≤ 4 fits in private memory (P³ = 64); P = 5 raises an ArgumentError on
 # device arrays.
@@ -654,7 +651,7 @@ end
     end
 end
 
-function _imex_implicit_device!(f_stage, f_star, fields, pool, grid, basis::GLLBasis{P, FT}, mgr, c_dt, n_sweeps, nd::Val{ND}) where {P, FT, ND}
+function _imex_implicit_device!(f_stage, f_star, fields, pool, grid, basis::GLLBasis{P, FT}, mgr, c_dt, n_sweeps, nd::Val{ND}; sweep_tol = 1.0e-14) where {P, FT, ND}
     P <= 4 || throw(ArgumentError("the device implicit velocity stage supports P ≤ 4 (got P = $P)"))
     n_act = mgr.n_active
     be = get_backend(f_stage)
@@ -664,16 +661,21 @@ function _imex_implicit_device!(f_stage, f_star, fields, pool, grid, basis::GLLB
     copyto!(f_stage, f_star)
     f_old = similar(f_stage)
     k! = _imex_implicit_kernel!(be)
-    for _ in 1:n_sweeps
+    scale = max(maximum(abs, f_star), floatmin(FT))
+    for sweep in 1:n_sweeps
         copyto!(f_old, f_stage)
         k!(f_stage, f_old, f_star, pool.block_coords, pool.neighbors, E, B, bx_const, basis,
             grid.vmin, grid.dv, grid.dv_inv, FT(grid.qm), FT(c_dt), nd; ndrange = (P^ND, n_act))
+        # Check convergence every 4 sweeps (each check is a device reduction).
+        if sweep % 4 == 0
+            maximum(abs.(f_stage .- f_old)) <= FT(sweep_tol) * scale && break
+        end
     end
     return f_stage
 end
 
 """
-    solve_implicit_velocity_stage_1d!(f_stage, f_star, fields, pool, grid, basis, mgr, c_dt; n_sweeps=3)
+    solve_implicit_velocity_stage_1d!(f_stage, f_star, fields, pool, grid, basis, mgr, c_dt; n_sweeps=30, sweep_tol=1e-14)
 
 Solve the implicit stage equation `(I - c_dt * F_imp) f_stage = f_star` at all spatial nodes
 via small-matrix LU inversion of local 64x64 velocity blocks combined with Gauss-Seidel interface sweeps.
@@ -687,10 +689,11 @@ function solve_implicit_velocity_stage_1d!(
         basis::GLLBasis,
         mgr::BlockManager,
         c_dt::Real;
-        n_sweeps::Int = 3
+        n_sweeps::Int = 30,
+        sweep_tol::Real = 1.0e-14
     ) where {FT}
     if !(f_stage isa Array)
-        return _imex_implicit_device!(f_stage, f_star, fields, pool, grid, basis, mgr, c_dt, max(n_sweeps, 16), Val(1))
+        return _imex_implicit_device!(f_stage, f_star, fields, pool, grid, basis, mgr, c_dt, n_sweeps, Val(1); sweep_tol)
     end
     n_act = mgr.n_active
     winv = basis.w_inv
@@ -718,7 +721,9 @@ function solve_implicit_velocity_stage_1d!(
     end
 
     # Gauss-Seidel interface sweeps across velocity block boundaries
+    scale = max(maximum(abs, f_star), floatmin(FT))
     for sweep in 1:n_sweeps
+        sweep_change = zero(FT)
         for b in 1:n_act
             ix = coords[1, b]
             ivx = coords[2, b]
@@ -784,20 +789,23 @@ function solve_implicit_velocity_stage_1d!(
                 # Direct small-matrix back-solve
                 ldiv!(x_sol, lu_b, b_rhs)
 
-                # Store back into f_stage
+                # Store back into f_stage, tracking the largest change of this sweep
                 for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
                     row = β + length(basis.ξ) * (γ - 1) + length(basis.ξ)^2 * (δ - 1)
+                    sweep_change = max(sweep_change, abs(x_sol[row] - f_stage[β, γ, δ, α, b]))
                     f_stage[β, γ, δ, α, b] = x_sol[row]
                 end
             end
         end
+        # Gauss–Seidel converges geometrically; stop once a sweep changes nothing.
+        sweep_change <= FT(sweep_tol) * scale && break
     end
 
     return f_stage
 end
 
 """
-    solve_implicit_velocity_stage_2d!(f_stage, f_star, fields, pool, grid, basis, mgr, c_dt; n_sweeps=3)
+    solve_implicit_velocity_stage_2d!(f_stage, f_star, fields, pool, grid, basis, mgr, c_dt; n_sweeps=30, sweep_tol=1e-14)
 
 Solve implicit stage equation `(I - c_dt * F_imp) f_stage = f_star` on 2D3V grids.
 """
@@ -810,10 +818,11 @@ function solve_implicit_velocity_stage_2d!(
         basis::GLLBasis,
         mgr::BlockManager,
         c_dt::Real;
-        n_sweeps::Int = 3
+        n_sweeps::Int = 30,
+        sweep_tol::Real = 1.0e-14
     ) where {FT}
     if !(f_stage isa Array)
-        return _imex_implicit_device!(f_stage, f_star, fields, pool, grid, basis, mgr, c_dt, max(n_sweeps, 16), Val(2))
+        return _imex_implicit_device!(f_stage, f_star, fields, pool, grid, basis, mgr, c_dt, n_sweeps, Val(2); sweep_tol)
     end
     n_act = mgr.n_active
     winv = basis.w_inv
@@ -886,7 +895,9 @@ function solve_implicit_velocity_stage_2d!(
         lu_cache[idx] = factorize(A)
     end
 
+    scale = max(maximum(abs, f_star), floatmin(FT))
     for sweep in 1:n_sweeps
+        sweep_change = zero(FT)
         for b in 1:n_act
             ix = coords[1, b]
             iy = coords[2, b]
@@ -939,10 +950,14 @@ function solve_implicit_velocity_stage_2d!(
 
                 ldiv!(x_sol, lu_b, b_rhs)
                 for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
-                    f_stage[β, γ, δ, ax, ay, b] = x_sol[β + length(basis.ξ) * (γ - 1) + length(basis.ξ)^2 * (δ - 1)]
+                    xv = x_sol[β + length(basis.ξ) * (γ - 1) + length(basis.ξ)^2 * (δ - 1)]
+                    sweep_change = max(sweep_change, abs(xv - f_stage[β, γ, δ, ax, ay, b]))
+                    f_stage[β, γ, δ, ax, ay, b] = xv
                 end
             end
         end
+        # Gauss–Seidel converges geometrically; stop once a sweep changes nothing.
+        sweep_change <= FT(sweep_tol) * scale && break
     end
 
     return f_stage

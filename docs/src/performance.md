@@ -462,17 +462,23 @@ device or as the original loop on the host. The closure and IMEX explicit loops 
 spatial node's `P³ × P³` system is factorised with LAPACK, and the velocity blocks are coupled by
 Gauss–Seidel sweeps. On the device, each (spatial node, block) work-item instead factorises its
 system in private memory with unpivoted Gaussian elimination, and the block coupling is iterated
-Jacobi-style with `max(n_sweeps, 16)` sweeps. Measured against a fully converged solve:
+Jacobi-style.
 
-| stage step `c_dt` | host, 3 Gauss–Seidel sweeps (default) | device, 16 Jacobi sweeps |
-| :--- | ---: | ---: |
-| 1e-3 | 2e-12 | 2e-15 |
-| 2e-2 | 2e-6 | 2e-15 |
-| 1e-1 | 2e-4 | 3e-15 |
+Both paths now iterate until a sweep changes the solution by less than `sweep_tol = 1e-14` relative
+to `max |f*|`, up to `n_sweeps = 30` (M74). Until M74 the host default was a fixed 3 Gauss–Seidel
+sweeps, which was not converged at larger stage steps. Measured against a fully converged solve:
 
-So at larger stage steps the device solve is *more* converged than the host default, and the two
-differ by the host's iteration error (1e-8 to 2e-8 relative after 3 IMEX steps at `dt = 0.02`). At
-matched, converged iteration counts they agree to round-off; `test_gpu_backend.jl` checks this. The
+| stage step `c_dt` | host, old default (3 sweeps) | host, new default | device |
+| :--- | ---: | ---: | ---: |
+| 1e-3 | 2e-12 | 0 | 2e-15 |
+| 2e-2 | 3e-6 | 2e-16 | 2e-15 |
+| 1e-1 | 2e-4 | 5e-16 | 3e-15 |
+| 3e-1 | 7e-3 | 3e-15 | — |
+
+The new host default costs 1.0–1.8× the old one per implicit stage (the LU factorisations, which are
+unchanged, dominate). Host and device now reach the same solution under default settings;
+`test_gpu_backend.jl` checks a full IMEX step at `dt = 0.02`, where the old default differed by
+2e-8. IMEX results at large stage steps change by the old default's iteration error. The
 device solver holds the local system in a 64 × 64 private matrix, so it supports `P ≤ 4`; `P = 5`
 raises an `ArgumentError` on device arrays.
 

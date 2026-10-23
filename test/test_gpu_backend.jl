@@ -117,10 +117,10 @@ cuda_available = _cuda_available()
                 @test rel(g.fields.n, c.fields.n) <= 1.0e-12
             end
 
-            # IMEX implicit velocity stage (M73).  The device solves each local system
+            # IMEX implicit velocity stage (M73/M74).  The device solves each local system
             # by Gaussian elimination and iterates the block coupling Jacobi-style; the
-            # host uses LAPACK and Gauss–Seidel.  At matched (converged) iteration counts
-            # both reach the same solution.
+            # host uses LAPACK and Gauss–Seidel.  Both iterate to the same tolerance, so
+            # with the defaults they reach the same solution.
             for (dim, solve!) in ((1, solve_implicit_velocity_stage_1d!), (2, solve_implicit_velocity_stage_2d!)), c_dt in (2.0e-2, 1.0e-1)
                 kw = dim == 1 ? (; Nx = 4, Nv = 3, x_bounds = (0.0, 2π)) :
                     (; Nx = 3, Ny = 2, Nv = 3, x_bounds = (0.0, 2π), y_bounds = (0.0, 2π))
@@ -136,10 +136,10 @@ cuda_available = _cuda_available()
                 end
                 dim == 2 && copyto!(g.fields.Bx, c.fields.Bx)
                 out_c = similar(fstar)
-                solve!(out_c, fstar, c.fields, c.pool, c.grid, c.basis, c.mgr, c_dt; n_sweeps = 40)
+                solve!(out_c, fstar, c.fields, c.pool, c.grid, c.basis, c.mgr, c_dt)
                 fs_g = CUDA.CuArray(fstar)
                 out_g = similar(fs_g)
-                solve!(out_g, fs_g, g.fields, g.pool, g.grid, g.basis, g.mgr, c_dt; n_sweeps = 40)
+                solve!(out_g, fs_g, g.fields, g.pool, g.grid, g.basis, g.mgr, c_dt)
                 VlasovDG.device_synchronize(backend_gpu)
                 @test rel(out_g, out_c) <= 1.0e-12
             end
@@ -154,9 +154,9 @@ cuda_available = _cuda_available()
                 c.fields.By .= 0.5
                 copyto!(g.pool.f, c.pool.f)
                 copyto!(g.fields.By, c.fields.By)
-                for _ in 1:3
-                    st!(c.pool, c.fields, c.basis, c.grid, c.mgr; dt = 1.0e-3, Te = 0.3)
-                    st!(g.pool, g.fields, g.basis, g.grid, g.mgr; dt = 1.0e-3, Te = 0.3)
+                for dt in (1.0e-3, 2.0e-2, 2.0e-2)       # includes a stage step where the old
+                    st!(c.pool, c.fields, c.basis, c.grid, c.mgr; dt, Te = 0.3)   # 3-sweep host
+                    st!(g.pool, g.fields, g.basis, g.grid, g.mgr; dt, Te = 0.3)   # default was 2e-6 off
                 end
                 VlasovDG.device_synchronize(backend_gpu)
                 @test rel(g.pool.f, c.pool.f) <= 1.0e-12
