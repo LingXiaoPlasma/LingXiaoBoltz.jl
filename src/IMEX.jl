@@ -3,6 +3,7 @@ module IMEX
 using LinearAlgebra
 using StaticArrays
 using KernelAbstractions
+using Krylov: GmresWorkspace, gmres!
 
 using ..BasisGLL: GLLBasis, gll_basis4
 using ..Grids: PhaseGrid1D3V, HybridFields1D, PhaseSpacePool1D3V, BlockManager, create_dense_grid_1d3v
@@ -450,7 +451,8 @@ end
 """
     build_local_velocity_matrix_64(b, α, fields, pool, grid, basis, c_dt)
 
-Construct the local 64x64 linear matrix `A_b = I - c_dt * L_b` for velocity block `b` at spatial node `(α, ix)`.
+Construct the local P³ × P³ linear matrix `A_b = I - c_dt * L_b` (64 × 64 at P = 4) for
+velocity block `b` at 1D spatial node `(α, ix)`.
 """
 function build_local_velocity_matrix_64(
         b::Int,
@@ -461,92 +463,95 @@ function build_local_velocity_matrix_64(
         basis::GLLBasis,
         c_dt::Real
     ) where {FT}
-    Dw = basis.D_weak
-    winv = basis.w_inv
-    ξ = basis.ξ
-    coords = pool.block_coords
-    neighbors = pool.neighbors
+    N = length(basis.ξ)^3
+    A = Matrix{FT}(undef, N, N)
+    ix = pool.block_coords[1, b]
+    e_b = _imex_node_fields(fields, grid, (α,), ix, 1, FT)
+    return _imex_local_matrix!(A, basis, grid, (pool.block_coords[2, b], pool.block_coords[3, b], pool.block_coords[4, b]), e_b, c_dt)
+end
 
-    ix = coords[1, b]
-    ivx = coords[2, b]
-    ivy = coords[3, b]
-    ivz = coords[4, b]
+# Lorentz field values (ex, ey, ez, bx, by, bz) at spatial node `sp` of element (ix, iy);
+# 1D grids carry a uniform Bx on the grid.
+function _imex_node_fields(fields::HybridFields1D, grid, sp, ix, iy, ::Type{FT}) where {FT}
+    α = sp[1]
+    return (FT(fields.Ex[α, ix]), FT(fields.Ey[α, ix]), FT(fields.Ez[α, ix]), grid.Bx, FT(fields.By[α, ix]), FT(fields.Bz[α, ix]))
+end
+function _imex_node_fields(fields::HybridFields2D, grid, sp, ix, iy, ::Type{FT}) where {FT}
+    ax, ay = sp
+    return (
+        FT(fields.Ex[ax, ay, ix, iy]), FT(fields.Ey[ax, ay, ix, iy]), FT(fields.Ez[ax, ay, ix, iy]),
+        FT(fields.Bx[ax, ay, ix, iy]), FT(fields.By[ax, ay, ix, iy]), FT(fields.Bz[ax, ay, ix, iy]),
+    )
+end
 
-    ex = FT(fields.Ex[α, ix]); ey = FT(fields.Ey[α, ix]); ez = FT(fields.Ez[α, ix])
-    by = FT(fields.By[α, ix]); bz = FT(fields.Bz[α, ix]); bx = grid.Bx
+# Fill `A = I - c_dt · L_b`, the block-local part of the implicit operator for the velocity
+# block with indices `iv` at a spatial node with Lorentz fields `e_b`: the weak-form volume
+# terms and the upwind self-terms of the block's own outflow faces.  The inflow faces couple
+# to neighbouring blocks and enter the right-hand side instead (`_imex_block_sweep!`).
+function _imex_local_matrix!(A::AbstractMatrix{FT}, basis::GLLBasis, grid, iv, e_b, c_dt) where {FT}
+    P = length(basis.ξ)
+    Dw = basis.D_weak; winv = basis.w_inv; ξ = basis.ξ
+    ex, ey, ez, bx, by, bz = e_b
+    cd = FT(c_dt)
+    fill!(A, zero(FT))
+    for i in 1:size(A, 1)
+        A[i, i] = one(FT)
+    end
+    for δ in 1:P, γ in 1:P, β in 1:P
+        row = β + P * (γ - 1) + P^2 * (δ - 1)
+        vx = _imex_vel(grid.vmin[1], grid.dv[1], ξ, iv[1], β, FT)
+        vy = _imex_vel(grid.vmin[2], grid.dv[2], ξ, iv[2], γ, FT)
+        vz = _imex_vel(grid.vmin[3], grid.dv[3], ξ, iv[3], δ, FT)
+        ax, ay, az = _imex_acc(grid.qm, ex, ey, ez, bx, by, bz, vx, vy, vz)
 
-    A = Matrix{FT}(I, length(basis.ξ)^3, length(basis.ξ)^3)
-
-    # Fill col-by-col or directly:
-    for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
-        row = β + length(basis.ξ) * (γ - 1) + length(basis.ξ)^2 * (δ - 1)
-        vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + FT(0.5) * (ξ[β] + one(FT)))
-        vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + FT(0.5) * (ξ[γ] + one(FT)))
-        vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + FT(0.5) * (ξ[δ] + one(FT)))
-
-        ax = grid.qm * (ex + vy * bz - vz * by)
-        ay = grid.qm * (ey + vz * bx - vx * bz)
-        az = grid.qm * (ez + vx * by - vy * bx)
-
-        # 1. Volume terms:
-        # Lvx from m ∈ 1:4 (varying β)
-        for m in 1:length(basis.ξ)
-            col = m + length(basis.ξ) * (γ - 1) + length(basis.ξ)^2 * (δ - 1)
-            # F_imp has factor -2 * dv_inv * Dw[β, m] * ax
-            # A = I - c_dt * F_imp = I + c_dt * (2 dv_inv * Dw[β, m] * ax)
-            A[row, col] += FT(c_dt) * FT(2) * grid.dv_inv[1] * Dw[β, m] * ax
+        # Volume terms, one velocity direction at a time (the order fixes the diagonal sum).
+        for m in 1:P
+            A[row, m + P * (γ - 1) + P^2 * (δ - 1)] += cd * FT(2) * grid.dv_inv[1] * Dw[β, m] * ax
+        end
+        for m in 1:P
+            A[row, β + P * (m - 1) + P^2 * (δ - 1)] += cd * FT(2) * grid.dv_inv[2] * Dw[γ, m] * ay
+        end
+        for m in 1:P
+            A[row, β + P * (γ - 1) + P^2 * (m - 1)] += cd * FT(2) * grid.dv_inv[3] * Dw[δ, m] * az
         end
 
-        # Lvy from m ∈ 1:4 (varying γ)
-        for m in 1:length(basis.ξ)
-            col = β + length(basis.ξ) * (m - 1) + length(basis.ξ)^2 * (δ - 1)
-            A[row, col] += FT(c_dt) * FT(2) * grid.dv_inv[2] * Dw[γ, m] * ay
-        end
-
-        # Lvz from m ∈ 1:4 (varying δ)
-        for m in 1:length(basis.ξ)
-            col = β + length(basis.ξ) * (γ - 1) + length(basis.ξ)^2 * (m - 1)
-            A[row, col] += FT(c_dt) * FT(2) * grid.dv_inv[3] * Dw[δ, m] * az
-        end
-
-        # 2. Local element boundary face upwind self-terms:
-        if β == length(basis.ξ) && ax > zero(FT)
-            A[row, row] += FT(c_dt) * FT(2) * grid.dv_inv[1] * ax * winv[length(basis.ξ)]
+        # Upwind self-terms on the block's outflow faces.
+        if β == P && ax > zero(FT)
+            A[row, row] += cd * FT(2) * grid.dv_inv[1] * ax * winv[P]
         elseif β == 1 && ax < zero(FT)
-            A[row, row] -= FT(c_dt) * FT(2) * grid.dv_inv[1] * ax * winv[1]
+            A[row, row] -= cd * FT(2) * grid.dv_inv[1] * ax * winv[1]
         end
-
-        if γ == length(basis.ξ) && ay > zero(FT)
-            A[row, row] += FT(c_dt) * FT(2) * grid.dv_inv[2] * ay * winv[length(basis.ξ)]
+        if γ == P && ay > zero(FT)
+            A[row, row] += cd * FT(2) * grid.dv_inv[2] * ay * winv[P]
         elseif γ == 1 && ay < zero(FT)
-            A[row, row] -= FT(c_dt) * FT(2) * grid.dv_inv[2] * ay * winv[1]
+            A[row, row] -= cd * FT(2) * grid.dv_inv[2] * ay * winv[1]
         end
-
-        if δ == length(basis.ξ) && az > zero(FT)
-            A[row, row] += FT(c_dt) * FT(2) * grid.dv_inv[3] * az * winv[length(basis.ξ)]
+        if δ == P && az > zero(FT)
+            A[row, row] += cd * FT(2) * grid.dv_inv[3] * az * winv[P]
         elseif δ == 1 && az < zero(FT)
-            A[row, row] -= FT(c_dt) * FT(2) * grid.dv_inv[3] * az * winv[1]
+            A[row, row] -= cd * FT(2) * grid.dv_inv[3] * az * winv[1]
         end
     end
-
     return A
 end
 
 # ==============================================================================
 # Device path for the implicit velocity stage (Phase 14, M73)
 #
-# The host solver factorises one P³ × P³ matrix per spatial node with LAPACK and
-# runs Gauss–Seidel sweeps over the blocks.  Neither LAPACK nor the sequential
-# block order exists on a device, so device arrays use a different but equivalent
+# The host solver factorises one P³ × P³ matrix per (spatial node, block) with LAPACK
+# and solves the block coupling by GMRES preconditioned with sequential Gauss–Seidel
+# sweeps (or by plain Gauss–Seidel sweeps).  Neither LAPACK nor the sequential block
+# order exists on a device, so device arrays use a different but equivalent
 # scheme: each (spatial node, block) work-item assembles its local matrix in
 # private memory, factorises it with unpivoted Gaussian elimination (the matrix is
 # I + c_dt · (upwind transport), strictly diagonally dominant for the stage sizes
 # the IMEX steps use), and solves; inter-block coupling is iterated Jacobi-style,
 # every block reading its neighbours from the previous sweep.  With enough sweeps
-# both converge to the same fixed point (measured: to 3e-15 at c_dt = 0.1).  Both
-# paths iterate until a sweep changes the solution by less than `sweep_tol` (relative
-# to max |f*|), up to `n_sweeps` sweeps, so they agree to round-off
-# (test_gpu_backend.jl).
+# both converge to the same fixed point (measured: to 3e-15 at c_dt = 0.1).  The device
+# iterates until a sweep changes the solution by less than `sweep_tol` (relative to
+# max |f*|), up to `n_sweeps` sweeps, and then agrees with the host to round-off
+# (test_gpu_backend.jl).  Jacobi needs many sweeps once c_dt · Ω ≳ 1 (≈ 120 at 1,
+# ≈ 960 at 10 for a 4³-block velocity grid); a device Krylov solver is future work.
 # Only P ≤ 4 fits in private memory (P³ = 64); P = 5 raises an ArgumentError on
 # device arrays.
 # ==============================================================================
@@ -661,24 +666,263 @@ function _imex_implicit_device!(f_stage, f_star, fields, pool, grid, basis::GLLB
     copyto!(f_stage, f_star)
     f_old = similar(f_stage)
     k! = _imex_implicit_kernel!(be)
-    scale = max(maximum(abs, f_star), floatmin(FT))
+    tol = FT(sweep_tol) * max(maximum(abs, f_star), floatmin(FT))
+    change = zero(FT)
     for sweep in 1:n_sweeps
         copyto!(f_old, f_stage)
         k!(f_stage, f_old, f_star, pool.block_coords, pool.neighbors, E, B, bx_const, basis,
             grid.vmin, grid.dv, grid.dv_inv, FT(grid.qm), FT(c_dt), nd; ndrange = (P^ND, n_act))
-        # Check convergence every 4 sweeps (each check is a device reduction).
-        if sweep % 4 == 0
-            maximum(abs.(f_stage .- f_old)) <= FT(sweep_tol) * scale && break
+        # Check convergence every 4 sweeps and after the last (each check is a device reduction).
+        if sweep % 4 == 0 || sweep == n_sweeps
+            change = maximum(abs.(f_stage .- f_old))
+            change <= tol && return f_stage
         end
+    end
+    _imex_nonconvergence_warning(n_sweeps, change, tol)
+    return f_stage
+end
+
+# ------------------------------------------------------------------------------
+# Host path (Phase 15, M75)
+#
+# The implicit stage decouples by spatial node; at each node it couples the velocity
+# blocks through upwind fluxes across their shared faces.  The host solver factorises
+# the block-local system once per (spatial node, block) and iterates over the inter-block
+# coupling with `_imex_block_sweep!`, block Gauss–Seidel by default.
+# ------------------------------------------------------------------------------
+
+_imex_ndim(::HybridFields1D) = 1
+_imex_ndim(::HybridFields2D) = 2
+
+# Element (ix, iy) and velocity block indices (ivx, ivy, ivz) of block `b`.
+@inline function _imex_block_index(coords, b, nd)
+    ix = Int(coords[1, b]); iy = nd == 2 ? Int(coords[2, b]) : 1
+    return ix, iy, (Int(coords[nd + 1, b]), Int(coords[nd + 2, b]), Int(coords[nd + 3, b]))
+end
+
+# LU factors of the block-local matrices, one per (spatial node, block); index
+# `sp + P^ND (b - 1)` with `sp` the linear index of the spatial node.
+function _imex_block_lus(fields, pool, grid, basis::GLLBasis, n_act, c_dt, ::Type{FT}) where {FT}
+    P = length(basis.ξ); nd = _imex_ndim(fields); N = P^3
+    nodes = CartesianIndices(ntuple(_ -> P, nd))
+    A = Matrix{FT}(undef, N, N)
+    lus = Vector{LU{FT, Matrix{FT}, Vector{Int}}}(undef, length(nodes) * n_act)
+    for b in 1:n_act
+        ix, iy, iv = _imex_block_index(pool.block_coords, b, nd)
+        for (s, sp) in enumerate(nodes)
+            e_b = _imex_node_fields(fields, grid, Tuple(sp), ix, iy, FT)
+            lus[s + length(nodes) * (b - 1)] = lu(_imex_local_matrix!(A, basis, grid, iv, e_b, c_dt))
+        end
+    end
+    return lus
+end
+
+# One sweep over the (spatial node, block) pairs in `node_ids × blocks` (linear spatial node
+# indices, active block ids): each solves its block-local system with the inflow from
+# neighbouring blocks read from `x`,
+#     y_b = A_b⁻¹ (rhs_b + c_dt · inflow_b(x)),
+# with `rhs === nothing` standing for zero.  With `y === x` this is a block Gauss–Seidel
+# sweep (blocks already visited contribute their new values), otherwise a block Jacobi
+# sweep.  Returns the largest change max |y - x|.
+function _imex_block_sweep!(
+        y, x, rhs, lus, fields, pool, grid, basis::GLLBasis, c_dt, ::Type{FT}, blocks, node_ids
+    ) where {FT}
+    P = length(basis.ξ); nd = _imex_ndim(fields)
+    winv = basis.w_inv; ξ = basis.ξ
+    coords = pool.block_coords; neighbors = pool.neighbors
+    nodes = CartesianIndices(ntuple(_ -> P, nd))
+    no = 2 * nd  # neighbour rows (no + 1, ..., no + 6) are the ±vx, ±vy, ±vz faces
+    cd = FT(c_dt)
+    b_rhs = zeros(FT, P^3)
+    x_sol = zeros(FT, P^3)
+    change = zero(FT)
+    for b in blocks
+        ix, iy, iv = _imex_block_index(coords, b, nd)
+        for s in node_ids
+            sp = Tuple(nodes[s])
+            ex, ey, ez, bx, by, bz = _imex_node_fields(fields, grid, sp, ix, iy, FT)
+            for δ in 1:P, γ in 1:P, β in 1:P
+                row = β + P * (γ - 1) + P^2 * (δ - 1)
+                val = rhs === nothing ? zero(FT) : rhs[β, γ, δ, sp..., b]
+                vx = _imex_vel(grid.vmin[1], grid.dv[1], ξ, iv[1], β, FT)
+                vy = _imex_vel(grid.vmin[2], grid.dv[2], ξ, iv[2], γ, FT)
+                vz = _imex_vel(grid.vmin[3], grid.dv[3], ξ, iv[3], δ, FT)
+                ax, ay, az = _imex_acc(grid.qm, ex, ey, ez, bx, by, bz, vx, vy, vz)
+
+                # Inflow across the block faces, from the neighbour's facing nodes.
+                if β == P && ax < zero(FT)
+                    nb = neighbors[no + 1, b]
+                    fp = nb == 0 ? zero(FT) : x[1, γ, δ, sp..., nb]
+                    val -= cd * FT(2) * grid.dv_inv[1] * ax * fp * winv[P]
+                elseif β == 1 && ax > zero(FT)
+                    nb = neighbors[no + 2, b]
+                    fm = nb == 0 ? zero(FT) : x[P, γ, δ, sp..., nb]
+                    val += cd * FT(2) * grid.dv_inv[1] * ax * fm * winv[1]
+                end
+                if γ == P && ay < zero(FT)
+                    nb = neighbors[no + 3, b]
+                    fp = nb == 0 ? zero(FT) : x[β, 1, δ, sp..., nb]
+                    val -= cd * FT(2) * grid.dv_inv[2] * ay * fp * winv[P]
+                elseif γ == 1 && ay > zero(FT)
+                    nb = neighbors[no + 4, b]
+                    fm = nb == 0 ? zero(FT) : x[β, P, δ, sp..., nb]
+                    val += cd * FT(2) * grid.dv_inv[2] * ay * fm * winv[1]
+                end
+                if δ == P && az < zero(FT)
+                    nb = neighbors[no + 5, b]
+                    fp = nb == 0 ? zero(FT) : x[β, γ, 1, sp..., nb]
+                    val -= cd * FT(2) * grid.dv_inv[3] * az * fp * winv[P]
+                elseif δ == 1 && az > zero(FT)
+                    nb = neighbors[no + 6, b]
+                    fm = nb == 0 ? zero(FT) : x[β, γ, P, sp..., nb]
+                    val += cd * FT(2) * grid.dv_inv[3] * az * fm * winv[1]
+                end
+                b_rhs[row] = val
+            end
+
+            ldiv!(x_sol, lus[s + length(nodes) * (b - 1)], b_rhs)
+
+            for δ in 1:P, γ in 1:P, β in 1:P
+                xv = x_sol[β + P * (γ - 1) + P^2 * (δ - 1)]
+                change = max(change, abs(xv - x[β, γ, δ, sp..., b]))
+                y[β, γ, δ, sp..., b] = xv
+            end
+        end
+    end
+    return change
+end
+
+function _imex_nonconvergence_warning(n_sweeps, change, tol)
+    @warn "IMEX implicit stage: block sweeps stopped at n_sweeps before reaching sweep_tol; " *
+        "the stage solution is inexact. Raise n_sweeps, reduce dt or use solver = :gmres." n_sweeps change tol maxlog = 1
+    return nothing
+end
+
+# --- Krylov acceleration (M75) -------------------------------------------------
+#
+# Block Gauss–Seidel slows down as c_dt grows: gyration couples the velocity blocks in
+# closed loops, and with a large stage nearly all of a block's content passes on to the next
+# block around the loop, so an error decays only slowly per sweep (63 sweeps at c_dt = 1,
+# > 3000 at c_dt = 3 before the change test stalls at round-off, for a 4³-block velocity
+# grid).  GMRES with one Gauss–Seidel sweep as preconditioner needs 46 and 95 iterations
+# there.  Every spatial node is an independent system, so the Krylov vectors hold one
+# node's velocity space (P³ × blocks) and each node takes only the iterations it needs.
+#
+# One sweep over a node's blocks is the affine map S(x; r) = M⁻¹ (r + U x), M = D - L the
+# block lower triangle of the node's matrix, so its fixed point solves the left-
+# preconditioned system (I - M⁻¹ U) x = M⁻¹ r = S(0; r).  `_ImexNodeOperator` applies
+# x ↦ x - S(x; 0), passing the iterate through the scratch array `T`.
+
+struct _ImexNodeOperator{FT, AT, CT}
+    T::AT
+    ctx::CT
+    n::Int
+end
+Base.size(op::_ImexNodeOperator) = (op.n, op.n)
+Base.size(op::_ImexNodeOperator, d::Integer) = d <= 2 ? op.n : 1
+Base.eltype(::_ImexNodeOperator{FT}) where {FT} = FT
+
+# Copy one spatial node's entries between the packed Krylov vector `v` (blocks in the order
+# of `blocks`, P³ values each) and the phase-space array `F`.
+function _imex_scatter!(F, v, blocks, sp, P)
+    for (k, b) in enumerate(blocks), δ in 1:P, γ in 1:P, β in 1:P
+        F[β, γ, δ, sp..., b] = v[β + P * (γ - 1) + P^2 * (δ - 1) + P^3 * (k - 1)]
+    end
+    return F
+end
+function _imex_gather!(v, F, blocks, sp, P)
+    for (k, b) in enumerate(blocks), δ in 1:P, γ in 1:P, β in 1:P
+        v[β + P * (γ - 1) + P^2 * (δ - 1) + P^3 * (k - 1)] = F[β, γ, δ, sp..., b]
+    end
+    return v
+end
+
+function LinearAlgebra.mul!(y::AbstractVector, op::_ImexNodeOperator{FT}, x::AbstractVector) where {FT}
+    c = op.ctx
+    _imex_scatter!(op.T, x, c.blocks, c.sp, c.P)
+    _imex_block_sweep!(op.T, op.T, nothing, c.lus, c.fields, c.pool, c.grid, c.basis, c.c_dt, FT, c.blocks, c.s:c.s)
+    _imex_gather!(y, op.T, c.blocks, c.sp, c.P)
+    y .= x .- y
+    return y
+end
+
+function _imex_solve_host_gmres!(f_stage, f_star, fields, pool, grid, basis, mgr, c_dt, rtol, itmax, ::Type{FT}) where {FT}
+    n_act = mgr.n_active
+    P = length(basis.ξ); nd = _imex_ndim(fields)
+    nodes = CartesianIndices(ntuple(_ -> P, nd))
+    lus = _imex_block_lus(fields, pool, grid, basis, n_act, c_dt, FT)
+    copyto!(f_stage, f_star)
+    T = copy(f_star)
+
+    # Velocity blocks of each spatial element; the stage couples blocks only within one.
+    elements = Dict{NTuple{2, Int}, Vector{Int}}()
+    for b in 1:n_act
+        ix, iy, _ = _imex_block_index(pool.block_coords, b, nd)
+        push!(get!(Vector{Int}, elements, (ix, iy)), b)
+    end
+    workspaces = Dict{Int, GmresWorkspace{FT, FT, Vector{FT}}}()
+    rhs = FT[]
+    n_failed = 0
+    for blocks in values(elements), s in 1:length(nodes)
+        sp = Tuple(nodes[s])
+        n = P^3 * length(blocks)
+        ws = get!(() -> GmresWorkspace(n, n, Vector{FT}; memory = 40), workspaces, n)
+        resize!(rhs, n)
+        # Preconditioned right-hand side S(0; f*).
+        _imex_scatter!(T, fill!(rhs, zero(FT)), blocks, sp, P)
+        _imex_block_sweep!(T, T, f_star, lus, fields, pool, grid, basis, c_dt, FT, blocks, s:s)
+        _imex_gather!(rhs, T, blocks, sp, P)
+        ctx = (; lus, fields, pool, grid, basis, c_dt, blocks, s, sp, P)
+        gmres!(ws, _ImexNodeOperator{FT, typeof(T), typeof(ctx)}(T, ctx, n), rhs; atol = zero(FT), rtol = FT(rtol), itmax)
+        _imex_scatter!(f_stage, ws.x, blocks, sp, P)
+        ws.stats.solved || (n_failed += 1)
+    end
+    if n_failed > 0
+        @warn "IMEX implicit stage: GMRES reached krylov_itmax before krylov_rtol at some spatial nodes; " *
+            "the stage solution is inexact." n_failed krylov_itmax = itmax krylov_rtol = rtol maxlog = 1
     end
     return f_stage
 end
 
-"""
-    solve_implicit_velocity_stage_1d!(f_stage, f_star, fields, pool, grid, basis, mgr, c_dt; n_sweeps=30, sweep_tol=1e-14)
+function _imex_solve_host!(f_stage, f_star, fields, pool, grid, basis, mgr, c_dt, n_sweeps, sweep_tol, solver, krylov_rtol, krylov_itmax, ::Type{FT}) where {FT}
+    solver === :gmres && return _imex_solve_host_gmres!(f_stage, f_star, fields, pool, grid, basis, mgr, c_dt, krylov_rtol, krylov_itmax, FT)
+    solver === :gauss_seidel || throw(ArgumentError("solver must be :gmres or :gauss_seidel (got :$solver)"))
+    n_act = mgr.n_active
+    lus = _imex_block_lus(fields, pool, grid, basis, n_act, c_dt, FT)
+    node_count = length(basis.ξ)^_imex_ndim(fields)
+    copyto!(f_stage, f_star)
+    tol = FT(sweep_tol) * max(maximum(abs, f_star), floatmin(FT))
+    change = zero(FT)
+    for _ in 1:n_sweeps
+        change = _imex_block_sweep!(f_stage, f_stage, f_star, lus, fields, pool, grid, basis, c_dt, FT, 1:n_act, 1:node_count)
+        # Gauss–Seidel converges geometrically; stop once a sweep changes nothing.
+        change <= tol && return f_stage
+    end
+    _imex_nonconvergence_warning(n_sweeps, change, tol)
+    return f_stage
+end
 
-Solve the implicit stage equation `(I - c_dt * F_imp) f_stage = f_star` at all spatial nodes
-via small-matrix LU inversion of local 64x64 velocity blocks combined with Gauss-Seidel interface sweeps.
+"""
+    solve_implicit_velocity_stage_1d!(f_stage, f_star, fields, pool, grid, basis, mgr, c_dt;
+                                      solver=:gmres, krylov_rtol=1e-14, krylov_itmax=1000,
+                                      n_sweeps=30, sweep_tol=1e-14)
+
+Solve the implicit stage equation `(I - c_dt * F_imp) f_stage = f_star` at all spatial nodes.
+The stage decouples by spatial node; at a node the velocity blocks couple through upwind
+fluxes across their faces.  The local P³ × P³ block systems are LU-factorised once, and the
+inter-block coupling is solved by
+
+- `solver = :gmres` (default): GMRES (Krylov.jl) on each spatial node's velocity space,
+  preconditioned by one block Gauss–Seidel sweep, to a relative residual `krylov_rtol`
+  within `krylov_itmax` iterations.  Its iteration count grows roughly linearly with
+  `c_dt · Ω` (about 50 at `c_dt · Ω = 1`, 200 at 10);
+- `solver = :gauss_seidel`: plain block Gauss–Seidel sweeps until a sweep changes the
+  solution by less than `sweep_tol · max|f_star|`, at most `n_sweeps`.  Adequate for
+  `c_dt · Ω ≲ 0.3`; beyond that it needs hundreds of sweeps.
+
+Either solver warns (once per session) when it stops before reaching its tolerance, since
+the stage is then solved only approximately.  Device arrays always use the Jacobi-style
+device solver (`n_sweeps`, `sweep_tol`).
 """
 function solve_implicit_velocity_stage_1d!(
         f_stage::AbstractArray{FT, 5},
@@ -690,124 +934,22 @@ function solve_implicit_velocity_stage_1d!(
         mgr::BlockManager,
         c_dt::Real;
         n_sweeps::Int = 30,
-        sweep_tol::Real = 1.0e-14
+        sweep_tol::Real = 1.0e-14,
+        solver::Symbol = :gmres,
+        krylov_rtol::Real = 1.0e-14,
+        krylov_itmax::Int = 1000
     ) where {FT}
     if !(f_stage isa Array)
         return _imex_implicit_device!(f_stage, f_star, fields, pool, grid, basis, mgr, c_dt, n_sweeps, Val(1); sweep_tol)
     end
-    n_act = mgr.n_active
-    winv = basis.w_inv
-    ξ = basis.ξ
-    coords = pool.block_coords
-    neighbors = pool.neighbors
-
-    # Initialize f_stage with f_star
-    copyto!(f_stage, f_star)
-
-    # For each active block, precompute LU factorizations for each spatial node
-    # (or reuse if fields are constant in time).  The per-node system is the velocity
-    # block, so its size and the block stride both follow the basis degree: at P = 4 they
-    # are 64 and 4 as before.
-    Pn = length(basis.ξ)
-    b_rhs = zeros(FT, Pn^3)
-    x_sol = zeros(FT, Pn^3)
-
-    # Cache LU factorizations for blocks; one factorization per spatial node.
-    lu_cache = Vector{Any}(undef, Pn * n_act)
-    for b in 1:n_act, α in 1:length(basis.ξ)
-        idx = α + Pn * (b - 1)
-        A = build_local_velocity_matrix_64(b, α, fields, pool, grid, basis, c_dt)
-        lu_cache[idx] = factorize(A)
-    end
-
-    # Gauss-Seidel interface sweeps across velocity block boundaries
-    scale = max(maximum(abs, f_star), floatmin(FT))
-    for sweep in 1:n_sweeps
-        sweep_change = zero(FT)
-        for b in 1:n_act
-            ix = coords[1, b]
-            ivx = coords[2, b]
-            ivy = coords[3, b]
-            ivz = coords[4, b]
-
-            for α in 1:length(basis.ξ)
-                lu_b = lu_cache[α + length(basis.ξ) * (b - 1)]
-
-                ex = FT(fields.Ex[α, ix]); ey = FT(fields.Ey[α, ix]); ez = FT(fields.Ez[α, ix])
-                by = FT(fields.By[α, ix]); bz = FT(fields.Bz[α, ix]); bx = grid.Bx
-
-                # Assemble RHS = f_star + c_dt * (neighbor incoming fluxes)
-                for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
-                    row = β + length(basis.ξ) * (γ - 1) + length(basis.ξ)^2 * (δ - 1)
-                    val = f_star[β, γ, δ, α, b]
-
-                    vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + FT(0.5) * (ξ[β] + one(FT)))
-                    vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + FT(0.5) * (ξ[γ] + one(FT)))
-                    vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + FT(0.5) * (ξ[δ] + one(FT)))
-
-                    ax = grid.qm * (ex + vy * bz - vz * by)
-                    ay = grid.qm * (ey + vz * bx - vx * bz)
-                    az = grid.qm * (ez + vx * by - vy * bx)
-
-                    # Inter-block incoming flux corrections
-                    # Face vx (3 & 4)
-                    if β == length(basis.ξ) && ax < zero(FT)
-                        nb = neighbors[3, b]
-                        fp = nb == 0 ? zero(FT) : f_stage[1, γ, δ, α, nb]
-                        val -= FT(c_dt) * FT(2) * grid.dv_inv[1] * ax * fp * winv[length(basis.ξ)]
-                    elseif β == 1 && ax > zero(FT)
-                        nb = neighbors[4, b]
-                        fm = nb == 0 ? zero(FT) : f_stage[length(basis.ξ), γ, δ, α, nb]
-                        val += FT(c_dt) * FT(2) * grid.dv_inv[1] * ax * fm * winv[1]
-                    end
-
-                    # Face vy (5 & 6)
-                    if γ == length(basis.ξ) && ay < zero(FT)
-                        nb = neighbors[5, b]
-                        fp = nb == 0 ? zero(FT) : f_stage[β, 1, δ, α, nb]
-                        val -= FT(c_dt) * FT(2) * grid.dv_inv[2] * ay * fp * winv[length(basis.ξ)]
-                    elseif γ == 1 && ay > zero(FT)
-                        nb = neighbors[6, b]
-                        fm = nb == 0 ? zero(FT) : f_stage[β, length(basis.ξ), δ, α, nb]
-                        val += FT(c_dt) * FT(2) * grid.dv_inv[2] * ay * fm * winv[1]
-                    end
-
-                    # Face vz (7 & 8)
-                    if δ == length(basis.ξ) && az < zero(FT)
-                        nb = neighbors[7, b]
-                        fp = nb == 0 ? zero(FT) : f_stage[β, γ, 1, α, nb]
-                        val -= FT(c_dt) * FT(2) * grid.dv_inv[3] * az * fp * winv[length(basis.ξ)]
-                    elseif δ == 1 && az > zero(FT)
-                        nb = neighbors[8, b]
-                        fm = nb == 0 ? zero(FT) : f_stage[β, γ, length(basis.ξ), α, nb]
-                        val += FT(c_dt) * FT(2) * grid.dv_inv[3] * az * fm * winv[1]
-                    end
-
-                    b_rhs[row] = val
-                end
-
-                # Direct small-matrix back-solve
-                ldiv!(x_sol, lu_b, b_rhs)
-
-                # Store back into f_stage, tracking the largest change of this sweep
-                for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
-                    row = β + length(basis.ξ) * (γ - 1) + length(basis.ξ)^2 * (δ - 1)
-                    sweep_change = max(sweep_change, abs(x_sol[row] - f_stage[β, γ, δ, α, b]))
-                    f_stage[β, γ, δ, α, b] = x_sol[row]
-                end
-            end
-        end
-        # Gauss–Seidel converges geometrically; stop once a sweep changes nothing.
-        sweep_change <= FT(sweep_tol) * scale && break
-    end
-
-    return f_stage
+    return _imex_solve_host!(f_stage, f_star, fields, pool, grid, basis, mgr, c_dt, n_sweeps, sweep_tol, solver, krylov_rtol, krylov_itmax, FT)
 end
 
 """
-    solve_implicit_velocity_stage_2d!(f_stage, f_star, fields, pool, grid, basis, mgr, c_dt; n_sweeps=30, sweep_tol=1e-14)
+    solve_implicit_velocity_stage_2d!(f_stage, f_star, fields, pool, grid, basis, mgr, c_dt; solver=:gmres, ...)
 
-Solve implicit stage equation `(I - c_dt * F_imp) f_stage = f_star` on 2D3V grids.
+Solve implicit stage equation `(I - c_dt * F_imp) f_stage = f_star` on 2D3V grids, as
+[`solve_implicit_velocity_stage_1d!`](@ref).
 """
 function solve_implicit_velocity_stage_2d!(
         f_stage::AbstractArray{FT, 6},
@@ -819,148 +961,15 @@ function solve_implicit_velocity_stage_2d!(
         mgr::BlockManager,
         c_dt::Real;
         n_sweeps::Int = 30,
-        sweep_tol::Real = 1.0e-14
+        sweep_tol::Real = 1.0e-14,
+        solver::Symbol = :gmres,
+        krylov_rtol::Real = 1.0e-14,
+        krylov_itmax::Int = 1000
     ) where {FT}
     if !(f_stage isa Array)
         return _imex_implicit_device!(f_stage, f_star, fields, pool, grid, basis, mgr, c_dt, n_sweeps, Val(2); sweep_tol)
     end
-    n_act = mgr.n_active
-    winv = basis.w_inv
-    ξ = basis.ξ
-    coords = pool.block_coords
-    neighbors = pool.neighbors
-
-    copyto!(f_stage, f_star)
-
-    b_rhs = zeros(FT, length(basis.ξ)^3)
-    x_sol = zeros(FT, length(basis.ξ)^3)
-
-    # P² spatial nodes (ax, ay) per block.  (Was a literal 16: correct only at P = 4;
-    # P = 5 overran the cache and P = 3 left most of it unused.)
-    lu_cache = Vector{Any}(undef, length(basis.ξ)^2 * n_act)
-    for b in 1:n_act, ay in 1:length(basis.ξ), ax in 1:length(basis.ξ)
-        idx = ax + length(basis.ξ) * (ay - 1) + length(basis.ξ)^2 * (b - 1)
-        ix = coords[1, b]
-        iy = coords[2, b]
-        ivx = coords[3, b]
-        ivy = coords[4, b]
-        ivz = coords[5, b]
-
-        ex = FT(fields.Ex[ax, ay, ix, iy]); ey = FT(fields.Ey[ax, ay, ix, iy]); ez = FT(fields.Ez[ax, ay, ix, iy])
-        bx = FT(fields.Bx[ax, ay, ix, iy]); by = FT(fields.By[ax, ay, ix, iy]); bz = FT(fields.Bz[ax, ay, ix, iy])
-
-        A = Matrix{FT}(I, length(basis.ξ)^3, length(basis.ξ)^3)
-        for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
-            row = β + length(basis.ξ) * (γ - 1) + length(basis.ξ)^2 * (δ - 1)
-            vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + FT(0.5) * (ξ[β] + one(FT)))
-            vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + FT(0.5) * (ξ[γ] + one(FT)))
-            vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + FT(0.5) * (ξ[δ] + one(FT)))
-
-            ax_acc = grid.qm * (ex + vy * bz - vz * by)
-            ay_acc = grid.qm * (ey + vz * bx - vx * bz)
-            az_acc = grid.qm * (ez + vx * by - vy * bx)
-
-            for m in 1:length(basis.ξ)
-                col = m + length(basis.ξ) * (γ - 1) + length(basis.ξ)^2 * (δ - 1)
-                A[row, col] += FT(c_dt) * FT(2) * grid.dv_inv[1] * basis.D_weak[β, m] * ax_acc
-            end
-            for m in 1:length(basis.ξ)
-                col = β + length(basis.ξ) * (m - 1) + length(basis.ξ)^2 * (δ - 1)
-                A[row, col] += FT(c_dt) * FT(2) * grid.dv_inv[2] * basis.D_weak[γ, m] * ay_acc
-            end
-            for m in 1:length(basis.ξ)
-                col = β + length(basis.ξ) * (γ - 1) + length(basis.ξ)^2 * (m - 1)
-                A[row, col] += FT(c_dt) * FT(2) * grid.dv_inv[3] * basis.D_weak[δ, m] * az_acc
-            end
-
-            if β == length(basis.ξ) && ax_acc > zero(FT)
-                A[row, row] += FT(c_dt) * FT(2) * grid.dv_inv[1] * ax_acc * winv[length(basis.ξ)]
-            end
-            if β == 1 && ax_acc < zero(FT)
-                A[row, row] -= FT(c_dt) * FT(2) * grid.dv_inv[1] * ax_acc * winv[1]
-            end
-            if γ == length(basis.ξ) && ay_acc > zero(FT)
-                A[row, row] += FT(c_dt) * FT(2) * grid.dv_inv[2] * ay_acc * winv[length(basis.ξ)]
-            end
-            if γ == 1 && ay_acc < zero(FT)
-                A[row, row] -= FT(c_dt) * FT(2) * grid.dv_inv[2] * ay_acc * winv[1]
-            end
-            if δ == length(basis.ξ) && az_acc > zero(FT)
-                A[row, row] += FT(c_dt) * FT(2) * grid.dv_inv[3] * az_acc * winv[length(basis.ξ)]
-            end
-            if δ == 1 && az_acc < zero(FT)
-                A[row, row] -= FT(c_dt) * FT(2) * grid.dv_inv[3] * az_acc * winv[1]
-            end
-        end
-        lu_cache[idx] = factorize(A)
-    end
-
-    scale = max(maximum(abs, f_star), floatmin(FT))
-    for sweep in 1:n_sweeps
-        sweep_change = zero(FT)
-        for b in 1:n_act
-            ix = coords[1, b]
-            iy = coords[2, b]
-            ivx = coords[3, b]
-            ivy = coords[4, b]
-            ivz = coords[5, b]
-
-            for ay in 1:length(basis.ξ), ax in 1:length(basis.ξ)
-                idx = ax + length(basis.ξ) * (ay - 1) + length(basis.ξ)^2 * (b - 1)
-                lu_b = lu_cache[idx]
-
-                ex = FT(fields.Ex[ax, ay, ix, iy]); ey = FT(fields.Ey[ax, ay, ix, iy]); ez = FT(fields.Ez[ax, ay, ix, iy])
-                bx = FT(fields.Bx[ax, ay, ix, iy]); by = FT(fields.By[ax, ay, ix, iy]); bz = FT(fields.Bz[ax, ay, ix, iy])
-
-                for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
-                    row = β + length(basis.ξ) * (γ - 1) + length(basis.ξ)^2 * (δ - 1)
-                    val = f_star[β, γ, δ, ax, ay, b]
-
-                    vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + FT(0.5) * (ξ[β] + one(FT)))
-                    vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + FT(0.5) * (ξ[γ] + one(FT)))
-                    vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + FT(0.5) * (ξ[δ] + one(FT)))
-
-                    ax_acc = grid.qm * (ex + vy * bz - vz * by)
-                    ay_acc = grid.qm * (ey + vz * bx - vx * bz)
-                    az_acc = grid.qm * (ez + vx * by - vy * bx)
-
-                    if β == length(basis.ξ) && ax_acc < zero(FT)
-                        nb = neighbors[5, b]; fp = nb == 0 ? zero(FT) : f_stage[1, γ, δ, ax, ay, nb]; val -= FT(c_dt) * FT(2) * grid.dv_inv[1] * ax_acc * fp * winv[length(basis.ξ)]
-                    end
-                    if β == 1 && ax_acc > zero(FT)
-                        nb = neighbors[6, b]; fm = nb == 0 ? zero(FT) : f_stage[length(basis.ξ), γ, δ, ax, ay, nb]; val += FT(c_dt) * FT(2) * grid.dv_inv[1] * ax_acc * fm * winv[1]
-                    end
-
-                    if γ == length(basis.ξ) && ay_acc < zero(FT)
-                        nb = neighbors[7, b]; fp = nb == 0 ? zero(FT) : f_stage[β, 1, δ, ax, ay, nb]; val -= FT(c_dt) * FT(2) * grid.dv_inv[2] * ay_acc * fp * winv[length(basis.ξ)]
-                    end
-                    if γ == 1 && ay_acc > zero(FT)
-                        nb = neighbors[8, b]; fm = nb == 0 ? zero(FT) : f_stage[β, length(basis.ξ), δ, ax, ay, nb]; val += FT(c_dt) * FT(2) * grid.dv_inv[2] * ay_acc * fm * winv[1]
-                    end
-
-                    if δ == length(basis.ξ) && az_acc < zero(FT)
-                        nb = neighbors[9, b]; fp = nb == 0 ? zero(FT) : f_stage[β, γ, 1, ax, ay, nb]; val -= FT(c_dt) * FT(2) * grid.dv_inv[3] * az_acc * fp * winv[length(basis.ξ)]
-                    end
-                    if δ == 1 && az_acc > zero(FT)
-                        nb = neighbors[10, b]; fm = nb == 0 ? zero(FT) : f_stage[β, γ, length(basis.ξ), ax, ay, nb]; val += FT(c_dt) * FT(2) * grid.dv_inv[3] * az_acc * fm * winv[1]
-                    end
-
-                    b_rhs[row] = val
-                end
-
-                ldiv!(x_sol, lu_b, b_rhs)
-                for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
-                    xv = x_sol[β + length(basis.ξ) * (γ - 1) + length(basis.ξ)^2 * (δ - 1)]
-                    sweep_change = max(sweep_change, abs(xv - f_stage[β, γ, δ, ax, ay, b]))
-                    f_stage[β, γ, δ, ax, ay, b] = xv
-                end
-            end
-        end
-        # Gauss–Seidel converges geometrically; stop once a sweep changes nothing.
-        sweep_change <= FT(sweep_tol) * scale && break
-    end
-
-    return f_stage
+    return _imex_solve_host!(f_stage, f_star, fields, pool, grid, basis, mgr, c_dt, n_sweeps, sweep_tol, solver, krylov_rtol, krylov_itmax, FT)
 end
 
 # ==============================================================================

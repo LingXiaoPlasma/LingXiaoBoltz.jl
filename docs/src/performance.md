@@ -486,6 +486,40 @@ While porting, a host bug turned up: the 2D implicit stage sized its LU cache fo
 per block, which is correct only at `P = 4`. At `P = 5` a 2D IMEX step failed with a `BoundsError`.
 It is now sized `P²`.
 
+**Krylov solver for the host implicit stage (M75).** The M74 table stops at `c_dt = 0.3`, which
+hides the problem. IMEX exists for large steps, `Ω Δt ≳ 10`, so the stage step is `c_dt · Ω ≈ 3`.
+In that regime block Gauss–Seidel barely converges. Gyration couples the velocity blocks in closed
+loops, and with a large stage almost all of a block's content passes on to the next block around
+the loop, so each sweep removes only a small part of the error. Jacobi block-preconditioned
+GMRES and BiCGStab did no better: their iteration counts also grow linearly with `c_dt`.
+
+The host default is now GMRES from [Krylov.jl](https://github.com/JuliaSmoothOptimizers/Krylov.jl),
+preconditioned by one block Gauss–Seidel sweep and solved one spatial node at a time. The nodes are
+independent, so the Krylov vectors hold only one node's velocity space (`P³ × blocks`), and each
+node takes only the iterations it needs. Measured on a 2D case with 3 × 2 elements, 4³ velocity
+blocks, `P = 4`, against a fully converged reference:
+
+| `c_dt` | Gauss–Seidel, 30 sweeps: error | time | GMRES (`krylov_rtol = 1e-14`): error | time |
+| ---: | ---: | ---: | ---: | ---: |
+| 0.1 | 1e-15 | 0.69 s | 8e-15 | 0.44 s |
+| 0.3 | 3e-15 | 0.91 s | 9e-14 | 0.68 s |
+| 1 | 2e-7 | 1.22 s | 5e-14 | 0.97 s |
+| 3 | 1e-3 | 1.12 s | 3e-14 | 1.67 s |
+| 10 | 6e-2 | 1.22 s | 4e-14 | 2.56 s |
+
+In 1D with 8³ velocity blocks, 30 Gauss–Seidel sweeps leave errors of 5e-4 at `c_dt = 1` and 2e-1
+at `c_dt = 10`. At large `c_dt` the sweep-change test also stalls at a round-off floor near 1e-13,
+so plain Gauss–Seidel cannot report convergence there. GMRES stops on its residual instead.
+`solver = :gauss_seidel` keeps the old iteration. Both solvers now warn once per session when they
+stop before reaching their tolerance; before M75, an unconverged stage returned silently.
+
+A sparse direct LU of each node's velocity system (SuiteSparse) is exact in one solve at any
+`c_dt`, but it does not scale: 27 ms per node at 4³ blocks, 0.73 s and 171 MB of fill at 8³, and
+8.6 s and about 1 GB at 12³.
+
+The device solver is unchanged (Jacobi block sweeps, `n_sweeps = 30`). It is accurate only for
+`c_dt · Ω ≲ 0.3`, and now warns when it stops early.
+
 **Coulomb collisions with device pools (M74).** The cross-species Coulomb operator is a host loop:
 its conservative projection solves a 4 × 4 Gram system per spatial node and species set. With device
 pools, the species distributions are copied once per evaluation into persistent host buffers in the
