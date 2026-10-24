@@ -83,7 +83,10 @@ cuda_available = _cuda_available()
                 VlasovDG.device_synchronize(backend_gpu)
                 @test rel(g.pool.f, c.pool.f) <= 1.0e-12
                 @test rel(g.fields.By, c.fields.By) <= 1.0e-12
-                @test rel(g.fields.Ex, c.fields.Ex) <= 1.0e-12
+                # Ex comes from gradients of the small By and pe; the device moment
+                # reductions sum in a nondeterministic order, so it varies between runs
+                # (measured 2e-13 … 1.01e-12 over repeats, with f and By at 1e-15).
+                @test rel(g.fields.Ex, c.fields.Ex) <= 5.0e-12
             end
 
             # Domain boundaries and immersed obstacles on the device (M72): open

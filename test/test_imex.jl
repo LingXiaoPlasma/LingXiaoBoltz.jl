@@ -202,6 +202,55 @@ using VlasovDG
         @test residual2 < 5.0e-13
     end
 
+    @testset "Implicit stage at large c_dt: GMRES vs Gauss–Seidel (M75)" begin
+        # Gyration couples the velocity blocks in closed loops, so plain block Gauss–Seidel
+        # needs hundreds of sweeps at c_dt · Ω ≳ 1.  The default GMRES solver reaches the
+        # converged solution; Gauss–Seidel with its default 30 sweeps does not, and warns.
+        rel(a, b) = maximum(abs, a .- b) / maximum(abs, b)
+        vb = ((-3.0, 3.0), (-3.0, 3.0), (-3.0, 3.0))
+        grid, pool, fields, mgr = create_dense_grid_1d3v(
+            CPU(); Nx = 2, Nv = (3, 3, 3), x_bounds = (0.0, 2.0), v_bounds = vb, FT = Float64, FTF = Float64, Bx = 1.0
+        )
+        basis = gll_basis4(Float64)
+        fields.By .= 1.2; fields.Bz .= 0.5
+        fields.Ex .= 0.1 .* cos.(reshape(1:length(fields.Ex), size(fields.Ex)))
+        f_star = 0.2 .+ 0.05 .* sin.(reshape(1:length(pool.f), size(pool.f)))
+        c_dt = 3.0
+
+        ref = similar(f_star)
+        solve_implicit_velocity_stage_1d!(ref, f_star, fields, pool, grid, basis, mgr, c_dt; solver = :gauss_seidel, n_sweeps = 3000, sweep_tol = 0.0)
+        out = similar(f_star)
+        @test_logs solve_implicit_velocity_stage_1d!(out, f_star, fields, pool, grid, basis, mgr, c_dt)
+        @test rel(out, ref) < 1.0e-12
+        F_imp = similar(f_star)
+        imex_velocity_acceleration_rhs_1d!(F_imp, out, fields, pool, grid, basis, mgr.n_active)
+        @test maximum(abs, (out .- c_dt .* F_imp) .- f_star) / maximum(abs, f_star) < 1.0e-11
+
+        gs = similar(f_star)
+        @test_logs (:warn, r"block sweeps stopped at n_sweeps") solve_implicit_velocity_stage_1d!(
+            gs, f_star, fields, pool, grid, basis, mgr, c_dt; solver = :gauss_seidel
+        )
+        @test rel(gs, ref) > 1.0e-8
+        @test_logs (:warn, r"GMRES reached krylov_itmax") solve_implicit_velocity_stage_1d!(
+            gs, f_star, fields, pool, grid, basis, mgr, c_dt; krylov_itmax = 3
+        )
+        @test_throws ArgumentError solve_implicit_velocity_stage_1d!(gs, f_star, fields, pool, grid, basis, mgr, c_dt; solver = :lu)
+
+        # 2D3V, and agreement of the two solvers where Gauss–Seidel converges.
+        grid2, pool2, fields2, mgr2 = create_dense_grid_2d3v(
+            CPU(); Nx = 2, Ny = 1, Nv = (3, 3, 3), x_bounds = (0.0, 2.0), y_bounds = (0.0, 2.0), v_bounds = vb, FT = Float64, FTF = Float64
+        )
+        fields2.Bx .= 1.0; fields2.By .= 0.6; fields2.Bz .= -0.4
+        fields2.Ey .= 0.1 .* sin.(reshape(1:length(fields2.Ey), size(fields2.Ey)))
+        f2_star = 0.2 .+ 0.05 .* cos.(reshape(1:length(pool2.f), size(pool2.f)))
+        for c_dt2 in (0.1, 1.0)
+            r2 = similar(f2_star); o2 = similar(f2_star)
+            solve_implicit_velocity_stage_2d!(r2, f2_star, fields2, pool2, grid2, basis, mgr2, c_dt2; solver = :gauss_seidel, n_sweeps = 2000)
+            solve_implicit_velocity_stage_2d!(o2, f2_star, fields2, pool2, grid2, basis, mgr2, c_dt2)
+            @test rel(o2, r2) < 1.0e-12
+        end
+    end
+
     @testset "IMEX ARS(2,2,2) and ARS(4,4,3) Steppers & Mass Conservation" begin
         backend = CPU()
         grid, pool, fields, mgr = create_dense_grid_1d3v(
