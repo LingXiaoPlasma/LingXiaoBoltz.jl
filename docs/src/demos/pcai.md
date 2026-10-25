@@ -26,18 +26,22 @@ In hybrid units ($v_A = \Omega_{ci} = d_i = m_i = 1$, $n_0 = B_0 = 1$) this is
 $T_\parallel = 0.5$, $T_\perp = 1.5$. The simulation box holds exactly one wavelength, so a single
 Fourier mode is measured.
 
-This is the FLEKS `tests/pcai` configuration; the two runs differ only in the seed and the time step:
+This is the FLEKS `tests/pcai` configuration:
 
 | | FLEKS | this demo |
 | :--- | :--- | :--- |
 | $\beta_\parallel$, $T_\perp/T_\parallel$, $kd_i$ | 1, 3, 2π/10.5 | 1, 3, 2π/10.5 |
+| $T_e$ | $T_\parallel = 54.2$ eV (adiabatic) | 0 (isothermal) |
 | $\Delta t\,\Omega_{ci}$ | 0.01 | 0.02 |
-| seed | particle noise, $\approx 10^{-2}$ (600 particles/cell) | explicit eigenmode, $10^{-4}$ |
-| run length | $t\,\Omega_{ci} = 40$ | $t\,\Omega_{ci} = 90$ |
+| seed | particle noise, $\approx 10^{-2}$ (4000 particles/cell) | explicit eigenmode, $10^{-4}$ |
+| run length | $t\,\Omega_{ci} = 80$ | $t\,\Omega_{ci} = 90$ |
 
-That seed difference is what sets the time axis: 1e-4 is two e-foldings ($28\,\Omega_{ci}^{-1}$)
-below the PIC noise floor, so the FLEKS run is already saturated at $t=40$ while the same
-instant here is still linear. The demo therefore runs to $t = 90$ to reach and pass saturation.
+The seed sets the time axis: $10^{-4}$ is two e-foldings ($28\,\Omega_{ci}^{-1}$) below the PIC
+noise floor, so FLEKS saturates near $t = 40$ while the same instant here is still linear. The demo
+therefore runs to $t = 90$ to reach and pass saturation. The electron temperature makes no
+difference here — a parallel-propagating transverse mode is nearly incompressible, so the pressure
+term in Ohm's law is never exercised (verified: $T_e = 0$ and $T_e = 0.5$ give the same answer to
+five digits).
 
 **Why the seed is not just a magnetic perturbation.** FLEKS seeds this mode from particle noise
 (`frac = 0`); a Vlasov code has none. Seeding only $\delta\mathbf B_\perp$ also excites the stable
@@ -121,33 +125,47 @@ the growth is the physical instability and not a numerical artefact.
 
 ## 5. Why the anisotropy stops at 2.6
 
-The linear solver says this plasma is unstable for any $T_\perp/T_\parallel > 1.80$ at
-$kd_i = 0.598$, so a naive expectation is that the run relaxes all the way to 2. The demo does not:
+The linear solver puts marginal stability at $T_\perp/T_\parallel = 1.80$ for this $k$
+(`PlasmaBO`; FLEKS's `PARAM.in` quotes the equivalent criterion $P_\perp/P_\parallel - 1 \sim
+S/\beta_\parallel^{0.4} \approx 1$, i.e. $A \approx 2$). The plasma is therefore still linearly
+unstable at the end of the run, yet the relaxation stalls at 2.6. We tested every candidate we
+could think of; the saturation is **robust**:
 
-- the wave saturates at $\delta B_\perp/B_0 \approx 7\,\%$, consistent with the trapping estimate
-  $\delta B/B_0 \sim (\gamma/kv_\perp)^2 \approx 0.04$–$0.07$, and then decays slightly;
-- the anisotropy bottoms out at 2.60 and rebounds to 2.69, still far above marginal.
+| Variation | Peak $\lvert\delta B_\perp\rvert/B_0$ | min $T_\perp/T_\parallel$ |
+| :--- | :--- | :--- |
+| baseline: seed $10^{-4}$, $N_v=(16,10,10)$, $P=3$ | 0.075 ($t = 53$) | 2.603 |
+| seed $10^{-2}$ (the FLEKS noise level) | 0.077 ($t = 24$) | 2.604 |
+| $N_v = (24,16,16)$ (2.4× the phase-space points) | 0.073 ($t = 52$) | 2.634 |
+| $P = 4$ (higher order in velocity space) | 0.080 ($t = 24$) | 2.625 |
+| $T_e = T_\parallel = 0.5$ (the FLEKS electron temperature) | 0.077 ($t = 24$) | 2.604 |
 
-This is **not** a velocity-resolution artefact: repeating the run with $N_v = (24,16,16)$
-(2.4× the phase-space points) gives the same peak ($7.3\times10^{-2}$ at $t = 52$) and the same
-minimum anisotropy (2.63). It is also not a missing wave spectrum: the box admits only harmonics of
-the fundamental ($k = 2, 3, \ldots$ times $2\pi/10.5$), which are stable at this anisotropy, so a
-broadband seed has nothing extra to grow into.
+So the stalled relaxation is a property of the converged solution, not of the seed, the velocity
+resolution, the polynomial order, the electron closure, or dissipation: at $P = 4$ the total energy
+is conserved to better than **0.1 %** over the whole run, and the anisotropy still stops at 2.6.
+The seed only shifts the time axis — a $10^{-2}$ seed saturates at $t \approx 24$ instead of
+$t \approx 53$, as expected for two extra e-foldings.
 
-What is left is the single-mode saturation mechanism itself. Growth is driven by the local
-gradient of $f$ at the cyclotron resonance, not by the global $T_\perp/T_\parallel$; once that
-region is flattened the mode stops growing, while the bulk of the distribution is only weakly
-scattered. The global anisotropy therefore stays high on the timescale of this run. FLEKS's figure
-reaches $\approx 2$, which likely reflects its longer post-saturation history in units of the
-scattering time (their noise seed means saturation happens near $t \approx 25$, leaving 15
-$\Omega_{ci}^{-1}$ of relaxation inside the same $t_{\max}$). Settling this quantitatively — the
-scattering time, and whether a longer run continues to 1.8 — is a study of its own and is not
-claimed here.
+Two further candidates are ruled out by the linear solver: the harmonics $k = 2, 3, \ldots$
+($kd_i = 1.20, 1.80, \ldots$) are **stable** at this anisotropy, so a broadband or noisy seed has
+no second unstable mode to grow into, and the electron pressure term is negligible because a
+parallel-propagating transverse mode is nearly incompressible (hence $T_e = 0$ and
+$T_e = T_\parallel$ give the same answer).
 
-**What this demo does validate** is therefore the linear stage: panels (b) and (d) show a clean
+What is left is the single-mode saturation mechanism: growth is controlled by the local gradient of
+$f$ at the cyclotron resonance, not by the global $T_\perp/T_\parallel$, so once that region is
+flattened the mode stops, while the bulk of the distribution is only weakly scattered. That is a
+plausible reading, but **not** something this demo establishes.
+
+One discrepancy remains and is reported rather than explained: the FLEKS deck README states that the
+pressure anisotropy relaxes from 3.0 to $\approx 1.5$, which is *below* the marginal value its own
+criterion implies. The deck ships no run output, so we cannot tell whether that number comes from a
+different configuration, a different diagnostic, or a longer run — and we do **not** reproduce it
+with the documented parameters.
+
+**What this demo validates** is therefore the linear stage: panels (b) and (d) show a clean
 exponential at $0.155\,\Omega_{ci}^{-1}$ against the $0.1621$ theory over three decades of
-amplitude, with left-hand polarisation and 1.3 % energy conservation. That is also what the CI gate
-(`M82 pcai`) asserts.
+amplitude, with left-hand polarisation. That is also what the CI gate (`M82 pcai`) asserts. The
+saturated state is shown for completeness, with the caveats above.
 
 ## 6. Reproducing
 

@@ -36,6 +36,8 @@ eigenmode.
 function setup_pcai_demo(;
         Nx::Integer = 8,
         Nv::NTuple{3, Integer} = (16, 10, 10),
+        P::Integer = 3,
+        Te::Real = 0.0,
         beta_par::Real = 1.0,
         anisotropy::Real = 3.0,
         kd::Real = 2π / 10.5,
@@ -52,8 +54,8 @@ function setup_pcai_demo(;
         dim = 1, Nx = Nx, Nv = Nv,
         x_bounds = (0.0, L),
         v_bounds = ((-3.0, 3.0), (-5.0, 5.0), (-5.0, 5.0)),
-        Bx = 1.0, Te = 0.0,
-        P = 3, FT = FT, FTF = FT,
+        Bx = 1.0, Te = Float64(Te),
+        P = P, FT = FT, FTF = FT,
         periodic_x = true, periodic_v = false
     )
 
@@ -106,7 +108,10 @@ function setup_pcai_demo(;
     end
 
     compute_moments!(sim.fields, sim.pool, sim.basis, sim.grid, sim.mgr.n_active)
-    compute_ohm_electric_field!(sim.fields, sim.basis, sim.grid.dx_inv; Te = 0.0, periodic = true)
+    compute_ohm_electric_field!(
+        sim.fields, sim.basis, sim.grid.dx_inv;
+        Te = Float64(Te), periodic = true
+    )
     return sim
 end
 
