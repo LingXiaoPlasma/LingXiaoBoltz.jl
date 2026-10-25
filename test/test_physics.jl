@@ -26,6 +26,7 @@ include(joinpath(PHYS_DIR, "harness.jl"))
 include(joinpath(PHYS_DIR, "manifest.jl"))
 include(joinpath(PHYS_DIR, "reference.jl"))
 include(joinpath(PHYS_DIR, "deck_iaw.jl"))
+include(joinpath(PHYS_DIR, "deck_pcai.jl"))
 
 @testset "Physics decks (Phase 16)" begin
     @testset "M80 deck harness" begin
@@ -120,5 +121,42 @@ include(joinpath(PHYS_DIR, "deck_iaw.jl"))
             "  ω_kin/ω_cold = ", round(ratio, digits = 4),
             "  γ_kin/ω = ", round(f.gamma / f.omega, digits = 5),
         )
+    end
+
+    @testset "M82 pcai: proton cyclotron anisotropy instability" begin
+        ref = PCAI_DECK
+        res = run_pcai(; t_end = 30.0)
+        h = res.hist
+        ts = [x.t for x in h]
+        bperp = [hypot(x.ap, x.am) for x in h]
+        f = fit_mode(ts, complex.(bperp, 0.0); t1 = 6.0, t2 = 28.0)
+
+        # (a) growth rate against the PlasmaBO / FLEKS value
+        gamma_ref = ref.reference.gamma_over_omegaci
+        @test isapprox(f.gamma, gamma_ref; rtol = ref.tol.gamma_rel)
+        @test f.r2_amp >= ref.tol.r2_min
+        @test bperp[end] / bperp[1] >= ref.tol.amp_growth_min
+        println(
+            "  pcai: γ/Ω_ci = ", round(f.gamma, digits = 4), " (ref ",
+            round(gamma_ref, digits = 4), "), r² = ", round(f.r2_amp, digits = 4),
+            ", growth ×", round(bperp[end] / bperp[1], digits = 1),
+        )
+
+        # (b) left-hand polarisation only
+        @test h[end].am / h[end].ap <= ref.tol.helicity_max
+
+        # (c) the wave energy comes out of T_⊥; total energy is conserved
+        @test res.diag1.T_perp < res.diag0.T_perp
+        @test isapprox(res.diag1.T_par, res.diag0.T_par; rtol = 0.02)
+        @test abs(res.budget1.E_tot / res.budget0.E_tot - 1) <= ref.tol.energy_rel
+        @test h[end].ap / res.sim.grid.Bx < 0.3   # still linear at the end
+
+        # (d) isotropic control: same seed, no instability
+        res_iso = run_pcai(; isotropic = true, t_end = 30.0)
+        h_iso = res_iso.hist
+        growth_iso = hypot(h_iso[end].ap, h_iso[end].am) /
+            hypot(h_iso[1].ap, h_iso[1].am)
+        @test growth_iso <= ref.tol.control_growth_max
+        println("  pcai isotropic control: growth ×", round(growth_iso, digits = 2))
     end
 end
