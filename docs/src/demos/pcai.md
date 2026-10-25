@@ -93,7 +93,7 @@ slope $\gamma/\Omega_{ci} = 0.1621$ anchored at $t = 0$.*
 | linear-window fit (deck, $t \in [6,28]$) | $0.1547$ |
 | linear theory | $0.1621$ |
 | $T_\perp/T_\parallel$, initial → final | 2.999 → 2.895 |
-| left/right polarisation amplitude ratio | $<10^{-13}$ (pure left-hand mode) |
+| polarisation | left-hand only (right-hand amplitude at round-off) |
 | grid | $N_x = 8$, $N_v = (16,10,10)$, $P = 3$ |
 | cost | ≈ 1.5 min on one core |
 
