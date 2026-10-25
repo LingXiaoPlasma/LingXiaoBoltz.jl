@@ -37,7 +37,7 @@ Two-panel ion acoustic wave figure, following the FLEKS `plotsIAW_evolution.jl` 
 decay rate and the FLEKS/Hybrid-VPIC reference rate.
 """
 function plot_demo_iaw(res, output_png::String)
-    fig = Figure(size = (980, 760), fontsize = 14)
+    fig = Figure(size = (1000, 600), fontsize = 14)
 
     # (a) space-time density perturbation.
     field = hcat(res.dn...)                       # (n_x, n_t)
@@ -79,7 +79,7 @@ function plot_demo_iaw(res, output_png::String)
         color = :crimson, linestyle = :dot, linewidth = 2.2,
         label = "FLEKS/Hybrid-VPIC: γ = $(res.gamma_ref)"
     )
-    axislegend(ax2, position = :rb, framevisible = true)
+    axislegend(ax2, position = :rt, framevisible = true)
 
     fig[0, :] = Label(
         fig,
@@ -90,6 +90,26 @@ function plot_demo_iaw(res, output_png::String)
     mkpath(dirname(output_png))
     save(output_png, fig, px_per_unit = 2)
     return output_png
+end
+
+"""
+    _linear_overlay!(ax, t, y, gamma; label)
+
+Exponential through the first sample, drawn only while it stays below three times the data
+peak. Past saturation the linear-theory line would otherwise set the axis limits and squash
+the saturated data into a corner.
+"""
+function _linear_overlay!(ax, t, y, gamma; label = "")
+    theory = y[1] .* exp.(gamma .* t)
+    cap = 3 * maximum(y)
+    idx = findall(<=(cap), theory)
+    isempty(idx) && return nothing
+    mask = t .<= t[idx[end]]
+    lines!(
+        ax, t[mask], theory[mask],
+        color = :black, linestyle = :dash, linewidth = 1.8, label = label
+    )
+    return nothing
 end
 
 """
@@ -121,11 +141,7 @@ function plot_demo_pcai(res, output_png::String)
         xlabel = "t [Ω_ci⁻¹]", ylabel = "|δUᵢ| / v_A", yscale = log10
     )
     lines!(ax2, res.t, res.dU, color = :navy, linewidth = 2.2, label = "VlasovDG")
-    lines!(
-        ax2, res.t, res.dU[1] .* exp.(res.gamma_ref .* res.t),
-        color = :black, linestyle = :dash, linewidth = 1.8,
-        label = "theory: γ = $(res.gamma_ref)"
-    )
+    _linear_overlay!(ax2, res.t, res.dU, res.gamma_ref; label = "linear theory: γ = $(res.gamma_ref)")
     axislegend(ax2, position = :rb)
 
     # (c) pressure anisotropy.
@@ -142,10 +158,10 @@ function plot_demo_pcai(res, output_png::String)
         label = "initial 3.0"
     )
     hlines!(
-        ax3, [1.0], color = :gray, linestyle = :dash, linewidth = 1.0,
-        label = "isotropic"
+        ax3, [1.8], color = :gray, linestyle = :dash, linewidth = 1.2,
+        label = "marginal 1.80 (PlasmaBO)"
     )
-    axislegend(ax3, position = :lb)
+    axislegend(ax3, position = :lb, framevisible = true)
 
     # (d) transverse magnetic field.
     ax4 = Axis(
@@ -153,11 +169,7 @@ function plot_demo_pcai(res, output_png::String)
         xlabel = "t [Ω_ci⁻¹]", ylabel = "|δB⊥| / B₀", yscale = log10
     )
     lines!(ax4, res.t, res.dB, color = :seagreen, linewidth = 2.2, label = "VlasovDG")
-    lines!(
-        ax4, res.t, res.dB[1] .* exp.(res.gamma_ref .* res.t),
-        color = :black, linestyle = :dash, linewidth = 1.8,
-        label = "theory: γ = $(res.gamma_ref)"
-    )
+    _linear_overlay!(ax4, res.t, res.dB, res.gamma_ref; label = "linear theory: γ = $(res.gamma_ref)")
     axislegend(ax4, position = :rb)
 
     fig[0, :] = Label(

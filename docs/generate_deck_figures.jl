@@ -43,14 +43,16 @@ println("  ✓ Successfully generated: ", out_iaw)
 # ----------------------------------------------------------------------------
 # 2. Proton cyclotron anisotropy instability (Bi-Maxwellian, β∥ = 1, T⊥/T∥ = 3)
 # ----------------------------------------------------------------------------
-println("\n[2/2] Proton cyclotron anisotropy demo (2000 steps, t = 40)...")
+println("\n[2/2] Proton cyclotron anisotropy demo (4500 steps, t = 90, saturated by t ≈ 52)...")
 include(joinpath(@__DIR__, "..", "examples", "demo_pcai.jl"))
-res_pcai = run_demo_pcai(; n_steps = 2000)
+res_pcai = run_demo_pcai(; n_steps = 4500)
 out_pcai = joinpath(FIGURES_DIR, "fig_demo_pcai.png")
+ipk = argmax(res_pcai.dB)
 println(
-    "  |δB⊥|: ", round(res_pcai.dB[1], sigdigits = 3), " → ",
-    round(res_pcai.dB[end], sigdigits = 3),
-    ";  T⊥/T∥: ", round(res_pcai.aniso[1], digits = 3), " → ",
+    "  |δB⊥| peaks at ", round(res_pcai.dB[ipk], sigdigits = 3),
+    " (t = ", round(res_pcai.t[ipk], digits = 1), ");  T⊥/T∥: ",
+    round(res_pcai.aniso[1], digits = 3), " → min ",
+    round(minimum(res_pcai.aniso), digits = 3), " → ",
     round(res_pcai.aniso[end], digits = 3)
 )
 println("  Rendering fig_demo_pcai.png with CairoMakie...")
@@ -65,7 +67,7 @@ const DECK_FIGURE_SOURCES = Dict(
         ["examples/demo_iaw.jl"], "run_demo_iaw(n_steps = 2500)",
     ),
     "fig_demo_pcai" => (
-        ["examples/demo_pcai.jl"], "run_demo_pcai(n_steps = 2000)",
+        ["examples/demo_pcai.jl"], "run_demo_pcai(n_steps = 4500)",
     ),
 )
 

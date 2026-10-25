@@ -150,14 +150,15 @@ function _temperatures(sim)
 end
 
 """
-    run_demo_pcai(; n_steps=2000, dt=0.02, sample_every=25, kwargs...)
+    run_demo_pcai(; n_steps=4500, dt=0.02, sample_every=50, kwargs...)
 
-Advance the PCAI and collect the four FLEKS diagnostics.
+Advance the PCAI and collect the four FLEKS diagnostics. The default `t = 90` covers the
+exponential phase, saturation at `t ≈ 50`, and about 40 `Ω_ci^-1` of the saturated state.
 """
 function run_demo_pcai(;
-        n_steps::Integer = example_steps(2000),
+        n_steps::Integer = example_steps(4500),
         dt::Real = 0.02,
-        sample_every::Integer = 25,
+        sample_every::Integer = 50,
         kwargs...
     )
     sim = setup_pcai_demo(; kwargs...)
@@ -186,7 +187,14 @@ function run_demo_pcai(;
         )
         t = _temperatures(sim)
         dB = _rms(fields.By, basis, grid)
-        (; uy = uloc, dU = dU, aniso = t.T_perp / t.T_par, dB = dB)
+        budget = compute_energy_partition(
+            fields, sim.pool, basis, grid, sim.mgr;
+            Te = Float64(get(sim.metadata, "Te", 0.0))
+        )
+        (;
+            uy = uloc, dU = dU, aniso = t.T_perp / t.T_par, dB = dB,
+            T_par = t.T_par, T_perp = t.T_perp, E_tot = budget.E_tot,
+        )
     end
 
     times = Float64[0.0]
@@ -194,12 +202,18 @@ function run_demo_pcai(;
     dU_hist = Float64[]
     aniso = Float64[]
     dB_hist = Float64[]
+    Tpar_hist = Float64[]
+    Tperp_hist = Float64[]
+    Etot_hist = Float64[]
 
     s0 = sample()
     push!(uy_profile, s0.uy)
     push!(dU_hist, s0.dU)
     push!(aniso, s0.aniso)
     push!(dB_hist, s0.dB)
+    push!(Tpar_hist, s0.T_par)
+    push!(Tperp_hist, s0.T_perp)
+    push!(Etot_hist, s0.E_tot)
 
     for s in 1:n_steps
         step!(sim; dt = dt, apply_limiter = false)
@@ -210,6 +224,9 @@ function run_demo_pcai(;
             push!(dU_hist, sm.dU)
             push!(aniso, sm.aniso)
             push!(dB_hist, sm.dB)
+            push!(Tpar_hist, sm.T_par)
+            push!(Tperp_hist, sm.T_perp)
+            push!(Etot_hist, sm.E_tot)
         end
     end
 
@@ -217,6 +234,7 @@ function run_demo_pcai(;
     return (;
         sim = sim, x = xs, t = times, uy = uy_profile,
         dU = dU_hist, aniso = aniso, dB = dB_hist,
+        T_par = Tpar_hist, T_perp = Tperp_hist, E_tot = Etot_hist,
         gamma_ref = 0.1621, omega_ref = 0.5805,
         t_final = sim.t,
     )
