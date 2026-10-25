@@ -218,6 +218,10 @@ using VlasovDG
         include("test_temporal_convergence.jl")
     end
 
+    @testset "Physics Decks (Phase 16)" begin
+        include("test_physics.jl")
+    end
+
     @testset "Documentation Integrity" begin
         include("test_docs.jl")
     end
