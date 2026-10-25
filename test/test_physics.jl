@@ -25,6 +25,7 @@ const PHYS_DIR = joinpath(@__DIR__, "physics")
 include(joinpath(PHYS_DIR, "harness.jl"))
 include(joinpath(PHYS_DIR, "manifest.jl"))
 include(joinpath(PHYS_DIR, "reference.jl"))
+include(joinpath(PHYS_DIR, "deck_iaw.jl"))
 
 @testset "Physics decks (Phase 16)" begin
     @testset "M80 deck harness" begin
@@ -80,5 +81,44 @@ include(joinpath(PHYS_DIR, "reference.jl"))
         @test isapprox(root.gamma, PCAI_DECK.reference.gamma_over_omegaci; rtol = 1.0e-2)
         @test isapprox(root.omega, PCAI_DECK.reference.omega_over_omegaci; rtol = 2.0e-2)
         @test isapprox(root.gamma, 0.162; rtol = 0.02)   # FLEKS deck README
+    end
+
+    @testset "M81 iaw: ion acoustic wave" begin
+        ref = IAW_DECK
+
+        # (a) cold-ion limit: ω → k c_s with c_s = √T_e
+        res_cold = run_iaw(; Te = ref.Te, Ti = ref.Ti_cold, t_end = 24.0)
+        hc = res_cold.hist
+        Ac = [complex(x.n_amp * cos(x.n_phase), x.n_amp * sin(x.n_phase)) for x in hc]
+        fc = fit_mode([x.t for x in hc], Ac; t1 = 4.0, t2 = 23.0)
+        kcs = ref.kd * sqrt(ref.Te)
+        @test isapprox(fc.omega / kcs, 1.0; atol = ref.tol.omega_cold)
+
+        # (b) finite T_i: kinetic frequency upshift, still damped
+        res = run_iaw(; Te = ref.Te, Ti = ref.Ti, t_end = 24.0)
+        h = res.hist
+        A = [complex(x.n_amp * cos(x.n_phase), x.n_amp * sin(x.n_phase)) for x in h]
+        f = fit_mode([x.t for x in h], A; t1 = 4.0, t2 = 23.0)
+        ratio = f.omega / fc.omega
+        @test ref.tol.omega_shift[1] <= ratio <= ref.tol.omega_shift[2]
+        @test f.gamma <= 0.02 * f.omega          # no exponential growth
+        @test abs(f.gamma) / f.omega <= ref.tol.gamma_max
+
+        # (c) boundedness and conservation
+        @test maximum(abs, res.sim.fields.n .- 1.0) <= 3 * ref.amp
+        box = res.spec.x_bounds[2] - res.spec.x_bounds[1]
+        m1 = compute_total_mass(res.sim.pool, res.sim.basis, res.sim.grid, res.sim.mgr)
+        # Measured 2.5e-9 over 1200 steps: the open velocity boundary leaks a
+        # little, not round-off. Gate an order of magnitude above it.
+        @test abs(m1 / box - 1) < 1.0e-7
+        e0 = energy_budget(res_cold.sim)
+        e1 = energy_budget(res.sim)
+        @test isfinite(e0.E_tot) && isfinite(e1.E_tot)
+
+        println(
+            "  iaw: ω_cold/(k c_s) = ", round(fc.omega / kcs, digits = 4),
+            "  ω_kin/ω_cold = ", round(ratio, digits = 4),
+            "  γ_kin/ω = ", round(f.gamma / f.omega, digits = 5),
+        )
     end
 end
