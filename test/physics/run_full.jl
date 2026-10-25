@@ -8,7 +8,7 @@
 # suite runs the `ci` tier); the weekly `physics-full` CI job executes this file.
 # ==============================================================================
 
-ENV["VLASOVDG_PHYSICS_TIER"] = "full"
+ENV["VLASOVDG_PHYSICS_TIER"] = get(ENV, "VLASOVDG_PHYSICS_TIER", "full")
 
 using VlasovDG
 using KernelAbstractions
