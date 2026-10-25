@@ -24,6 +24,20 @@ const REGENERATE_COMMAND =
     "julia --project=docs/ docs/generate_figures.jl && " *
     "julia --project=docs/ docs/generate_capability_figures.jl"
 
+const REGENERATE_DECK_COMMAND = "julia --project=docs/ docs/generate_deck_figures.jl"
+
+"""
+    regenerate_hint(entry) -> String
+
+The command that regenerates *this* figure. The deck figures come from their own generator, so
+regenerating "all figures" would be unnecessary work for them.
+"""
+function regenerate_hint(entry)
+    sources = Vector{String}(entry["sources"])
+    any(s -> occursin("generate_deck_figures", s), sources) && return REGENERATE_DECK_COMMAND
+    return REGENERATE_COMMAND
+end
+
 """
     declared_pngs() -> Vector{String}
 
@@ -54,7 +68,7 @@ function check_figures()
 
         if !isfile(png)
             push!(problems, "$name: manifest entry exists but $(relpath(png, REPO_ROOT)) is " *
-                            "missing — run: $REGENERATE_COMMAND")
+                            "missing — run: $(regenerate_hint(entry))")
             continue
         end
 
@@ -76,7 +90,7 @@ function check_figures()
                        if !isfile(repo_path(s)) || source_sha(repo_path(s)) != get(recorded, s, "")]
             detail = isempty(changed) ? join(sources, ", ") : join(changed, ", ")
             push!(problems, "$name: stale — its inputs changed since it was generated " *
-                            "($detail). Re-run: $REGENERATE_COMMAND")
+                            "($detail). Re-run: $(regenerate_hint(entry))")
         end
     end
 

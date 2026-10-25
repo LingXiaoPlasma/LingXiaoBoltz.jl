@@ -14,6 +14,7 @@ if get(ENV, "GENERATE_DOCS_FIGURES", "false") == "true"
     @info "GENERATE_DOCS_FIGURES=true: regenerating documentation figures with CairoMakie..."
     include(joinpath(@__DIR__, "generate_figures.jl"))
     include(joinpath(@__DIR__, "generate_capability_figures.jl"))
+    include(joinpath(@__DIR__, "generate_deck_figures.jl"))
 end
 
 figures_dir = joinpath(@__DIR__, "src", "assets", "figures")
@@ -49,6 +50,8 @@ makedocs(;
             "GEM Magnetic Reconnection" => "demos/gem_reconnection.md",
             "Kinetic Landau Damping" => "demos/landau_damping.md",
             "Two-Stream Instability" => "demos/two_stream.md",
+            "Ion Acoustic Wave (Hybrid)" => "demos/iaw.md",
+            "Proton Cyclotron Anisotropy Instability" => "demos/pcai.md",
             "2D Collisionless Bow Shock" => "demos/bow_shock.md",
             "3D Lunar Wake" => "demos/lunar_wake_3d.md",
             "3D Mini-Magnetosphere" => "demos/mini_magnetosphere_3d.md",

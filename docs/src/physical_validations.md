@@ -123,3 +123,29 @@ and each is re-measured on every CI run.
 
 The full reproduction table, including the performance numbers, is in
 [Numerical Verification](numerical_verification.md) §8.
+
+---
+
+## 6. Phase 16 hybrid physics decks
+
+Phases 1–15 verified the *numerics* (order, conservation, fingerprints) and the *global* physics
+(reconnection, shocks, magnetospheres). Phase 16 adds decks that measure **one term of the
+generalized Ohm's law at a time** against linear theory, in the spirit of the FLEKS hybrid-PIC
+regression suite:
+
+| Deck | What it isolates | Reference | Measured | Source |
+| :--- | :--- | :--- | :--- | :--- |
+| [`iaw`](demos/iaw.md) | Electron pressure gradient (bipolar field) with $\mathbf B = 0$, kinetic-ion Landau damping | FLEKS/Hybrid-VPIC $\gamma = -0.0932$ | $\gamma = -0.0905$ (2.9 %) | `test/physics/deck_iaw.jl` |
+| `iaw` dispersion | Same term, weak-damping regime | $\omega \to kc_s$, kinetic upshift | $\omega/(kc_s) = 1.020 \to 1.13$ | `test/physics/deck_iaw.jl` |
+| [`pcai`](demos/pcai.md) | Anisotropic ion kinetics + Hall term at $kd_i = 0.6$ | PlasmaBO/FLEKS $\gamma/\Omega_{ci} = 0.1621$ | $0.1547$ (4.6 %) | `test/physics/deck_pcai.jl` |
+| `pcai` control | No instability without anisotropy | growth $\le 3\times$ | $0.28\times$ | `test/physics/deck_pcai.jl` |
+| harness | SI↔hybrid unit translation used by every deck | FLEKS $\gamma/\Omega_{ci} = 0.162$ | $0.1621$ | `test/physics/reference.jl` |
+
+Two things the decks established that the qualitative demos could not:
+
+- the Zhang–Shu limiter is **not neutral for a smooth Maxwellian** (+31 % kinetic energy on an
+  isotropic $\beta_\parallel = 1$ equilibrium at $P = 3$, +4.5 % with it off), so the linear decks
+  run with `apply_limiter = false`;
+- ion Landau damping at $c_s/v_{thi} \gg 1$ is **below the velocity-resolution floor** of the CI
+  budget; the `iaw` deck therefore gates the dispersion relation and stability rather than a
+  rate that would mostly be numerical dissipation.

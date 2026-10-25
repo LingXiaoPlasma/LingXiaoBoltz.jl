@@ -1,0 +1,238 @@
+# VlasovDG.jl Demonstration: Proton Cyclotron Anisotropy Instability (PCAI)
+#
+# Physics: a uniform proton plasma with a Bi-Maxwellian velocity distribution,
+# T_perp/T_parallel = 3, beta_parallel = 1, in a guide field B0 x-hat. The
+# parallel-propagating electromagnetic ion-cyclotron (left-hand) mode is unstable
+# and grows at gamma/Omega_ci = 0.162, converting perpendicular ion thermal
+# energy into wave magnetic energy. The electrons are cold and enter only through
+# the Ohm law.
+#
+# Parameters follow the FLEKS deck `tests/pcai` (beta_parallel = 1,
+# T_perp/T_parallel = 3, k d_i = 2*pi/10.5), whose reference growth rate comes
+# from *Key Notes in Plasma Physics* section 30.8.1 and is reproduced by the
+# kinetic dispersion solver PlasmaBO at these parameters.
+#
+# FLEKS seeds this mode from particle noise; a Vlasov code has none, so the
+# eigenmode is seeded explicitly at delta-B_perp/B0 = 1e-4 together with the
+# ideal-Alfven velocity perturbation delta-u_perp = -delta-B_perp. Seeding only B
+# also excites the stable whistler branch at the same k, and |delta-B| becomes a
+# beat instead of an exponential.
+#
+# Observables (the four panels of the FLEKS diagnostic figure):
+#  (a) u_y(x, t),  (b) |U_i|(t),  (c) P_perp/P_parallel(t),  (d) |B_perp|(t).
+
+include(joinpath(@__DIR__, "example_utils.jl"))
+
+using VlasovDG
+using KernelAbstractions
+
+"""
+    setup_pcai_demo(; Nx=8, Nv=(16,10,10), beta_par=1.0, anisotropy=3.0,
+                      kd=2π/10.5, amp=1e-4, handedness=1)
+
+Configure the `Simulation` for the PCAI demo and seed the left-hand ion-cyclotron
+eigenmode.
+"""
+function setup_pcai_demo(;
+        Nx::Integer = 8,
+        Nv::NTuple{3, Integer} = (16, 10, 10),
+        beta_par::Real = 1.0,
+        anisotropy::Real = 3.0,
+        kd::Real = 2π / 10.5,
+        amp::Real = 1.0e-4,
+        handedness::Int = 1,
+        FT::Type = Float64
+    )
+    L = 2π / kd
+    t_par = Float64(beta_par) / 2
+    t_perp = t_par * Float64(anisotropy)
+
+    sim = Simulation(
+        CPU();
+        dim = 1, Nx = Nx, Nv = Nv,
+        x_bounds = (0.0, L),
+        v_bounds = ((-3.0, 3.0), (-5.0, 5.0), (-5.0, 5.0)),
+        Bx = 1.0, Te = 0.0,
+        P = 3, FT = FT, FTF = FT,
+        periodic_x = true, periodic_v = false
+    )
+
+    (; grid, basis, pool, mgr) = sim
+    ξ = basis.ξ
+    P = length(ξ)
+    vol = grid.dv[1] * grid.dv[2] * grid.dv[3] / 8
+    coords = Array(pool.block_coords)
+
+    shape(vx, vy, vz) = exp(-(vx^2 / (2 * t_par) + (vy^2 + vz^2) / (2 * t_perp)))
+
+    # Normalisation on one spatial element (each element carries a velocity grid).
+    norm_v = 0.0
+    for b in 1:mgr.n_active
+        coords[1, b] == 1 || continue
+        ivx, ivy, ivz = coords[2, b], coords[3, b], coords[4, b]
+        for δ in 1:P, γ in 1:P, β in 1:P
+            vx = grid.vmin[1] + grid.dv[1] * ((ivx - 1) + 0.5 * (ξ[β] + 1))
+            vy = grid.vmin[2] + grid.dv[2] * ((ivy - 1) + 0.5 * (ξ[γ] + 1))
+            vz = grid.vmin[3] + grid.dv[3] * ((ivz - 1) + 0.5 * (ξ[δ] + 1))
+            norm_v += basis.w[β] * basis.w[γ] * basis.w[δ] * shape(vx, vy, vz)
+        end
+    end
+    norm_v *= vol
+
+    # Bi-Maxwellian with the circularly polarised transverse drift of the
+    # eigenmode, f = g_par(vx) g_perp(v_y - u_y, v_z - u_z).
+    for b in 1:mgr.n_active
+        ix = coords[1, b]
+        ivx, ivy, ivz = coords[2, b], coords[3, b], coords[4, b]
+        for α in 1:P
+            x = grid.xmin + (ix - 1) * grid.dx + 0.5 * (ξ[α] + 1) * grid.dx
+            uy = -amp * cos(kd * x)
+            uz = -handedness * amp * sin(kd * x)
+            for δ in 1:P, γ in 1:P, β in 1:P
+                vx = grid.vmin[1] + grid.dv[1] * ((ivx - 1) + 0.5 * (ξ[β] + 1))
+                vy = grid.vmin[2] + grid.dv[2] * ((ivy - 1) + 0.5 * (ξ[γ] + 1))
+                vz = grid.vmin[3] + grid.dv[3] * ((ivz - 1) + 0.5 * (ξ[δ] + 1))
+                pool.f[β, γ, δ, α, b] = 1 / norm_v *
+                    exp(-(vx^2 / (2 * t_par) + ((vy - uy)^2 + (vz - uz)^2) / (2 * t_perp)))
+            end
+        end
+    end
+
+    # Circularly polarised seed: B_y = amp cos(kx), B_z = handedness * amp sin(kx).
+    for ix in 1:Nx, α in 1:P
+        x = grid.xmin + (ix - 1) * grid.dx + 0.5 * (ξ[α] + 1) * grid.dx
+        sim.fields.By[α, ix] = amp * cos(kd * x)
+        sim.fields.Bz[α, ix] = handedness * amp * sin(kd * x)
+    end
+
+    compute_moments!(sim.fields, sim.pool, sim.basis, sim.grid, sim.mgr.n_active)
+    compute_ohm_electric_field!(sim.fields, sim.basis, sim.grid.dx_inv; Te = 0.0, periodic = true)
+    return sim
+end
+
+"GLL-weighted spatial mean of a nodal field, `sqrt(<f²>)`."
+function _rms(field, basis, grid)
+    Nx = size(field, 2)
+    acc = 0.0
+    for ix in 1:Nx, α in eachindex(basis.ξ)
+        acc += 0.5 * grid.dx * basis.w[α] * field[α, ix]^2
+    end
+    return sqrt(acc / (Nx * grid.dx))
+end
+
+"Volume-averaged `(T_parallel, T_perp)` of the ion distribution."
+function _temperatures(sim)
+    (; grid, basis, pool, fields, mgr) = sim
+    ξ = basis.ξ
+    P = length(ξ)
+    vol = grid.dv[1] * grid.dv[2] * grid.dv[3] / 8
+    coords = Array(pool.block_coords)
+    m0, qpar, qperp = 0.0, 0.0, 0.0
+    for b in 1:mgr.n_active
+        ix = coords[1, b]
+        ivx, ivy, ivz = coords[2, b], coords[3, b], coords[4, b]
+        for α in 1:P
+            wx = 0.5 * grid.dx * basis.w[α]
+            ux, uy, uz = fields.ux[α, ix], fields.uy[α, ix], fields.uz[α, ix]
+            for δ in 1:P, γ in 1:P, β in 1:P
+                wt = wx * basis.w[β] * basis.w[γ] * basis.w[δ] * vol
+                vx = grid.vmin[1] + grid.dv[1] * ((ivx - 1) + 0.5 * (ξ[β] + 1))
+                vy = grid.vmin[2] + grid.dv[2] * ((ivy - 1) + 0.5 * (ξ[γ] + 1))
+                vz = grid.vmin[3] + grid.dv[3] * ((ivz - 1) + 0.5 * (ξ[δ] + 1))
+                f = pool.f[β, γ, δ, α, b]
+                m0 += wt * f
+                qpar += wt * f * (vx - ux)^2
+                qperp += 0.5 * wt * f * ((vy - uy)^2 + (vz - uz)^2)
+            end
+        end
+    end
+    return (; T_par = qpar / m0, T_perp = qperp / m0)
+end
+
+"""
+    run_demo_pcai(; n_steps=2000, dt=0.02, sample_every=25, kwargs...)
+
+Advance the PCAI and collect the four FLEKS diagnostics.
+"""
+function run_demo_pcai(;
+        n_steps::Integer = example_steps(2000),
+        dt::Real = 0.02,
+        sample_every::Integer = 25,
+        kwargs...
+    )
+    sim = setup_pcai_demo(; kwargs...)
+    (; grid, basis, fields) = sim
+    ξ = basis.ξ
+    P = length(ξ)
+    Nx = size(fields.n, 2)
+
+    xs = Float64[]
+    for ix in 1:Nx, α in 1:P
+        push!(xs, grid.xmin + (ix - 1) * grid.dx + 0.5 * (ξ[α] + 1) * grid.dx)
+    end
+
+    sample() = begin
+        ux, uy, uz = fields.ux, fields.uy, fields.uz
+        uloc = zeros(Float64, Nx * P)
+        for ix in 1:Nx, α in 1:P
+            uloc[(ix - 1) * P + α] = uy[α, ix]
+        end
+        dU = sqrt(
+            sum(
+                0.5 * grid.dx * basis.w[α] *
+                    (ux[α, ix]^2 + uy[α, ix]^2 + uz[α, ix]^2)
+                    for ix in 1:Nx, α in 1:P
+            ) / (Nx * grid.dx)
+        )
+        t = _temperatures(sim)
+        dB = _rms(fields.By, basis, grid)
+        (; uy = uloc, dU = dU, aniso = t.T_perp / t.T_par, dB = dB)
+    end
+
+    times = Float64[0.0]
+    uy_profile = Vector{Vector{Float64}}()
+    dU_hist = Float64[]
+    aniso = Float64[]
+    dB_hist = Float64[]
+
+    s0 = sample()
+    push!(uy_profile, s0.uy)
+    push!(dU_hist, s0.dU)
+    push!(aniso, s0.aniso)
+    push!(dB_hist, s0.dB)
+
+    for s in 1:n_steps
+        step!(sim; dt = dt, apply_limiter = false)
+        if s % sample_every == 0
+            push!(times, s * dt)
+            sm = sample()
+            push!(uy_profile, sm.uy)
+            push!(dU_hist, sm.dU)
+            push!(aniso, sm.aniso)
+            push!(dB_hist, sm.dB)
+        end
+    end
+
+    print_timer(stdout, sim.timer)
+    return (;
+        sim = sim, x = xs, t = times, uy = uy_profile,
+        dU = dU_hist, aniso = aniso, dB = dB_hist,
+        gamma_ref = 0.1621, omega_ref = 0.5805,
+        t_final = sim.t,
+    )
+end
+
+if abspath(PROGRAM_FILE) == @__FILE__
+    println("Running Proton Cyclotron Anisotropy Instability demonstration...")
+    res = run_demo_pcai()
+    println("Done! Propagated to t = $(round(res.t_final, digits = 2)).")
+    println(
+        "  |B_perp| grew from $(round(res.dB[1], sigdigits = 3)) ",
+        "to $(round(res.dB[end], sigdigits = 3))"
+    )
+    println(
+        "  T_perp/T_parallel relaxed from $(round(res.aniso[1], digits = 3)) ",
+        "to $(round(res.aniso[end], digits = 3))"
+    )
+    println("  theory: gamma/Omega_ci = $(res.gamma_ref)")
+end

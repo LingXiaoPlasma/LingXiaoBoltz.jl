@@ -65,6 +65,17 @@ sources_hash = "b792bb334962651401c13ff3687b2817fa0f2f4c4e74ccdfad3e595a7ef413a1
     "docs/plotting.jl" = "3af4a8a54854718be05fcd5b778dddbe6f4181b848ccbf40a4ef27d56516cd6f"
     "examples/demo_alfven_wave.jl" = "b01b268e9c4fb3c8c51afdb3559e1d408684ceebf49f457fbb129c635173f39b"
 
+[figures.fig_demo_iaw]
+params = "run_demo_iaw(n_steps = 2500)"
+png_sha = "b331e8db5a53ac5240d65ce2df68429fb1a47f32ba4b3cb56dd49c1d82418555"
+sources = ["examples/demo_iaw.jl", "docs/plotting_decks.jl", "docs/generate_deck_figures.jl"]
+sources_hash = "dbe73844411616089df12b34400cca89977d87983a19d64a33880cf4f61488ca"
+
+    [figures.fig_demo_iaw.source_shas]
+    "docs/generate_deck_figures.jl" = "941b19e5bd8434fdab586de8e0231a86843991d4153c4d37035d11d71d2935e3"
+    "docs/plotting_decks.jl" = "0fb4c017b52575499d8f9ba811031cb7ee34dbea9db38fa6104a2eda7f883715"
+    "examples/demo_iaw.jl" = "0be502cc661c0d0d11f5bfb17e7c251bdf98de018a5c59b3ee329f9ff56d1db0"
+
 [figures.fig_demo_landau_damping]
 params = "run_demo_landau_damping()"
 png_sha = "28600047f5bbc51e5ba7cd5ea1cae4620a3d744eb0e1ec8107d7e3fca2663c99"
@@ -86,6 +97,17 @@ sources_hash = "d8078bcd6dce74b3fdc640a7125b9a4a0682d20b6a9838e4f7373dc0f5a7609a
     "docs/generate_figures.jl" = "915ec0806632a5955b90cfa03ef77d29d18fab052993e9ccd20c4c85df33eb7f"
     "docs/plotting.jl" = "3af4a8a54854718be05fcd5b778dddbe6f4181b848ccbf40a4ef27d56516cd6f"
     "examples/demo_flow_past_obstacle_2d.jl" = "f79c0eca9392a67291c814032776a8fe53383a9390de069f8f824414543fd89f"
+
+[figures.fig_demo_pcai]
+params = "run_demo_pcai(n_steps = 2000)"
+png_sha = "48bea89ef914be36f445ba1d7cf22224626fd3501bb442e5d90b2dd4d1513f31"
+sources = ["examples/demo_pcai.jl", "docs/plotting_decks.jl", "docs/generate_deck_figures.jl"]
+sources_hash = "69bc2f333f65fd237486e793526e6a993b56bd354f4cacd9bfb511120d0b943f"
+
+    [figures.fig_demo_pcai.source_shas]
+    "docs/generate_deck_figures.jl" = "941b19e5bd8434fdab586de8e0231a86843991d4153c4d37035d11d71d2935e3"
+    "docs/plotting_decks.jl" = "0fb4c017b52575499d8f9ba811031cb7ee34dbea9db38fa6104a2eda7f883715"
+    "examples/demo_pcai.jl" = "9a198b4655736edb5148c0af8f0d006e232b2cbcf59e7205ae04bd06c1b74e7a"
 
 [figures.fig_demo_shock_tube]
 params = "run_demo_shock_tube(t_end = 0.2, dt = 0.005)"
@@ -176,5 +198,5 @@ sources_hash = "b45086e6c4072f12e46a93aa1263eaecd9ff836c875a769e85050e3b402987b3
     "examples/demo_multispecies_3d.jl" = "9e1b3a6a7f6c2784547c365d0ce478b178ceed2817b5ad72b2fb07155394cc75"
 [meta]
 fingerprints_sha = "0c40dd9bfb6a9ff4235d42022596d63e9e4d240832ccc2cd7432ab8a7a94ad71"
-generated_by = "docs/generate_capability_figures.jl"
-julia = "1.13.1"
+generated_by = "docs/generate_figures.jl + docs/generate_deck_figures.jl"
+julia = "1.13.2"
