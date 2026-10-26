@@ -271,15 +271,20 @@ compute_total_momentum(sim::Simulation; from_kinetic::Bool = false) =
 # ==============================================================================
 
 """
-    compute_energy_partition(fields, pool, basis, grid, mgr; Te=0.0, gamma_e=5/3)
-    compute_energy_partition(sim::Simulation; Te=nothing, gamma_e=5/3)
+    compute_energy_partition(fields, pool, basis, grid, mgr; Te=0.0, gamma_e=5/3, include_electric=true)
+    compute_energy_partition(sim::Simulation; Te=nothing, gamma_e=5/3, include_electric=true)
 
-Compute the exact global Hamiltonian energy partition:
+Compute the energy partition:
 - Kinetic ion energy: E_kin = ½ ∫∫ v² f d³v d^d x
 - Magnetic field energy: E_mag = ½ ∫ |B|² d^d x
 - Electric field energy: E_elec = ½ ∫ |E|² d^d x
 - Electron fluid thermal energy: E_fluid = ∫ Pe / (gamma_e - 1) d^d x = (Te / (gamma_e - 1)) ∫ n d^d x
-- Total energy: E_tot = E_kin + E_mag + E_elec + E_fluid
+- Total energy: E_tot = E_kin + E_mag + (include_electric ? E_elec : 0) + E_fluid
+
+`E_elec` is always returned for inspection, but is included in `E_tot` only when
+`include_electric = true`. For a hybrid-Darwin model, where the electric field is an
+Ohm-law constraint rather than an independently propagated electromagnetic energy
+degree of freedom, use `include_electric = false` when monitoring conservation.
 
 Returns NamedTuple: `(E_tot, E_kin, E_mag, E_elec, E_fluid)`.
 """
@@ -290,7 +295,8 @@ function compute_energy_partition(
         grid::PhaseGrid1D3V{FT},
         mgr::ManagerOrInt;
         Te::Real = 0.0,
-        gamma_e::Real = 5 / 3
+        gamma_e::Real = 5 / 3,
+        include_electric::Bool = true
     ) where {FT}
     Nx = size(fields.By, 2)
     w = basis.w
@@ -344,7 +350,7 @@ function compute_energy_partition(
 
     E_fluid = has_cgl ? (E_pe_par + E_pe_perp) :
         ((Te > 0.0) ? (Float64(Te) / (Float64(gamma_e) - 1.0)) * total_mass : 0.0)
-    E_tot = E_kin + E_mag + E_elec + E_fluid
+    E_tot = E_kin + E_mag + (include_electric ? E_elec : 0.0) + E_fluid
 
     return (
         E_tot = E_tot, E_kin = E_kin, E_mag = E_mag, E_elec = E_elec, E_fluid = E_fluid,
@@ -359,7 +365,8 @@ function compute_energy_partition(
         grid::PhaseGrid2D3V{FT},
         mgr::ManagerOrInt;
         Te::Real = 0.0,
-        gamma_e::Real = 5 / 3
+        gamma_e::Real = 5 / 3,
+        include_electric::Bool = true
     ) where {FT}
     Nx, Ny = size(fields.n, 3), size(fields.n, 4)
     w = basis.w
@@ -409,7 +416,7 @@ function compute_energy_partition(
 
     E_fluid = has_cgl ? (E_pe_par + E_pe_perp) :
         ((Te > 0.0) ? (Float64(Te) / (Float64(gamma_e) - 1.0)) * total_mass : 0.0)
-    E_tot = E_kin + E_mag + E_elec + E_fluid
+    E_tot = E_kin + E_mag + (include_electric ? E_elec : 0.0) + E_fluid
 
     return (
         E_tot = E_tot, E_kin = E_kin, E_mag = E_mag, E_elec = E_elec, E_fluid = E_fluid,
@@ -424,7 +431,8 @@ function compute_energy_partition(
         grid::PhaseGrid3D3V{FT},
         mgr::ManagerOrInt;
         Te::Real = 0.0,
-        gamma_e::Real = 5 / 3
+        gamma_e::Real = 5 / 3,
+        include_electric::Bool = true
     ) where {FT}
     Nx, Ny, Nz = size(fields.n, 4), size(fields.n, 5), size(fields.n, 6)
     w = basis.w
@@ -474,7 +482,7 @@ function compute_energy_partition(
 
     E_fluid = has_cgl ? (E_pe_par + E_pe_perp) :
         ((Te > 0.0) ? (Float64(Te) / (Float64(gamma_e) - 1.0)) * total_mass : 0.0)
-    E_tot = E_kin + E_mag + E_elec + E_fluid
+    E_tot = E_kin + E_mag + (include_electric ? E_elec : 0.0) + E_fluid
 
     return (
         E_tot = E_tot, E_kin = E_kin, E_mag = E_mag, E_elec = E_elec, E_fluid = E_fluid,
@@ -482,9 +490,15 @@ function compute_energy_partition(
     )
 end
 
-function compute_energy_partition(sim::Simulation; Te::Union{Nothing, Real} = nothing, gamma_e::Real = 5 / 3)
+function compute_energy_partition(
+        sim::Simulation; Te::Union{Nothing, Real} = nothing,
+        gamma_e::Real = 5 / 3, include_electric::Bool = true
+    )
     actual_Te = Te === nothing ? Float64(get(sim.metadata, "Te", 0.0)) : Float64(Te)
-    return compute_energy_partition(sim.fields, sim.pool, sim.basis, sim.grid, sim.mgr; Te = actual_Te, gamma_e = gamma_e)
+    return compute_energy_partition(
+        sim.fields, sim.pool, sim.basis, sim.grid, sim.mgr;
+        Te = actual_Te, gamma_e = gamma_e, include_electric = include_electric
+    )
 end
 
 compute_total_energy(fields, pool, basis, grid, mgr; kwargs...) = compute_energy_partition(fields, pool, basis, grid, mgr; kwargs...)

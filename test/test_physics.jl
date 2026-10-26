@@ -129,16 +129,22 @@ include(joinpath(PHYS_DIR, "deck_pcai.jl"))
         h = res.hist
         ts = [x.t for x in h]
         bperp = [hypot(x.ap, x.am) for x in h]
-        f = fit_mode(ts, complex.(bperp, 0.0); t1 = 6.0, t2 = 28.0)
+        aplus = complex.([x.ap_re for x in h], [x.ap_im for x in h])
+        f = fit_mode(ts, aplus; t1 = 6.0, t2 = 28.0)
 
-        # (a) growth rate against the PlasmaBO / FLEKS value
+        # (a) growth rate AND oscillation frequency against the PlasmaBO / FLEKS root.
+        # Fitting the complex mode (rather than only its magnitude) is important: a
+        # magnitude-only fit hides branch mixing and cannot check omega.
         gamma_ref = ref.reference.gamma_over_omegaci
+        omega_ref = ref.reference.omega_over_omegaci
         @test isapprox(f.gamma, gamma_ref; rtol = ref.tol.gamma_rel)
+        @test isapprox(f.omega, omega_ref; rtol = 0.05)
         @test f.r2_amp >= ref.tol.r2_min
         @test bperp[end] / bperp[1] >= ref.tol.amp_growth_min
         println(
             "  pcai: γ/Ω_ci = ", round(f.gamma, digits = 4), " (ref ",
-            round(gamma_ref, digits = 4), "), r² = ", round(f.r2_amp, digits = 4),
+            round(gamma_ref, digits = 4), "), ω/Ω_ci = ", round(f.omega, digits = 4),
+            " (ref ", round(omega_ref, digits = 4), "), r² = ", round(f.r2_amp, digits = 4),
             ", growth ×", round(bperp[end] / bperp[1], digits = 1),
         )
 
@@ -158,5 +164,69 @@ include(joinpath(PHYS_DIR, "deck_pcai.jl"))
             hypot(h_iso[1].ap, h_iso[1].am)
         @test growth_iso <= ref.tol.control_growth_max
         println("  pcai isotropic control: growth ×", round(growth_iso, digits = 2))
+    end
+
+    @testset "M82 field operator and equilibrium controls" begin
+        # A frozen, zero-velocity field test isolates Ohm + Faraday from the Vlasov
+        # ions. With u = 0 the operator gives A_+(t) ∝ exp(-iωt), ω = -k²; this is
+        # NOT the full Hall-MHD ion-cyclotron branch (which requires evolving ions).
+        for Nx in (8, 16)
+            k = 2π / 10.5
+            grid, pool, fields, mgr = create_dense_grid_1d3v(
+                CPU(); Nx = Nx, Nv = (2, 2, 2), x_bounds = (0.0, 10.5),
+                v_bounds = ((-1.0, 1.0), (-1.0, 1.0), (-1.0, 1.0)),
+                Bx = 1.0, FT = Float64, FTF = Float64, P = 3,
+                periodic_x = true, periodic_v = false
+            )
+            basis = gll_basis(Val(3), Float64)
+            fields.n .= 1.0
+            fields.ux .= 0.0
+            fields.uy .= 0.0
+            fields.uz .= 0.0
+            for ix in 1:Nx, α in 1:3
+                x = grid.xmin + (ix - 1) * grid.dx + 0.5 * (basis.ξ[α] + 1) * grid.dx
+                fields.By[α, ix] = 1.0e-6 * cos(k * x)
+                fields.Bz[α, ix] = 1.0e-6 * sin(k * x)
+            end
+            ts = Float64[]
+            aa = ComplexF64[]
+            for s in 0:500
+                s > 0 && solve_fields_subcycled!(
+                    fields, basis, grid.dx_inv, 0.02;
+                    n_sub = 3, periodic = true
+                )
+                if s % 10 == 0
+                    ap, _ = helicity(fields.By, fields.Bz, basis, grid, k)
+                    push!(ts, s * 0.02)
+                    push!(aa, ap)
+                end
+            end
+            f = fit_mode(ts, aa; t1 = 1.0, t2 = 10.0)
+            @test isapprox(f.omega, -k^2; rtol = 0.01)
+            @test abs(f.gamma) < 1.0e-6
+        end
+
+        # A uniform anisotropic equilibrium is an exact Vlasov equilibrium. At P = 4
+        # the discrete system preserves it to sub-percent accuracy, unlike the
+        # low-order long-time run; this separates background error from wave physics.
+        spec = DeckSpec(;
+            name = :pcai_equilibrium, Nx = 4, P = 4, Nv = (12, 8, 8),
+            x_bounds = (0.0, 10.5),
+            v_bounds = ((-3.0, 3.0), (-5.0, 5.0), (-5.0, 5.0)),
+            Bx = 1.0, Te = 0.0, T_par = 0.5, T_perp = 1.5,
+            dt = 0.02, t_end = 5.0
+        )
+        sim = build_deck(spec)
+        fill_bimaxwellian!(sim; T_par = 0.5, T_perp = 1.5)
+        compute_moments!(sim.fields, sim.pool, sim.basis, sim.grid, sim.mgr.n_active)
+        compute_ohm_electric_field!(sim.fields, sim.basis, sim.grid.dx_inv; periodic = true)
+        e0 = energy_budget(sim)
+        for _ in 1:250
+            step!(sim; dt = spec.dt, apply_limiter = false)
+        end
+        d = pressure_anisotropy(sim)
+        e1 = energy_budget(sim)
+        @test isapprox(d.T_perp / d.T_par, 3.0; atol = 0.01)
+        @test abs(e1.E_tot / e0.E_tot - 1) < 0.002
     end
 end

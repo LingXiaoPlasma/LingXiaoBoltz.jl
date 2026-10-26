@@ -79,6 +79,14 @@ using VlasovDG
         @test E_elec > 0.0
         @test isapprox(E_tot, E_kin + E_mag + E_elec + E_fluid, rtol = 1.0e-14)
 
+        # Hybrid-Darwin diagnostics must be able to exclude the Ohm-law electric
+        # field from the conserved energy, while still reporting its magnitude.
+        E_darwin = compute_energy_partition(
+            fields, pool, basis, grid, mgr.n_active; include_electric = false
+        )
+        @test isapprox(E_darwin.E_tot, E_kin + E_mag + E_fluid, rtol = 1.0e-14)
+        @test isapprox(E_darwin.E_elec, E_elec, rtol = 1.0e-14)
+
         # Consistency with compute_total_energy
         E_tot_legacy = compute_total_energy(fields, pool, basis, grid, mgr.n_active)
         @test isapprox(E_tot, E_tot_legacy.E_tot, rtol = 1.0e-14)

@@ -137,8 +137,9 @@ regression suite:
 | :--- | :--- | :--- | :--- | :--- |
 | [`iaw`](demos/iaw.md) | Electron pressure gradient (bipolar field) with $\mathbf B = 0$, kinetic-ion Landau damping | FLEKS/Hybrid-VPIC $\gamma = -0.0932$ | $\gamma = -0.0905$ (2.9 %) | `test/physics/deck_iaw.jl` |
 | `iaw` dispersion | Same term, weak-damping regime | $\omega \to kc_s$, kinetic upshift | $\omega/(kc_s) = 1.020 \to 1.13$ | `test/physics/deck_iaw.jl` |
-| [`pcai`](demos/pcai.md) | Anisotropic ion kinetics + Hall term at $kd_i = 0.6$ | PlasmaBO/FLEKS $\gamma/\Omega_{ci} = 0.1621$ | $0.1547$ (4.6 %) | `test/physics/deck_pcai.jl` |
+| [`pcai`](demos/pcai.md) | Anisotropic ion kinetics + Hall term at $kd_i = 0.6$ | PlasmaBO/FLEKS $\gamma/\Omega_{ci} = 0.1621$, $\omega/\Omega_{ci} = 0.5805$ | $\gamma = 0.1547$, $\omega = 0.5736$ (CI); $\gamma = 0.1617$, $\omega = 0.5794$ at $P=4$ | `test/physics/deck_pcai.jl` |
 | `pcai` control | No instability without anisotropy | growth $\le 3\times$ | $0.28\times$ | `test/physics/deck_pcai.jl` |
+| `pcai` field/equilibrium | Ohm–Faraday branch and uniform anisotropic equilibrium | $\omega=-k^2$; $T_\perp/T_\parallel$ stays 3 | within 1 % and 0.2 % energy | `test/test_physics.jl` |
 | harness | SI↔hybrid unit translation used by every deck | FLEKS $\gamma/\Omega_{ci} = 0.162$ | $0.1621$ | `test/physics/reference.jl` |
 
 Two things the decks established that the qualitative demos could not:

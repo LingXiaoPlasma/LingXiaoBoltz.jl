@@ -72,7 +72,11 @@ endpoints by the driver, not every step.
 """
 function measure_pcai(sim, t; k)
     ap, am = helicity(sim.fields.By, sim.fields.Bz, sim.basis, sim.grid, k)
-    return (t = Float64(t), ap = abs(ap), am = abs(am))
+    return (
+        t = Float64(t), ap = abs(ap), am = abs(am),
+        ap_re = real(ap), ap_im = imag(ap),
+        am_re = real(am), am_im = imag(am),
+    )
 end
 
 """

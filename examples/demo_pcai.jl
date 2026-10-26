@@ -27,16 +27,17 @@ using VlasovDG
 using KernelAbstractions
 
 """
-    setup_pcai_demo(; Nx=8, Nv=(16,10,10), beta_par=1.0, anisotropy=3.0,
+    setup_pcai_demo(; Nx=8, Nv=(12,8,8), P=4, beta_par=1.0, anisotropy=3.0,
                       kd=2π/10.5, amp=1e-4, handedness=1)
 
 Configure the `Simulation` for the PCAI demo and seed the left-hand ion-cyclotron
-eigenmode.
+mode. `P = 4` is the default because it avoids the late-time low-order DG instability
+seen in the `P = 3` run while preserving the measured linear dispersion.
 """
 function setup_pcai_demo(;
         Nx::Integer = 8,
-        Nv::NTuple{3, Integer} = (16, 10, 10),
-        P::Integer = 3,
+        Nv::NTuple{3, Integer} = (12, 8, 8),
+        P::Integer = 4,
         Te::Real = 0.0,
         beta_par::Real = 1.0,
         anisotropy::Real = 3.0,
@@ -191,13 +192,17 @@ function run_demo_pcai(;
             ) / (Nx * grid.dx)
         )
         t = _temperatures(sim)
-        dB = _rms(fields.By, basis, grid)
+        dBy = _rms(fields.By, basis, grid)
+        dBz = _rms(fields.Bz, basis, grid)
+        dB = hypot(dBy, dBz)  # total transverse magnetic field, not just By
         budget = compute_energy_partition(
             fields, sim.pool, basis, grid, sim.mgr;
-            Te = Float64(get(sim.metadata, "Te", 0.0))
+            Te = Float64(get(sim.metadata, "Te", 0.0)),
+            include_electric = false,  # hybrid-Darwin Hamiltonian
         )
         (;
             uy = uloc, dU = dU, aniso = t.T_perp / t.T_par, dB = dB,
+            dBy = dBy, dBz = dBz,
             T_par = t.T_par, T_perp = t.T_perp, E_tot = budget.E_tot,
         )
     end
@@ -207,6 +212,8 @@ function run_demo_pcai(;
     dU_hist = Float64[]
     aniso = Float64[]
     dB_hist = Float64[]
+    dBy_hist = Float64[]
+    dBz_hist = Float64[]
     Tpar_hist = Float64[]
     Tperp_hist = Float64[]
     Etot_hist = Float64[]
@@ -216,6 +223,8 @@ function run_demo_pcai(;
     push!(dU_hist, s0.dU)
     push!(aniso, s0.aniso)
     push!(dB_hist, s0.dB)
+    push!(dBy_hist, s0.dBy)
+    push!(dBz_hist, s0.dBz)
     push!(Tpar_hist, s0.T_par)
     push!(Tperp_hist, s0.T_perp)
     push!(Etot_hist, s0.E_tot)
@@ -229,6 +238,8 @@ function run_demo_pcai(;
             push!(dU_hist, sm.dU)
             push!(aniso, sm.aniso)
             push!(dB_hist, sm.dB)
+            push!(dBy_hist, sm.dBy)
+            push!(dBz_hist, sm.dBz)
             push!(Tpar_hist, sm.T_par)
             push!(Tperp_hist, sm.T_perp)
             push!(Etot_hist, sm.E_tot)
@@ -239,6 +250,7 @@ function run_demo_pcai(;
     return (;
         sim = sim, x = xs, t = times, uy = uy_profile,
         dU = dU_hist, aniso = aniso, dB = dB_hist,
+        dBy = dBy_hist, dBz = dBz_hist,
         T_par = Tpar_hist, T_perp = Tperp_hist, E_tot = Etot_hist,
         gamma_ref = 0.1621, omega_ref = 0.5805,
         t_final = sim.t,

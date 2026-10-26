@@ -475,12 +475,14 @@ end
 """
     energy_budget(sim) -> NamedTuple
 
-`compute_energy_partition` with the deck's `T_e` (and `γ_e` when the adiabatic
-closure lands in M84).
+`compute_energy_partition` with the deck's `T_e` and the hybrid-Darwin electric-field
+convention (`include_electric = false`). `E_elec` is still available in the returned
+partition for inspection, but is not included in `E_tot`.
 """
 energy_budget(sim) = compute_energy_partition(
     sim.fields, sim.pool, sim.basis, sim.grid, sim.mgr;
-    Te = Float64(get(sim.metadata, "Te", 0.0))
+    Te = Float64(get(sim.metadata, "Te", 0.0)),
+    include_electric = false,  # hybrid-Darwin Hamiltonian, not full Maxwell energy
 )
 
 """

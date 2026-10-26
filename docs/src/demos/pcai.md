@@ -76,8 +76,8 @@ are plotted.
 using VlasovDG
 using KernelAbstractions
 
-# 8 elements, 16x10x10 velocity blocks, beta_par = 1, T_perp/T_parallel = 3
-sim = setup_pcai_demo(Nx = 8, Nv = (16, 10, 10), beta_par = 1.0, anisotropy = 3.0)
+# 8 elements, 12x8x8 velocity blocks, fourth-order DG (P = 4)
+sim = setup_pcai_demo(Nx = 8, Nv = (12, 8, 8), P = 4, beta_par = 1.0, anisotropy = 3.0)
 
 # 4500 steps of dt = 0.02 give t = 90: linear growth, saturation at t ≈ 53, and 37 more
 # Omega_ci^-1 of the saturated state
@@ -100,72 +100,93 @@ than 3.0, which changes the growth rate.
 
 *Proton cyclotron anisotropy instability at $\beta_\parallel = 1$, $T_\perp/T_\parallel = 3$,
 $kd_i = 2\pi/10.5$. (a) The transverse ion velocity $u_y(x,t)$: the wave grows, then saturates into
-a standing pattern. (b) Total ion velocity and (d) transverse magnetic field grow at the
-linear-theory rate up to $t \approx 45$ and then saturate at $\delta B_\perp/B_0 \approx 7\,\%$.
-(c) Pressure anisotropy: it starts at 3.0, dips to 2.60 at saturation, rebounds to 2.69, and stays
-well above the marginal value 1.80 that the linear solver predicts for this $k$. The dashed lines
-in (b) and (d) are the linear-theory slope, drawn while it is within a factor three of the data.*
+a standing pattern. (b) Total ion velocity and (d) **total transverse magnetic field**
+$\sqrt{\langle B_y^2+B_z^2\rangle}$ grow at the linear-theory rate up to $t \approx 45$ and then
+saturate at $\delta B_\perp/B_0 \approx 0.11$. (c) Pressure anisotropy: it starts at 3.0, dips to
+2.62 at saturation, rebounds to 2.73, and stays above the marginal value 1.80 that the linear
+solver predicts for this $k$. The dashed lines in (b) and (d) are the linear-theory slope, drawn
+while it is within a factor three of the data.*
 
 | Quantity | Value |
 | :--- | :--- |
-| $|\delta B_\perp|/B_0$ | $7.1\times10^{-5}$ → peak $7.5\times10^{-2}$ at $t = 53$ |
-| linear-window fit (deck, $t \in [6,28]$) | $0.1547$ |
-| linear theory | $0.1621$ (4.6 % above the fit) |
-| $T_\perp/T_\parallel$ | 2.999 → min 2.603 → 2.686 |
+| $|\delta B_\perp|/B_0$ | $1.0\times10^{-4}$ → peak $1.11\times10^{-1}$ at $t = 52$ |
+| complex-mode fit, $t \in [6,28]$: $\gamma/\Omega_{ci}$ | $0.1617$ |
+| complex-mode fit, $t \in [6,28]$: $\omega/\Omega_{ci}$ | $0.5794$ |
+| linear theory: $(\gamma,\omega)/\Omega_{ci}$ | $(0.1621, 0.5805)$ |
+| $T_\perp/T_\parallel$ | 2.999 → min 2.624 → 2.73 |
 | marginal anisotropy at this $k$ | 1.80 (PlasmaBO) |
-| total energy at the peak | $-1.3\,\%$ of the initial value |
+| total energy at the peak | within $0.1\,\%$ of the initial value |
 | polarisation | left-hand only (right-hand amplitude at round-off) |
-| grid | $N_x = 8$, $N_v = (16,10,10)$, $P = 3$ |
+| grid | $N_x = 8$, $N_v = (12,8,8)$, $P = 4$ |
 | cost | ≈ 2 min on one core |
 
-The linear growth is 4.6 % below theory. The discrepancy is a mix of the finite velocity
-resolution (the cyclotron resonance sits at $v_\parallel \approx -1\,v_{thi}$) and the initial
-transient; the isotropic control with the same seed does **not** grow (amplitude ratio 0.28), so
-the growth is the physical instability and not a numerical artefact.
+The fit uses the **complex** $A_+ = \langle B_y+iB_z\rangle_k$ coefficient, not just its magnitude.
+That checks both the growth rate and the oscillation frequency, and avoids the small bias caused by
+fitting a non-negative envelope. The isotropic control with the same seed does **not** grow
+(amplitude ratio 0.28), so the growth is the physical instability and not a numerical artefact.
 
-## 5. Why the anisotropy stops at 2.6
+## 5. Verification and numerical robustness
 
-The linear solver puts marginal stability at $T_\perp/T_\parallel = 1.80$ for this $k$
-(`PlasmaBO`; FLEKS's `PARAM.in` quotes the equivalent criterion $P_\perp/P_\parallel - 1 \sim
-S/\beta_\parallel^{0.4} \approx 1$, i.e. $A \approx 2$). The plasma is therefore still linearly
-unstable at the end of the run, yet the relaxation stalls at 2.6. We tested every candidate we
-could think of; the saturation is **robust**:
+### 5.1 The linear stage is a quantitative solver test
 
-| Variation | Peak $\lvert\delta B_\perp\rvert/B_0$ | min $T_\perp/T_\parallel$ |
-| :--- | :--- | :--- |
-| baseline: seed $10^{-4}$, $N_v=(16,10,10)$, $P=3$ | 0.075 ($t = 53$) | 2.603 |
-| seed $10^{-2}$ (the FLEKS noise level) | 0.077 ($t = 24$) | 2.604 |
-| $N_v = (24,16,16)$ (2.4× the phase-space points) | 0.073 ($t = 52$) | 2.634 |
-| $P = 4$ (higher order in velocity space) | 0.080 ($t = 24$) | 2.625 |
-| $T_e = T_\parallel = 0.5$ (the FLEKS electron temperature) | 0.077 ($t = 24$) | 2.604 |
+The meaningful linear measurement is the **complex** single-mode coefficient, not the envelope
+alone. With $A_+ = \langle B_y+iB_z\rangle_k$ we obtain, for the default $P=4$ run,
+$\gamma/\Omega_{ci} = 0.1617$ and $\omega/\Omega_{ci} = 0.5794$ over $t\in[6,28]$, compared with
+$(0.1621, 0.5805)$ from PlasmaBO. A scan of the initial anisotropy gives the same trend as the
+dispersion solver:
 
-So the stalled relaxation is a property of the converged solution, not of the seed, the velocity
-resolution, the polynomial order, the electron closure, or dissipation: at $P = 4$ the total energy
-is conserved to better than **0.1 %** over the whole run, and the anisotropy still stops at 2.6.
-The seed only shifts the time axis — a $10^{-2}$ seed saturates at $t \approx 24$ instead of
-$t \approx 53$, as expected for two extra e-foldings.
+| $T_\perp/T_\parallel$ | $\gamma_{\rm sim}$ | $\gamma_{\rm ref}$ | $\omega_{\rm sim}$ | $\omega_{\rm ref}$ |
+| :--- | :--- | :--- | :--- | :--- |
+| 2.0 | 0.0305 | 0.0296 | 0.4694 | 0.4741 |
+| 2.5 | 0.0981 | 0.0996 | 0.5287 | 0.5338 |
+| 3.0 | 0.1604 | 0.1621 | 0.5764 | 0.5806 |
+| 4.0 | 0.2633 | 0.2689 | 0.6465 | 0.6514 |
 
-Two further candidates are ruled out by the linear solver: the harmonics $k = 2, 3, \ldots$
-($kd_i = 1.20, 1.80, \ldots$) are **stable** at this anisotropy, so a broadband or noisy seed has
-no second unstable mode to grow into, and the electron pressure term is negligible because a
-parallel-propagating transverse mode is nearly incompressible (hence $T_e = 0$ and
-$T_e = T_\parallel$ give the same answer).
+The field operator was also checked separately with frozen zero ion velocity: it returns the
+expected $\omega=-k^2$ branch. That test is only an Ohm/Faraday check; it is not a substitute for
+the full kinetic PCAI dispersion test.
 
-What is left is the single-mode saturation mechanism: growth is controlled by the local gradient of
-$f$ at the cyclotron resonance, not by the global $T_\perp/T_\parallel$, so once that region is
-flattened the mode stops, while the bulk of the distribution is only weakly scattered. That is a
-plausible reading, but **not** something this demo establishes.
+### 5.2 What the saturation measurement does and does not show
 
-One discrepancy remains and is reported rather than explained: the FLEKS deck README states that the
-pressure anisotropy relaxes from 3.0 to $\approx 1.5$, which is *below* the marginal value its own
-criterion implies. The deck ships no run output, so we cannot tell whether that number comes from a
-different configuration, a different diagnostic, or a longer run — and we do **not** reproduce it
-with the documented parameters.
+The saturated field is measured with the complete transverse RMS
+$\sqrt{\langle B_y^2+B_z^2\rangle}$. An earlier version of this demo recorded only $B_y$, which
+underestimated this quantity by $\sqrt2$ during the circularly polarised phase. The corrected peak
+is $|\delta B_\perp|/B_0 \approx 0.111$ at $t=52$.
 
-**What this demo validates** is therefore the linear stage: panels (b) and (d) show a clean
-exponential at $0.155\,\Omega_{ci}^{-1}$ against the $0.1621$ theory over three decades of
-amplitude, with left-hand polarisation. That is also what the CI gate (`M82 pcai`) asserts. The
-saturated state is shown for completeness, with the caveats above.
+The anisotropy does not relax to the marginal value 1.80 during the displayed interval. The
+saturation is reproducible when changing the seed, $N_x$, $N_v$, and $P$, but that is not evidence
+that it must equal FLEKS's reported $\approx1.5$. Without the FLEKS output files we cannot make a
+one-to-one nonlinear comparison, so this page does not claim such agreement. It also does not claim
+that the relaxation has reached a time-asymptotic state.
+
+### 5.3 A low-order long-time numerical instability was found
+
+Extending the low-order $P=3$ run beyond the usual demo window exposed a late numerical instability:
+after $t\approx100$ the total energy grows, and near $t\approx190$ a second burst of field growth
+appears with a rapid anisotropy drop. This is **not** evidence for a new physical instability. In
+particular, increasing the polynomial order removes it:
+
+| run | late-time result |
+| :--- | :--- |
+| $P=3$, limiter off | energy drift $+7\,\%$ and a second burst by $t=200$ |
+| $P=3$, Zhang–Shu limiter on | burst suppressed, but energy drift $-6.2\,\%$ by $t=100$ |
+| $P=4$, same $N_v=(16,10,10)$ | stable to $t=140$, energy drift $-0.56\,\%$ |
+| $P=4$, $N_v=(12,8,8)$ | stable to $t=200$, energy drift $-1.71\,\%$ |
+
+The default demo therefore uses $P=4$. This is a numerical-robustness choice, not a claim that
+$P=3$ gives the wrong linear dispersion: the linear fits at $P=3$ and $P=4$ are both close to the
+reference root. It also means that a long $P=3$ run should not be used to infer a second physical
+relaxation stage. Turning on the positivity limiter is not a free fix, because it changes the
+energy budget significantly on smooth distributions.
+
+A final measurement caution: a Fourier spectrum evaluated directly on a small GLL grid can contain
+high-$k$ content from the piecewise-polynomial representation itself. Such a peak is not, by
+itself, proof of a physical grid-mode instability; the energy history and the actual spatial
+profile must be checked as well.
+
+The CI gate (`M82 pcai`) asserts the linear growth and frequency, polarisation, energy and the
+isotropic control. A separate field/equilibrium testset checks the field operator and preservation
+of a uniform anisotropic equilibrium at $P=4$.
 
 ## 6. Reproducing
 

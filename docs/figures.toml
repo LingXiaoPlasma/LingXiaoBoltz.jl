@@ -100,14 +100,14 @@ sources_hash = "d8078bcd6dce74b3fdc640a7125b9a4a0682d20b6a9838e4f7373dc0f5a7609a
 
 [figures.fig_demo_pcai]
 params = "run_demo_pcai(n_steps = 4500)"
-png_sha = "678fe0142ce59385cb0146466d5deca8d4d16250836639edf7cdb8d3ec354dd9"
+png_sha = "ee20a57e9f656678c3411b50817986911b0d2bd43d97b16975d3c11289c0aaea"
 sources = ["examples/demo_pcai.jl", "docs/plotting_decks.jl", "docs/generate_deck_figures.jl"]
-sources_hash = "9e0fe6a54f509a26ca1ef91fd2ce96826860623852d8e58b8f7f20f7f7a44eae"
+sources_hash = "a9c7fa32283f68eabf0bb71b5a1b18f85d7c082e9f1b794dfd80abf9e68c6202"
 
     [figures.fig_demo_pcai.source_shas]
     "docs/generate_deck_figures.jl" = "c78577564009b5a0d3af5aeb95e4879837e1e15ceb9b116358d1c1ffd672627e"
     "docs/plotting_decks.jl" = "ecbff9765840b4a9283c2c601cd72435a048b6cb8163aedbb563888b4189bc65"
-    "examples/demo_pcai.jl" = "c976184e2e27976d5109cc061ff7ee96b09ba34b55e851b9f29f2795b6d1e405"
+    "examples/demo_pcai.jl" = "ce9f74d5949ae57e613e93700e1cca586a12dd5d82f37409cccf4c623dce1f81"
 
 [figures.fig_demo_shock_tube]
 params = "run_demo_shock_tube(t_end = 0.2, dt = 0.005)"
@@ -199,4 +199,4 @@ sources_hash = "b45086e6c4072f12e46a93aa1263eaecd9ff836c875a769e85050e3b402987b3
 [meta]
 fingerprints_sha = "0c40dd9bfb6a9ff4235d42022596d63e9e4d240832ccc2cd7432ab8a7a94ad71"
 generated_by = "docs/generate_figures.jl + docs/generate_deck_figures.jl"
-julia = "1.13.2"
+julia = "1.13.3"
