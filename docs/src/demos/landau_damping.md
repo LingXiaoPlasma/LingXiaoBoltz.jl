@@ -60,10 +60,7 @@ Advance the coupled Vlasov-Poisson solver using `run_demo_landau_damping`:
 
 ```julia
 # Advance the collisionless Landau damping simulation to t = 10.0
-res = run_demo_landau_damping(
-    n_steps = 250,
-    dt = 0.04
-)
+res = run_demo_landau_damping()  # dt from compute_vlasov_dt
 
 # Print fine-grained execution profile
 print_timer(stdout, res.sim.timer)
@@ -75,10 +72,10 @@ The execution profile demonstrates the extreme efficiency of the DG-GLL spectral
  ──────────────────────────────────────────────────────────────────────────────────
  Section                   ncalls    time    %tot     avg     alloc    %tot     avg
  ──────────────────────────────────────────────────────────────────────────────────
- Positivity Limiter           500   3.09s   54.6%  6.18ms   94.8MiB   57.7%  194KiB
- Vlasov DG RHS                500   1.76s   31.0%  3.51ms   68.8MiB   41.9%  141KiB
- Moment Reductions            750   810ms   14.3%  1.08ms    621KiB    0.4%    848B
- Poisson Solver               750   496μs    0.0%   662ns        ∅       ∅       ∅
+ Vlasov DG RHS             6.14k   5.34s   61.4%   871μs   8.90MiB   30.2% 1.48KiB
+ Moment Reductions         9.21k   1.83s   21.0%   199μs   12.8MiB   43.4% 1.42KiB
+ Positivity Limiter        6.14k   1.53s   17.5%   249μs   7.78MiB   26.4% 1.30KiB
+ Poisson Solver            9.21k  2.44ms    0.0%   265ns         ∅       ∅       ∅
  ──────────────────────────────────────────────────────────────────────────────────
 ```
 

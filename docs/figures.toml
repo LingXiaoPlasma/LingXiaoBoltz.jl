@@ -78,14 +78,14 @@ sources_hash = "cd1c818bc4fee24b48c9031fd0bc952fc3eab6e0cb42e95d8595e4b9bdfeb7f8
 
 [figures.fig_demo_landau_damping]
 params = "run_demo_landau_damping()"
-png_sha = "28600047f5bbc51e5ba7cd5ea1cae4620a3d744eb0e1ec8107d7e3fca2663c99"
+png_sha = "1c65d16f15490b85f841f39b04fa0667179aaf3fee565dcf7a9799a20a7b2db9"
 sources = ["examples/demo_landau_damping.jl", "docs/plotting.jl", "docs/generate_figures.jl"]
-sources_hash = "e4e155603fddaf5e61b11baa53872b527c5c39cdb9c334c957bc0eb5e9dcf707"
+sources_hash = "36412ac937801f468447260e0c41d39d9bddd7b061a9bfee9b1f60acaa76dc99"
 
     [figures.fig_demo_landau_damping.source_shas]
     "docs/generate_figures.jl" = "915ec0806632a5955b90cfa03ef77d29d18fab052993e9ccd20c4c85df33eb7f"
     "docs/plotting.jl" = "3af4a8a54854718be05fcd5b778dddbe6f4181b848ccbf40a4ef27d56516cd6f"
-    "examples/demo_landau_damping.jl" = "98cc2fe74e48e836a545a3e96490384b4fe3dfb302dba2ccf8d44b94cd76218f"
+    "examples/demo_landau_damping.jl" = "a6c7f90fe31a7862b227db03f1ad8fa51f1f09844c43128c6839edfccff55f47"
 
 [figures.fig_demo_obstacle_2d]
 params = "run_demo_flow_past_obstacle_2d(n_steps = 15, dt = 0.006, eta = 0.008, n_floor = 0.08, n_sub = 8)"
@@ -122,14 +122,14 @@ sources_hash = "51497e5ed36c067f2de61e6617bb2493898178489a477936cef8782ae49760d0
 
 [figures.fig_demo_two_stream]
 params = "run_demo_two_stream()"
-png_sha = "36033717c2c86f13df9c8609d5fca8da47108899d8644cbe63200671df8e9b0d"
+png_sha = "c515749adfd1f4fefc3761e104fcad6e00eb8c447c5815f0412e6e297f05042e"
 sources = ["examples/demo_two_stream.jl", "docs/plotting.jl", "docs/generate_figures.jl"]
-sources_hash = "bfcb20956019f068fbcf02807ab49f49870f487e5db0f3f215a80b7d7a547109"
+sources_hash = "9485c34148c0f67c93e134292a11af19a369cc39585e48baad200cfa104db249"
 
     [figures.fig_demo_two_stream.source_shas]
     "docs/generate_figures.jl" = "915ec0806632a5955b90cfa03ef77d29d18fab052993e9ccd20c4c85df33eb7f"
     "docs/plotting.jl" = "3af4a8a54854718be05fcd5b778dddbe6f4181b848ccbf40a4ef27d56516cd6f"
-    "examples/demo_two_stream.jl" = "f9891f990f570c4c1cc0f3191cf1625c01af6497b7353c10016bfac246864f14"
+    "examples/demo_two_stream.jl" = "134b3ef430d0c3e0c607e87b7cd5fb12f7c86ab3bee3d46b8a337f2b7cb27259"
 
 [figures.fig_demo_velocity_rotation]
 params = "run_demo_velocity_rotation()"

@@ -87,18 +87,19 @@ function setup_landau_damping(;
 end
 
 """
-    run_demo_landau_damping(; n_steps=250, dt=0.04, kwargs...)
+    run_demo_landau_damping(; t_end=10.0, dt=nothing, kwargs...)
 
 Execute the kinetic Landau damping demonstration and record wave history and phase space.
 Default parameters advance to t = 10.0, capturing multiple Langmuir oscillations and
 demonstrating exponential decay matching theoretical rate gamma_L = 0.1533.
 """
 function run_demo_landau_damping(;
-        n_steps::Integer = example_steps(250),
-        dt::Real = 0.04,
+        t_end::Real = 10.0,
+        dt::Union{Real, Nothing} = nothing,
         kwargs...
     )
     sim = setup_landau_damping(; kwargs...)
+    n_steps, dt = cfl_steps(sim, t_end, dt)
     (; grid, basis, fields, pool, mgr) = sim
     (; ξ) = basis
     (; dx, dv) = grid
