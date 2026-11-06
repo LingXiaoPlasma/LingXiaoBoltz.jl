@@ -67,14 +67,14 @@ sources_hash = "b792bb334962651401c13ff3687b2817fa0f2f4c4e74ccdfad3e595a7ef413a1
 
 [figures.fig_demo_iaw]
 params = "run_demo_iaw(n_steps = 2500)"
-png_sha = "d4240c3420050f8bdf475d9ee4d9b5440bdd4749c776f7a0396ea95632aa63a6"
+png_sha = "b3dd2131b17359da7d73113576190f87110cfbb93f6d06e836c4c1302ef981e3"
 sources = ["examples/demo_iaw.jl", "docs/plotting_decks.jl", "docs/generate_deck_figures.jl"]
-sources_hash = "788fbe0a13c715647b302cb3f6b93023e9003e1abedf7b51d3afe4730e80c8af"
+sources_hash = "cd1c818bc4fee24b48c9031fd0bc952fc3eab6e0cb42e95d8595e4b9bdfeb7f8"
 
     [figures.fig_demo_iaw.source_shas]
     "docs/generate_deck_figures.jl" = "c78577564009b5a0d3af5aeb95e4879837e1e15ceb9b116358d1c1ffd672627e"
-    "docs/plotting_decks.jl" = "ecbff9765840b4a9283c2c601cd72435a048b6cb8163aedbb563888b4189bc65"
-    "examples/demo_iaw.jl" = "0be502cc661c0d0d11f5bfb17e7c251bdf98de018a5c59b3ee329f9ff56d1db0"
+    "docs/plotting_decks.jl" = "d7837d514b5d9a29915bf9554e7b28c4f6b1fb220bdf9f20d67d747eaf916b10"
+    "examples/demo_iaw.jl" = "e8072bb4ba89ee9a1037c43b214eb49c9287ed336e31078c3d98509b22752e9e"
 
 [figures.fig_demo_landau_damping]
 params = "run_demo_landau_damping()"
@@ -102,11 +102,11 @@ sources_hash = "d8078bcd6dce74b3fdc640a7125b9a4a0682d20b6a9838e4f7373dc0f5a7609a
 params = "run_demo_pcai(n_steps = 4500)"
 png_sha = "ca4a97f3dfda2fa1ac5a61abb2a78995c8c0542d602d18d70b96b2b744d28aa8"
 sources = ["examples/demo_pcai.jl", "docs/plotting_decks.jl", "docs/generate_deck_figures.jl"]
-sources_hash = "b88921851f8fb5e228a1ab7105f2f0ea2a99ec979878da1b451c89e6bcab8813"
+sources_hash = "0a59d9eee0636ac8f9fc2bede57c770ef61c955fc1959fd8db25381e9ffaab18"
 
     [figures.fig_demo_pcai.source_shas]
     "docs/generate_deck_figures.jl" = "c78577564009b5a0d3af5aeb95e4879837e1e15ceb9b116358d1c1ffd672627e"
-    "docs/plotting_decks.jl" = "ecbff9765840b4a9283c2c601cd72435a048b6cb8163aedbb563888b4189bc65"
+    "docs/plotting_decks.jl" = "d7837d514b5d9a29915bf9554e7b28c4f6b1fb220bdf9f20d67d747eaf916b10"
     "examples/demo_pcai.jl" = "76f5b2292e6f409206b1205246994ece7b79089871325b8951a57a98eb3cef47"
 
 [figures.fig_demo_shock_tube]

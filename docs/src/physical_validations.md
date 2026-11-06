@@ -135,7 +135,7 @@ regression suite:
 
 | Deck | What it isolates | Reference | Measured | Source |
 | :--- | :--- | :--- | :--- | :--- |
-| [`iaw`](demos/iaw.md) | Electron pressure gradient (bipolar field) with $\mathbf B = 0$, kinetic-ion Landau damping | FLEKS/Hybrid-VPIC $\gamma = -0.0932$ | $\gamma = -0.0905$ (2.9 %) | `test/physics/deck_iaw.jl` |
+| [`iaw`](demos/iaw.md) | Electron pressure gradient (bipolar field) with $\mathbf B = 0$, kinetic-ion Landau damping | FLEKS/Hybrid-VPIC $\gamma = -0.0932$, $\omega_r = 0.5968$ | $\gamma = -0.0939$ (0.75 %), $\omega_r = 0.594$ | `examples/demo_iaw.jl` |
 | `iaw` dispersion | Same term, weak-damping regime | $\omega \to kc_s$, kinetic upshift | $\omega/(kc_s) = 1.020 \to 1.13$ | `test/physics/deck_iaw.jl` |
 | [`pcai`](demos/pcai.md) | Anisotropic ion kinetics + Hall term at $kd_i = 0.6$ | PlasmaBO/FLEKS $\gamma/\Omega_{ci} = 0.1621$, $\omega/\Omega_{ci} = 0.5805$ | $\gamma = 0.1547$, $\omega = 0.5736$ (CI); $\gamma = 0.1619$, $\omega = 0.5796$ at $P=4$ | `test/physics/deck_pcai.jl` |
 | `pcai` control | No instability without anisotropy | growth $\le 3\times$ | $0.28\times$ | `test/physics/deck_pcai.jl` |

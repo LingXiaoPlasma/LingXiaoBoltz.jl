@@ -15,14 +15,16 @@
 # delta n / n0 = 0.02.
 #
 # Observables:
-#  - delta n(x, t)/n0: the wave travels at c_s and decays;
-#  - the L2 norm of the relative density perturbation and its exponential fit,
-#    compared with the FLEKS reference gamma = -0.0932.
+#  - delta n(x, t)/n0: standing ion-acoustic oscillation that decays via ion
+#    Landau damping;
+#  - the L2 norm of the relative density perturbation and the exponential fit
+#    to its standing-wave envelope peaks, compared with the analytical /
+#    FLEKS / Hybrid-VPIC reference (omega_r = 0.5968, gamma = -0.0932).
 #
-# The initial condition is the *eigenmode* (density and the matching drift
-# delta u = c_s delta n), not a pure density bump: the latter excites two
-# counter-propagating waves and makes the complex mode amplitude vanish every
-# half period.
+# Matching the FLEKS `iaw` deck, the initial condition is a pure sinusoidal
+# density perturbation with zero bulk velocity (n = 1 + amp * sin(k*x), u_x = 0),
+# which decomposes into equal +k and -k counter-propagating ion-acoustic waves
+# and forms a damped standing wave.
 
 include(joinpath(@__DIR__, "example_utils.jl"))
 
@@ -30,28 +32,32 @@ using VlasovDG
 using KernelAbstractions
 
 """
-    setup_iaw_demo(; Nx=16, Nv=(20,8,8), Te=1.0, Ti=1/3, kd=2π/16, amp=0.02)
+    setup_iaw_demo(; Nx=16, Nv=(32,4,4), P=4, Te=1.0, Ti=1/3, kd=2π/16, amp=0.02, standing=true)
 
 Configure the `Simulation` for the ion acoustic wave demo. `Ti = 1/3` gives
-`c_s/v_thi = 1.73`, the FLEKS/Hybrid-VPIC ratio.
+`c_s/v_thi = √3 ≈ 1.732`, the FLEKS/Hybrid-VPIC ratio. When `standing = true`
+(the default, matching FLEKS), a pure density perturbation `n = 1 + amp * sin(k*x)`
+with `u_x = 0` is initialized on `[-L/2, L/2]`.
 """
 function setup_iaw_demo(;
         Nx::Integer = 16,
-        Nv::NTuple{3, Integer} = (20, 8, 8),
+        Nv::NTuple{3, Integer} = (32, 4, 4),
+        P::Integer = 4,
         Te::Real = 1.0,
         Ti::Real = 1 / 3,
         kd::Real = 2π / 16,
         amp::Real = 0.02,
+        standing::Bool = true,
         FT::Type = Float64
     )
     L = 2π / kd
     sim = Simulation(
         CPU();
         dim = 1, Nx = Nx, Nv = Nv,
-        x_bounds = (0.0, L),
-        v_bounds = ((-2.5, 2.5), (-2.0, 2.0), (-2.0, 2.0)),
+        x_bounds = (-L / 2, L / 2),
+        v_bounds = ((-3.0, 3.0), (-2.5, 2.5), (-2.5, 2.5)),
         Bx = 0.0, Te = Te,
-        P = 3, FT = FT, FTF = FT,
+        P = P, FT = FT, FTF = FT,
         periodic_x = true, periodic_v = false
     )
 
@@ -79,15 +85,15 @@ function setup_iaw_demo(;
     end
     norm_v *= vol
 
-    # f = n(x) g(v_x - u(x)) with n = 1 + amp cos(kx), u = c_s amp cos(kx):
-    # the real part of the +k ion-acoustic eigenmode.
+    # Standing-wave seed (FLEKS default): n = 1 + amp * sin(kx), u_x = 0.
+    # Traveling-wave option (`standing = false`): shifted Maxwellian with u_x = c_s * δn.
     for b in 1:mgr.n_active
         ix = coords[1, b]
         ivx, ivy, ivz = coords[2, b], coords[3, b], coords[4, b]
         for α in 1:P
             x = grid.xmin + (ix - 1) * grid.dx + 0.5 * (ξ[α] + 1) * grid.dx
-            n_loc = 1 + amp * cos(kd * x)
-            u_loc = cs * amp * cos(kd * x)
+            n_loc = standing ? (1 + amp * sin(kd * x)) : (1 + amp * cos(kd * x))
+            u_loc = standing ? 0.0 : cs * amp * cos(kd * x)
             for δ in 1:P, γ in 1:P, β in 1:P
                 vx = grid.vmin[1] + grid.dv[1] * ((ivx - 1) + 0.5 * (ξ[β] + 1))
                 vy = grid.vmin[2] + grid.dv[2] * ((ivy - 1) + 0.5 * (ξ[γ] + 1))
@@ -133,17 +139,29 @@ function _logfit(t, y)
     return (; rate = b, amplitude = exp(ym - b * tm))
 end
 
+"Indices of local maxima of `y(t)` for `t >= fit_from` (standing-wave envelope peaks)."
+function _envelope_peaks(t, y; fit_from::Real = 4.0)
+    peaks = Int[]
+    for i in 2:(length(y) - 1)
+        t[i] >= fit_from || continue
+        if y[i] > y[i - 1] && y[i] >= y[i + 1]
+            push!(peaks, i)
+        end
+    end
+    return peaks
+end
+
 """
-    run_demo_iaw(; n_steps=2500, dt=0.02, frame_every=25, kwargs...)
+    run_demo_iaw(; n_steps=2500, dt=0.02, frame_every=25, fit_from=4.0, kwargs...)
 
 Advance the IAW and return the space-time density perturbation, the L2-norm
-history and its exponential fit.
+history, the standing-wave envelope peaks, and the exponential fit.
 """
 function run_demo_iaw(;
         n_steps::Integer = example_steps(2500),
         dt::Real = 0.02,
         frame_every::Integer = 25,
-        fit_from::Real = 2.0,
+        fit_from::Real = 4.0,
         kwargs...
     )
     sim = setup_iaw_demo(; kwargs...)
@@ -174,9 +192,11 @@ function run_demo_iaw(;
         end
     end
 
-    # Exponential fit over the linear window (skip the initial transient).
-    idx = findall(t -> t >= fit_from, times)
-    fit = length(idx) >= 4 ? _logfit(times[idx], l2[idx]) : (; rate = NaN, amplitude = NaN)
+    # Fit the standing-wave envelope peaks (skipping the initial transient).
+    peaks = _envelope_peaks(times, l2; fit_from = fit_from)
+    fit = length(peaks) >= 2 ? _logfit(times[peaks], l2[peaks]) : (; rate = NaN, amplitude = NaN)
+    omega_fit = length(peaks) >= 2 ?
+        π * (length(peaks) - 1) / (times[peaks[end]] - times[peaks[1]]) : NaN
 
     print_timer(stdout, sim.timer)
     return (;
@@ -184,8 +204,11 @@ function run_demo_iaw(;
         t = frame_times,
         dn = frames,               # dn[k] = n(x, t[k])
         times = times, l2 = l2,
+        peak_times = times[peaks], peak_l2 = l2[peaks],
         gamma_fit = fit.rate, A_fit = fit.amplitude,
-        gamma_ref = -0.0932,       # FLEKS / Hybrid-VPIC reference
+        omega_fit = omega_fit,
+        gamma_ref = -0.0932,       # Analytical / FLEKS / Hybrid-VPIC reference
+        omega_ref = 0.5968,        # Analytical kinetic dispersion root
         kd = 2π / (Nx * grid.dx), cs = sqrt(Float64(get(sim.metadata, "Te", 0.0))),
         t_final = sim.t,
     )
@@ -198,7 +221,7 @@ if abspath(PROGRAM_FILE) == @__FILE__
     if isnan(res.gamma_fit)
         println("  (run too short to fit the damping rate — smoke mode)")
     else
-        println("  fitted damping  gamma = $(round(res.gamma_fit, digits = 4))")
-        println("  FLEKS reference gamma = $(res.gamma_ref)")
+        println("  fitted frequency omega_r = $(round(res.omega_fit, digits = 4)) (theory: $(res.omega_ref))")
+        println("  fitted damping   gamma   = $(round(res.gamma_fit, digits = 4)) (FLEKS/theory: $(res.gamma_ref))")
     end
 end

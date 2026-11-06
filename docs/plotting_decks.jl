@@ -56,29 +56,35 @@ function plot_demo_iaw(res, output_png::String)
     )
     Colorbar(fig[1, 2], hm, label = "δn/n₀")
 
-    # (b) L2 norm and the two rates, anchored at the start of the fit window.
+    # (b) L2 norm and the two envelope rates, anchored at the first standing-wave peak.
     ax2 = Axis(
-        fig[2, 1], title = "(b) Relative density perturbation ‖δn/n₀‖₂",
+        fig[2, 1], title = "(b) Relative density perturbation ‖δn/n₀‖₂ (standing-wave Landau damping)",
         xlabel = "Time t [Ω_ci⁻¹]", ylabel = "‖δn/n₀‖₂", yscale = log10
     )
+    ylims!(ax2, 1.5e-5, 3.0e-2)
     lines!(
-        ax2, res.times, res.l2, color = :navy, linewidth = 2.2,
-        label = "VlasovDG (DG-GLL, kinetic ions)"
+        ax2, res.times, max.(res.l2, 1.0e-6), color = :navy, linewidth = 2.0,
+        label = "VlasovDG ‖δn/n₀‖₂"
     )
-    t0 = 2.0
-    i0 = findfirst(t -> t >= t0, res.times)
-    a0 = res.l2[i0]
-    tt = res.times[i0:end]
-    lines!(
-        ax2, tt, a0 .* exp.(res.gamma_fit .* (tt .- res.times[i0])),
-        color = :seagreen, linestyle = :dash, linewidth = 2.0,
-        label = "fit: γ = $(round(res.gamma_fit, digits = 4))"
-    )
-    lines!(
-        ax2, tt, a0 .* exp.(res.gamma_ref .* (tt .- res.times[i0])),
-        color = :crimson, linestyle = :dot, linewidth = 2.2,
-        label = "FLEKS/Hybrid-VPIC: γ = $(res.gamma_ref)"
-    )
+    if hasproperty(res, :peak_times) && !isempty(res.peak_times)
+        scatter!(
+            ax2, res.peak_times, res.peak_l2, color = :navy, markersize = 8,
+            label = "envelope peaks (ω_r ≈ $(round(res.omega_fit, digits = 3)))"
+        )
+        t0 = res.peak_times[1]
+        a0 = res.peak_l2[1]
+        tt = range(0.0, res.times[end], length = 200)
+        lines!(
+            ax2, tt, res.A_fit .* exp.(res.gamma_fit .* tt),
+            color = :seagreen, linestyle = :dash, linewidth = 2.0,
+            label = "envelope fit: γ = $(round(res.gamma_fit, digits = 4))"
+        )
+        lines!(
+            ax2, tt, a0 .* exp.(res.gamma_ref .* (tt .- t0)),
+            color = :crimson, linestyle = :dot, linewidth = 2.2,
+            label = "FLEKS/Hybrid-VPIC: γ = $(res.gamma_ref)"
+        )
+    end
     axislegend(ax2, position = :rt, framevisible = true)
 
     fig[0, :] = Label(
