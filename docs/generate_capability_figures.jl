@@ -14,8 +14,8 @@
 using VlasovDG
 using CairoMakie
 
-include(joinpath(@__DIR__, "plotting.jl"))
-using .PlottingRecipes
+include(joinpath(@__DIR__, "plotting_capabilities.jl"))
+using .PlottingCapabilityRecipes
 
 include(joinpath(@__DIR__, "figure_manifest.jl"))
 
@@ -57,7 +57,7 @@ function emit!(thunk, name, params, sources)
     thunk()
     out = joinpath(FIGURES_DIR, name * ".png")
     isfile(out) || error("figure $name did not produce $out")
-    record_figure!(figures, name, vcat(sources, ["docs/plotting.jl",
+    record_figure!(figures, name, vcat(sources, ["docs/plotting_capabilities.jl",
             "docs/generate_capability_figures.jl"]), params)
     push!(recorded, name)
     println("  ✓ ", relpath(out, REPO_ROOT))
@@ -65,7 +65,7 @@ function emit!(thunk, name, params, sources)
 end
 
 # ---------------------------------------------------------------------------
-# 1. Degree sweep — what P costs at a fixed grid
+# 1. Degree sweep — what P buys in spectral accuracy vs what it costs
 # ---------------------------------------------------------------------------
 emit!("fig_degree_sweep", "measure_degree(P) for P in (3, 4, 5)",
     ["examples/demo_degree.jl"]) do
@@ -74,17 +74,23 @@ emit!("fig_degree_sweep", "measure_degree(P) for P in (3, 4, 5)",
 end
 
 # ---------------------------------------------------------------------------
-# 2. CGL mirror force — discrete tensor divergence vs the analytic identity
+# 2. CGL mirror force — spatial mirror profile + spectral convergence
 # ---------------------------------------------------------------------------
-emit!("fig_cgl_mirror_force", "mirror_force_relative_error(N) for N in (8, 16, 32)",
+emit!("fig_cgl_mirror_force", "mirror_force_profile(N) for N in (8, 16, 32, 64)",
     ["examples/demo_electron_cgl.jl"]) do
-    Ns = [8, 16, 32]
-    errors = [DemoElectronCGL.mirror_force_relative_error(N) for N in Ns]
-    plot_cgl_mirror_force(Ns, errors, joinpath(FIGURES_DIR, "fig_cgl_mirror_force.png"))
+    Ns = [8, 16, 32, 64]
+    profiles = [DemoElectronCGL.mirror_force_profile(N) for N in Ns]
+    data = (;
+        Ns,
+        errors = [p.rel_err for p in profiles],
+        prof_coarse = profiles[1],
+        prof_fine = profiles[2],
+    )
+    plot_cgl_mirror_force(data, joinpath(FIGURES_DIR, "fig_cgl_mirror_force.png"))
 end
 
 # ---------------------------------------------------------------------------
-# 3. Coulomb relaxation — equipartition and entropy production
+# 3. Coulomb relaxation — equipartition, H-theorem, and velocity marginals
 # ---------------------------------------------------------------------------
 emit!("fig_coulomb_relaxation", "relaxation_trace(nsteps = 200)",
     ["examples/demo_coulomb_relaxation.jl"]) do
@@ -93,39 +99,46 @@ emit!("fig_coulomb_relaxation", "relaxation_trace(nsteps = 200)",
 end
 
 # ---------------------------------------------------------------------------
-# 4. Multi-species velocities — charge-weighted vs mass-weighted
+# 4. Multi-species velocities — phase-space distributions & mixture sweep
 # ---------------------------------------------------------------------------
-emit!("fig_multispecies_velocities", "build_mixture() + compute_multispecies_moments_3d!",
+emit!("fig_multispecies_velocities", "multispecies_velocity_study()",
     ["examples/demo_multispecies_3d.jl"]) do
-    grid, fields, state = DemoMultiSpecies.build_mixture()
-    ubulk = (similar(fields.n), similar(fields.n), similar(fields.n))
-    compute_multispecies_moments_3d!(fields, state, DemoMultiSpecies.MS_BASIS, grid; ubulk)
-    i = CartesianIndex(2, 2, 2, 1, 1, 1)
-    data = (
-        u_charge = fields.ux[i],
-        u_charge_y = fields.uy[i],
-        u_mass = ubulk[1][i],
-        u_mass_y = ubulk[2][i],
-    )
-    data = merge(data, (; ratio = abs(data.u_charge) / abs(data.u_mass)))
+    data = DemoMultiSpecies.multispecies_velocity_study()
     plot_multispecies_velocities(data, joinpath(FIGURES_DIR, "fig_multispecies_velocities.png"))
 end
 
 # ---------------------------------------------------------------------------
-# 5. Curvilinear GCL — the metric identity must not depend on the degree
+# 5. Curvilinear GCL — physical GLL meshes + metric & free-stream residuals
 # ---------------------------------------------------------------------------
-emit!("fig_curvilinear_gcl", "verify_gcl_metric_invariants_2d on a polar annulus for P = 3, 4, 5",
+emit!("fig_curvilinear_gcl", "verify_gcl_metric_invariants_2d + verify_freestream_curvilinear_2d for P = 3, 4, 5",
     ["src/Curvilinear.jl"]) do
     Ps = [3, 4, 5]
-    residuals = Float64[]
+    annulus_map = AnnularSectorMapping2D(r_min = 1.0, r_max = 4.0, theta_min = 0.0, theta_max = 0.5π)
+    sheath_map = ConformalSheathMapping2D(R_obs = 1.0, R_outer = 4.0, alpha = 2.5, theta_min = -0.5π, theta_max = 0.5π)
+
+    gcl_annulus = Float64[]
+    gcl_sheath = Float64[]
+    freestream_annulus = Float64[]
     for P in Ps
         basis = gll_basis(Val(P), Float64)
-        map = AnnularSectorMapping2D(r_min = 1.0, r_max = 4.0, theta_min = 0.0, theta_max = 0.5π)
-        metric = compute_curvilinear_metric_2d(map, 4, 4, basis)
-        res_x, res_y = verify_gcl_metric_invariants_2d(metric, basis)
-        push!(residuals, max(res_x, res_y))
+        m_ann = compute_curvilinear_metric_2d(annulus_map, 4, 4, basis)
+        m_sh = compute_curvilinear_metric_2d(sheath_map, 4, 6, basis)
+        push!(gcl_annulus, max(verify_gcl_metric_invariants_2d(m_ann, basis)...))
+        push!(gcl_sheath, max(verify_gcl_metric_invariants_2d(m_sh, basis)...))
+        push!(freestream_annulus, verify_freestream_curvilinear_2d(m_ann, basis, 1.0, 0.5))
     end
-    plot_curvilinear_gcl(Ps, residuals, joinpath(FIGURES_DIR, "fig_curvilinear_gcl.png"))
+    basis4 = gll_basis(Val(4), Float64)
+    data = (;
+        Ps,
+        annulus_map,
+        annulus_metric = compute_curvilinear_metric_2d(annulus_map, 4, 4, basis4),
+        sheath_map,
+        sheath_metric = compute_curvilinear_metric_2d(sheath_map, 4, 6, basis4),
+        gcl_annulus,
+        gcl_sheath,
+        freestream_annulus,
+    )
+    plot_curvilinear_gcl(data, joinpath(FIGURES_DIR, "fig_curvilinear_gcl.png"))
 end
 
 write_manifest!(figures; generated_by = "docs/generate_capability_figures.jl")

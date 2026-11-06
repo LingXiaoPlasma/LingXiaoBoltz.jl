@@ -93,12 +93,9 @@ $u_c = 0.5$, $u_m = 1/17$, ratio 8.5 in the analytic limit.) Using `fields.ux` i
 would overestimate the convection of the magnetic field by roughly an order of magnitude for a
 heavy-ion mixture.
 
-![Charge-weighted versus mass-weighted bulk velocity for an H+/O+ mixture](assets/figures/fig_multispecies_velocities.png)
+![Charge-weighted Hall velocity versus mass-weighted motional velocity for an H+/O+ mixture](assets/figures/fig_multispecies_velocities.png)
 
-*Figure 1: the same species mixture measured two ways. The charge-weighted velocity is what the Hall
-term needs; the mass-weighted one is what $-\mathbf u\times\mathbf B$ needs. For H⁺ drifting through
-stationary O⁺ they differ by nearly a factor of eight, so substituting one for the other is not a
-round-off-level mistake.*
+*Figure 1: `examples/demo_multispecies_3d.jl` showing why a multi-species plasma has two distinct bulk velocities. (a) In a 50/50 mixture of drifting light $\mathrm{H}^+$ ($m = 1, u_x = 1$) and stationary heavy $\mathrm{O}^+$ ($m = 16, u_x = 0$), the charge-weighted Hall velocity ($u_c = 0.536$, entering $\mathbf{J}\times\mathbf{B}/(en_e)$) sits midway between the species, whereas the mass-weighted motional velocity ($u_m = 0.068$, entering $-\mathbf{u}_m\times\mathbf{B}$) is anchored near the heavy $\mathrm{O}^+$ core — a $7.86\times$ separation. (b) Parametric sweep over the oxygen number fraction $f(\mathrm{O}^+) = n_{\mathrm{O}^+}/n_{\text{tot}}$ comparing exact analytic mixture curves against 3D3V DG-GLL moment integrations.*
 
 ## 4. Stepping
 

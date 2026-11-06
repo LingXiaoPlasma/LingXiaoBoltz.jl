@@ -44,6 +44,36 @@ function setup_degree_run(P; Nx::Integer = 8, Nv::Integer = 4, FT::Type = Float6
 end
 
 """
+    spectral_derivative_error(basis; Nx = 4)
+
+Relative L² error of the nodal GLL differentiation matrix `basis.D` applied to a smooth
+periodic mode `sin(2π x)` on `Nx` elements over `[0, 1]`. Isolates the spectral accuracy
+gain of raising `P` at fixed element count.
+"""
+function spectral_derivative_error(basis; Nx::Integer = 4)
+    ξ = basis.ξ
+    w = basis.w
+    D = basis.D
+    P = length(ξ)
+    dx = 1.0 / Nx
+    jac_inv = 2.0 / dx
+    err_sq = 0.0
+    ref_sq = 0.0
+    for ix in 1:Nx
+        u = [sin(2π * ((ix - 1) * dx + 0.5 * dx * (Float64(ξ[a]) + 1.0))) for a in 1:P]
+        for a in 1:P
+            x = (ix - 1) * dx + 0.5 * dx * (Float64(ξ[a]) + 1.0)
+            du_num = jac_inv * sum(Float64(D[a, m]) * u[m] for m in 1:P)
+            du_ref = 2π * cos(2π * x)
+            wt = Float64(w[a]) * 0.5 * dx
+            err_sq += wt * (du_num - du_ref)^2
+            ref_sq += wt * du_ref^2
+        end
+    end
+    return sqrt(err_sq / ref_sq)
+end
+
+"""
     measure_degree(P; nsteps = example_steps(8), dt = 1.0e-4)
 
 Run `nsteps` steps at degree `P` and return a named tuple of the measured
@@ -66,11 +96,16 @@ function measure_degree(P; nsteps::Integer = example_steps(8), dt::Real = 1.0e-4
 
     drift = abs(sum(sim.pool.f) - mass0) / mass0
     dofs = length(sim.pool.f)   # dense pool: P^4 nodes per element
+    l2_err = spectral_derivative_error(sim.basis; Nx = 4)
     return (;
         P = P,
+        p = P - 1,
         nodes = length(sim.basis.ξ),
+        xi = Vector{Float64}(sim.basis.ξ),
         dofs_per_step = dofs,
+        dofs_per_elem = P^4,
         mass_drift = drift,
+        l2_error = l2_err,
         bytes = bytes,
         ms = ms_per_step,
         finite = all(isfinite, sim.pool.f),

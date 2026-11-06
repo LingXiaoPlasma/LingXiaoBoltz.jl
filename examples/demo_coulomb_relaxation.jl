@@ -112,18 +112,59 @@ function total_entropy(state, grid)
 end
 
 """
+    marginal_vx(pool, grid, basis)
+
+1D marginal velocity distribution `f(vx) = ∫ f(vx, vy, vz) dvy dvz` sorted by `vx`.
+"""
+function marginal_vx(pool, grid, basis)
+    f = Array(pool.f)
+    coords = Array(pool.block_coords)
+    w = basis.w
+    ξ = basis.ξ
+    P = length(ξ)
+    nact = size(f, ndims(f))
+    area_yz = (grid.dv[2] * grid.dv[3]) * FT(0.25)
+
+    vx_sum = Dict{Float64, Float64}()
+    vx_cnt = Dict{Float64, Int}()
+    for b in 1:nact
+        ivx = coords[2, b]
+        for β in 1:P
+            vx = Float64(grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + 1) * FT(0.5)))
+            vx_key = round(vx; digits = 8)
+            slice_yz = 0.0
+            for δ in 1:P, γ in 1:P
+                slice_yz += w[γ] * w[δ] * area_yz * f[β, γ, δ, 1, b]
+            end
+            vx_sum[vx_key] = get(vx_sum, vx_key, 0.0) + slice_yz
+            vx_cnt[vx_key] = get(vx_cnt, vx_key, 0) + 1
+        end
+    end
+    # Note: each velocity block (ivx, ivy, ivz) contributes one (vy, vz) tile; there are
+    # Nv_y * Nv_z blocks per ivx, and internal GLL endpoints (β = 1 and β = P) are shared
+    # by 2 adjacent ivx blocks. Dividing by (cnt / (Nv_y * Nv_z)) averages shared GLL interfaces.
+    n_yz_blocks = Int(maximum(coords[3, 1:nact])) * Int(maximum(coords[4, 1:nact]))
+    vxs = sort!(collect(keys(vx_sum)))
+    return vxs, [vx_sum[v] / (vx_cnt[v] / n_yz_blocks) for v in vxs]
+end
+
+"""
     relaxation_trace(; nsteps = 200, dt = 1e-4)
 
-Run the H⁺/O⁺⁺ equilibration and return everything a caller (or a plot) needs:
+Run the H⁺/He²⁺ equilibration and return everything a caller (or a plot) needs:
 
 - `steps`: step indices including 0,
 - `T`: `Vector{Vector{Float64}}`, per-species temperature at every recorded step,
 - `gap`: relative temperature gap at every recorded step,
 - `entropy`: kinetic entropy relative to the initial value,
 - `entropy_ok`: whether it was monotone (allowing 1e-10 round-off),
-- `mass_drift`: max relative per-species density drift.
+- `mass_drift`: max relative per-species density drift,
+- `energy_drift`: max relative total thermal energy drift,
+- `n_ref`: discrete per-species densities,
+- `T_eq`: energy-conserving equilibrium temperature `(n₁ T₁(0) + n₂ T₂(0)) / (n₁ + n₂)`,
+- `vx`, `f1_init`, `f1_final`, `f2_init`, `f2_final`: 1D velocity marginals before and after.
 
-The `main()` entry point prints a table from this; `docs/generate_figures.jl` plots it.
+The `main()` entry point prints a table from this; `docs/generate_capability_figures.jl` plots it.
 """
 function relaxation_trace(; nsteps::Integer = 200, dt::Real = 1.0e-4)
     grid, state = build_two_species()
@@ -135,6 +176,11 @@ function relaxation_trace(; nsteps::Integer = 200, dt::Real = 1.0e-4)
     # analytic n0: the velocity grid is truncated at vmax, so a Maxwellian with large
     # θ loses a few percent of its tail before the operator is ever called.
     n_ref = measure_species_moments(state, BASIS, grid).n
+    T_eq = sum(n_ref .* T0) / sum(n_ref)
+    E0 = sum(n_ref .* T0)
+
+    vx, f1_init = marginal_vx(state.pools[1], grid, BASIS)
+    _, f2_init = marginal_vx(state.pools[2], grid, BASIS)
 
     gap(t) = abs(t[1] - t[2]) / (0.5 * (t[1] + t[2]))
 
@@ -142,6 +188,7 @@ function relaxation_trace(; nsteps::Integer = 200, dt::Real = 1.0e-4)
     Ts = [copy(T0)]
     gaps = [gap(T0)]
     entropies = [0.0]
+    energy_drift = 0.0
 
     S_prev = total_entropy(state, grid)
     S0 = S_prev
@@ -155,6 +202,7 @@ function relaxation_trace(; nsteps::Integer = 200, dt::Real = 1.0e-4)
         S_prev = S
 
         T = temperatures(state, grid)
+        energy_drift = max(energy_drift, abs(sum(n_ref .* T) - E0) / E0)
         push!(steps, step)
         push!(Ts, copy(T))
         push!(gaps, gap(T))
@@ -164,6 +212,8 @@ function relaxation_trace(; nsteps::Integer = 200, dt::Real = 1.0e-4)
     # Mass must be untouched by the conservative projection.
     m = measure_species_moments(state, BASIS, grid)
     mass_drift = maximum(abs.(m.n .- n_ref) ./ n_ref)
+    _, f1_final = marginal_vx(state.pools[1], grid, BASIS)
+    _, f2_final = marginal_vx(state.pools[2], grid, BASIS)
 
     return (;
         steps,
@@ -172,6 +222,14 @@ function relaxation_trace(; nsteps::Integer = 200, dt::Real = 1.0e-4)
         entropy = entropies,
         entropy_ok,
         mass_drift,
+        energy_drift,
+        n_ref,
+        T_eq,
+        vx,
+        f1_init,
+        f1_final,
+        f2_init,
+        f2_final,
         dt,
     )
 end

@@ -131,11 +131,9 @@ Everything else in §4 is exercised at every supported degree by `test/test_degr
 
 ## 6. Choosing a degree
 
-![Degree sweep at a fixed grid: host allocation and wall clock per step grow with P, while mass is conserved to round-off at every degree](assets/figures/fig_degree_sweep.png)
+![Degree sweep at a fixed grid: spectral accuracy gain, P^4 phase-space cost scaling, and grid-independent host allocation](assets/figures/fig_degree_sweep.png)
 
-*Figure 1: `examples/demo_degree.jl` at `P = 3, 4, 5` on one fixed grid. The allocation per
-`step!` is grid-independent and grows roughly linearly in `P`; the wall clock grows because the
-number of velocity nodes grows as `P³`.*
+*Figure 1: `examples/demo_degree.jl` at `P = 3, 4, 5` on one fixed grid. (a) Spectral derivative accuracy on a fixed 4-element mesh improves by nearly two orders of magnitude from $P = 3$ to $P = 5$, shown alongside the reference-element GLL quadrature nodes $\xi_i \in [-1, 1]$. (b) Wall-clock time per step tracks the $P^4$ 1D3V phase-space DOF count. (c) Host launch allocation per `step!` is grid-independent while mass is conserved to round-off at every degree.*
 
 The cost model is simple and worth internalising:
 

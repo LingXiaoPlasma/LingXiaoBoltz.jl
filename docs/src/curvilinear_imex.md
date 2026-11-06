@@ -93,12 +93,9 @@ covered.
 > `compute_curvilinear_metric_2d(map, Nx, Ny, basis)` takes **element counts** in `Nx`, `Ny`, not node
 > counts. Those stay literal at every degree; only the node axes follow `P`.
 
-![GCL residual of the polar-annulus mapping at P = 3, 4, 5, against the 1e-12 contract](assets/figures/fig_curvilinear_gcl.png)
+![Curvilinear spectral-element meshes and GCL / free-stream residuals across degrees P = 3, 4, 5](assets/figures/fig_curvilinear_gcl.png)
 
-*Figure 1: the discrete geometric-conservation-law residual of the `AnnularSectorMapping2D`
-(`r ∈ [1, 4]`, `θ ∈ [0, π/2]`) does not depend on the polynomial degree. A metric assembly that
-carried a literal node count would produce an O(1) residual at `P ≠ 4`, not a slightly larger one —
-which is why this is a pass/fail contract rather than a tolerance.*
+*Figure 1: curvilinear spectral-element geometry and discrete Geometric Conservation Law (GCL) verification. (a) `AnnularSectorMapping2D` ($r \in [1, 4], \theta \in [0, \pi/2]$) on $4\times 4$ elements with internal $P = 4$ GLL quadrature nodes colored by the metric Jacobian $J(x, y)$. (b) `ConformalSheathMapping2D` showing hyperbolic-sine boundary-layer GLL node clustering around a circular obstacle ($R = 1$). (c) Maximum discrete GCL identity and uniform free-stream advection residuals across $P \in \{3, 4, 5\}$, all holding to machine round-off ($\le 5\times 10^{-14}$) well below the $10^{-12}$ contract gate.*
 
 ---
 

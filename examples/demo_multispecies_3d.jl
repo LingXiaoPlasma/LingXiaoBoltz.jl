@@ -78,12 +78,12 @@ function phase_mass(pool, basis, grid)
 end
 
 """
-    build_mixture(; Nx=2, Ny=2, Nz=2, P_nodes=2)
+    build_mixture(; Nx=2, Ny=2, Nz=2, P_nodes=2, n_h=1.0, n_o=1.0)
 
-Return `(grid, fields, state)` for H+ (drifting at `u_H`) and O+ (at rest), both with
-density 1 and θ = 0.5.
+Return `(grid, fields, state)` for H+ (drifting at `u_H = (1, 0, 0)`) and O+ (at rest),
+with densities `n_h`, `n_o` and `θ = 0.5`.
 """
-function build_mixture(; Nx = 2, Ny = 2, Nz = 2, P_nodes = 2)
+function build_mixture(; Nx = 2, Ny = 2, Nz = 2, P_nodes = 2, n_h::Real = 1.0, n_o::Real = 1.0)
     opts = (; Nx, Ny, Nz, Nv = (P_nodes, P_nodes, P_nodes),
             x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), z_bounds = (0.0, 1.0),
             v_bounds = ((-4.0, 4.0), (-4.0, 4.0), (-4.0, 4.0)),
@@ -93,8 +93,8 @@ function build_mixture(; Nx = 2, Ny = 2, Nz = 2, P_nodes = 2)
     _, pool_o, _, mgr_o = create_dense_grid_3d3v(CPU(); opts...,
         qm = Oxygen(MS_FT).charge / Oxygen(MS_FT).mass)
 
-    fill_maxwellian_3d!(pool_h, grid, MS_BASIS, 1.0, (1.0, 0.0, 0.0), 0.5)
-    fill_maxwellian_3d!(pool_o, grid, MS_BASIS, 1.0, (0.0, 0.0, 0.0), 0.5)
+    fill_maxwellian_3d!(pool_h, grid, MS_BASIS, n_h, (1.0, 0.0, 0.0), 0.5)
+    fill_maxwellian_3d!(pool_o, grid, MS_BASIS, n_o, (0.0, 0.0, 0.0), 0.5)
 
     fh = allocate_fields_3d(CPU(), Nx, Ny, Nz)
     fo = allocate_fields_3d(CPU(), Nx, Ny, Nz)
@@ -103,6 +103,73 @@ function build_mixture(; Nx = 2, Ny = 2, Nz = 2, P_nodes = 2)
         [fh.n, fo.n], [fh.ux, fo.ux], [fh.uy, fo.uy], [fh.uz, fo.uz]
     )
     return grid, fields, state
+end
+
+"""
+    multispecies_velocity_study()
+
+Compute the two bulk velocities (charge-weighted Hall velocity `u_c` and mass-weighted
+motional velocity `u_m`) for the 50/50 H⁺/O⁺ benchmark mixture, together with the 1D
+velocity profiles `f_s(v_x)` and a parametric sweep across the heavy-ion fraction
+`f_O = n_O / (n_H + n_O)`.
+"""
+function multispecies_velocity_study()
+    grid, fields, state = build_mixture()
+    ubulk = (similar(fields.n), similar(fields.n), similar(fields.n))
+    compute_multispecies_moments_3d!(fields, state, MS_BASIS, grid; ubulk = ubulk)
+
+    i = CartesianIndex(2, 2, 2, 1, 1, 1)
+    u_charge = fields.ux[i]
+    u_charge_y = fields.uy[i]
+    u_mass = ubulk[1][i]
+    u_mass_y = ubulk[2][i]
+    ratio = abs(u_charge) / abs(u_mass)
+
+    # Extract GLL velocity nodes along vx for plotting the species distributions
+    ξ = MS_BASIS.ξ
+    P = length(ξ)
+    Nv_x = Int(maximum(Array(state.pools[1].block_coords)[4, :]))
+    vxs = Float64[]
+    for ivx in 1:Nv_x, β in 1:P
+        push!(vxs, Float64(grid.vmin[1] + grid.dv[1] * (ivx - 1 + (ξ[β] + 1) * MS_FT(0.5))))
+    end
+    perm = sortperm(vxs)
+    vx_nodes = vxs[perm]
+
+    # Sweep heavy-ion fraction f_O = n_O / (n_H + n_O)
+    f_O_samples = [0.1, 0.25, 0.5, 0.75, 0.9]
+    uc_disc = Float64[]
+    um_disc = Float64[]
+    ratio_disc = Float64[]
+    for fO in f_O_samples
+        g_s, f_s, st_s = build_mixture(; Nx = 1, Ny = 1, Nz = 1, n_h = 2.0 * (1.0 - fO), n_o = 2.0 * fO)
+        ub_s = (similar(f_s.n), similar(f_s.n), similar(f_s.n))
+        compute_multispecies_moments_3d!(f_s, st_s, MS_BASIS, g_s; ubulk = ub_s)
+        idx = CartesianIndex(1, 1, 1, 1, 1, 1)
+        uc = Float64(f_s.ux[idx])
+        um = Float64(ub_s[1][idx])
+        push!(uc_disc, uc)
+        push!(um_disc, um)
+        push!(ratio_disc, abs(uc) / abs(um))
+    end
+
+    return (;
+        u_charge,
+        u_charge_y,
+        u_mass,
+        u_mass_y,
+        ratio,
+        u_h = 1.0,
+        u_o = 0.0,
+        theta = 0.5,
+        m_h = 1.0,
+        m_o = 16.0,
+        vx_nodes,
+        f_O_samples,
+        uc_disc,
+        um_disc,
+        ratio_disc,
+    )
 end
 
 function main()
