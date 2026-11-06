@@ -33,7 +33,7 @@ This is the FLEKS `tests/pcai` configuration:
 | $\beta_\parallel$, $T_\perp/T_\parallel$, $kd_i$ | 1, 3, 2π/10.5 | 1, 3, 2π/10.5 |
 | $T_e$ | $T_\parallel = 54.2$ eV (adiabatic) | 0 (isothermal) |
 | $\Delta t\,\Omega_{ci}$ | 0.01 | 0.02 |
-| seed | particle noise, $\approx 10^{-2}$ (4000 particles/cell) | explicit eigenmode, $10^{-4}$ |
+| seed | particle noise, $\approx 10^{-2}$ (4000 particles/cell) | counter-propagating ($\pm k$) LH eigenmodes, $10^{-4}$ |
 | run length | $t\,\Omega_{ci} = 80$ | $t\,\Omega_{ci} = 90$ |
 
 The seed sets the time axis: $10^{-4}$ is two e-foldings ($28\,\Omega_{ci}^{-1}$) below the PIC
@@ -43,17 +43,31 @@ difference here — a parallel-propagating transverse mode is nearly incompressi
 term in Ohm's law is never exercised (verified: $T_e = 0$ and $T_e = 0.5$ give the same answer to
 five digits).
 
-**Why the seed is not just a magnetic perturbation.** FLEKS seeds this mode from particle noise
-(`frac = 0`); a Vlasov code has none. Seeding only $\delta\mathbf B_\perp$ also excites the stable
-whistler branch at the same $k$, and $|\delta B_\perp|$ then beats instead of growing
-exponentially. The demo seeds the eigenmode instead:
+**Why the seed superposes both $\pm k$ left-hand eigenmodes.** FLEKS seeds this mode from particle
+noise (`frac = 0`), which excites both the forward-propagating ($+k$) and backward-propagating
+($-k$) left-hand ion-cyclotron waves equally; a noiseless Vlasov code has no thermal shot noise.
+Two physical requirements govern the explicit seed:
 
-$$\delta B_y = \epsilon\cos kx, \quad \delta B_z = \epsilon\sin kx, \qquad
-\delta u_y = -\epsilon\cos kx, \quad \delta u_z = -\epsilon\sin kx,$$
+1. **Matching the Alfvén velocity perturbation:** Seeding only $\delta\mathbf B_\perp$ also excites
+   the stable whistler branch at the same $k$, and $|\delta B_\perp|$ then beats instead of growing
+   exponentially. Each travelling left-hand mode must carry its ideal-Alfvén velocity perturbation
+   ($\delta\mathbf u_\perp^{(+)} = -\delta\mathbf B_\perp^{(+)}$ for $+k$, and
+   $\delta\mathbf u_\perp^{(-)} = +\delta\mathbf B_\perp^{(-)}$ for $-k$).
+2. **Seeding both propagation directions ($\pm k$):** A left-hand ion-cyclotron wave with
+   $\omega_r < \Omega_{ci}$ satisfies the cyclotron resonance condition
+   $\omega_r - k_\parallel v_x = \Omega_{ci}$, so the $+k$ wave resonates **only** with left-moving
+   ions ($v_{\rm res}^{(+)} = -(\Omega_{ci} - \omega_r)/k \approx -0.70\,v_A < 0$), whereas the
+   $-k$ wave resonates **only** with right-moving ions ($v_{\rm res}^{(-)} = +(\Omega_{ci} - \omega_r)/k \approx +0.70\,v_A > 0$).
+   Seeding only $+k$ in a noiseless Vlasov solver leaves the entire $v_x > 0$ half of the
+   distribution un-scattered and stalls the volume-averaged anisotropy at $T_\perp/T_\parallel \approx 2.62$.
+   Superposing both $+k$ and $-k$ left-hand eigenmodes with equal amplitude $\epsilon/\sqrt{2}$
+   (preserving the total initial RMS $|\delta B_\perp|/B_0 = \epsilon$):
 
-i.e. the ideal-Alfvén polarisation relation $\delta\mathbf u_\perp = -\delta\mathbf B_\perp$ with a
-consistent left-hand rotation sense. Both the thermal anisotropy and the drift are imposed when
-filling $f$, so the initial state is a genuine linearly polarised eigenmode.
+$$\delta B_y = \sqrt{2}\,\epsilon\cos kx, \quad \delta B_z = 0, \qquad
+\delta u_y = 0, \quad \delta u_z = -\sqrt{2}\,\epsilon\sin kx,$$
+
+excites both counter-propagating left-hand waves, forms a genuine standing wave pattern, and
+scatters both $v_x < 0$ and $v_x > 0$ resonant ions down to the marginal-stability threshold.
 
 ## 2. Linear theory
 
@@ -79,7 +93,7 @@ using KernelAbstractions
 # 8 elements, 12x8x8 velocity blocks, fourth-order DG (P = 4)
 sim = setup_pcai_demo(Nx = 8, Nv = (12, 8, 8), P = 4, beta_par = 1.0, anisotropy = 3.0)
 
-# 4500 steps of dt = 0.02 give t = 90: linear growth, saturation at t ≈ 53, and 37 more
+# 4500 steps of dt = 0.02 give t = 90: linear growth, saturation at t ≈ 58, and 32 more
 # Omega_ci^-1 of the saturated state
 res = run_demo_pcai(n_steps = 4500, dt = 0.02)
 ```
@@ -99,23 +113,23 @@ than 3.0, which changes the growth rate.
 ![Proton cyclotron anisotropy instability](../assets/figures/fig_demo_pcai.png)
 
 *Proton cyclotron anisotropy instability at $\beta_\parallel = 1$, $T_\perp/T_\parallel = 3$,
-$kd_i = 2\pi/10.5$. (a) The transverse ion velocity $u_y(x,t)$: the wave grows, then saturates into
-a standing pattern. (b) Total ion velocity and (d) **total transverse magnetic field**
-$\sqrt{\langle B_y^2+B_z^2\rangle}$ grow at the linear-theory rate up to $t \approx 45$ and then
-saturate at $\delta B_\perp/B_0 \approx 0.11$. (c) Pressure anisotropy: it starts at 3.0, dips to
-2.62 at saturation, rebounds to 2.73, and stays above the marginal value 1.80 that the linear
-solver predicts for this $k$. The dashed lines in (b) and (d) are the linear-theory slope, drawn
-while it is within a factor three of the data.*
+$kd_i = 2\pi/10.5$. (a) The transverse ion velocity $u_y(x,t)$: the counter-propagating modes grow
+and saturate into a standing wave pattern. (b) Total ion velocity and (d) **total transverse
+magnetic field** $\sqrt{\langle B_y^2+B_z^2\rangle}$ grow at the linear-theory rate up to
+$t \approx 45$ and then saturate at $\delta B_\perp/B_0 \approx 0.25$. (c) Pressure anisotropy: it
+starts at 3.0, relaxes to 1.84 at saturation ($t \approx 58$), and settles at 1.87 — right above
+the marginal value 1.80 that the linear solver predicts for this $k$. The dashed lines in (b) and
+(d) are the linear-theory slope, drawn while it is within a factor three of the data.*
 
 | Quantity | Value |
 | :--- | :--- |
-| $|\delta B_\perp|/B_0$ | $1.0\times10^{-4}$ → peak $1.11\times10^{-1}$ at $t = 52$ |
-| complex-mode fit, $t \in [6,28]$: $\gamma/\Omega_{ci}$ | $0.1617$ |
-| complex-mode fit, $t \in [6,28]$: $\omega/\Omega_{ci}$ | $0.5794$ |
+| $|\delta B_\perp|/B_0$ | $1.0\times10^{-4}$ → peak $2.48\times10^{-1}$ at $t = 59$ |
+| complex-mode fit, $t \in [6,28]$: $\gamma/\Omega_{ci}$ | $0.1619$ |
+| complex-mode fit, $t \in [6,28]$: $\omega/\Omega_{ci}$ | $0.5796$ |
 | linear theory: $(\gamma,\omega)/\Omega_{ci}$ | $(0.1621, 0.5805)$ |
-| $T_\perp/T_\parallel$ | 2.999 → min 2.624 → 2.73 |
+| $T_\perp/T_\parallel$ | 2.999 → min 1.837 → 1.873 |
 | marginal anisotropy at this $k$ | 1.80 (PlasmaBO) |
-| total energy at the peak | within $0.1\,\%$ of the initial value |
+| total energy at the peak | within $0.3\,\%$ of the initial value |
 | polarisation | left-hand only (right-hand amplitude at round-off) |
 | grid | $N_x = 8$, $N_v = (12,8,8)$, $P = 4$ |
 | cost | ≈ 2 min on one core |
@@ -131,7 +145,7 @@ fitting a non-negative envelope. The isotropic control with the same seed does *
 
 The meaningful linear measurement is the **complex** single-mode coefficient, not the envelope
 alone. With $A_+ = \langle B_y+iB_z\rangle_k$ we obtain, for the default $P=4$ run,
-$\gamma/\Omega_{ci} = 0.1617$ and $\omega/\Omega_{ci} = 0.5794$ over $t\in[6,28]$, compared with
+$\gamma/\Omega_{ci} = 0.1619$ and $\omega/\Omega_{ci} = 0.5796$ over $t\in[6,28]$, compared with
 $(0.1621, 0.5805)$ from PlasmaBO. A scan of the initial anisotropy gives the same trend as the
 dispersion solver:
 
@@ -146,18 +160,24 @@ The field operator was also checked separately with frozen zero ion velocity: it
 expected $\omega=-k^2$ branch. That test is only an Ohm/Faraday check; it is not a substitute for
 the full kinetic PCAI dispersion test.
 
-### 5.2 What the saturation measurement does and does not show
+### 5.2 Saturation and the role of counter-propagating ($\pm k$) modes
 
 The saturated field is measured with the complete transverse RMS
-$\sqrt{\langle B_y^2+B_z^2\rangle}$. An earlier version of this demo recorded only $B_y$, which
-underestimated this quantity by $\sqrt2$ during the circularly polarised phase. The corrected peak
-is $|\delta B_\perp|/B_0 \approx 0.111$ at $t=52$.
+$\sqrt{\langle B_y^2+B_z^2\rangle}$, peaking at $|\delta B_\perp|/B_0 \approx 0.248$ at $t=59$.
 
-The anisotropy does not relax to the marginal value 1.80 during the displayed interval. The
-saturation is reproducible when changing the seed, $N_x$, $N_v$, and $P$, but that is not evidence
-that it must equal FLEKS's reported $\approx1.5$. Without the FLEKS output files we cannot make a
-one-to-one nonlinear comparison, so this page does not claim such agreement. It also does not claim
-that the relaxation has reached a time-asymptotic state.
+In a noiseless Vlasov simulation, the nonlinear saturation level depends critically on whether
+both propagation directions ($\pm k$) are seeded:
+
+| Seed configuration | Resonant velocity population | Peak $|\delta B_\perp|/B_0$ | Saturated $T_\perp/T_\parallel$ (min → end) |
+| :--- | :--- | :--- | :--- |
+| Unidirectional ($+k$ only, `counter_propagating = false`) | $v_x \approx -0.70\,v_A$ only ($v_x > 0$ un-scattered) | $0.111$ ($t = 52$) | $2.624 \to 2.730$ |
+| Counter-propagating ($\pm k$, default `counter_propagating = true`) | Both $v_x \approx -0.70\,v_A$ and $v_x \approx +0.70\,v_A$ | $0.248$ ($t = 59$) | $1.837 \to 1.873$ |
+
+With both $\pm k$ left-hand modes present (as occurs naturally in hybrid-PIC codes seeded by
+isotropic particle noise), both halves of the parallel velocity distribution undergo resonant
+pitch-angle scattering, and the pressure anisotropy relaxes to $T_\perp/T_\parallel \approx 1.84$–$1.87$,
+matching the marginal-stability threshold $1.80$ predicted by `PlasmaBO` (and the empirical threshold
+$A \approx 1 + S/\beta_\parallel^{0.4} \approx 2$ used in hybrid-PIC benchmarks).
 
 ### 5.3 A low-order long-time numerical instability was found
 

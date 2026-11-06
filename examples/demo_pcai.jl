@@ -12,11 +12,14 @@
 # from *Key Notes in Plasma Physics* section 30.8.1 and is reproduced by the
 # kinetic dispersion solver PlasmaBO at these parameters.
 #
-# FLEKS seeds this mode from particle noise; a Vlasov code has none, so the
-# eigenmode is seeded explicitly at delta-B_perp/B0 = 1e-4 together with the
-# ideal-Alfven velocity perturbation delta-u_perp = -delta-B_perp. Seeding only B
-# also excites the stable whistler branch at the same k, and |delta-B| becomes a
-# beat instead of an exponential.
+# FLEKS seeds this mode from particle noise; a Vlasov code has none, so both
+# counter-propagating (+k and -k) left-hand ion-cyclotron eigenmodes are seeded
+# explicitly at total RMS delta-B_perp/B0 = 1e-4 together with their matching
+# ideal-Alfven velocity perturbations (delta-u_perp = -/+ delta-B_perp). Seeding
+# only +k leaves the v_x > 0 half of the distribution un-scattered and stalls
+# the anisotropy relaxation at ~2.6; seeding both +/-k scatters both resonant
+# populations (v_res = -/+ (Omega_ci - omega_r)/k) and relaxes T_perp/T_parallel
+# down to ~1.85, matching the marginal-stability threshold.
 #
 # Observables (the four panels of the FLEKS diagnostic figure):
 #  (a) u_y(x, t),  (b) |U_i|(t),  (c) P_perp/P_parallel(t),  (d) |B_perp|(t).
@@ -28,11 +31,15 @@ using KernelAbstractions
 
 """
     setup_pcai_demo(; Nx=8, Nv=(12,8,8), P=4, beta_par=1.0, anisotropy=3.0,
-                      kd=2π/10.5, amp=1e-4, handedness=1)
+                      kd=2π/10.5, amp=1e-4, handedness=1, counter_propagating=true)
 
 Configure the `Simulation` for the PCAI demo and seed the left-hand ion-cyclotron
-mode. `P = 4` is the default because it avoids the late-time low-order DG instability
-seen in the `P = 3` run while preserving the measured linear dispersion.
+mode. By default (`counter_propagating = true`), both `+k` and `-k` left-hand
+eigenmodes are superposed at equal amplitude `amp / √2` (preserving total RMS
+`δB_⊥ = amp`), which scatters both `v_x < 0` and `v_x > 0` resonant ions and
+forms a standing wave at saturation. `P = 4` is the default because it avoids
+the late-time low-order DG instability seen in the `P = 3` run while preserving
+the measured linear dispersion.
 """
 function setup_pcai_demo(;
         Nx::Integer = 8,
@@ -44,6 +51,7 @@ function setup_pcai_demo(;
         kd::Real = 2π / 10.5,
         amp::Real = 1.0e-4,
         handedness::Int = 1,
+        counter_propagating::Bool = true,
         FT::Type = Float64
     )
     L = 2π / kd
@@ -82,15 +90,23 @@ function setup_pcai_demo(;
     end
     norm_v *= vol
 
-    # Bi-Maxwellian with the circularly polarised transverse drift of the
-    # eigenmode, f = g_par(vx) g_perp(v_y - u_y, v_z - u_z).
+    # Bi-Maxwellian with the transverse drift of the seeded eigenmode(s),
+    # f = g_par(vx) g_perp(v_y - u_y, v_z - u_z).
+    # For counter-propagating (+k and -k) left-hand modes each of amplitude amp/√2:
+    #   δB_y = √2 amp cos(kx),  δB_z = 0,
+    #   δu_y = 0,               δu_z = -√2 handedness amp sin(kx).
     for b in 1:mgr.n_active
         ix = coords[1, b]
         ivx, ivy, ivz = coords[2, b], coords[3, b], coords[4, b]
         for α in 1:P
             x = grid.xmin + (ix - 1) * grid.dx + 0.5 * (ξ[α] + 1) * grid.dx
-            uy = -amp * cos(kd * x)
-            uz = -handedness * amp * sin(kd * x)
+            if counter_propagating
+                uy = 0.0
+                uz = -sqrt(2.0) * handedness * amp * sin(kd * x)
+            else
+                uy = -amp * cos(kd * x)
+                uz = -handedness * amp * sin(kd * x)
+            end
             for δ in 1:P, γ in 1:P, β in 1:P
                 vx = grid.vmin[1] + grid.dv[1] * ((ivx - 1) + 0.5 * (ξ[β] + 1))
                 vy = grid.vmin[2] + grid.dv[2] * ((ivy - 1) + 0.5 * (ξ[γ] + 1))
@@ -101,11 +117,16 @@ function setup_pcai_demo(;
         end
     end
 
-    # Circularly polarised seed: B_y = amp cos(kx), B_z = handedness * amp sin(kx).
+    # Transverse magnetic perturbation matching the seeded mode(s).
     for ix in 1:Nx, α in 1:P
         x = grid.xmin + (ix - 1) * grid.dx + 0.5 * (ξ[α] + 1) * grid.dx
-        sim.fields.By[α, ix] = amp * cos(kd * x)
-        sim.fields.Bz[α, ix] = handedness * amp * sin(kd * x)
+        if counter_propagating
+            sim.fields.By[α, ix] = sqrt(2.0) * amp * cos(kd * x)
+            sim.fields.Bz[α, ix] = 0.0
+        else
+            sim.fields.By[α, ix] = amp * cos(kd * x)
+            sim.fields.Bz[α, ix] = handedness * amp * sin(kd * x)
+        end
     end
 
     compute_moments!(sim.fields, sim.pool, sim.basis, sim.grid, sim.mgr.n_active)
