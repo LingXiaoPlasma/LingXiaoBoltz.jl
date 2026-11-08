@@ -59,10 +59,7 @@ Advance the coupled Vlasov-Poisson solver using `run_demo_two_stream`:
 
 ```julia
 # Advance the counter-streaming beam instability to nonlinear saturation (t = 13.8)
-res = run_demo_two_stream(
-    n_steps = 460,
-    dt = 0.03
-)
+res = run_demo_two_stream()  # dt from compute_vlasov_dt
 
 # Print fine-grained execution profile
 print_timer(stdout, res.sim.timer)
@@ -74,10 +71,10 @@ The execution profile highlights the throughput of the DG-GLL solver on 1,152 ac
  ──────────────────────────────────────────────────────────────────────────────────
  Section                   ncalls    time    %tot     avg     alloc    %tot     avg
  ──────────────────────────────────────────────────────────────────────────────────
- Vlasov DG RHS                920   2.68s   44.8%  2.91ms    834KiB   32.0%    928B
- Positivity Limiter           920   1.82s   30.5%  1.98ms    632KiB   24.2%    704B
- Moment Reductions          1.38k   1.48s   24.7%  1.07ms   1.12MiB   43.8%    848B
- Poisson Solver             1.38k  1.03ms    0.0%   745ns        ∅       ∅       ∅
+ Vlasov DG RHS             5.36k   4.56s   61.7%   850μs   7.78MiB   30.2% 1.48KiB
+ Moment Reductions         8.05k   1.54s   20.8%   192μs   11.2MiB   43.4% 1.42KiB
+ Positivity Limiter        5.36k   1.29s   17.5%   241μs   6.79MiB   26.4% 1.30KiB
+ Poisson Solver            8.05k  1.83ms    0.0%   228ns         ∅       ∅       ∅
  ──────────────────────────────────────────────────────────────────────────────────
 ```
 

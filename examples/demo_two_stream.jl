@@ -90,18 +90,19 @@ function setup_two_stream(;
 end
 
 """
-    run_demo_two_stream(; n_steps=460, dt=0.03, kwargs...)
+    run_demo_two_stream(; t_end=13.8, dt=nothing, kwargs...)
 
 Execute the counter-streaming beam demonstration and record phase-space vortex dynamics.
 Default parameters advance to t = 13.8, capturing the full exponential growth, nonlinear
 saturation, and iconic phase-space vortex roll-up (BGK hole).
 """
 function run_demo_two_stream(;
-        n_steps::Integer = example_steps(460),
-        dt::Real = 0.03,
+        t_end::Real = 13.8,
+        dt::Union{Real, Nothing} = nothing,
         kwargs...
     )
     sim = setup_two_stream(; kwargs...)
+    n_steps, dt = cfl_steps(sim, t_end, dt)
     (; grid, basis, fields, pool, mgr) = sim
     (; ξ) = basis
     (; dx, dv) = grid

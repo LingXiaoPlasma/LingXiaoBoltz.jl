@@ -58,6 +58,10 @@ using VlasovDG
         include("test_plasmabo_dispersion.jl")
     end
 
+    @testset "Landau Damping Rate" begin
+        include("test_landau_damping.jl")
+    end
+
     @testset "2D3V Multi-Dimensional Architecture" begin
         include("test_2d3v.jl")
     end

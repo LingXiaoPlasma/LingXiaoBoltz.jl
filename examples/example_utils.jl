@@ -26,6 +26,18 @@ function example_steps(default::Integer)
 end
 
 """
+    cfl_steps(sim, t_end, dt) -> (n_steps, dt)
+
+Uniform step count and size reaching `t_end`. `dt = nothing` takes the explicit CFL step
+`compute_vlasov_dt` gives at the initial state; above it the positivity limiter can keep an
+unstable run bounded but wrong. Smoke mode overrides only the count.
+"""
+function cfl_steps(sim, t_end, dt)
+    n = ceil(Int, t_end / something(dt, compute_vlasov_dt(sim.grid, sim.fields, sim.basis; c_cfl = sim.cfl)))
+    return example_steps(n), t_end / n
+end
+
+"""
     smoke_mode() -> Bool
 
 `true` when the script is being run by the CI smoke job.
