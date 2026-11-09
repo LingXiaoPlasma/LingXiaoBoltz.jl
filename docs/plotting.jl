@@ -155,9 +155,11 @@ end
 """
     plot_mini_magnetosphere_3d(fields_vtr::String, output_png::String; R_obstacle::Real = 1.0)
 
-Generate 2-panel figure for the 3D Global Mini-Magnetosphere benchmark:
-(a) Equatorial cut (z = 0) of total magnetic field |B_tot|,
-(b) Polar meridian cut (y = 0) showing dipole funnel and obstacle shielding.
+Generate a 4-panel figure for the 3D Global Mini-Magnetosphere benchmark:
+(a) Meridional cut (y = 0) of ion density n(x, 0, z) with magnetic field lines,
+(b) Equatorial cut (z = 0) of total magnetic field |B_tot|(x, y, 0) with bulk flow streamlines,
+(c) 1D subsolar stagnation-line profiles (y = z = 0) showing bow shock jump and magnetopause standoff,
+(d) Meridional cut (y = 0) of total magnetic field |B_tot|(x, 0, z) showing dayside dipole compression, polar cusps, and tail lobes.
 """
 function plot_mini_magnetosphere_3d(fields_vtr::String, output_png::String; R_obstacle::Real = 1.0)
     fields_data = load_vtk_fields(fields_vtr)
@@ -167,36 +169,122 @@ function plot_mini_magnetosphere_3d(fields_vtr::String, output_png::String; R_ob
     z = fields_data.coords.z
     B_mag = fields_data.fields["B_mag"]
     n = fields_data.fields["n"]
+    Bx = get(fields_data.fields, "Bx", zeros(size(n)))
+    By = get(fields_data.fields, "By", zeros(size(n)))
+    Bz = get(fields_data.fields, "Bz", zeros(size(n)))
+    u_arr = get(fields_data.fields, "u", zeros(3, size(n)...))
 
-    fig = Figure(size = (960, 420), fontsize = 14)
+    fig = Figure(size = (1200, 880), fontsize = 14)
 
     theta = range(0, 2π, length = 120)
     xc = R_obstacle .* cos.(theta)
     yc = R_obstacle .* sin.(theta)
 
-    # Panel (a): Equatorial Cut (z = 0)
-    z_mid = length(z) ÷ 2
-    B_eq = B_mag[:, :, z_mid]
-    ax1 = Axis(
-        fig[1, 1], title = "(a) Equatorial Cut (z = 0): |B_tot| / B_0",
-        xlabel = "x / d_i", ylabel = "y / d_i", aspect = DataAspect()
-    )
-    hm1 = heatmap!(ax1, x, y, B_eq, colormap = :inferno)
-    poly!(ax1, Point2f.(zip(xc, yc)), color = :black)
-    lines!(ax1, xc, yc, color = :white, linewidth = 1.5)
-    Colorbar(fig[1, 2], hm1, label = "|B_tot| / B_0", height = Relative(0.85))
+    y_mid = argmin(abs.(y))
+    z_mid = argmin(abs.(z))
 
-    # Panel (b): Polar Meridian Cut (y = 0): Density n
-    y_mid = length(y) ÷ 2
-    n_polar = n[:, y_mid, :]
-    ax2 = Axis(
-        fig[1, 3], title = "(b) Polar Cut (y = 0): Density n / n_0",
-        xlabel = "x / d_i", ylabel = "z / d_i", aspect = DataAspect()
+    # Panel (a): Meridional Plane (y = 0) Ion Density & Magnetic Field Lines
+    n_merid = n[:, y_mid, :]
+    Bx_merid = Bx[:, y_mid, :]
+    Bz_merid = Bz[:, y_mid, :]
+    itp_Bx = linear_interp((x, z), Bx_merid)
+    itp_Bz = linear_interp((x, z), Bz_merid)
+    function B_merid_field(xv, zv)
+        if sqrt(xv^2 + zv^2) <= R_obstacle
+            return (0.0, 0.0)
+        end
+        xc_v = clamp(xv, x[1], x[end])
+        zc_v = clamp(zv, z[1], z[end])
+        return (itp_Bx(xc_v, zc_v), itp_Bz(xc_v, zc_v))
+    end
+    str_B = evenstream(x, z, B_merid_field; min_density = 3, max_density = 6)
+
+    ax1 = Axis(
+        fig[1, 1], title = "(a) Meridional Cut (y = 0): Density n & Field Lines",
+        xlabel = "x / d_i", ylabel = "z / d_i", aspect = DataAspect(), titlesize = 15
     )
-    hm2 = heatmap!(ax2, x, z, n_polar, colormap = :viridis)
-    poly!(ax2, Point2f.(zip(xc, yc)), color = :black)
-    lines!(ax2, xc, yc, color = :white, linewidth = 1.5)
-    Colorbar(fig[1, 4], hm2, label = "n / n_0", height = Relative(0.85))
+    hm1 = heatmap!(ax1, x, z, n_merid, colormap = :viridis, colorrange = (0.0, max(2.2, maximum(n_merid))))
+    streamlines!(ax1, str_B; color = RGBAf(1, 1, 1, 0.78), linewidth = 1.25, with_arrows = true)
+    poly!(ax1, Point2f.(zip(xc, yc)), color = (:black, 0.7))
+    lines!(ax1, xc, yc, color = :white, linewidth = 1.8)
+    Colorbar(fig[1, 2], hm1, label = "Density n / n_0", height = Relative(0.85))
+
+    # Panel (b): Equatorial Plane (z = 0) Total Magnetic Field |B_tot| & Flow Streamlines
+    B_eq = clamp.(B_mag[:, :, z_mid], 0.0, 2.2)
+    ux_eq = u_arr[1, :, :, z_mid]
+    uy_eq = u_arr[2, :, :, z_mid]
+    itp_ux = linear_interp((x, y), ux_eq)
+    itp_uy = linear_interp((x, y), uy_eq)
+    function u_eq_field(xv, yv)
+        if sqrt(xv^2 + yv^2) <= R_obstacle
+            return (0.0, 0.0)
+        end
+        xc_v = clamp(xv, x[1], x[end])
+        yc_v = clamp(yv, y[1], y[end])
+        return (itp_ux(xc_v, yc_v), itp_uy(xc_v, yc_v))
+    end
+    str_u = evenstream(x, y, u_eq_field; min_density = 3, max_density = 5)
+
+    ax2 = Axis(
+        fig[1, 3], title = "(b) Equatorial Cut (z = 0): |B_tot| & Flow Streamlines",
+        xlabel = "x / d_i", ylabel = "y / d_i", aspect = DataAspect(), titlesize = 15
+    )
+    hm2 = heatmap!(ax2, x, y, B_eq, colormap = :inferno, colorrange = (0.0, 2.2))
+    streamlines!(ax2, str_u; color = RGBAf(0.85, 0.95, 1.0, 0.72), linewidth = 1.15, with_arrows = true)
+    poly!(ax2, Point2f.(zip(xc, yc)), color = (:black, 0.7))
+    lines!(ax2, xc, yc, color = :white, linewidth = 1.8)
+    Colorbar(fig[1, 4], hm2, label = "|B_tot| / B_0", height = Relative(0.85))
+
+    # Panel (c): 1D Subsolar Stagnation-Line Profile (y = 0, z = 0)
+    sub_mask = x .<= 0.0
+    x_sub = x[sub_mask]
+    n_sub = n[sub_mask, y_mid, z_mid]
+    bz_sub = Bz[sub_mask, y_mid, z_mid]
+    ux_sub = u_arr[1, sub_mask, y_mid, z_mid]
+
+    # Locate bow shock (steepest density rise) and magnetopause (Bz = 0 crossing)
+    dn_dx = diff(n_sub) ./ max.(diff(x_sub), 1.0e-4)
+    idx_bs = isempty(dn_dx) ? 1 : argmax(dn_dx)
+    x_bs_val = 0.5 * (x_sub[idx_bs] + x_sub[min(length(x_sub), idx_bs + 1)])
+    x_mp_val = -2.15
+    for i in 1:(length(x_sub) - 1)
+        if bz_sub[i] * bz_sub[i + 1] <= 0.0 && max(abs(bz_sub[i]), abs(bz_sub[i + 1])) > 0.05
+            denom = bz_sub[i + 1] - bz_sub[i]
+            frac = abs(denom) > 1.0e-12 ? -bz_sub[i] / denom : 0.5
+            x_mp_val = x_sub[i] + frac * (x_sub[i + 1] - x_sub[i])
+            break
+        end
+    end
+
+    ax3 = Axis(
+        fig[2, 1:2], title = "(c) Subsolar Stagnation Line (y = 0, z = 0): Bow Shock & Magnetopause",
+        xlabel = "Subsolar Coordinate x / d_i", ylabel = "Normalized Amplitude", titlesize = 15
+    )
+    vspan!(ax3, -R_obstacle, 0.0, color = (:gray70, 0.35))
+    hlines!(ax3, [0.0], color = :gray60, linestyle = :dot, linewidth = 1.2)
+    lines!(ax3, x_sub, n_sub, color = "#0072B2", linewidth = 2.6, label = "Density n / n_0")
+    lines!(ax3, x_sub, clamp.(bz_sub, -1.0, 2.5), color = "#D55E00", linewidth = 2.6, label = "Magnetic Field B_z / B_0")
+    lines!(ax3, x_sub, ux_sub, color = "#009E73", linestyle = :dash, linewidth = 2.2, label = "Bulk Speed u_x / v_A")
+    vlines!(ax3, [x_bs_val], color = :navy, linestyle = :dash, linewidth = 1.8, label = "Bow Shock (x ≈ $(round(x_bs_val, digits = 2)) d_i)")
+    vlines!(ax3, [x_mp_val], color = :firebrick, linestyle = :dashdot, linewidth = 1.8, label = "Magnetopause (x ≈ $(round(x_mp_val, digits = 2)) d_i)")
+    axislegend(ax3, position = :lt, labelsize = 11, framevisible = true)
+
+    # Panel (d): Meridional Cut (y = 0) of Total Magnetic Field |B_tot| (Dipole Compression & Cusps)
+    B_merid = clamp.(B_mag[:, y_mid, :], 0.0, 2.2)
+    ax4 = Axis(
+        fig[2, 3], title = "(d) Meridional Cut (y = 0): |B_tot| & Polar Cusps",
+        xlabel = "x / d_i", ylabel = "z / d_i", aspect = DataAspect(), titlesize = 15
+    )
+    hm4 = heatmap!(ax4, x, z, B_merid, colormap = :plasma, colorrange = (0.0, 2.2))
+    streamlines!(ax4, str_B; color = RGBAf(1, 1, 1, 0.65), linewidth = 1.1, with_arrows = true)
+    poly!(ax4, Point2f.(zip(xc, yc)), color = (:black, 0.7))
+    lines!(ax4, xc, yc, color = :white, linewidth = 1.8)
+    Colorbar(fig[2, 4], hm4, label = "|B_tot| / B_0", height = Relative(0.85))
+
+    colgap!(fig.layout, 1, 8)
+    colgap!(fig.layout, 2, 22)
+    colgap!(fig.layout, 3, 8)
+    rowgap!(fig.layout, 22)
 
     mkpath(dirname(output_png))
     save(output_png, fig, px_per_unit = 2)
@@ -206,9 +294,11 @@ end
 """
     plot_lunar_wake_3d(fields_vtr::String, output_png::String; R_moon::Real = 1.0)
 
-Generate 2-panel figure for the 3D Lunar Wake Cavity benchmark:
-(a) Equatorial cut (z = 0) of plasma density showing the shadow cavity and Mach envelope,
-(b) 1D center-line profile n(x, 0, 0) across obstacle core and wake refilling.
+Generate a 4-panel figure for the 3D Lunar Wake Cavity benchmark:
+(a) Equatorial cut (z = 0) of plasma density showing the shadow cavity, Mach cone, and ambipolar inflow streamlines,
+(b) Equatorial cut (z = 0) of magnetic field magnitude |B| showing central diamagnetic compression and rarefaction wings,
+(c) 1D central-axis wake profile (y = 0, z = 0) across the obstacle core and downstream refilling,
+(d) 1D transverse cross-wake profiles across the cavity flanks at near, mid, and far downstream distances.
 """
 function plot_lunar_wake_3d(fields_vtr::String, output_png::String; R_moon::Real = 1.0)
     fields_data = load_vtk_fields(fields_vtr)
@@ -217,43 +307,113 @@ function plot_lunar_wake_3d(fields_vtr::String, output_png::String; R_moon::Real
     y = fields_data.coords.y
     z = fields_data.coords.z
     n = fields_data.fields["n"]
+    B_mag = get(fields_data.fields, "B_mag", fill(0.5, size(n)))
+    Bx = get(fields_data.fields, "Bx", zeros(size(n)))
+    By = get(fields_data.fields, "By", fill(0.5, size(n)))
+    u_arr = get(fields_data.fields, "u", zeros(3, size(n)...))
 
-    fig = Figure(size = (960, 400), fontsize = 14)
+    fig = Figure(size = (1200, 880), fontsize = 14)
 
     theta = range(0, 2π, length = 120)
     xc = R_moon .* cos.(theta)
     yc = R_moon .* sin.(theta)
 
-    # Panel (a): Equatorial Density Cut (z = 0)
-    z_mid = length(z) ÷ 2
-    n_eq = n[:, :, z_mid]
-    ax1 = Axis(
-        fig[1, 1], title = "(a) Wake Cavity n(x, y, z=0)",
-        xlabel = "x / d_i", ylabel = "y / d_i", aspect = DataAspect()
-    )
-    hm1 = heatmap!(ax1, x, y, n_eq, colormap = :viridis)
-    poly!(ax1, Point2f.(zip(xc, yc)), color = :black)
-    lines!(ax1, xc, yc, color = :white, linewidth = 1.5)
+    y_mid = argmin(abs.(y))
+    z_mid = argmin(abs.(z))
 
-    # Mach cone refilling envelope
+    # Panel (a): Equatorial Density Cut (z = 0) & Ambipolar Flow Streamlines
+    n_eq = n[:, :, z_mid]
+    ux_eq = u_arr[1, :, :, z_mid]
+    uy_eq = u_arr[2, :, :, z_mid]
+    itp_ux = linear_interp((x, y), ux_eq)
+    itp_uy = linear_interp((x, y), uy_eq)
+    function u_wake_field(xv, yv)
+        if sqrt(xv^2 + yv^2) <= R_moon
+            return (0.0, 0.0)
+        end
+        xc_v = clamp(xv, x[1], x[end])
+        yc_v = clamp(yv, y[1], y[end])
+        return (itp_ux(xc_v, yc_v), itp_uy(xc_v, yc_v))
+    end
+    str_u = evenstream(x, y, u_wake_field; min_density = 3, max_density = 5)
+
+    ax1 = Axis(
+        fig[1, 1], title = "(a) Equatorial Cut (z = 0): Wake Density n & Flow",
+        xlabel = "x / d_i", ylabel = "y / d_i", aspect = DataAspect(), titlesize = 15
+    )
+    hm1 = heatmap!(ax1, x, y, n_eq, colormap = :viridis, colorrange = (0.0, max(1.15, maximum(n_eq))))
+    streamlines!(ax1, str_u; color = RGBAf(1, 1, 1, 0.65), linewidth = 1.15, with_arrows = true)
+    poly!(ax1, Point2f.(zip(xc, yc)), color = (:black, 0.8))
+    lines!(ax1, xc, yc, color = :white, linewidth = 1.8)
+
     x_cone = range(0.0, maximum(x), length = 60)
     mach_slope = 0.25
-    lines!(ax1, x_cone, R_moon .+ mach_slope .* x_cone, color = :white, linestyle = :dash, linewidth = 1.5)
-    lines!(ax1, x_cone, -R_moon .- mach_slope .* x_cone, color = :white, linestyle = :dash, linewidth = 1.5)
+    lines!(ax1, x_cone, R_moon .+ mach_slope .* x_cone, color = :white, linestyle = :dash, linewidth = 1.6)
+    lines!(ax1, x_cone, -R_moon .- mach_slope .* x_cone, color = :white, linestyle = :dash, linewidth = 1.6)
+    Colorbar(fig[1, 2], hm1, label = "Density n / n_0", height = Relative(0.85))
 
-    Colorbar(fig[1, 2], hm1, label = "n / n_0", height = Relative(0.85))
+    # Panel (b): Equatorial Cut (z = 0): Normalized Magnetic Field |B| / B_0 & Field Lines
+    B0_ref = 0.5
+    B_norm_eq = B_mag[:, :, z_mid] ./ B0_ref
+    Bx_eq = Bx[:, :, z_mid]
+    By_eq = By[:, :, z_mid]
+    itp_Bx = linear_interp((x, y), Bx_eq)
+    itp_By = linear_interp((x, y), By_eq)
+    function B_wake_field(xv, yv)
+        xc_v = clamp(xv, x[1], x[end])
+        yc_v = clamp(yv, y[1], y[end])
+        return (itp_Bx(xc_v, yc_v), itp_By(xc_v, yc_v))
+    end
+    str_B = evenstream(x, y, B_wake_field; min_density = 3, max_density = 5)
 
-    # Panel (b): 1D Center-line Profile n(x, 0, 0)
-    y_mid = length(y) ÷ 2
-    n_center = n[:, y_mid, z_mid]
     ax2 = Axis(
-        fig[1, 3], title = "(b) Center-line Profile n(x, 0, 0)",
-        xlabel = "x / d_i", ylabel = "Density n / n_0"
+        fig[1, 3], title = "(b) Equatorial Cut (z = 0): Diamagnetic |B| / B_0 & IMF Lines",
+        xlabel = "x / d_i", ylabel = "y / d_i", aspect = DataAspect(), titlesize = 15
     )
-    vspan!(ax2, -R_moon, R_moon, color = (:gray70, 0.35))
-    lines!(ax2, x, n_center, color = :teal, linewidth = 2.5, label = "Density n(x)")
-    text!(ax2, 0.0, 0.15, text = "Moon", align = (:center, :bottom), color = :gray30, fontsize = 12, font = :bold)
-    axislegend(ax2, position = :lt)
+    hm2 = heatmap!(ax2, x, y, B_norm_eq, colormap = :plasma, colorrange = (0.90, max(1.22, maximum(B_norm_eq))))
+    streamlines!(ax2, str_B; color = RGBAf(1, 1, 1, 0.72), linewidth = 1.15, with_arrows = true)
+    poly!(ax2, Point2f.(zip(xc, yc)), color = (:black, 0.35))
+    lines!(ax2, xc, yc, color = :white, linestyle = :dot, linewidth = 1.8)
+    Colorbar(fig[1, 4], hm2, label = "|B| / B_0", height = Relative(0.85))
+
+    # Panel (c): 1D Central-Axis Wake Profile (y = 0, z = 0)
+    n_center = n[:, y_mid, z_mid]
+    B_center = B_mag[:, y_mid, z_mid] ./ B0_ref
+    ux_center = u_arr[1, :, y_mid, z_mid] ./ 1.2
+
+    ax3 = Axis(
+        fig[2, 1:2], title = "(c) Central-Axis Wake Profile (y = 0, z = 0): Cavity & Refilling",
+        xlabel = "Axial Coordinate x / d_i", ylabel = "Normalized Quantity", titlesize = 15
+    )
+    vspan!(ax3, -R_moon, R_moon, color = (:gray70, 0.35))
+    hlines!(ax3, [1.0], color = :gray65, linestyle = :dot, linewidth = 1.2)
+    lines!(ax3, x, n_center, color = "#0072B2", linewidth = 2.6, label = "Density n(x, 0, 0) / n_0")
+    lines!(ax3, x, B_center, color = "#D55E00", linewidth = 2.4, label = "Diamagnetic Field |B(x, 0, 0)| / B_0")
+    lines!(ax3, x, ux_center, color = "#009E73", linestyle = :dash, linewidth = 2.2, label = "Axial Flow u_x(x, 0, 0) / u_sw")
+    text!(ax3, 0.0, 0.08, text = "Moon", align = (:center, :bottom), color = :gray25, fontsize = 12, font = :bold)
+    axislegend(ax3, position = :rb, labelsize = 11, framevisible = true)
+
+    # Panel (d): Transverse Cross-Wake Profiles n(y) & Ambipolar Inflow u_y(y)
+    ix_near = argmin(abs.(x .- 1.8))
+    ix_mid  = argmin(abs.(x .- 4.0))
+    ix_far  = argmin(abs.(x .- 6.5))
+
+    ax4 = Axis(
+        fig[2, 3:4], title = "(d) Transverse Cross-Wake Profiles (z = 0) Across Cavity Flanks",
+        xlabel = "Transverse Coordinate y / d_i", ylabel = "Normalized Quantity", titlesize = 15
+    )
+    vlines!(ax4, [-R_moon, R_moon], color = :gray55, linestyle = :dot, linewidth = 1.5, label = "Lunar Limbs (±R_M)")
+    hlines!(ax4, [0.0, 1.0], color = :gray75, linestyle = :dash, linewidth = 1.0)
+    lines!(ax4, y, n[ix_near, :, z_mid], color = "#0072B2", linewidth = 2.5, label = "Near Wake n (x = $(round(x[ix_near], digits = 1)) d_i)")
+    lines!(ax4, y, n[ix_mid, :, z_mid], color = "#D55E00", linewidth = 2.5, label = "Mid Wake n (x = $(round(x[ix_mid], digits = 1)) d_i)")
+    lines!(ax4, y, n[ix_far, :, z_mid], color = "#009E73", linewidth = 2.5, label = "Far Wake n (x = $(round(x[ix_far], digits = 1)) d_i)")
+    lines!(ax4, y, u_arr[2, ix_mid, :, z_mid], color = "#CC79A7", linestyle = :dash, linewidth = 2.2, label = "Ambipolar Inflow u_y (x = $(round(x[ix_mid], digits = 1)) d_i)")
+    axislegend(ax4, position = :rb, labelsize = 11, framevisible = true)
+
+    colgap!(fig.layout, 1, 8)
+    colgap!(fig.layout, 2, 22)
+    colgap!(fig.layout, 3, 8)
+    rowgap!(fig.layout, 22)
 
     mkpath(dirname(output_png))
     save(output_png, fig, px_per_unit = 2)

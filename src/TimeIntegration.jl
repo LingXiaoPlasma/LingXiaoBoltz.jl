@@ -141,8 +141,9 @@ function (p::PostStage2D)(fields)
     return nothing
 end
 
-struct PostStage3D{O, G, Ba}
+struct PostStage3D{O, B, G, Ba}
     obstacle::O
+    bcs::B
     grid::G
     basis::Ba
 end
@@ -150,6 +151,9 @@ end
 function (p::PostStage3D)(fields)
     if p.obstacle !== nothing
         apply_obstacle_fields_3d!(fields, p.obstacle, p.grid, p.basis)
+    end
+    if p.bcs !== nothing
+        apply_domain_boundaries_3d_fields!(fields, p.bcs)
     end
     return nothing
 end
@@ -765,7 +769,7 @@ _hybrid_step(pool::PhaseSpacePool1D3V, fields, basis, grid, n, o) =
 _hybrid_step(pool::PhaseSpacePool2D3V, fields, basis, grid, n, o) =
     _HybridStep(pool, fields, basis, grid, n, o, PostStage2D(o.obstacle, o.bcs, grid, basis), _B_tot_buffers(fields, o))
 _hybrid_step(pool::PhaseSpacePool3D3V, fields, basis, grid, n, o) =
-    _HybridStep(pool, fields, basis, grid, n, o, PostStage3D(o.obstacle, grid, basis), _B_tot_buffers(fields, o))
+    _HybridStep(pool, fields, basis, grid, n, o, PostStage3D(o.obstacle, o.bcs, grid, basis), _B_tot_buffers(fields, o))
 
 # --- boundary conditions, obstacle masks, inter-rank halos --------------------
 

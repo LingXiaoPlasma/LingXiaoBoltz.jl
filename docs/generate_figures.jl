@@ -135,10 +135,10 @@ println("  ✓ Successfully generated: ", out_mag)
 println("\n[10/11] Running Benchmark 4: 3D Global Mini-Magnetosphere...")
 include(joinpath(@__DIR__, "..", "examples", "mini_magnetosphere_3d.jl"))
 mag3d_tmp = mktempdir()
-sim_mag3d = run_mini_magnetosphere_3d(relaxed = true, vtk_output = true, outdir = mag3d_tmp)
+sim_mag3d = run_mini_magnetosphere_3d(n_steps = 10, vtk_interval = 10, outdir = mag3d_tmp)
 out_mag3d = joinpath(FIGURES_DIR, "fig_mini_magnetosphere_3d.png")
 println("  Rendering fig_mini_magnetosphere_3d.png with CairoMakie...")
-plot_mini_magnetosphere_3d(joinpath(mag3d_tmp, "mini_magnetosphere_3d.vtr"), out_mag3d; R_obstacle = 1.0)
+plot_mini_magnetosphere_3d(sim_mag3d.vtk_files[end], out_mag3d; R_obstacle = 1.0)
 println("  ✓ Successfully generated: ", out_mag3d)
 rm(mag3d_tmp, recursive = true, force = true)
 
@@ -148,10 +148,10 @@ rm(mag3d_tmp, recursive = true, force = true)
 println("\n[11/11] Running Benchmark 5: 3D Lunar Wake Cavity...")
 include(joinpath(@__DIR__, "..", "examples", "lunar_wake_3d.jl"))
 wake3d_tmp = mktempdir()
-sim_wake3d = run_lunar_wake_3d(relaxed = true, vtk_output = true, outdir = wake3d_tmp)
+sim_wake3d = run_lunar_wake_3d(n_steps = 10, vtk_interval = 10, outdir = wake3d_tmp)
 out_wake3d = joinpath(FIGURES_DIR, "fig_lunar_wake_3d.png")
 println("  Rendering fig_lunar_wake_3d.png with CairoMakie...")
-plot_lunar_wake_3d(joinpath(wake3d_tmp, "lunar_wake_3d.vtr"), out_wake3d; R_moon = 1.0)
+plot_lunar_wake_3d(sim_wake3d.vtk_files[end], out_wake3d; R_moon = 1.0)
 println("  ✓ Successfully generated: ", out_wake3d)
 rm(wake3d_tmp, recursive = true, force = true)
 
@@ -188,9 +188,9 @@ const FIGURE_SOURCES = Dict(
         ["examples/magnetosphere_2d.jl"],
         "run_magnetosphere_2d(n_steps = 30, Nx = 16, Ny = 12, Nv = (2, 2, 2), radius = 0.65, dipole_moment = 2.2, u_inflow = 1.4, B_imf = -0.4)"),
     "fig_mini_magnetosphere_3d" => (
-        ["examples/mini_magnetosphere_3d.jl"], "run_mini_magnetosphere_3d(relaxed = true, vtk_output = true)"),
+        ["examples/mini_magnetosphere_3d.jl"], "run_mini_magnetosphere_3d(n_steps = 10, vtk_interval = 10)"),
     "fig_lunar_wake_3d" => (
-        ["examples/lunar_wake_3d.jl"], "run_lunar_wake_3d(relaxed = true, vtk_output = true)"),
+        ["examples/lunar_wake_3d.jl"], "run_lunar_wake_3d(n_steps = 10, vtk_interval = 10)"),
 )
 
 println("\nRecording provenance in $(basename(FIGURE_MANIFEST)) ...")

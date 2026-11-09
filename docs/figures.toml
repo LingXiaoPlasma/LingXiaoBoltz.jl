@@ -3,11 +3,11 @@
 params = "run_bow_shock(n_steps = 10, vtk_interval = 10)"
 png_sha = "6eda9d233f6fffb45d17a7e89e2b25fe37197e5ae37c6f8c7e5d7f0f759d15fd"
 sources = ["examples/bow_shock.jl", "docs/plotting.jl", "docs/generate_figures.jl"]
-sources_hash = "9f07e23a2c58220c7d50149ad3bf94574cb33bd6d0bbfee99d0a75faeff893e1"
+sources_hash = "1587c4af6411879dbfb983326d75ee89944f4dff5763713931974ad57a7fcf66"
 
     [figures.fig_bow_shock_2d.source_shas]
-    "docs/generate_figures.jl" = "915ec0806632a5955b90cfa03ef77d29d18fab052993e9ccd20c4c85df33eb7f"
-    "docs/plotting.jl" = "3af4a8a54854718be05fcd5b778dddbe6f4181b848ccbf40a4ef27d56516cd6f"
+    "docs/generate_figures.jl" = "d85b01d334f7911dfa63d435f71631f19a689186b1914852ba5a97b32bbf61cb"
+    "docs/plotting.jl" = "f7aa4ac6f775611b54366519645fad284bc3d93fdaa836ecd751c6cfc4694602"
     "examples/bow_shock.jl" = "f2510c6027ea934a3ba52ed676cc983628c94c996564ed8645f48055596308f2"
 
 [figures.fig_cgl_mirror_force]
@@ -58,11 +58,11 @@ sources_hash = "d3bf147f030c9c1f823b5200ec600671e3f35225af70ed5f31f6043e4fe4eb12
 params = "run_demo_alfven_wave(t_end = 0.2, dt = 0.0035)"
 png_sha = "8404c826c37ad6ed20f4c0e237cb79f642439ded531dc41221644772611e29fa"
 sources = ["examples/demo_alfven_wave.jl", "docs/plotting.jl", "docs/generate_figures.jl"]
-sources_hash = "b792bb334962651401c13ff3687b2817fa0f2f4c4e74ccdfad3e595a7ef413a1"
+sources_hash = "c8f16f64119c9059cef1ca64a4ffbe359af8426506ad04658658aa14e0101b2b"
 
     [figures.fig_demo_alfven_wave.source_shas]
-    "docs/generate_figures.jl" = "915ec0806632a5955b90cfa03ef77d29d18fab052993e9ccd20c4c85df33eb7f"
-    "docs/plotting.jl" = "3af4a8a54854718be05fcd5b778dddbe6f4181b848ccbf40a4ef27d56516cd6f"
+    "docs/generate_figures.jl" = "d85b01d334f7911dfa63d435f71631f19a689186b1914852ba5a97b32bbf61cb"
+    "docs/plotting.jl" = "f7aa4ac6f775611b54366519645fad284bc3d93fdaa836ecd751c6cfc4694602"
     "examples/demo_alfven_wave.jl" = "b01b268e9c4fb3c8c51afdb3559e1d408684ceebf49f457fbb129c635173f39b"
 
 [figures.fig_demo_iaw]
@@ -80,22 +80,22 @@ sources_hash = "cd1c818bc4fee24b48c9031fd0bc952fc3eab6e0cb42e95d8595e4b9bdfeb7f8
 params = "run_demo_landau_damping()"
 png_sha = "1c65d16f15490b85f841f39b04fa0667179aaf3fee565dcf7a9799a20a7b2db9"
 sources = ["examples/demo_landau_damping.jl", "docs/plotting.jl", "docs/generate_figures.jl"]
-sources_hash = "36412ac937801f468447260e0c41d39d9bddd7b061a9bfee9b1f60acaa76dc99"
+sources_hash = "2c4438c38f8f5ea1b3866876537d0fcae1d0281c95a9cea6e507fb38977d7e27"
 
     [figures.fig_demo_landau_damping.source_shas]
-    "docs/generate_figures.jl" = "915ec0806632a5955b90cfa03ef77d29d18fab052993e9ccd20c4c85df33eb7f"
-    "docs/plotting.jl" = "3af4a8a54854718be05fcd5b778dddbe6f4181b848ccbf40a4ef27d56516cd6f"
+    "docs/generate_figures.jl" = "d85b01d334f7911dfa63d435f71631f19a689186b1914852ba5a97b32bbf61cb"
+    "docs/plotting.jl" = "f7aa4ac6f775611b54366519645fad284bc3d93fdaa836ecd751c6cfc4694602"
     "examples/demo_landau_damping.jl" = "a6c7f90fe31a7862b227db03f1ad8fa51f1f09844c43128c6839edfccff55f47"
 
 [figures.fig_demo_obstacle_2d]
 params = "run_demo_flow_past_obstacle_2d(n_steps = 15, dt = 0.006, eta = 0.008, n_floor = 0.08, n_sub = 8)"
 png_sha = "48d778784467da3b8b38d934f0774561e879f444c53cec9c043e35adfed0d127"
 sources = ["examples/demo_flow_past_obstacle_2d.jl", "docs/plotting.jl", "docs/generate_figures.jl"]
-sources_hash = "d8078bcd6dce74b3fdc640a7125b9a4a0682d20b6a9838e4f7373dc0f5a7609a"
+sources_hash = "c9d30128b2d2d1ac7baf770291578afa36be6706f2571a415bc34a3686d71f1a"
 
     [figures.fig_demo_obstacle_2d.source_shas]
-    "docs/generate_figures.jl" = "915ec0806632a5955b90cfa03ef77d29d18fab052993e9ccd20c4c85df33eb7f"
-    "docs/plotting.jl" = "3af4a8a54854718be05fcd5b778dddbe6f4181b848ccbf40a4ef27d56516cd6f"
+    "docs/generate_figures.jl" = "d85b01d334f7911dfa63d435f71631f19a689186b1914852ba5a97b32bbf61cb"
+    "docs/plotting.jl" = "f7aa4ac6f775611b54366519645fad284bc3d93fdaa836ecd751c6cfc4694602"
     "examples/demo_flow_past_obstacle_2d.jl" = "f79c0eca9392a67291c814032776a8fe53383a9390de069f8f824414543fd89f"
 
 [figures.fig_demo_pcai]
@@ -113,78 +113,78 @@ sources_hash = "0a59d9eee0636ac8f9fc2bede57c770ef61c955fc1959fd8db25381e9ffaab18
 params = "run_demo_shock_tube(t_end = 0.2, dt = 0.005)"
 png_sha = "45aede06efc110406a2855dba688c6c41fe590caf7cc9066e4c636ada9ee20b4"
 sources = ["examples/demo_shock_tube.jl", "docs/plotting.jl", "docs/generate_figures.jl"]
-sources_hash = "51497e5ed36c067f2de61e6617bb2493898178489a477936cef8782ae49760d0"
+sources_hash = "8f2f5be040a763d870b1020f7bc408a1bc0a196bd50b9033a6a89919c6d0af39"
 
     [figures.fig_demo_shock_tube.source_shas]
-    "docs/generate_figures.jl" = "915ec0806632a5955b90cfa03ef77d29d18fab052993e9ccd20c4c85df33eb7f"
-    "docs/plotting.jl" = "3af4a8a54854718be05fcd5b778dddbe6f4181b848ccbf40a4ef27d56516cd6f"
+    "docs/generate_figures.jl" = "d85b01d334f7911dfa63d435f71631f19a689186b1914852ba5a97b32bbf61cb"
+    "docs/plotting.jl" = "f7aa4ac6f775611b54366519645fad284bc3d93fdaa836ecd751c6cfc4694602"
     "examples/demo_shock_tube.jl" = "e640b3dc38ebeaafdd01516d7367c94da393b29cbc9627c2019665ea424b27f4"
 
 [figures.fig_demo_two_stream]
 params = "run_demo_two_stream()"
 png_sha = "c515749adfd1f4fefc3761e104fcad6e00eb8c447c5815f0412e6e297f05042e"
 sources = ["examples/demo_two_stream.jl", "docs/plotting.jl", "docs/generate_figures.jl"]
-sources_hash = "9485c34148c0f67c93e134292a11af19a369cc39585e48baad200cfa104db249"
+sources_hash = "295d1619ea5b5250805c2527bbe2529bc4e3c9c21273aae778ff6ca160daf239"
 
     [figures.fig_demo_two_stream.source_shas]
-    "docs/generate_figures.jl" = "915ec0806632a5955b90cfa03ef77d29d18fab052993e9ccd20c4c85df33eb7f"
-    "docs/plotting.jl" = "3af4a8a54854718be05fcd5b778dddbe6f4181b848ccbf40a4ef27d56516cd6f"
+    "docs/generate_figures.jl" = "d85b01d334f7911dfa63d435f71631f19a689186b1914852ba5a97b32bbf61cb"
+    "docs/plotting.jl" = "f7aa4ac6f775611b54366519645fad284bc3d93fdaa836ecd751c6cfc4694602"
     "examples/demo_two_stream.jl" = "134b3ef430d0c3e0c607e87b7cd5fb12f7c86ab3bee3d46b8a337f2b7cb27259"
 
 [figures.fig_demo_velocity_rotation]
 params = "run_demo_velocity_rotation()"
 png_sha = "2d0b2557922ae6c3057f51e831145b6806ce846f5d07eba437cd782dacb2f51b"
 sources = ["examples/demo_velocity_rotation.jl", "docs/plotting.jl", "docs/generate_figures.jl"]
-sources_hash = "bdc4e3346f4c35855d350fbbd2c2659cde33a26c76a809ba2d0c160ed8a8179b"
+sources_hash = "51014f5554c439b107d489f82e92bf9460a5315439be38b1910f51451316b478"
 
     [figures.fig_demo_velocity_rotation.source_shas]
-    "docs/generate_figures.jl" = "915ec0806632a5955b90cfa03ef77d29d18fab052993e9ccd20c4c85df33eb7f"
-    "docs/plotting.jl" = "3af4a8a54854718be05fcd5b778dddbe6f4181b848ccbf40a4ef27d56516cd6f"
+    "docs/generate_figures.jl" = "d85b01d334f7911dfa63d435f71631f19a689186b1914852ba5a97b32bbf61cb"
+    "docs/plotting.jl" = "f7aa4ac6f775611b54366519645fad284bc3d93fdaa836ecd751c6cfc4694602"
     "examples/demo_velocity_rotation.jl" = "95ed02ea37e940cd005e9d39e77f22b03654a646e082e80b35ca1a9f37287b4b"
 
 [figures.fig_gem_reconnection]
 params = "run_gem_reconnection(n_steps = 20, vtk_interval = 20)"
 png_sha = "c2a77f23402def02ca97a3afc579270ccebd3236255de1d62e7549a57ccd9133"
 sources = ["examples/gem_reconnection.jl", "docs/plotting.jl", "docs/generate_figures.jl"]
-sources_hash = "2ef9485a9630e09a52f91cc327174e441427a763507bb53b29bbd9fa7123c9bb"
+sources_hash = "0cbf557007c4218976a01ab00c5e371de148f4dcf59757a758cac7cf8671a01c"
 
     [figures.fig_gem_reconnection.source_shas]
-    "docs/generate_figures.jl" = "915ec0806632a5955b90cfa03ef77d29d18fab052993e9ccd20c4c85df33eb7f"
-    "docs/plotting.jl" = "3af4a8a54854718be05fcd5b778dddbe6f4181b848ccbf40a4ef27d56516cd6f"
+    "docs/generate_figures.jl" = "d85b01d334f7911dfa63d435f71631f19a689186b1914852ba5a97b32bbf61cb"
+    "docs/plotting.jl" = "f7aa4ac6f775611b54366519645fad284bc3d93fdaa836ecd751c6cfc4694602"
     "examples/gem_reconnection.jl" = "1475f61ac2708196ed4c137a52ac66d17b499f8d262e28c909a7cbba1f72d8e8"
 
 [figures.fig_lunar_wake_3d]
-params = "run_lunar_wake_3d(relaxed = true, vtk_output = true)"
-png_sha = "b7d2669e6ceb1bbe3a29d3b5ac6dfa14f27966fdcedc74640613db5d15abd209"
+params = "run_lunar_wake_3d(n_steps = 10, vtk_interval = 10)"
+png_sha = "e605640db616245b9fe3a1bf3530edcb675e7eebc89a73f5018e32141d16632e"
 sources = ["examples/lunar_wake_3d.jl", "docs/plotting.jl", "docs/generate_figures.jl"]
-sources_hash = "63e1b15098b0059a4331061d91ba69bec8a3b6d93226b0807bc6a73ac9d44f6e"
+sources_hash = "ebaa6721ff7b9e2fbb6d539c23f82108f275c367035db3e3603bb49d6442ebff"
 
     [figures.fig_lunar_wake_3d.source_shas]
-    "docs/generate_figures.jl" = "915ec0806632a5955b90cfa03ef77d29d18fab052993e9ccd20c4c85df33eb7f"
-    "docs/plotting.jl" = "3af4a8a54854718be05fcd5b778dddbe6f4181b848ccbf40a4ef27d56516cd6f"
-    "examples/lunar_wake_3d.jl" = "81dea35b85442b450f26c1310f0f25531f5144bb483df66f8f748271cf521934"
+    "docs/generate_figures.jl" = "d85b01d334f7911dfa63d435f71631f19a689186b1914852ba5a97b32bbf61cb"
+    "docs/plotting.jl" = "f7aa4ac6f775611b54366519645fad284bc3d93fdaa836ecd751c6cfc4694602"
+    "examples/lunar_wake_3d.jl" = "4a9abf77bd4d9392b07669f5118cc6e20a0a278641691b04b406a0f6f8c37846"
 
 [figures.fig_magnetosphere_2d]
 params = "run_magnetosphere_2d(n_steps = 30, Nx = 16, Ny = 12, Nv = (2, 2, 2), radius = 0.65, dipole_moment = 2.2, u_inflow = 1.4, B_imf = -0.4)"
 png_sha = "936a1fab5ddc5d662f87de4a7da4aef1b92b606f87150850a1aa54989bf2d57e"
 sources = ["examples/magnetosphere_2d.jl", "docs/plotting.jl", "docs/generate_figures.jl"]
-sources_hash = "d1fbcdb38f16049958686b791ce1973b08494062fff22ab7a3a37ff8c20f5618"
+sources_hash = "c4edf95bd0974a7edb440c22a33572d967e455469d510a9489fbac7623c2c424"
 
     [figures.fig_magnetosphere_2d.source_shas]
-    "docs/generate_figures.jl" = "915ec0806632a5955b90cfa03ef77d29d18fab052993e9ccd20c4c85df33eb7f"
-    "docs/plotting.jl" = "3af4a8a54854718be05fcd5b778dddbe6f4181b848ccbf40a4ef27d56516cd6f"
+    "docs/generate_figures.jl" = "d85b01d334f7911dfa63d435f71631f19a689186b1914852ba5a97b32bbf61cb"
+    "docs/plotting.jl" = "f7aa4ac6f775611b54366519645fad284bc3d93fdaa836ecd751c6cfc4694602"
     "examples/magnetosphere_2d.jl" = "32cf2bbcdc0b64074758e95af1f89f5a6d36411081e97733790b74578d8d5df6"
 
 [figures.fig_mini_magnetosphere_3d]
-params = "run_mini_magnetosphere_3d(relaxed = true, vtk_output = true)"
-png_sha = "dbe8a0d9552430007d4e7e247a7cd17fad284329a49e8ea3b13a7a37a33b7705"
+params = "run_mini_magnetosphere_3d(n_steps = 10, vtk_interval = 10)"
+png_sha = "f3eef23f904d7aa92ee93bf3d339e99ecdaf4ee413979c34712fffc560887edb"
 sources = ["examples/mini_magnetosphere_3d.jl", "docs/plotting.jl", "docs/generate_figures.jl"]
-sources_hash = "c4dd3e2e17927e12ac59804eb83bcf5d91be0887009eaf1e48ff8b255eaccfe1"
+sources_hash = "f4036514ee9d2501bd364247d280d70ea175a5f6bbf2bce45b2fa4a39df4865c"
 
     [figures.fig_mini_magnetosphere_3d.source_shas]
-    "docs/generate_figures.jl" = "915ec0806632a5955b90cfa03ef77d29d18fab052993e9ccd20c4c85df33eb7f"
-    "docs/plotting.jl" = "3af4a8a54854718be05fcd5b778dddbe6f4181b848ccbf40a4ef27d56516cd6f"
-    "examples/mini_magnetosphere_3d.jl" = "6828f413db698eaada86dbb48102369b5b183f17c25a9644333f412536d56f5e"
+    "docs/generate_figures.jl" = "d85b01d334f7911dfa63d435f71631f19a689186b1914852ba5a97b32bbf61cb"
+    "docs/plotting.jl" = "f7aa4ac6f775611b54366519645fad284bc3d93fdaa836ecd751c6cfc4694602"
+    "examples/mini_magnetosphere_3d.jl" = "c0545dc5f702f650abe8de7cff278c86b1bb5cd0614c7d2f6a95930ea7994ca5"
 
 [figures.fig_multispecies_velocities]
 params = "multispecies_velocity_study()"
@@ -198,5 +198,5 @@ sources_hash = "f80747bca7daf623ad8f2d77437f6f1901f56ea9a5b30be2e265543ef50e2a95
     "examples/demo_multispecies_3d.jl" = "682a4e1076acaf657516be5210818d9ba53be69f7eca9ede989a3626222e7b12"
 [meta]
 fingerprints_sha = "0c40dd9bfb6a9ff4235d42022596d63e9e4d240832ccc2cd7432ab8a7a94ad71"
-generated_by = "docs/figure_manifest.jl"
+generated_by = "docs/generate_figures.jl"
 julia = "1.13.3"

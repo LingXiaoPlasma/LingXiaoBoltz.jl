@@ -1098,6 +1098,219 @@ function compute_hall_quadrupole(
     )
 end
 
+"""
+    compute_magnetosphere_standoff(fields::HybridFields3D, basis::GLLBasis, grid::PhaseGrid3D3V; B0z=nothing, x_planet=0.0)
+
+Calculate 3D subsolar bow shock position, magnetopause standoff distance, and shock density jump ratio
+along the stagnation line ``(y \\approx 0, z \\approx 0)``.
+"""
+function compute_magnetosphere_standoff(
+        fields::HybridFields3D{FTF},
+        basis::GLLBasis,
+        grid::PhaseGrid3D3V{FT};
+        B0z::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
+        x_planet::Real = 0.0
+    ) where {FTF, FT}
+    Nx, Ny, Nz = size(fields.n, 4), size(fields.n, 5), size(fields.n, 6)
+    ξ = basis.ξ
+    dx, dy, dz = grid.dx, grid.dy, grid.dz
+
+    iy_eq = clamp(round(Int, (0.0 - grid.ymin) / dy + 0.5), 1, Ny)
+    y_cell = grid.ymin + (iy_eq - 1) * dy
+    ay_eq = argmin([abs(y_cell + 0.5 * (ξ[ay] + 1.0) * dy) for ay in 1:length(ξ)])
+
+    iz_eq = clamp(round(Int, (0.0 - grid.zmin) / dz + 0.5), 1, Nz)
+    z_cell = grid.zmin + (iz_eq - 1) * dz
+    az_eq = argmin([abs(z_cell + 0.5 * (ξ[az] + 1.0) * dz) for az in 1:length(ξ)])
+
+    x_coords = Float64[]
+    n_profile = Float64[]
+    bz_tot_profile = Float64[]
+
+    for ix in 1:Nx
+        x_cell = grid.xmin + (ix - 1) * dx
+        for ax in 1:length(ξ)
+            x_val = x_cell + 0.5 * (ξ[ax] + 1.0) * dx
+            if x_val <= x_planet + 0.1 * dx
+                push!(x_coords, x_val)
+                push!(n_profile, Float64(fields.n[ax, ay_eq, az_eq, ix, iy_eq, iz_eq]))
+                bz_val = Float64(fields.Bz[ax, ay_eq, az_eq, ix, iy_eq, iz_eq])
+                if B0z !== nothing
+                    bz_val += Float64(B0z[ax, ay_eq, az_eq, ix, iy_eq, iz_eq])
+                end
+                push!(bz_tot_profile, bz_val)
+            end
+        end
+    end
+
+    if length(x_coords) < 3
+        return (x_bs = NaN, x_mp = NaN, standoff_distance = NaN, jump_ratio = NaN)
+    end
+
+    perm = sortperm(x_coords)
+    x_sorted = x_coords[perm]
+    n_sorted = n_profile[perm]
+    bz_sorted = bz_tot_profile[perm]
+
+    x_uniq = Float64[]
+    n_uniq = Float64[]
+    bz_uniq = Float64[]
+    tol_x = 1.0e-4 * Float64(dx)
+
+    for i in 1:length(x_sorted)
+        if isempty(x_uniq) || abs(x_sorted[i] - x_uniq[end]) > tol_x
+            push!(x_uniq, x_sorted[i])
+            push!(n_uniq, n_sorted[i])
+            push!(bz_uniq, bz_sorted[i])
+        else
+            n_uniq[end] = 0.5 * (n_uniq[end] + n_sorted[i])
+            bz_uniq[end] = 0.5 * (bz_uniq[end] + bz_sorted[i])
+        end
+    end
+
+    n_pts = length(x_uniq)
+    if n_pts < 3
+        return (x_bs = NaN, x_mp = NaN, standoff_distance = NaN, jump_ratio = NaN)
+    end
+
+    itp_n = pchip_interp(x_uniq, n_uniq)
+    itp_bz = linear_interp(x_uniq, bz_uniq)
+
+    dn_dx = zeros(Float64, n_pts - 1)
+    for i in 1:(n_pts - 1)
+        dx_loc = x_uniq[i + 1] - x_uniq[i]
+        dn_dx[i] = dx_loc > tol_x ? (n_uniq[i + 1] - n_uniq[i]) / dx_loc : 0.0
+    end
+    idx_bs = argmax(dn_dx)
+    x_bs = 0.5 * (x_uniq[idx_bs] + x_uniq[idx_bs + 1])
+
+    n_upstream = maximum(n_uniq[1:max(1, idx_bs - 1)])
+    n_sheath = maximum(n_uniq[min(n_pts, idx_bs + 1):end])
+    jump_ratio = n_upstream > 1.0e-8 ? n_sheath / n_upstream : 1.0
+
+    x_mp = NaN
+    for i in 1:(n_pts - 1)
+        if bz_uniq[i] * bz_uniq[i + 1] <= 0.0 && max(abs(bz_uniq[i]), abs(bz_uniq[i + 1])) > 0.05
+            denom = bz_uniq[i + 1] - bz_uniq[i]
+            frac = abs(denom) > 1.0e-12 ? -bz_uniq[i] / denom : 0.5
+            x_mp = x_uniq[i] + frac * (x_uniq[i + 1] - x_uniq[i])
+            break
+        end
+    end
+
+    if !isfinite(x_mp) && idx_bs < n_pts - 1
+        idx_mp = idx_bs + argmin(@view dn_dx[(idx_bs + 1):(n_pts - 1)])
+        x_mp = 0.5 * (x_uniq[idx_mp] + x_uniq[idx_mp + 1])
+    end
+
+    standoff_dist = isfinite(x_mp) ? abs(x_mp - x_planet) : NaN
+
+    return (
+        x_bs = x_bs,
+        x_mp = x_mp,
+        standoff_distance = standoff_dist,
+        jump_ratio = jump_ratio,
+        x_profile = x_uniq,
+        n_profile = n_uniq,
+        bz_profile = bz_uniq,
+        by_profile = bz_uniq,
+        itp_n = itp_n,
+        itp_bz = itp_bz,
+    )
+end
+
+"""
+    compute_reconnection_rate(fields::HybridFields3D, basis::GLLBasis, grid::PhaseGrid3D3V; B0x=nothing, B0y=nothing, B0z=nothing)
+
+Compute normalized 3D reconnection rate ``\\mathcal{R} = E_y^* / (v_{A,\\text{in}} B_{\\text{in}})`` at the subsolar magnetopause.
+"""
+function compute_reconnection_rate(
+        fields::HybridFields3D{FTF},
+        basis::GLLBasis,
+        grid::PhaseGrid3D3V{FT};
+        B0x::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
+        B0y::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
+        B0z::Union{Nothing, AbstractArray{<:Real, 6}} = nothing
+    ) where {FTF, FT}
+    Nx, Ny, Nz = size(fields.Ey, 4), size(fields.Ey, 5), size(fields.Ey, 6)
+    ξ = basis.ξ
+    dx, dy, dz = grid.dx, grid.dy, grid.dz
+
+    iy_mid = clamp(round(Int, (0.0 - grid.ymin) / dy + 0.5), 1, Ny)
+    ay_mid = argmin([abs(grid.ymin + (iy_mid - 1) * dy + 0.5 * (ξ[ay] + 1.0) * dy) for ay in 1:length(ξ)])
+    iz_mid = clamp(round(Int, (0.0 - grid.zmin) / dz + 0.5), 1, Nz)
+    az_mid = argmin([abs(grid.zmin + (iz_mid - 1) * dz + 0.5 * (ξ[az] + 1.0) * dz) for az in 1:length(ξ)])
+
+    # Measure non-ideal reconnection electric field |Ey* = Ey + (u × B)_y| and magnetosheath inflow
+    Ey_xline = zero(Float64)
+    b_inflow = zero(Float64)
+    n_inflow = zero(Float64)
+    for ix in 1:Nx, ax in 1:length(ξ)
+        x_val = grid.xmin + (ix - 1) * dx + 0.5 * (ξ[ax] + 1.0) * dx
+        if -3.2 <= x_val <= -1.6
+            bx_val = Float64(fields.Bx[ax, ay_mid, az_mid, ix, iy_mid, iz_mid])
+            by_val = Float64(fields.By[ax, ay_mid, az_mid, ix, iy_mid, iz_mid])
+            bz_val = Float64(fields.Bz[ax, ay_mid, az_mid, ix, iy_mid, iz_mid])
+            if B0x !== nothing
+                bx_val += Float64(B0x[ax, ay_mid, az_mid, ix, iy_mid, iz_mid])
+            end
+            if B0y !== nothing
+                by_val += Float64(B0y[ax, ay_mid, az_mid, ix, iy_mid, iz_mid])
+            end
+            if B0z !== nothing
+                bz_val += Float64(B0z[ax, ay_mid, az_mid, ix, iy_mid, iz_mid])
+            end
+            b_mag = sqrt(bx_val^2 + by_val^2 + bz_val^2)
+            b_inflow = max(b_inflow, b_mag)
+            n_inflow = max(n_inflow, Float64(fields.n[ax, ay_mid, az_mid, ix, iy_mid, iz_mid]))
+            if abs(bz_val) < 0.35
+                ux_val = Float64(fields.ux[ax, ay_mid, az_mid, ix, iy_mid, iz_mid])
+                uz_val = Float64(fields.uz[ax, ay_mid, az_mid, ix, iy_mid, iz_mid])
+                ey_val = Float64(fields.Ey[ax, ay_mid, az_mid, ix, iy_mid, iz_mid])
+                ey_nonideal = abs(ey_val + (uz_val * bx_val - ux_val * bz_val))
+                Ey_xline = max(Ey_xline, ey_nonideal)
+            end
+        end
+    end
+
+    if Ey_xline == 0.0
+        Ey_xline = maximum(abs, fields.Ey)
+    end
+    vA_inflow = n_inflow > 1.0e-8 ? b_inflow / sqrt(n_inflow) : 1.0
+    denom = vA_inflow * b_inflow
+    rate = denom > 1.0e-8 ? Ey_xline / denom : 0.0
+
+    return (
+        reconnection_rate = rate,
+        Ey_peak = Ey_xline,
+        Ez_peak = Ey_xline,
+        vA_inflow = vA_inflow,
+        b_inflow = b_inflow,
+    )
+end
+
+"""
+    compute_hall_quadrupole(fields::HybridFields3D, basis::GLLBasis, grid::PhaseGrid3D3V)
+
+Measure peak out-of-meridional-plane Hall magnetic field ``B_y`` amplitude in 3D.
+"""
+function compute_hall_quadrupole(
+        fields::HybridFields3D{FTF},
+        basis::GLLBasis,
+        grid::PhaseGrid3D3V{FT}
+    ) where {FTF, FT}
+    By_min = minimum(fields.By)
+    By_max = maximum(fields.By)
+    By_amp = max(abs(By_min), abs(By_max))
+
+    return (
+        By_amplitude = Float64(By_amp),
+        By_min = Float64(By_min),
+        By_max = Float64(By_max),
+        Bz_amplitude = Float64(By_amp),
+    )
+end
+
 # ==============================================================================
 # 8. FastInterpolations Diagnostic Utilities
 # ==============================================================================

@@ -72,18 +72,18 @@ obs = SphericalObstacle(
 ```
 
 ### Global 3D Mini-Magnetosphere Benchmark
-When a magnetized solar wind encounters a planetary magnetic dipole, a mini-magnetosphere forms with a compressed dayside magnetopause cavity and an extended nightside magnetotail.
+When a magnetized solar wind encounters a planetary magnetic dipole, a mini-magnetosphere forms with a compressed dayside magnetopause cavity, bow shock, polar cusps, and an extended nightside magnetotail. Using the Phase 17 memory-reduction stack (`FT = Float32`, `FTF = Float64`, `P = (4, 2)`, `:lowstorage_rk2`, `sparse = true`), the 3D3V benchmark runs on a $12 \times 8 \times 8 \times 4^3$ grid (`6,144` active blocks, $12.5\%$ occupancy) in `~59 MiB` of RAM.
 
 ![3D Global Mini-Magnetosphere](assets/figures/fig_mini_magnetosphere_3d.png)
 
-*Figure 3: 3D Mini-Magnetosphere benchmark showing midplane $(z=0)$ plasma density compression and obstacle dipole cavity (left), 1D density profile along the Sun-obstacle stagnation line showing the bow compression and magnetopause standoff (top right), and total magnetic field magnitude $|B_0 + B_1|$ showing dayside dipole field compression (bottom right).*
+*Figure 3: 3D3V Mini-Magnetosphere benchmark — (a) meridional $(y=0)$ density cut with draped and reconnected magnetic field lines, (b) equatorial $(z=0)$ total magnetic field magnitude $|\mathbf{B}_0 + \mathbf{B}_1|$ and diverted solar-wind streamlines, (c) 1D subsolar stagnation-line profiles $(y=0, z=0)$ showing the bow shock and magnetopause standoff, and (d) meridional $(y=0)$ $|\mathbf{B}_0 + \mathbf{B}_1|$ cut showing dayside dipole compression and polar cusps.*
 
 ### 3D Lunar Wake Cavity Benchmark
-When solar wind plasma impacts an unmagnetized absorbing body such as the Moon, a deep kinetic wake cavity forms downstream. The regularized Hall cutoff ensures smooth, uncorrupted field transitions even in extreme low-density cavity voids ($n \ll 10^{-2}$).
+When solar wind plasma impacts an unmagnetized absorbing body such as the Moon, a deep kinetic wake cavity forms downstream bounded by Mach-cone rarefaction wings and refilled along $\mathbf{B}_{\text{IMF}}$ by ambipolar expansion. The regularized Hall cutoff ensures smooth, uncorrupted field transitions even in low-density cavity voids.
 
 ![3D Lunar Wake Cavity](assets/figures/fig_lunar_wake_3d.png)
 
-*Figure 4: 3D Lunar Wake Cavity benchmark showing midplane $(z=0)$ plasma density depletion downstream of an absorbing spherical obstacle (left), 1D wake density profile along the central axis $(y=0, z=0)$ demonstrating smooth cavity refilling (top right), and cross-wake density profile across the cavity flanks $(x = 1.5, z=0)$ (bottom right).*
+*Figure 4: 3D3V Lunar Wake Cavity benchmark — (a) equatorial $(z=0)$ density cut showing the wake shadow, Mach-cone rarefaction boundaries, and ambipolar inflow streamlines, (b) equatorial $(z=0)$ normalized magnetic field magnitude $|\mathbf{B}|/B_0$ showing central diamagnetic compression and rarefaction wings, (c) 1D central-axis profiles $(y=0, z=0)$ across the Moon and downstream refilling, and (d) transverse cross-wake density profiles across the cavity flanks at near, mid, and far downstream distances alongside the converging ambipolar inflow $u_y(y)$.*
 
 ---
 

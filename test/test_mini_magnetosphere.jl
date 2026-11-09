@@ -174,4 +174,31 @@ using VlasovDG
         vtk_v = write_vtk_vdf(joinpath(tmpdir, "test_vdf_3d"), sim, 1, 1, 1)
         @test isfile(vtk_v[1])
     end
+
+    @testset "Phase 17 Memory-Reduced 3D3V Demos & 3D Standoff Diagnostics" begin
+        include(joinpath(@__DIR__, "..", "examples", "mini_magnetosphere_3d.jl"))
+        include(joinpath(@__DIR__, "..", "examples", "lunar_wake_3d.jl"))
+
+        res_mag = run_mini_magnetosphere_3d(n_steps = 2, vtk_interval = 0, verbose = false)
+        @test eltype(res_mag.sim.pool.f) == Float32
+        @test eltype(res_mag.sim.fields.Bx) == Float64
+        @test size(res_mag.sim.pool.f, 1) == 2
+        @test size(res_mag.sim.pool.f, 4) == 4
+        @test length(res_mag.sim.pool.rhs) == 0
+        @test res_mag.active_ratio ≈ 12.5
+        @test res_mag.mem_mib < 65.0
+        @test 1.5 < res_mag.standoff.standoff_distance < 3.0
+        @test res_mag.standoff.x_bs < res_mag.standoff.x_mp < -1.0
+        @test res_mag.standoff.jump_ratio > 1.3
+        @test res_mag.recon.reconnection_rate > 0.0
+        @test all(isfinite, res_mag.sim.fields.n)
+
+        res_wake = run_lunar_wake_3d(n_steps = 2, vtk_interval = 0, verbose = false)
+        @test eltype(res_wake.sim.pool.f) == Float32
+        @test size(res_wake.sim.pool.f, 1) == 2
+        @test res_wake.active_ratio ≈ 12.5
+        @test res_wake.mem_mib < 65.0
+        @test all(isfinite, res_wake.sim.fields.n)
+        @test minimum(res_wake.sim.fields.n) >= 0.0
+    end
 end
