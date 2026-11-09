@@ -259,6 +259,7 @@ export AbstractCurvilinearMapping2D,
     verify_gcl_metric_invariants_2d,
     verify_gcl_metric_invariants_3d,
     curvilinear_spatial_advection_rhs_2d!,
+    curvilinear_vlasov_x_advection_2d!,
     verify_freestream_curvilinear_2d
 
 include("IMEX.jl")
@@ -278,32 +279,6 @@ export ARKTableau,
     imex_ark2_vlasov_step_2d!,
     imex_ark2_hybrid_step_2d!,
     verify_imex_super_cfl_stability_1d
-
-include("SciMLInterface.jl")
-using .SciMLInterface
-export VlasovOperatorSplitting,
-    VlasovSciMLIntegrator,
-    cfl_stepsize_callback,
-    vlasov_ode_problem,
-    unpack_hybrid_ode_state!
-
-include("TrixiFieldBridge.jl")
-using .TrixiFieldBridge
-export HybridFieldEquations,
-    extract_electron_pressure,
-    hybrid_field_flux,
-    hybrid_field_source_terms,
-    limit_electron_pressure_zhang_shu!,
-    step_trixi_macroscopic_fields!
-
-include("TrixiMeshAdapter.jl")
-using .TrixiMeshAdapter
-export TrixiMortarL2Operators,
-    build_trixi_mortar_l2,
-    build_trixi_structured_metrics_2d,
-    build_trixi_structured_metrics_3d,
-    curvilinear_vlasov_x_advection_2d!,
-    apply_mortar_x_fluxes_2d!
 
 include("PrecompileWorkload.jl")
 

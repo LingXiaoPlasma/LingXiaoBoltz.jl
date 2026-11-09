@@ -26,8 +26,7 @@ the extra compile time and register pressure buy nothing the current physics nee
 | 1D3V / 2D3V / 3D3V Vlasov RHS and stage kernels | ✓ | ✓ | ✓ | ✓ | — | `test/test_degree_simulation.jl` |
 | Moment kernels (1D/2D/3D) | ✓ | ✓ | ✓ | ✓ | — | `test/test_degree_simulation.jl` |
 | Zhang–Shu limiter (1D/2D/3D) | ✓ | ✓ | ✓ | ✓ | — | `test/test_limiter.jl` |
-| Subcell positivity limiter (1D/2D/3D) | ✓ | ✓ | ✓ | ✓ | — | `test/test_phase18_trixi_sciml.jl` |
-| Trixi `MortarL2` & `StructuredMesh` adapters | ✓ | ✓ | ✓ | ✓ | — | `test/test_phase18_trixi_sciml.jl` |
+| Subcell positivity limiter (1D/2D/3D) | ✓ | ✓ | ✓ | ✓ | — | `test/test_limiter.jl` |
 | Grids, pools, Ohm's law, Faraday–GLM, Poisson | ✓ | ✓ | ✓ | ✓ | — | `test/test_degree_simulation.jl`, `test/test_poisson_multidim.jl` |
 | Boundary conditions (1D/2D/3D) | ✓ | ✓ | ✓ | ✓ | — | `test/test_3d_boundaries.jl` |
 | Immersed obstacles | ✓ | ✓ | ✓ | ✓ | — | `test/test_obstacles.jl` |
@@ -73,9 +72,7 @@ Consequence: `docs/src/performance.md` publishes CPU numbers from CI and marks d
 | Background field splitting $\mathbf B_0+\mathbf B_1$ | ✓ | ✓ | ✓ | `test_field_splitting.jl` |
 | Poisson solver | ✓ | ✓ | ✓ | `test_poisson_multidim.jl` |
 | Zhang–Shu positivity limiter | ✓ | ✓ | ✓ | `test_limiter.jl` |
-| Subcell positivity limiter (`:subcell`) | ✓ | ✓ | ✓ | `test_phase18_trixi_sciml.jl` |
-| SciML / `OrdinaryDiffEqLowOrderRK` bridge | ✓ | ✓ | ✓ | `test_phase18_trixi_sciml.jl` |
-| Trixi `HybridFieldEquations` bridge | ✓ | ✓ | ✓ | `test_phase18_trixi_sciml.jl` |
+| Subcell positivity limiter (`:subcell`) | ✓ | ✓ | ✓ | `test_limiter.jl` |
 | Dougherty collisions | ✓ | ✓ | ✓ | `test_collisions.jl` |
 | Coulomb collisions | ✓ | ✓ | ✓ | `test_coulomb_collisions.jl` |
 | Electron closure `:cgl` / `:inertial` | ✓ | ✓ | ✓ | `test_electron_closure.jl` |

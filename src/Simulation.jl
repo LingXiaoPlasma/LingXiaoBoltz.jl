@@ -3,7 +3,6 @@ module SimulationModule
 using KernelAbstractions
 using StaticArrays
 using TimerOutputs: TimerOutputs, TimerOutput, @timeit, reset_timer!, print_timer
-import SciMLBase: step!
 
 using ..BasisGLL: GLLBasis, GLLBasis4, gll_basis, gll_basis4
 using ..Grids: PhaseGrid1D3V, HybridFields1D, PhaseSpacePool1D3V, BlockManager,

@@ -126,6 +126,16 @@ using VlasovDG
         step!(sim; dt = 0.02)
         @test sim.step == 2
         @test length(sim.grid.leaf_ids) >= 16
+
+        # Coupled AMR Faraday step across 2:1 non-conforming quadtree interface
+        tree_21 = create_quadtree_2d(2, 1; x_bounds = (0.0, 2.0), y_bounds = (0.0, 1.0), max_level = 2)
+        fields_21 = allocate_amr_fields_2d(tree_21, FT)
+        refine_amr_element!(tree_21, fields_21, 2)
+        fields_21.Ey[1] = fill(1.0, SMatrix{4, 4, FT, 16})
+        step_amr_fields!(tree_21, fields_21, 0.01; c_speed = 1.0)
+        @test maximum(abs, fields_21.Bz[1]) > 0.0
+        @test maximum(abs, fields_21.Bz[3]) > 0.0
+        @test maximum(abs, fields_21.Bz[5]) > 0.0
     end
 
     @testset "Non-Blocking Halo Exchange with Computation Overlap" begin
