@@ -122,19 +122,22 @@ end
     for b in 1:mgr.n_active
         ix, iy, iz = coords[1, b], coords[2, b], coords[3, b]
         if ix == 2
+            slot_xr = -Int(pool.neighbors[1, b])
             for az in 1:P3, ay in 1:P3, δ in 1:P3, γ in 1:P3, β in 1:P3
-                @test pool.f_bc_x_right[β, γ, δ, ay, az, b] == pool.f[β, γ, δ, P3, ay, az, b]
+                @test pool.f_bc_x_right[β, γ, δ, ay, az, slot_xr] == pool.f[β, γ, δ, P3, ay, az, b]
             end
             checked += 1
         end
         if iy == 2
+            slot_yr = -Int(pool.neighbors[3, b])
             for az in 1:P3, ax in 1:P3, δ in 1:P3, γ in 1:P3, β in 1:P3
-                @test pool.f_bc_y_right[β, γ, δ, ax, az, b] == pool.f[β, γ, δ, ax, P3, az, b]
+                @test pool.f_bc_y_right[β, γ, δ, ax, az, slot_yr] == pool.f[β, γ, δ, ax, P3, az, b]
             end
         end
         if iz == 2
+            slot_zr = -Int(pool.neighbors[5, b])
             for ay in 1:P3, ax in 1:P3, δ in 1:P3, γ in 1:P3, β in 1:P3
-                @test pool.f_bc_z_right[β, γ, δ, ax, ay, b] == pool.f[β, γ, δ, ax, ay, P3, b]
+                @test pool.f_bc_z_right[β, γ, δ, ax, ay, slot_zr] == pool.f[β, γ, δ, ax, ay, P3, b]
             end
         end
     end
@@ -235,14 +238,18 @@ end
         for az in 1:P3, ay in 1:P3, δ in 1:P3, γ in 1:P3, β in 1:P3
             vx, vy, vz = node_velocity(grid, coords, b, β, γ, δ)
             if ix == 2 && vx < 0.0
-                @test pool.f_bc_x_right[β, γ, δ, ay, az, b] ≈ poly(-vx, vy, vz) atol = 1.0e-10
+                slot_xr = -Int(pool.neighbors[1, b])
+                @test pool.f_bc_x_right[β, γ, δ, ay, az, slot_xr] ≈ poly(-vx, vy, vz) atol = 1.0e-10
             elseif ix == 2
-                @test pool.f_bc_x_right[β, γ, δ, ay, az, b] == pool.f[β, γ, δ, P3, ay, az, b]
+                slot_xr = -Int(pool.neighbors[1, b])
+                @test pool.f_bc_x_right[β, γ, δ, ay, az, slot_xr] == pool.f[β, γ, δ, P3, ay, az, b]
             end
             if ix == 1 && vx > 0.0
-                @test pool.f_bc_x_left[β, γ, δ, ay, az, b] ≈ poly(-vx, vy, vz) atol = 1.0e-10
+                slot_xl = -Int(pool.neighbors[2, b])
+                @test pool.f_bc_x_left[β, γ, δ, ay, az, slot_xl] ≈ poly(-vx, vy, vz) atol = 1.0e-10
             elseif ix == 1
-                @test pool.f_bc_x_left[β, γ, δ, ay, az, b] == pool.f[β, γ, δ, 1, ay, az, b]
+                slot_xl = -Int(pool.neighbors[2, b])
+                @test pool.f_bc_x_left[β, γ, δ, ay, az, slot_xl] == pool.f[β, γ, δ, 1, ay, az, b]
             end
         end
     end
@@ -266,10 +273,12 @@ end
         for az in 1:P3, ax in 1:P3, ay in 1:P3, δ in 1:P3, γ in 1:P3, β in 1:P3
             vx, vy, vz = node_velocity(grid3, coords3, b, β, γ, δ)
             if iy == 1 && vy > 0.0
-                @test pool3.f_bc_y_left[β, γ, δ, ax, az, b] ≈ f3(vx, -vy, vz) atol = 1.0e-10
+                slot_yl = -Int(pool3.neighbors[4, b])
+                @test pool3.f_bc_y_left[β, γ, δ, ax, az, slot_yl] ≈ f3(vx, -vy, vz) atol = 1.0e-10
             end
             if iz == 2 && vz < 0.0
-                @test pool3.f_bc_z_right[β, γ, δ, ax, ay, b] ≈ f3(vx, vy, -vz) atol = 1.0e-10
+                slot_zr = -Int(pool3.neighbors[5, b])
+                @test pool3.f_bc_z_right[β, γ, δ, ax, ay, slot_zr] ≈ f3(vx, vy, -vz) atol = 1.0e-10
             end
         end
     end
@@ -337,10 +346,12 @@ end
     coords = Array(pool.block_coords)
     for b in 1:mgr.n_active
         if coords[1, b] == 3
-            @test maximum(abs, pool.f_bc_x_right[:, :, :, :, :, b]) > 0.0
+            slot_xr = -Int(pool.neighbors[1, b])
+            @test maximum(abs, pool.f_bc_x_right[:, :, :, :, :, slot_xr]) > 0.0
         end
         if coords[2, b] == 1
-            @test maximum(abs, pool.f_bc_y_left[:, :, :, :, :, b]) > 0.0
+            slot_yl = -Int(pool.neighbors[4, b])
+            @test maximum(abs, pool.f_bc_y_left[:, :, :, :, :, slot_yl]) > 0.0
         end
     end
 end

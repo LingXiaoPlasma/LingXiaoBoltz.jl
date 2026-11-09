@@ -145,9 +145,11 @@ function create_dense_grid_3d3v(
         periodic_v::Bool = false,
         low_storage::Bool = false,
         P::Int = 4,
+        Pv::Int = P,
         electron_model::Symbol = :isothermal
     )
     P >= 2 || throw(ArgumentError("P must be at least 2, got $P"))
+    Pv >= 2 || throw(ArgumentError("Pv must be at least 2, got $Pv"))
     nvx, nvy, nvz = Nv isa Integer ? (Nv, Nv, Nv) : Nv
     vb = v_bounds isa NTuple{2, Real} ? (v_bounds, v_bounds, v_bounds) : v_bounds
 
@@ -171,18 +173,21 @@ function create_dense_grid_3d3v(
     grid = PhaseGrid3D3V{FT}(xmin, dx, dx_inv, ymin, dy, dy_inv, zmin, dz, dz_inv, vmin, dv, dv_inv, FT(qm), FT(ch), FT(cp))
 
     total_blocks = Nx * Ny * Nz * nvx * nvy * nvz
+    n_bc_x = Ny * Nz * nvx * nvy * nvz
+    n_bc_y = Nx * Nz * nvx * nvy * nvz
+    n_bc_z = Nx * Ny * nvx * nvy * nvz
 
-    f = KernelAbstractions.zeros(backend, FT, P, P, P, P, P, P, total_blocks)
-    f0 = KernelAbstractions.zeros(backend, FT, P, P, P, P, P, P, total_blocks)
+    f = KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, P, P, P, total_blocks)
+    f0 = KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, P, P, P, total_blocks)
     rhs = low_storage ? KernelAbstractions.zeros(backend, FT, 0, 0, 0, 0, 0, 0, 0) :
-        KernelAbstractions.zeros(backend, FT, P, P, P, P, P, P, total_blocks)
+        KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, P, P, P, total_blocks)
 
-    f_bc_x_left = KernelAbstractions.zeros(backend, FT, P, P, P, P, P, total_blocks)
-    f_bc_x_right = KernelAbstractions.zeros(backend, FT, P, P, P, P, P, total_blocks)
-    f_bc_y_left = KernelAbstractions.zeros(backend, FT, P, P, P, P, P, total_blocks)
-    f_bc_y_right = KernelAbstractions.zeros(backend, FT, P, P, P, P, P, total_blocks)
-    f_bc_z_left = KernelAbstractions.zeros(backend, FT, P, P, P, P, P, total_blocks)
-    f_bc_z_right = KernelAbstractions.zeros(backend, FT, P, P, P, P, P, total_blocks)
+    f_bc_x_left = KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, P, P, n_bc_x)
+    f_bc_x_right = KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, P, P, n_bc_x)
+    f_bc_y_left = KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, P, P, n_bc_y)
+    f_bc_y_right = KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, P, P, n_bc_y)
+    f_bc_z_left = KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, P, P, n_bc_z)
+    f_bc_z_right = KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, P, P, n_bc_z)
 
     block_coords_h = Matrix{Int32}(undef, 6, total_blocks)
     neighbors_h = zeros(Int32, 12, total_blocks)
@@ -201,23 +206,28 @@ function create_dense_grid_3d3v(
         block_coords_h[5, b] = Int32(ivy)
         block_coords_h[6, b] = Int32(ivz)
 
-        # 1. ±x neighbors (faces 1 & 2)
+        v_lin = (ivx - 1) + nvx * ((ivy - 1) + nvy * (ivz - 1))
+        slot_x = Int32(iy + Ny * ((iz - 1) + Nz * v_lin))
+        slot_y = Int32(ix + Nx * ((iz - 1) + Nz * v_lin))
+        slot_z = Int32(ix + Nx * ((iy - 1) + Ny * v_lin))
+
+        # 1. ±x neighbors (faces 1 & 2): nb > 0 interior/periodic, nb < 0 boundary ghost slot -nb
         ix_p = ix == Nx ? (periodic_x ? 1 : 0) : ix + 1
         ix_m = ix == 1 ? (periodic_x ? Nx : 0) : ix - 1
-        neighbors_h[1, b] = ix_p == 0 ? 0 : linear_idx(ix_p, iy, iz, ivx, ivy, ivz)
-        neighbors_h[2, b] = ix_m == 0 ? 0 : linear_idx(ix_m, iy, iz, ivx, ivy, ivz)
+        neighbors_h[1, b] = ix_p == 0 ? -slot_x : Int32(linear_idx(ix_p, iy, iz, ivx, ivy, ivz))
+        neighbors_h[2, b] = ix_m == 0 ? -slot_x : Int32(linear_idx(ix_m, iy, iz, ivx, ivy, ivz))
 
         # 2. ±y neighbors (faces 3 & 4)
         iy_p = iy == Ny ? (periodic_y ? 1 : 0) : iy + 1
         iy_m = iy == 1 ? (periodic_y ? Ny : 0) : iy - 1
-        neighbors_h[3, b] = iy_p == 0 ? 0 : linear_idx(ix, iy_p, iz, ivx, ivy, ivz)
-        neighbors_h[4, b] = iy_m == 0 ? 0 : linear_idx(ix, iy_m, iz, ivx, ivy, ivz)
+        neighbors_h[3, b] = iy_p == 0 ? -slot_y : Int32(linear_idx(ix, iy_p, iz, ivx, ivy, ivz))
+        neighbors_h[4, b] = iy_m == 0 ? -slot_y : Int32(linear_idx(ix, iy_m, iz, ivx, ivy, ivz))
 
         # 3. ±z neighbors (faces 5 & 6)
         iz_p = iz == Nz ? (periodic_z ? 1 : 0) : iz + 1
         iz_m = iz == 1 ? (periodic_z ? Nz : 0) : iz - 1
-        neighbors_h[5, b] = iz_p == 0 ? 0 : linear_idx(ix, iy, iz_p, ivx, ivy, ivz)
-        neighbors_h[6, b] = iz_m == 0 ? 0 : linear_idx(ix, iy, iz_m, ivx, ivy, ivz)
+        neighbors_h[5, b] = iz_p == 0 ? -slot_z : Int32(linear_idx(ix, iy, iz_p, ivx, ivy, ivz))
+        neighbors_h[6, b] = iz_m == 0 ? -slot_z : Int32(linear_idx(ix, iy, iz_m, ivx, ivy, ivz))
 
         # 4. ±vx neighbors (faces 7 & 8)
         ivx_p = ivx == nvx ? (periodic_v ? 1 : 0) : ivx + 1

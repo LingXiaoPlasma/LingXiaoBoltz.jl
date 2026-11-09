@@ -171,9 +171,12 @@ function load_checkpoint(filepath::AbstractString; backend = CPU(), MaxBlocks = 
         Ny = size(fields_dict["Bx"], 5)
         Nz = size(fields_dict["Bx"], 6)
         FTF = eltype(fields_dict["Bx"])
+        f_saved = pool_dict["f"]
+        Pv = size(f_saved, 1)
+        Px = size(f_saved, 4)
 
         fields = allocate_fields_3d(
-            backend, Nx, Ny, Nz; FTF = FTF,
+            backend, Nx, Ny, Nz; FTF = FTF, P = Px,
             electron_model = haskey(fields_dict, "Pe_par") ? :cgl : :isothermal
         )
         copyto!(fields.Bx, fields_dict["Bx"])
@@ -193,17 +196,21 @@ function load_checkpoint(filepath::AbstractString; backend = CPU(), MaxBlocks = 
             copyto!(fields.Pe_perp, fields_dict["Pe_perp"])
         end
 
-        f_dev = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, 4, capacity)
-        f0_dev = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, 4, capacity)
-        rhs_dev = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, 4, capacity)
+        f_dev = KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, Px, Px, Px, capacity)
+        f0_dev = KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, Px, Px, Px, capacity)
+        rhs_dev = KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, Px, Px, Px, capacity)
         bcoords_dev = KernelAbstractions.zeros(backend, Int32, 6, capacity)
         neigh_dev = KernelAbstractions.zeros(backend, Int32, 12, capacity)
-        f_bc_x_left = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, capacity)
-        f_bc_x_right = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, capacity)
-        f_bc_y_left = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, capacity)
-        f_bc_y_right = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, capacity)
-        f_bc_z_left = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, capacity)
-        f_bc_z_right = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, 4, capacity)
+        neigh_h = pool_dict["neighbors"]
+        n_bc_x = max(cld(capacity, max(1, Nx)), Int(maximum(-@view(neigh_h[1:2, :]); init = Int32(0))))
+        n_bc_y = max(cld(capacity, max(1, Ny)), Int(maximum(-@view(neigh_h[3:4, :]); init = Int32(0))))
+        n_bc_z = max(cld(capacity, max(1, Nz)), Int(maximum(-@view(neigh_h[5:6, :]); init = Int32(0))))
+        f_bc_x_left = KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, Px, Px, n_bc_x)
+        f_bc_x_right = KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, Px, Px, n_bc_x)
+        f_bc_y_left = KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, Px, Px, n_bc_y)
+        f_bc_y_right = KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, Px, Px, n_bc_y)
+        f_bc_z_left = KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, Px, Px, n_bc_z)
+        f_bc_z_right = KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, Px, Px, n_bc_z)
 
         copyto!(view(f_dev, :, :, :, :, :, :, 1:n_active), pool_dict["f"])
         copyto!(view(f0_dev, :, :, :, :, :, :, 1:n_active), pool_dict["f0"])

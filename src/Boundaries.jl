@@ -417,9 +417,9 @@ function apply_domain_boundaries_2d!(
 
     # 2. Update Kinetic Distribution Function Buffers
     norm_const_xmin = if bcs.x_min isa InflowBoundary
-        n0 = bcs.x_min.n0
-        u0 = bcs.x_min.u0
-        T0 = bcs.x_min.T0
+        n0 = FT(bcs.x_min.n0)
+        u0 = SVector{3, FT}(bcs.x_min.u0)
+        T0 = FT(bcs.x_min.T0)
         vth2 = FT(2) * T0
         Nvx = maximum(@view coords[3, 1:n_active])
         Nvy = maximum(@view coords[4, 1:n_active])
@@ -443,15 +443,15 @@ function apply_domain_boundaries_2d!(
         end
         qz *= FT(0.5) * grid.dv[3]
         q_prod = qx * qy * qz
-        q_prod > 1.0e-12 ? FT(n0 / q_prod) : FT(n0 / ((2 * π * T0)^1.5))
+        q_prod > FT(1.0e-12) ? FT(n0 / q_prod) : FT(n0 / ((2 * π * T0)^1.5))
     else
         zero(FT)
     end
 
     norm_const_xmax = if bcs.x_max isa InflowBoundary
-        n0 = bcs.x_max.n0
-        u0 = bcs.x_max.u0
-        T0 = bcs.x_max.T0
+        n0 = FT(bcs.x_max.n0)
+        u0 = SVector{3, FT}(bcs.x_max.u0)
+        T0 = FT(bcs.x_max.T0)
         vth2 = FT(2) * T0
         Nvx = maximum(@view coords[3, 1:n_active])
         Nvy = maximum(@view coords[4, 1:n_active])
@@ -475,7 +475,7 @@ function apply_domain_boundaries_2d!(
         end
         qz *= FT(0.5) * grid.dv[3]
         q_prod = qx * qy * qz
-        q_prod > 1.0e-12 ? FT(n0 / q_prod) : FT(n0 / ((2 * π * T0)^1.5))
+        q_prod > FT(1.0e-12) ? FT(n0 / q_prod) : FT(n0 / ((2 * π * T0)^1.5))
     else
         zero(FT)
     end
@@ -490,8 +490,8 @@ function apply_domain_boundaries_2d!(
         # Left X boundary face (ix == 1)
         if ix == 1 && !(bcs.x_min isa PeriodicBoundary)
             if bcs.x_min isa InflowBoundary
-                u0 = bcs.x_min.u0
-                T0 = bcs.x_min.T0
+                u0 = SVector{3, FT}(bcs.x_min.u0)
+                T0 = FT(bcs.x_min.T0)
                 vth2 = FT(2) * T0
                 for ay in 1:P, δ in 1:P, γ in 1:P, β in 1:P
                     vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
@@ -514,8 +514,8 @@ function apply_domain_boundaries_2d!(
         # Right X boundary face (ix == Nx)
         if ix == Nx && !(bcs.x_max isa PeriodicBoundary)
             if bcs.x_max isa InflowBoundary
-                u0 = bcs.x_max.u0
-                T0 = bcs.x_max.T0
+                u0 = SVector{3, FT}(bcs.x_max.u0)
+                T0 = FT(bcs.x_max.T0)
                 vth2 = FT(2) * T0
                 for ay in 1:P, δ in 1:P, γ in 1:P, β in 1:P
                     vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
@@ -570,11 +570,11 @@ returned constant makes the discrete velocity-space integral of
 injected ghost state is consistent with the DG quadrature actually used by the kernels.
 """
 function _inflow_norm(
-        bc::InflowBoundary{FT}, grid::PhaseGrid3D3V{FT}, basis::GLLBasis{P, FT},
+        bc::InflowBoundary, grid::PhaseGrid3D3V{FT}, basis::GLLBasis{P, FT},
         nvx::Integer, nvy::Integer, nvz::Integer
     ) where {P, FT}
-    u0 = bc.u0
-    T0 = bc.T0
+    u0 = SVector{3, FT}(bc.u0)
+    T0 = FT(bc.T0)
     vth2 = FT(2) * T0
     ξ = basis.ξ
     w = basis.w
@@ -655,83 +655,152 @@ Linear block index of the dense 3D3V layout produced by [`create_dense_grid_3d3v
 end
 
 """
-    _ghost_plane_outflow!(buf, f, b, P, Val(V), Val(S))
+    _lookup_block_3d(coords, nblocks, Nx, Ny, Nz, nvx, nvy, nvz, ix, iy, iz, ivx, ivy, ivz)
+
+Look up active 3D3V block `(ix, iy, iz, ivx, ivy, ivz)` in `1:nblocks`. Checks the O(1)
+dense index first, then falls back to an O(log nblocks) binary search over the
+lexicographically sorted active coordinates `coords[:, 1:nblocks]`. Returns `0` if inactive.
+"""
+@inline function _lookup_block_3d(
+        coords, nblocks::Int,
+        Nx::Int, Ny::Int, Nz::Int, nvx::Int, nvy::Int, nvz::Int,
+        ix::Int, iy::Int, iz::Int, ivx::Int, ivy::Int, ivz::Int
+    )
+    bt = _block_index(Nx, Ny, Nz, nvx, nvy, nvz, ix, iy, iz, ivx, ivy, ivz)
+    @inbounds if 1 <= bt <= nblocks &&
+            coords[1, bt] == ix && coords[2, bt] == iy && coords[3, bt] == iz &&
+            coords[4, bt] == ivx && coords[5, bt] == ivy && coords[6, bt] == ivz
+        return bt
+    end
+    lo = 1
+    hi = nblocks
+    @inbounds while lo <= hi
+        mid = (lo + hi) >>> 1
+        c1 = Int(coords[1, mid])
+        if c1 == 0
+            hi = mid - 1
+            continue
+        end
+        c2 = Int(coords[2, mid]); c3 = Int(coords[3, mid])
+        c4 = Int(coords[4, mid]); c5 = Int(coords[5, mid]); c6 = Int(coords[6, mid])
+        cmp = c1 != ix ? (c1 - ix) :
+            c2 != iy ? (c2 - iy) :
+            c3 != iz ? (c3 - iz) :
+            c4 != ivx ? (c4 - ivx) :
+            c5 != ivy ? (c5 - ivy) : (c6 - ivz)
+        if cmp == 0
+            return mid
+        elseif cmp < 0
+            lo = mid + 1
+        else
+            hi = mid - 1
+        end
+    end
+    return 0
+end
+
+"""
+    _ghost_slot_3d(neighbors, dir, b, ax, ix, iy, iz, ivx, ivy, ivz, Nx, Ny, Nz, nvx, nvy)
+
+Return the compact 1-based boundary ghost slot index into `f_bc_{x,y,z}_{left,right}` for
+block `b` on face `dir` (`1..6` in `neighbors`). When `neighbors[dir, b] < 0`, returns `-neighbors[dir, b]`;
+otherwise computes the 5D dense face index.
+"""
+@inline function _ghost_slot_3d(
+        neighbors, dir::Int, b::Int, ax::Int,
+        ix::Int, iy::Int, iz::Int, ivx::Int, ivy::Int, ivz::Int,
+        Nx::Int, Ny::Int, Nz::Int, nvx::Int, nvy::Int
+    )
+    nb = @inbounds neighbors[dir, b]
+    nb < 0 && return Int(-nb)
+    v_lin = (ivx - 1) + nvx * ((ivy - 1) + nvy * (ivz - 1))
+    if ax == 1
+        return iy + Ny * ((iz - 1) + Nz * v_lin)
+    elseif ax == 2
+        return ix + Nx * ((iz - 1) + Nz * v_lin)
+    else
+        return ix + Nx * ((iy - 1) + Ny * v_lin)
+    end
+end
+
+"""
+    _ghost_plane_outflow!(buf, f, b, P, Val(V), Val(S), slot=b)
 
 Zero-gradient ghost plane: copy the interior node adjacent to the face into the ghost
-buffer.  `V` is the normal velocity axis (1 = vx, 2 = vy, 3 = vz) and `S` the face side
+buffer at `slot`. `V` is the normal velocity axis (1 = vx, 2 = vy, 3 = vz) and `S` the face side
 (-1 = low, +1 = high).
 """
 @inline function _ghost_plane_outflow!(
-        buf, f, b::Int, P::Int, ::Val{V}, ::Val{S}
+        buf, f, b::Int, P::Int, ::Val{V}, ::Val{S}, slot::Int = b, Pv::Int = size(f, 1)
     ) where {V, S}
     face = S < 0 ? 1 : P
     if V === 1
-        for az in 1:P, ay in 1:P, δ in 1:P, γ in 1:P, β in 1:P
-            buf[β, γ, δ, ay, az, b] = f[β, γ, δ, face, ay, az, b]
+        for az in 1:P, ay in 1:P, δ in 1:Pv, γ in 1:Pv, β in 1:Pv
+            buf[β, γ, δ, ay, az, slot] = f[β, γ, δ, face, ay, az, b]
         end
     elseif V === 2
-        for az in 1:P, ax in 1:P, δ in 1:P, γ in 1:P, β in 1:P
-            buf[β, γ, δ, ax, az, b] = f[β, γ, δ, ax, face, az, b]
+        for az in 1:P, ax in 1:P, δ in 1:Pv, γ in 1:Pv, β in 1:Pv
+            buf[β, γ, δ, ax, az, slot] = f[β, γ, δ, ax, face, az, b]
         end
     else
-        for ay in 1:P, ax in 1:P, δ in 1:P, γ in 1:P, β in 1:P
-            buf[β, γ, δ, ax, ay, b] = f[β, γ, δ, ax, ay, face, b]
+        for ay in 1:P, ax in 1:P, δ in 1:Pv, γ in 1:Pv, β in 1:Pv
+            buf[β, γ, δ, ax, ay, slot] = f[β, γ, δ, ax, ay, face, b]
         end
     end
     return nothing
 end
 
 """
-    _ghost_plane_inflow!(buf, b, ξ, grid, bc, iv, Val(V), Val(S), norm)
+    _ghost_plane_inflow!(buf, slot, ξ, grid, bc, iv, Val(V), Val(S), norm, P=Pv)
 
 Inflow ghost plane: shifted Maxwellian for the incoming half of velocity space, zero for
 the outgoing half (matching the 1D/2D inflow convention).
 """
 @inline function _ghost_plane_inflow!(
-        buf, b::Int, ξ::SVector{P, FT}, grid::PhaseGrid3D3V{FT},
-        bc::InflowBoundary{FT}, iv::NTuple{3, Int}, ::Val{V}, ::Val{S}, norm::FT
-    ) where {P, FT, V, S}
-    u0 = bc.u0
-    inv2T = one(FT) / (FT(2) * bc.T0)
+        buf, slot::Int, ξ::SVector{Pv, FT}, grid::PhaseGrid3D3V{FT},
+        bc::InflowBoundary, iv::NTuple{3, Int}, ::Val{V}, ::Val{S}, norm::FT, P::Int = Pv
+    ) where {Pv, FT, V, S}
+    u0 = SVector{3, FT}(bc.u0)
+    inv2T = one(FT) / (FT(2) * FT(bc.T0))
     v0 = (grid.vmin[1] + grid.dv[1] * FT(iv[1] - 1),
         grid.vmin[2] + grid.dv[2] * FT(iv[2] - 1),
         grid.vmin[3] + grid.dv[3] * FT(iv[3] - 1))
     h = (FT(0.5) * grid.dv[1], FT(0.5) * grid.dv[2], FT(0.5) * grid.dv[3])
 
     if V === 1
-        for az in 1:P, ay in 1:P, δ in 1:P, γ in 1:P, β in 1:P
+        for az in 1:P, ay in 1:P, δ in 1:Pv, γ in 1:Pv, β in 1:Pv
             vx = v0[1] + h[1] * (ξ[β] + one(FT))
             if S < 0 ? vx > zero(FT) : vx < zero(FT)
                 vy = v0[2] + h[2] * (ξ[γ] + one(FT))
                 vz = v0[3] + h[3] * (ξ[δ] + one(FT))
                 d2 = (vx - u0[1])^2 + (vy - u0[2])^2 + (vz - u0[3])^2
-                buf[β, γ, δ, ay, az, b] = norm * exp(-d2 * inv2T)
+                buf[β, γ, δ, ay, az, slot] = norm * exp(-d2 * inv2T)
             else
-                buf[β, γ, δ, ay, az, b] = zero(FT)
+                buf[β, γ, δ, ay, az, slot] = zero(FT)
             end
         end
     elseif V === 2
-        for az in 1:P, ax in 1:P, δ in 1:P, γ in 1:P, β in 1:P
+        for az in 1:P, ax in 1:P, δ in 1:Pv, γ in 1:Pv, β in 1:Pv
             vy = v0[2] + h[2] * (ξ[γ] + one(FT))
             if S < 0 ? vy > zero(FT) : vy < zero(FT)
                 vx = v0[1] + h[1] * (ξ[β] + one(FT))
                 vz = v0[3] + h[3] * (ξ[δ] + one(FT))
                 d2 = (vx - u0[1])^2 + (vy - u0[2])^2 + (vz - u0[3])^2
-                buf[β, γ, δ, ax, az, b] = norm * exp(-d2 * inv2T)
+                buf[β, γ, δ, ax, az, slot] = norm * exp(-d2 * inv2T)
             else
-                buf[β, γ, δ, ax, az, b] = zero(FT)
+                buf[β, γ, δ, ax, az, slot] = zero(FT)
             end
         end
     else
-        for ay in 1:P, ax in 1:P, δ in 1:P, γ in 1:P, β in 1:P
+        for ay in 1:P, ax in 1:P, δ in 1:Pv, γ in 1:Pv, β in 1:Pv
             vz = v0[3] + h[3] * (ξ[δ] + one(FT))
             if S < 0 ? vz > zero(FT) : vz < zero(FT)
                 vx = v0[1] + h[1] * (ξ[β] + one(FT))
                 vy = v0[2] + h[2] * (ξ[γ] + one(FT))
                 d2 = (vx - u0[1])^2 + (vy - u0[2])^2 + (vz - u0[3])^2
-                buf[β, γ, δ, ax, ay, b] = norm * exp(-d2 * inv2T)
+                buf[β, γ, δ, ax, ay, slot] = norm * exp(-d2 * inv2T)
             else
-                buf[β, γ, δ, ax, ay, b] = zero(FT)
+                buf[β, γ, δ, ax, ay, slot] = zero(FT)
             end
         end
     end
@@ -739,19 +808,19 @@ the outgoing half (matching the 1D/2D inflow convention).
 end
 
 """
-    _ghost_plane_wall!(buf, f, coords, basis, grid, b, iv, N, nv, nblocks, Val(V), Val(S))
+    _ghost_plane_wall!(buf, f, coords, basis_v, grid, b, iv, N, nv, nblocks, Val(V), Val(S), slot=b, P=size(f, 4))
 
 Conducting-wall ghost plane: specular reflection of the incoming normal velocity,
 `f_ghost(v_n) = f(-v_n)`, evaluated by Lagrange interpolation inside the mirrored velocity
-cell; the outgoing half reuses the interior trace.  Negative interpolants are clipped to
+cell; the outgoing half reuses the interior trace. Negative interpolants are clipped to
 zero to preserve positivity.
 """
 @inline function _ghost_plane_wall!(
-        buf, f, coords, basis::GLLBasis{P, FT}, grid::PhaseGrid3D3V{FT}, b::Int,
+        buf, f, coords, basis_v::GLLBasis{Pv, FT}, grid::PhaseGrid3D3V{FT}, b::Int,
         iv::NTuple{3, Int}, N::NTuple{3, Int}, nv::NTuple{3, Int}, nblocks::Int,
-        ::Val{V}, ::Val{S}
-    ) where {P, FT, V, S}
-    ξ = basis.ξ
+        ::Val{V}, ::Val{S}, slot::Int = b, P::Int = size(f, 4)
+    ) where {Pv, FT, V, S}
+    ξ = basis_v.ξ
     face = S < 0 ? 1 : P
     hi = S > 0
     Nx, Ny, Nz = N
@@ -762,73 +831,70 @@ zero to preserve positivity.
     if V === 1
         v0 = grid.vmin[1] + grid.dv[1] * FT(ivx - 1)
         h = FT(0.5) * grid.dv[1]
-        for az in 1:P, ay in 1:P, δ in 1:P, γ in 1:P, β in 1:P
+        for az in 1:P, ay in 1:P, δ in 1:Pv, γ in 1:Pv, β in 1:Pv
             vn = v0 + h * (ξ[β] + one(FT))
             incoming = hi ? vn < zero(FT) : vn > zero(FT)
             if incoming
                 val = zero(FT)
                 ivt, xl = _mirror_cell(-vn, grid.vmin[1], grid.dv_inv[1], nvx)
                 if ivt != 0
-                    bt = _block_index(Nx, Ny, Nz, nvx, nvy, nvz, ix, iy, iz, ivt, ivy, ivz)
-                    if bt <= nblocks && coords[4, bt] == ivt &&
-                            coords[5, bt] == ivy && coords[6, bt] == ivz
+                    bt = _lookup_block_3d(coords, nblocks, Nx, Ny, Nz, nvx, nvy, nvz, ix, iy, iz, ivt, ivy, ivz)
+                    if bt != 0
                         wts = _lagrange_weights(ξ, xl)
-                        for k in 1:P
+                        for k in 1:Pv
                             val += wts[k] * f[k, γ, δ, face, ay, az, bt]
                         end
                     end
                 end
-                buf[β, γ, δ, ay, az, b] = max(zero(FT), val)
+                buf[β, γ, δ, ay, az, slot] = max(zero(FT), val)
             else
-                buf[β, γ, δ, ay, az, b] = f[β, γ, δ, face, ay, az, b]
+                buf[β, γ, δ, ay, az, slot] = f[β, γ, δ, face, ay, az, b]
             end
         end
     elseif V === 2
         v0 = grid.vmin[2] + grid.dv[2] * FT(ivy - 1)
         h = FT(0.5) * grid.dv[2]
-        for az in 1:P, ax in 1:P, δ in 1:P, γ in 1:P, β in 1:P
+        for az in 1:P, ax in 1:P, δ in 1:Pv, γ in 1:Pv, β in 1:Pv
             vn = v0 + h * (ξ[γ] + one(FT))
             incoming = hi ? vn < zero(FT) : vn > zero(FT)
             if incoming
                 val = zero(FT)
                 ivt, xl = _mirror_cell(-vn, grid.vmin[2], grid.dv_inv[2], nvy)
                 if ivt != 0
-                    bt = _block_index(Nx, Ny, Nz, nvx, nvy, nvz, ix, iy, iz, ivx, ivt, ivz)
-                    if bt <= nblocks && coords[4, bt] == ivx &&
-                            coords[5, bt] == ivt && coords[6, bt] == ivz
+                    bt = _lookup_block_3d(coords, nblocks, Nx, Ny, Nz, nvx, nvy, nvz, ix, iy, iz, ivx, ivt, ivz)
+                    if bt != 0
                         wts = _lagrange_weights(ξ, xl)
-                        for k in 1:P
+                        for k in 1:Pv
                             val += wts[k] * f[β, k, δ, ax, face, az, bt]
                         end
                     end
                 end
-                buf[β, γ, δ, ax, az, b] = max(zero(FT), val)
+                buf[β, γ, δ, ax, az, slot] = max(zero(FT), val)
             else
-                buf[β, γ, δ, ax, az, b] = f[β, γ, δ, ax, face, az, b]
+                buf[β, γ, δ, ax, az, slot] = f[β, γ, δ, ax, face, az, b]
             end
         end
     else
         v0 = grid.vmin[3] + grid.dv[3] * FT(ivz - 1)
         h = FT(0.5) * grid.dv[3]
-        for ay in 1:P, ax in 1:P, δ in 1:P, γ in 1:P, β in 1:P
+        for ay in 1:P, ax in 1:P, δ in 1:Pv, γ in 1:Pv, β in 1:Pv
             vn = v0 + h * (ξ[δ] + one(FT))
             incoming = hi ? vn < zero(FT) : vn > zero(FT)
             if incoming
                 val = zero(FT)
                 ivt, xl = _mirror_cell(-vn, grid.vmin[3], grid.dv_inv[3], nvz)
                 if ivt != 0
-                    bt = _block_index(Nx, Ny, Nz, nvx, nvy, nvz, ix, iy, iz, ivx, ivy, ivt)
-                    if bt <= nblocks && coords[4, bt] == ivx &&
-                            coords[5, bt] == ivy && coords[6, bt] == ivt
+                    bt = _lookup_block_3d(coords, nblocks, Nx, Ny, Nz, nvx, nvy, nvz, ix, iy, iz, ivx, ivy, ivt)
+                    if bt != 0
                         wts = _lagrange_weights(ξ, xl)
-                        for k in 1:P
+                        for k in 1:Pv
                             val += wts[k] * f[β, γ, k, ax, ay, face, bt]
                         end
                     end
                 end
-                buf[β, γ, δ, ax, ay, b] = max(zero(FT), val)
+                buf[β, γ, δ, ax, ay, slot] = max(zero(FT), val)
             else
-                buf[β, γ, δ, ax, ay, b] = f[β, γ, δ, ax, ay, face, b]
+                buf[β, γ, δ, ax, ay, slot] = f[β, γ, δ, ax, ay, face, b]
             end
         end
     end
@@ -1051,9 +1117,11 @@ function _apply_particle_boundaries_3d!(
     end
 
     f = pool.f
+    Pv = size(f, 1)
+    basis_v = Pv == P ? basis : gll_basis(Val(Pv), FT)
     coords = pool.block_coords
-    ξ = basis.ξ
-    nblocks = size(coords, 2)
+    ξ = basis_v.ξ
+    nblocks = Int(n_active)
     Nx = Int(maximum(@view coords[1, 1:n_active]))
     Ny = Int(maximum(@view coords[2, 1:n_active]))
     Nz = Int(maximum(@view coords[3, 1:n_active]))
@@ -1063,13 +1131,14 @@ function _apply_particle_boundaries_3d!(
     N = (Nx, Ny, Nz)
     nv = (nvx, nvy, nvz)
 
-    norm_xl = bcs.x_min isa InflowBoundary ? _inflow_norm(bcs.x_min, grid, basis, nvx, nvy, nvz) : zero(FT)
-    norm_xr = bcs.x_max isa InflowBoundary ? _inflow_norm(bcs.x_max, grid, basis, nvx, nvy, nvz) : zero(FT)
-    norm_yl = bcs.y_min isa InflowBoundary ? _inflow_norm(bcs.y_min, grid, basis, nvx, nvy, nvz) : zero(FT)
-    norm_yr = bcs.y_max isa InflowBoundary ? _inflow_norm(bcs.y_max, grid, basis, nvx, nvy, nvz) : zero(FT)
-    norm_zl = bcs.z_min isa InflowBoundary ? _inflow_norm(bcs.z_min, grid, basis, nvx, nvy, nvz) : zero(FT)
-    norm_zr = bcs.z_max isa InflowBoundary ? _inflow_norm(bcs.z_max, grid, basis, nvx, nvy, nvz) : zero(FT)
+    norm_xl = bcs.x_min isa InflowBoundary ? _inflow_norm(bcs.x_min, grid, basis_v, nvx, nvy, nvz) : zero(FT)
+    norm_xr = bcs.x_max isa InflowBoundary ? _inflow_norm(bcs.x_max, grid, basis_v, nvx, nvy, nvz) : zero(FT)
+    norm_yl = bcs.y_min isa InflowBoundary ? _inflow_norm(bcs.y_min, grid, basis_v, nvx, nvy, nvz) : zero(FT)
+    norm_yr = bcs.y_max isa InflowBoundary ? _inflow_norm(bcs.y_max, grid, basis_v, nvx, nvy, nvz) : zero(FT)
+    norm_zl = bcs.z_min isa InflowBoundary ? _inflow_norm(bcs.z_min, grid, basis_v, nvx, nvy, nvz) : zero(FT)
+    norm_zr = bcs.z_max isa InflowBoundary ? _inflow_norm(bcs.z_max, grid, basis_v, nvx, nvy, nvz) : zero(FT)
 
+    neighbors = pool.neighbors
     for b in 1:n_active
         ix = Int(coords[1, b])
         iy = Int(coords[2, b])
@@ -1078,67 +1147,73 @@ function _apply_particle_boundaries_3d!(
 
         # x faces
         if ix == 1 && !(bcs.x_min isa PeriodicBoundary)
+            slot = _ghost_slot_3d(neighbors, 2, b, 1, ix, iy, iz, iv[1], iv[2], iv[3], Nx, Ny, Nz, nvx, nvy)
             bc = bcs.x_min
             if bc isa InflowBoundary
-                _ghost_plane_inflow!(pool.f_bc_x_left, b, ξ, grid, bc, iv, Val(1), Val(-1), norm_xl)
+                _ghost_plane_inflow!(pool.f_bc_x_left, slot, ξ, grid, bc, iv, Val(1), Val(-1), norm_xl, P)
             elseif bc isa OutflowBoundary
-                _ghost_plane_outflow!(pool.f_bc_x_left, f, b, P, Val(1), Val(-1))
+                _ghost_plane_outflow!(pool.f_bc_x_left, f, b, P, Val(1), Val(-1), slot, Pv)
             elseif bc isa ConductingWallBoundary
-                _ghost_plane_wall!(pool.f_bc_x_left, f, coords, basis, grid, b, iv, N, nv, nblocks, Val(1), Val(-1))
+                _ghost_plane_wall!(pool.f_bc_x_left, f, coords, basis_v, grid, b, iv, N, nv, nblocks, Val(1), Val(-1), slot, P)
             end
         end
         if ix == Nx && !(bcs.x_max isa PeriodicBoundary)
+            slot = _ghost_slot_3d(neighbors, 1, b, 1, ix, iy, iz, iv[1], iv[2], iv[3], Nx, Ny, Nz, nvx, nvy)
             bc = bcs.x_max
             if bc isa InflowBoundary
-                _ghost_plane_inflow!(pool.f_bc_x_right, b, ξ, grid, bc, iv, Val(1), Val(1), norm_xr)
+                _ghost_plane_inflow!(pool.f_bc_x_right, slot, ξ, grid, bc, iv, Val(1), Val(1), norm_xr, P)
             elseif bc isa OutflowBoundary
-                _ghost_plane_outflow!(pool.f_bc_x_right, f, b, P, Val(1), Val(1))
+                _ghost_plane_outflow!(pool.f_bc_x_right, f, b, P, Val(1), Val(1), slot, Pv)
             elseif bc isa ConductingWallBoundary
-                _ghost_plane_wall!(pool.f_bc_x_right, f, coords, basis, grid, b, iv, N, nv, nblocks, Val(1), Val(1))
+                _ghost_plane_wall!(pool.f_bc_x_right, f, coords, basis_v, grid, b, iv, N, nv, nblocks, Val(1), Val(1), slot, P)
             end
         end
 
         # y faces
         if iy == 1 && !(bcs.y_min isa PeriodicBoundary)
+            slot = _ghost_slot_3d(neighbors, 4, b, 2, ix, iy, iz, iv[1], iv[2], iv[3], Nx, Ny, Nz, nvx, nvy)
             bc = bcs.y_min
             if bc isa InflowBoundary
-                _ghost_plane_inflow!(pool.f_bc_y_left, b, ξ, grid, bc, iv, Val(2), Val(-1), norm_yl)
+                _ghost_plane_inflow!(pool.f_bc_y_left, slot, ξ, grid, bc, iv, Val(2), Val(-1), norm_yl, P)
             elseif bc isa OutflowBoundary
-                _ghost_plane_outflow!(pool.f_bc_y_left, f, b, P, Val(2), Val(-1))
+                _ghost_plane_outflow!(pool.f_bc_y_left, f, b, P, Val(2), Val(-1), slot, Pv)
             elseif bc isa ConductingWallBoundary
-                _ghost_plane_wall!(pool.f_bc_y_left, f, coords, basis, grid, b, iv, N, nv, nblocks, Val(2), Val(-1))
+                _ghost_plane_wall!(pool.f_bc_y_left, f, coords, basis_v, grid, b, iv, N, nv, nblocks, Val(2), Val(-1), slot, P)
             end
         end
         if iy == Ny && !(bcs.y_max isa PeriodicBoundary)
+            slot = _ghost_slot_3d(neighbors, 3, b, 2, ix, iy, iz, iv[1], iv[2], iv[3], Nx, Ny, Nz, nvx, nvy)
             bc = bcs.y_max
             if bc isa InflowBoundary
-                _ghost_plane_inflow!(pool.f_bc_y_right, b, ξ, grid, bc, iv, Val(2), Val(1), norm_yr)
+                _ghost_plane_inflow!(pool.f_bc_y_right, slot, ξ, grid, bc, iv, Val(2), Val(1), norm_yr, P)
             elseif bc isa OutflowBoundary
-                _ghost_plane_outflow!(pool.f_bc_y_right, f, b, P, Val(2), Val(1))
+                _ghost_plane_outflow!(pool.f_bc_y_right, f, b, P, Val(2), Val(1), slot, Pv)
             elseif bc isa ConductingWallBoundary
-                _ghost_plane_wall!(pool.f_bc_y_right, f, coords, basis, grid, b, iv, N, nv, nblocks, Val(2), Val(1))
+                _ghost_plane_wall!(pool.f_bc_y_right, f, coords, basis_v, grid, b, iv, N, nv, nblocks, Val(2), Val(1), slot, P)
             end
         end
 
         # z faces
         if iz == 1 && !(bcs.z_min isa PeriodicBoundary)
+            slot = _ghost_slot_3d(neighbors, 6, b, 3, ix, iy, iz, iv[1], iv[2], iv[3], Nx, Ny, Nz, nvx, nvy)
             bc = bcs.z_min
             if bc isa InflowBoundary
-                _ghost_plane_inflow!(pool.f_bc_z_left, b, ξ, grid, bc, iv, Val(3), Val(-1), norm_zl)
+                _ghost_plane_inflow!(pool.f_bc_z_left, slot, ξ, grid, bc, iv, Val(3), Val(-1), norm_zl, P)
             elseif bc isa OutflowBoundary
-                _ghost_plane_outflow!(pool.f_bc_z_left, f, b, P, Val(3), Val(-1))
+                _ghost_plane_outflow!(pool.f_bc_z_left, f, b, P, Val(3), Val(-1), slot, Pv)
             elseif bc isa ConductingWallBoundary
-                _ghost_plane_wall!(pool.f_bc_z_left, f, coords, basis, grid, b, iv, N, nv, nblocks, Val(3), Val(-1))
+                _ghost_plane_wall!(pool.f_bc_z_left, f, coords, basis_v, grid, b, iv, N, nv, nblocks, Val(3), Val(-1), slot, P)
             end
         end
         if iz == Nz && !(bcs.z_max isa PeriodicBoundary)
+            slot = _ghost_slot_3d(neighbors, 5, b, 3, ix, iy, iz, iv[1], iv[2], iv[3], Nx, Ny, Nz, nvx, nvy)
             bc = bcs.z_max
             if bc isa InflowBoundary
-                _ghost_plane_inflow!(pool.f_bc_z_right, b, ξ, grid, bc, iv, Val(3), Val(1), norm_zr)
+                _ghost_plane_inflow!(pool.f_bc_z_right, slot, ξ, grid, bc, iv, Val(3), Val(1), norm_zr, P)
             elseif bc isa OutflowBoundary
-                _ghost_plane_outflow!(pool.f_bc_z_right, f, b, P, Val(3), Val(1))
+                _ghost_plane_outflow!(pool.f_bc_z_right, f, b, P, Val(3), Val(1), slot, Pv)
             elseif bc isa ConductingWallBoundary
-                _ghost_plane_wall!(pool.f_bc_z_right, f, coords, basis, grid, b, iv, N, nv, nblocks, Val(3), Val(1))
+                _ghost_plane_wall!(pool.f_bc_z_right, f, coords, basis_v, grid, b, iv, N, nv, nblocks, Val(3), Val(1), slot, P)
             end
         end
     end
@@ -1187,7 +1262,7 @@ _face_code(::ConductingWallBoundary) = 3
 _face_code(s::Symbol) = s === :periodic ? 0 : s === :inflow ? 1 : s === :outflow ? 2 : s === :reflecting ? 3 : -1
 
 # Inflow parameters of a face as isbits values (zeros for non-inflow faces).
-_inflow_par(bc::InflowBoundary{FT}, ::Type{FT}) where {FT} = (bc.n0, bc.u0, bc.T0, bc.B1_ext)
+_inflow_par(bc::InflowBoundary, ::Type{FT}) where {FT} = (FT(bc.n0), SVector{3, FT}(bc.u0), FT(bc.T0), SVector{3, FT}(bc.B1_ext))
 _inflow_par(_, ::Type{FT}) where {FT} = (zero(FT), zero(SVector{3, FT}), one(FT), zero(SVector{3, FT}))
 
 # ---- 1D -----------------------------------------------------------------------
@@ -1399,7 +1474,7 @@ end
 # Host-side inflow normalisation for the 2D x faces (the host loop's expression).
 function _inflow_norm_2d(bc::InflowBoundary, grid, basis::GLLBasis{P, FT}, Nvx, Nvy, Nvz) where {P, FT}
     ξ = basis.ξ
-    n0 = bc.n0; u0 = bc.u0; T0 = bc.T0; vth2 = FT(2) * T0
+    n0 = FT(bc.n0); u0 = SVector{3, FT}(bc.u0); T0 = FT(bc.T0); vth2 = FT(2) * T0
     qx = zero(FT)
     for ivx in 1:Nvx, β in 1:P
         vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
@@ -1516,13 +1591,13 @@ end
 # block); each face is handled by the work-items of the blocks touching it, using the
 # same per-node expressions as `_ghost_plane_{inflow,outflow,wall}!`.
 @kernel function _bc_3d_ghost_kernel!(
-        bufs, @Const(f), @Const(coords), codes, N, nv, nblocks::Int, vmin, dv, dv_inv,
-        pars, norms, basis::GLLBasis{P, FT}
-    ) where {P, FT}
+        bufs, @Const(f), @Const(coords), @Const(neighbors), codes, N, nv, nblocks::Int, vmin, dv, dv_inv,
+        pars, norms, basis::GLLBasis{P, FT}, basis_v::GLLBasis{Pv, FT}
+    ) where {P, Pv, FT}
     vn, t, b = @index(Global, NTuple)
     @inbounds begin
-        ξ = basis.ξ
-        β = (vn - 1) % P + 1; γ = ((vn - 1) ÷ P) % P + 1; δ = (vn - 1) ÷ (P * P) + 1
+        ξ = basis_v.ξ
+        β = (vn - 1) % Pv + 1; γ = ((vn - 1) ÷ Pv) % Pv + 1; δ = (vn - 1) ÷ (Pv * Pv) + 1
         p1 = (t - 1) % P + 1; p2 = (t - 1) ÷ P + 1
         ix = Int(coords[1, b]); iy = Int(coords[2, b]); iz = Int(coords[3, b])
         ivx = Int(coords[4, b]); ivy = Int(coords[5, b]); ivz = Int(coords[6, b])
@@ -1533,6 +1608,8 @@ end
             hi = iseven(k)
             code = codes[k]
             (code == 0 || el[ax] != (hi ? N[ax] : 1)) && continue
+            dir = isodd(k) ? k + 1 : k - 1
+            slot = _ghost_slot_3d(neighbors, dir, b, ax, ix, iy, iz, ivx, ivy, ivz, N[1], N[2], N[3], nv[1], nv[2])
             buf = bufs[k]
             face = hi ? P : 1
             # spatial index with the normal slot = face node
@@ -1541,7 +1618,7 @@ end
             vn_node = vidx[ax]
             v_n = vmin[ax] + dv[ax] * (FT(iv[ax] - 1) + (ξ[vn_node] + one(FT)) * FT(0.5))
             if code == 2
-                buf[β, γ, δ, p1, p2, b] = f[β, γ, δ, sp..., b]
+                buf[β, γ, δ, p1, p2, slot] = f[β, γ, δ, sp..., b]
             elseif code == 1
                 par = pars[k]; u0 = par[2]; inv2T = one(FT) / (FT(2) * par[3])
                 v0 = (vmin[1] + dv[1] * FT(ivx - 1), vmin[2] + dv[2] * FT(ivy - 1), vmin[3] + dv[3] * FT(ivz - 1))
@@ -1552,9 +1629,9 @@ end
                 vnorm = ax == 1 ? vx : ax == 2 ? vy : vz
                 if (hi ? vnorm < zero(FT) : vnorm > zero(FT))
                     d2 = (vx - u0[1])^2 + (vy - u0[2])^2 + (vz - u0[3])^2
-                    buf[β, γ, δ, p1, p2, b] = norms[k] * exp(-d2 * inv2T)
+                    buf[β, γ, δ, p1, p2, slot] = norms[k] * exp(-d2 * inv2T)
                 else
-                    buf[β, γ, δ, p1, p2, b] = zero(FT)
+                    buf[β, γ, δ, p1, p2, slot] = zero(FT)
                 end
             else    # conducting wall: specular reflection
                 v0n = vmin[ax] + dv[ax] * FT(iv[ax] - 1)
@@ -1566,18 +1643,18 @@ end
                     ivt, xl = _mirror_cell(-vnn, vmin[ax], dv_inv[ax], nv[ax])
                     if ivt != 0
                         ivr = Base.setindex(iv, ivt, ax)
-                        bt = _block_index(N[1], N[2], N[3], nv[1], nv[2], nv[3], ix, iy, iz, ivr[1], ivr[2], ivr[3])
-                        if bt <= nblocks && coords[4, bt] == ivr[1] && coords[5, bt] == ivr[2] && coords[6, bt] == ivr[3]
+                        bt = _lookup_block_3d(coords, nblocks, N[1], N[2], N[3], nv[1], nv[2], nv[3], ix, iy, iz, ivr[1], ivr[2], ivr[3])
+                        if bt != 0
                             wts = _lagrange_weights(ξ, xl)
-                            for kk in 1:P
+                            for kk in 1:Pv
                                 vk = Base.setindex(vidx, kk, ax)
                                 val += wts[kk] * f[vk..., sp..., bt]
                             end
                         end
                     end
-                    buf[β, γ, δ, p1, p2, b] = max(zero(FT), val)
+                    buf[β, γ, δ, p1, p2, slot] = max(zero(FT), val)
                 else
-                    buf[β, γ, δ, p1, p2, b] = f[β, γ, δ, sp..., b]
+                    buf[β, γ, δ, p1, p2, slot] = f[β, γ, δ, sp..., b]
                 end
             end
         end
@@ -1587,15 +1664,17 @@ end
 function _bc_3d_particles_device!(pool, basis::GLLBasis{P, FT}, grid, bcs, n_active) where {P, FT}
     faces = (bcs.x_min, bcs.x_max, bcs.y_min, bcs.y_max, bcs.z_min, bcs.z_max)
     codes = map(_face_code, faces)
+    Pv = size(pool.f, 1)
+    basis_v = Pv == P ? basis : gll_basis(Val(Pv), FT)
     coords_h = Array(@view pool.block_coords[:, 1:n_active])
     N = (Int(maximum(@view coords_h[1, :])), Int(maximum(@view coords_h[2, :])), Int(maximum(@view coords_h[3, :])))
     nv = (Int(maximum(@view coords_h[4, :])), Int(maximum(@view coords_h[5, :])), Int(maximum(@view coords_h[6, :])))
-    norms = map(bc -> bc isa InflowBoundary ? _inflow_norm(bc, grid, basis, nv...) : zero(FT), faces)
+    norms = map(bc -> bc isa InflowBoundary ? _inflow_norm(bc, grid, basis_v, nv...) : zero(FT), faces)
     pars = map(bc -> _inflow_par(bc, FT), faces)
     bufs = (pool.f_bc_x_left, pool.f_bc_x_right, pool.f_bc_y_left, pool.f_bc_y_right, pool.f_bc_z_left, pool.f_bc_z_right)
     _bc_3d_ghost_kernel!(get_backend(pool.f))(
-        bufs, pool.f, pool.block_coords, codes, N, nv, size(pool.block_coords, 2),
-        grid.vmin, grid.dv, grid.dv_inv, pars, norms, basis; ndrange = (P^3, P * P, n_active)
+        bufs, pool.f, pool.block_coords, pool.neighbors, codes, N, nv, Int(n_active),
+        grid.vmin, grid.dv, grid.dv_inv, pars, norms, basis, basis_v; ndrange = (Pv^3, P * P, n_active)
     )
     return nothing
 end

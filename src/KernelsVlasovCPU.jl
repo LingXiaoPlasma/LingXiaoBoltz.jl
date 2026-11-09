@@ -17,7 +17,7 @@ module KernelsVlasovCPU
 # ==============================================================================
 
 using StaticArrays
-using ..BasisGLL: GLLBasis
+using ..BasisGLL: GLLBasis, gll_basis
 using ..Grids: PhaseGrid1D3V
 using ..Grids2D: PhaseGrid2D3V
 using ..Grids3D: PhaseGrid3D3V
@@ -257,13 +257,14 @@ function cpu_stage_update_3d!(
         c_base::FT, c_src::FT, c_dt::FT,
         Ex, Ey, Ez, Bx, By, Bz, block_coords, neighbors,
         f_bc_x_left, f_bc_x_right, f_bc_y_left, f_bc_y_right, f_bc_z_left, f_bc_z_right,
-        basis::GLLBasis{P, FT}, grid::PhaseGrid3D3V{FT}, n_active::Int
-    ) where {P, FT}
+        basis::GLLBasis{P, FT}, grid::PhaseGrid3D3V{FT}, n_active::Int,
+        basis_v::GLLBasis{Pv, FT} = (size(f_src, 1) == P ? basis : gll_basis(Val(size(f_src, 1)), FT))
+    ) where {P, Pv, FT}
     Threads.@threads :static for b in 1:n_active
         _stage_block_3d!(
             dest, f_src, f_base, c_base, c_src, c_dt, Ex, Ey, Ez, Bx, By, Bz,
             block_coords, neighbors, f_bc_x_left, f_bc_x_right, f_bc_y_left, f_bc_y_right,
-            f_bc_z_left, f_bc_z_right, basis, grid, b, Val(P)
+            f_bc_z_left, f_bc_z_right, basis, basis_v, grid, b, Val(P), Val(Pv)
         )
     end
     return nothing
@@ -272,8 +273,8 @@ end
 @inline function _stage_block_3d!(
         dest, f, f_base, c_base::FT, c_src::FT, c_dt::FT, Ex, Ey, Ez, Bx, By, Bz,
         block_coords, neighbors, f_bc_x_left, f_bc_x_right, f_bc_y_left, f_bc_y_right,
-        f_bc_z_left, f_bc_z_right, basis, grid, b, vp::Val{P}
-    ) where {FT, P}
+        f_bc_z_left, f_bc_z_right, basis, basis_v, grid, b, vpx::Val{P}, vp::Val{Pv}
+    ) where {FT, P, Pv}
     @inbounds begin
         ix = Int(block_coords[1, b]); iy = Int(block_coords[2, b]); iz = Int(block_coords[3, b])
         ivx = block_coords[4, b]; ivy = block_coords[5, b]; ivz = block_coords[6, b]
@@ -283,92 +284,101 @@ end
         n_vxp = Int(neighbors[7, b]); n_vxm = Int(neighbors[8, b])
         n_vyp = Int(neighbors[9, b]); n_vym = Int(neighbors[10, b])
         n_vzp = Int(neighbors[11, b]); n_vzm = Int(neighbors[12, b])
-        ξ = basis.ξ; Dw = basis.D_weak; winv = basis.w_inv
-        two = FT(2); half = FT(0.5); z = zero(SVector{P, FT})
+        Dwx = basis.D_weak; winvx = basis.w_inv
+        ξ = basis_v.ξ; Dwv = basis_v.D_weak; winvv = basis_v.w_inv
+        two = FT(2); half = FT(0.5); z = zero(SVector{Pv, FT})
         vmin = grid.vmin; dv = grid.dv; qm = grid.qm
         cx = two * grid.dx_inv; cy = two * grid.dy_inv; cz = two * grid.dz_inv
         cvx = two * grid.dv_inv[1]; cvy = two * grid.dv_inv[2]; cvz = two * grid.dv_inv[3]
-        vx = SVector{P}(ntuple(β -> vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * half), vp))
-        lane1 = SVector{P}(ntuple(β -> β == 1, vp)); laneP = SVector{P}(ntuple(β -> β == P, vp))
+        vx = SVector{Pv}(ntuple(β -> vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * half), vp))
+        lane1 = SVector{Pv}(ntuple(β -> β == 1, vp)); laneP = SVector{Pv}(ntuple(β -> β == Pv, vp))
 
         for az in 1:P, ay in 1:P, ax in 1:P
             ex = FT(Ex[ax, ay, az, ix, iy, iz]); ey = FT(Ey[ax, ay, az, ix, iy, iz]); ez = FT(Ez[ax, ay, az, ix, iy, iz])
             bx = FT(Bx[ax, ay, az, ix, iy, iz]); by = FT(By[ax, ay, az, ix, iy, iz]); bz = FT(Bz[ax, ay, az, ix, iy, iz])
-            for δ in 1:P, γ in 1:P
+            for δ in 1:Pv, γ in 1:Pv
                 vy = vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * half)
                 vz = vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * half)
-                a_x = fill(qm * (ex + vy * bz - vz * by), SVector{P, FT})
+                a_x = fill(qm * (ex + vy * bz - vz * by), SVector{Pv, FT})
                 a_y = qm .* (ey .+ vz * bx .- vx .* bz)
                 a_z = qm .* (ez .+ vx .* by .- vy * bx)
 
                 Lx = z; Lvx = z; Lvy = z; Lvz = z
                 for m in 1:P
-                    Lx = Lx .+ Dw[ax, m] .* _row(f, γ, δ, m, ay, az, b, vp)
-                    Lvx = Lvx .+ Dw[:, m] .* f[m, γ, δ, ax, ay, az, b]
-                    Lvy = Lvy .+ Dw[γ, m] .* _row(f, m, δ, ax, ay, az, b, vp)
-                    Lvz = Lvz .+ Dw[δ, m] .* _row(f, γ, m, ax, ay, az, b, vp)
+                    Lx = Lx .+ Dwx[ax, m] .* _row(f, γ, δ, m, ay, az, b, vp)
+                end
+                for m in 1:Pv
+                    Lvx = Lvx .+ Dwv[:, m] .* f[m, γ, δ, ax, ay, az, b]
+                    Lvy = Lvy .+ Dwv[γ, m] .* _row(f, m, δ, ax, ay, az, b, vp)
+                    Lvz = Lvz .+ Dwv[δ, m] .* _row(f, γ, m, ax, ay, az, b, vp)
                 end
                 Lx = Lx .* vx; Lvx = Lvx .* a_x; Lvy = Lvy .* a_y; Lvz = Lvz .* a_z
                 Ly = z
                 for m in 1:P
-                    Ly = Ly .+ Dw[ay, m] .* _row(f, γ, δ, ax, m, az, b, vp)
+                    Ly = Ly .+ Dwx[ay, m] .* _row(f, γ, δ, ax, m, az, b, vp)
                 end
                 Ly = Ly .* vy
                 Lz = z
                 for m in 1:P
-                    Lz = Lz .+ Dw[az, m] .* _row(f, γ, δ, ax, ay, m, b, vp)
+                    Lz = Lz .+ Dwx[az, m] .* _row(f, γ, δ, ax, ay, m, b, vp)
                 end
                 Lz = Lz .* vz
 
-                # β faces touch lanes 1 and P only.
+                # β faces touch lanes 1 and Pv only.
                 fpx = n_vxp == 0 ? zero(FT) : f[1, γ, δ, ax, ay, az, n_vxp]
-                fmx = n_vxm == 0 ? zero(FT) : f[P, γ, δ, ax, ay, az, n_vxm]
-                tP = (a_x[P] > 0 ? a_x[P] * f[P, γ, δ, ax, ay, az, b] : a_x[P] * fpx) * winv[P]
-                t1 = (a_x[1] > 0 ? a_x[1] * fmx : a_x[1] * f[1, γ, δ, ax, ay, az, b]) * winv[1]
+                fmx = n_vxm == 0 ? zero(FT) : f[Pv, γ, δ, ax, ay, az, n_vxm]
+                tP = (a_x[Pv] > 0 ? a_x[Pv] * f[Pv, γ, δ, ax, ay, az, b] : a_x[Pv] * fpx) * winvv[Pv]
+                t1 = (a_x[1] > 0 ? a_x[1] * fmx : a_x[1] * f[1, γ, δ, ax, ay, az, b]) * winvv[1]
                 Lvx = ifelse.(laneP, Lvx .+ tP, ifelse.(lane1, Lvx .- t1, Lvx))
 
                 own = _row(f, γ, δ, ax, ay, az, b, vp)
-                if γ == P
+                if γ == Pv
                     nbr = n_vyp == 0 ? z : _row(f, 1, δ, ax, ay, az, n_vyp, vp)
-                    Lvy = Lvy .+ _upwind(a_y, own, nbr) .* winv[P]
+                    Lvy = Lvy .+ _upwind(a_y, own, nbr) .* winvv[Pv]
                 elseif γ == 1
-                    nbr = n_vym == 0 ? z : _row(f, P, δ, ax, ay, az, n_vym, vp)
-                    Lvy = Lvy .- _upwind(a_y, nbr, own) .* winv[1]
+                    nbr = n_vym == 0 ? z : _row(f, Pv, δ, ax, ay, az, n_vym, vp)
+                    Lvy = Lvy .- _upwind(a_y, nbr, own) .* winvv[1]
                 end
-                if δ == P
+                if δ == Pv
                     nbr = n_vzp == 0 ? z : _row(f, γ, 1, ax, ay, az, n_vzp, vp)
-                    Lvz = Lvz .+ _upwind(a_z, own, nbr) .* winv[P]
+                    Lvz = Lvz .+ _upwind(a_z, own, nbr) .* winvv[Pv]
                 elseif δ == 1
-                    nbr = n_vzm == 0 ? z : _row(f, γ, P, ax, ay, az, n_vzm, vp)
-                    Lvz = Lvz .- _upwind(a_z, nbr, own) .* winv[1]
+                    nbr = n_vzm == 0 ? z : _row(f, γ, Pv, ax, ay, az, n_vzm, vp)
+                    Lvz = Lvz .- _upwind(a_z, nbr, own) .* winvv[1]
                 end
                 if ax == P
-                    nbr = n_xp == 0 ? _row(f_bc_x_right, γ, δ, ay, az, b, vp) : _row(f, γ, δ, 1, ay, az, n_xp, vp)
-                    Lx = Lx .+ _upwind(vx, own, nbr) .* winv[P]
+                    nbr = n_xp > 0 ? _row(f, γ, δ, 1, ay, az, n_xp, vp) :
+                        (n_xp < 0 ? _row(f_bc_x_right, γ, δ, ay, az, -n_xp, vp) : z)
+                    Lx = Lx .+ _upwind(vx, own, nbr) .* winvx[P]
                 elseif ax == 1
-                    nbr = n_xm == 0 ? _row(f_bc_x_left, γ, δ, ay, az, b, vp) : _row(f, γ, δ, P, ay, az, n_xm, vp)
-                    Lx = Lx .- _upwind(vx, nbr, own) .* winv[1]
+                    nbr = n_xm > 0 ? _row(f, γ, δ, P, ay, az, n_xm, vp) :
+                        (n_xm < 0 ? _row(f_bc_x_left, γ, δ, ay, az, -n_xm, vp) : z)
+                    Lx = Lx .- _upwind(vx, nbr, own) .* winvx[1]
                 end
-                vyv = fill(vy, SVector{P, FT})
+                vyv = fill(vy, SVector{Pv, FT})
                 if ay == P
-                    nbr = n_yp == 0 ? _row(f_bc_y_right, γ, δ, ax, az, b, vp) : _row(f, γ, δ, ax, 1, az, n_yp, vp)
-                    Ly = Ly .+ _upwind(vyv, own, nbr) .* winv[P]
+                    nbr = n_yp > 0 ? _row(f, γ, δ, ax, 1, az, n_yp, vp) :
+                        (n_yp < 0 ? _row(f_bc_y_right, γ, δ, ax, az, -n_yp, vp) : z)
+                    Ly = Ly .+ _upwind(vyv, own, nbr) .* winvx[P]
                 elseif ay == 1
-                    nbr = n_ym == 0 ? _row(f_bc_y_left, γ, δ, ax, az, b, vp) : _row(f, γ, δ, ax, P, az, n_ym, vp)
-                    Ly = Ly .- _upwind(vyv, nbr, own) .* winv[1]
+                    nbr = n_ym > 0 ? _row(f, γ, δ, ax, P, az, n_ym, vp) :
+                        (n_ym < 0 ? _row(f_bc_y_left, γ, δ, ax, az, -n_ym, vp) : z)
+                    Ly = Ly .- _upwind(vyv, nbr, own) .* winvx[1]
                 end
-                vzv = fill(vz, SVector{P, FT})
+                vzv = fill(vz, SVector{Pv, FT})
                 if az == P
-                    nbr = n_zp == 0 ? _row(f_bc_z_right, γ, δ, ax, ay, b, vp) : _row(f, γ, δ, ax, ay, 1, n_zp, vp)
-                    Lz = Lz .+ _upwind(vzv, own, nbr) .* winv[P]
+                    nbr = n_zp > 0 ? _row(f, γ, δ, ax, ay, 1, n_zp, vp) :
+                        (n_zp < 0 ? _row(f_bc_z_right, γ, δ, ax, ay, -n_zp, vp) : z)
+                    Lz = Lz .+ _upwind(vzv, own, nbr) .* winvx[P]
                 elseif az == 1
-                    nbr = n_zm == 0 ? _row(f_bc_z_left, γ, δ, ax, ay, b, vp) : _row(f, γ, δ, ax, ay, P, n_zm, vp)
-                    Lz = Lz .- _upwind(vzv, nbr, own) .* winv[1]
+                    nbr = n_zm > 0 ? _row(f, γ, δ, ax, ay, P, n_zm, vp) :
+                        (n_zm < 0 ? _row(f_bc_z_left, γ, δ, ax, ay, -n_zm, vp) : z)
+                    Lz = Lz .- _upwind(vzv, nbr, own) .* winvx[1]
                 end
 
                 val = .-(cx .* Lx .+ cy .* Ly .+ cz .* Lz .+ cvx .* Lvx .+ cvy .* Lvy .+ cvz .* Lvz)
                 res = c_base .* _row(f_base, γ, δ, ax, ay, az, b, vp) .+ c_src .* own .+ c_dt .* val
-                for β in 1:P
+                for β in 1:Pv
                     dest[β, γ, δ, ax, ay, az, b] = res[β]
                 end
             end
@@ -386,12 +396,13 @@ block order, so deterministic and independent of the thread count.
 function cpu_moments_3d!(
         n::Array{FTF, 6}, nux::Array{FTF, 6}, nuy::Array{FTF, 6}, nuz::Array{FTF, 6},
         f::Array{FT, 7}, block_coords, basis::GLLBasis{P, FT}, grid::PhaseGrid3D3V{FT},
-        vol_factor::FT, n_active::Int
-    ) where {FTF, FT, P}
+        vol_factor::FT, n_active::Int,
+        basis_v::GLLBasis{Pv, FT} = (size(f, 1) == P ? basis : gll_basis(Val(size(f, 1)), FT))
+    ) where {FTF, FT, P, Pv}
     nsp = P * P * P
     part = _moment_scratch(FT, 4 * nsp * n_active)
     Threads.@threads :static for b in 1:n_active
-        _block_moments_3d!(part, f, block_coords, basis, grid, b, Val(P))
+        _block_moments_3d!(part, f, block_coords, basis_v, grid, b, Val(P), Val(Pv))
     end
     @inbounds for b in 1:n_active
         ix = Int(block_coords[1, b]); iy = Int(block_coords[2, b]); iz = Int(block_coords[3, b])
@@ -407,15 +418,15 @@ function cpu_moments_3d!(
     return nothing
 end
 
-@inline function _block_moments_3d!(part, f, block_coords, basis, grid, b, ::Val{P}) where {P}
+@inline function _block_moments_3d!(part, f, block_coords, basis_v, grid, b, ::Val{P}, ::Val{Pv}) where {P, Pv}
     FT = eltype(f)
-    ξ = basis.ξ; w = basis.w; half = FT(0.5)
+    ξ = basis_v.ξ; w = basis_v.w; half = FT(0.5)
     @inbounds begin
         ivx = block_coords[4, b]; ivy = block_coords[5, b]; ivz = block_coords[6, b]
         o = 4 * P * P * P * (b - 1)
         for az in 1:P, ay in 1:P, ax in 1:P
             s0 = zero(FT); s1x = zero(FT); s1y = zero(FT); s1z = zero(FT)
-            for δ in 1:P, γ in 1:P, β in 1:P
+            for δ in 1:Pv, γ in 1:Pv, β in 1:Pv
                 vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * half)
                 vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * half)
                 vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * half)
@@ -437,21 +448,25 @@ KernelAbstractions kernel exactly: the weighted sum and the minimum are first re
 over (y, z) per (β, γ, δ, x) node, then over those P⁴ partials in the kernel's order,
 so θ, f̄ and the limited values are bitwise identical.
 """
-function cpu_limiter_3d!(f::Array{FT, 7}, basis::GLLBasis{P, FT}, n_active::Int, eps_tiny::FT) where {FT, P}
+function cpu_limiter_3d!(
+        f::Array{FT, 7}, basis::GLLBasis{P, FT}, n_active::Int, eps_tiny::FT,
+        basis_v::GLLBasis{Pv, FT} = (size(f, 1) == P ? basis : gll_basis(Val(size(f, 1)), FT))
+    ) where {FT, P, Pv}
     Threads.@threads :static for b in 1:n_active
-        _limit_block_3d!(f, basis, b, eps_tiny, Val(P))
+        _limit_block_3d!(f, basis, basis_v, b, eps_tiny, Val(P), Val(Pv))
     end
     return nothing
 end
 
-@inline function _limit_block_3d!(f, basis, b, eps_tiny::FT, ::Val{P}) where {FT, P}
+@inline function _limit_block_3d!(f, basis, basis_v, b, eps_tiny::FT, ::Val{P}, ::Val{Pv}) where {FT, P, Pv}
     w = basis.w
+    wv = basis_v.w
     @inbounds begin
         # Partials per (β, γ, δ, x) node, reduced over (y, z) as the kernel's threads do.
         sum_total = zero(FT)
         f_min = f[1, 1, 1, 1, 1, 1, b]
-        for a in 1:P, d in 1:P, c in 1:P, r in 1:P        # same order as the kernel's final loop
-            w_vel = w[r] * w[c] * w[d]
+        for a in 1:P, d in 1:Pv, c in 1:Pv, r in 1:Pv        # same order as the kernel's final loop
+            w_vel = wv[r] * wv[c] * wv[d]
             s_yz = zero(FT)
             m_yz = f[r, c, d, a, 1, 1, b]
             for az in 1:P, ay in 1:P
@@ -470,7 +485,7 @@ end
             theta = zero(FT)
         end
         # Always rewrite, as the kernel does: with θ = 1, (val - f̄) + f̄ need not equal val.
-        for i in CartesianIndices(ntuple(_ -> P, Val(6)))
+        for i in CartesianIndices((Pv, Pv, Pv, P, P, P))
             val = f[i, b]
             f[i, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
         end

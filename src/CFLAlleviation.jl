@@ -667,6 +667,98 @@ Rotate 3D velocity vector `v` around unit axis `b_hat` by angle `θ` using Rodri
     return @. v * c + cross_prod * s + b_hat * dot_prod * (one(FT) - c)
 end
 
+@inline function _lookup_block_1d(coords, Nx::Int, nvx::Int, nvy::Int, ix::Int, ivx::Int, ivy::Int, ivz::Int)
+    nblocks = size(coords, 2)
+    bt = ix + Nx * (ivx - 1) + Nx * nvx * (ivy - 1) + Nx * nvx * nvy * (ivz - 1)
+    @inbounds if 1 <= bt <= nblocks &&
+            coords[1, bt] == ix && coords[2, bt] == ivx && coords[3, bt] == ivy && coords[4, bt] == ivz
+        return bt
+    end
+    lo = 1
+    hi = nblocks
+    @inbounds while lo <= hi
+        mid = (lo + hi) >>> 1
+        c1 = Int(coords[1, mid])
+        if c1 == 0
+            hi = mid - 1
+            continue
+        end
+        c2 = Int(coords[2, mid]); c3 = Int(coords[3, mid]); c4 = Int(coords[4, mid])
+        cmp = c1 != ix ? (c1 - ix) : c2 != ivx ? (c2 - ivx) : c3 != ivy ? (c3 - ivy) : (c4 - ivz)
+        if cmp == 0
+            return mid
+        elseif cmp < 0
+            lo = mid + 1
+        else
+            hi = mid - 1
+        end
+    end
+    return 0
+end
+
+@inline function _lookup_block_2d(coords, Nx::Int, Ny::Int, nvx::Int, nvy::Int, ix::Int, iy::Int, ivx::Int, ivy::Int, ivz::Int)
+    nblocks = size(coords, 2)
+    bt = ix + Nx * (iy - 1) + Nx * Ny * (ivx - 1) + Nx * Ny * nvx * (ivy - 1) + Nx * Ny * nvx * nvy * (ivz - 1)
+    @inbounds if 1 <= bt <= nblocks &&
+            coords[1, bt] == ix && coords[2, bt] == iy &&
+            coords[3, bt] == ivx && coords[4, bt] == ivy && coords[5, bt] == ivz
+        return bt
+    end
+    lo = 1
+    hi = nblocks
+    @inbounds while lo <= hi
+        mid = (lo + hi) >>> 1
+        c1 = Int(coords[1, mid])
+        if c1 == 0
+            hi = mid - 1
+            continue
+        end
+        c2 = Int(coords[2, mid]); c3 = Int(coords[3, mid]); c4 = Int(coords[4, mid]); c5 = Int(coords[5, mid])
+        cmp = c1 != ix ? (c1 - ix) : c2 != iy ? (c2 - iy) : c3 != ivx ? (c3 - ivx) : c4 != ivy ? (c4 - ivy) : (c5 - ivz)
+        if cmp == 0
+            return mid
+        elseif cmp < 0
+            lo = mid + 1
+        else
+            hi = mid - 1
+        end
+    end
+    return 0
+end
+
+@inline function _lookup_block_3d(coords, Nx::Int, Ny::Int, Nz::Int, nvx::Int, nvy::Int, ix::Int, iy::Int, iz::Int, ivx::Int, ivy::Int, ivz::Int)
+    nblocks = size(coords, 2)
+    bt = ix + Nx * (iy - 1) + Nx * Ny * (iz - 1) +
+        Nx * Ny * Nz * (ivx - 1) + Nx * Ny * Nz * nvx * (ivy - 1) + Nx * Ny * Nz * nvx * nvy * (ivz - 1)
+    @inbounds if 1 <= bt <= nblocks &&
+            coords[1, bt] == ix && coords[2, bt] == iy && coords[3, bt] == iz &&
+            coords[4, bt] == ivx && coords[5, bt] == ivy && coords[6, bt] == ivz
+        return bt
+    end
+    lo = 1
+    hi = nblocks
+    @inbounds while lo <= hi
+        mid = (lo + hi) >>> 1
+        c1 = Int(coords[1, mid])
+        if c1 == 0
+            hi = mid - 1
+            continue
+        end
+        c2 = Int(coords[2, mid]); c3 = Int(coords[3, mid]); c4 = Int(coords[4, mid])
+        c5 = Int(coords[5, mid]); c6 = Int(coords[6, mid])
+        cmp = c1 != ix ? (c1 - ix) : c2 != iy ? (c2 - iy) : c3 != iz ? (c3 - iz) :
+            c4 != ivx ? (c4 - ivx) : c5 != ivy ? (c5 - ivy) : (c6 - ivz)
+        if cmp == 0
+            return mid
+        elseif cmp < 0
+            lo = mid + 1
+        else
+            hi = mid - 1
+        end
+    end
+    return 0
+end
+
 # Degree-specialized Boris kernels.  The launch geometry is a compile-time constant, so
 # the degree has to be substituted at parse time; see KernelsVlasov.jl for the rationale.
 macro _boris_1d_kernels(P)
@@ -722,7 +814,7 @@ macro _boris_1d_kernels(P)
             ivy_p = clamp(floor(Int, (vy_orig - grid.vmin[2]) * grid.dv_inv[2]) + 1, 1, nvy)
             ivz_p = clamp(floor(Int, (vz_orig - grid.vmin[3]) * grid.dv_inv[3]) + 1, 1, nvz)
 
-            b_orig = ix + Nx * (ivx_p - 1) + Nx * nvx * (ivy_p - 1) + Nx * nvx * nvy * (ivz_p - 1)
+            b_orig = _lookup_block_1d(block_coords, Nx, nvx, nvy, Int(ix), ivx_p, ivy_p, ivz_p)
 
             xi_x = FT(2) * (vx_orig - (grid.vmin[1] + grid.dv[1] * FT(ivx_p - 1))) * grid.dv_inv[1] - one(FT)
             xi_y = FT(2) * (vy_orig - (grid.vmin[2] + grid.dv[2] * FT(ivy_p - 1))) * grid.dv_inv[2] - one(FT)
@@ -737,12 +829,14 @@ macro _boris_1d_kernels(P)
             Lz = lagrange4(ξ, xi_z)
 
             f_interp = zero(FT)
-            for d in 1:$P
-                w_z = Lz[d]
-                for g in 1:$P
-                    w_yz = Ly[g] * w_z
-                    for b_idx in 1:$P
-                        f_interp += Lx[b_idx] * w_yz * src[b_idx, g, d, α, b_orig]
+            if b_orig != 0
+                for d in 1:$P
+                    w_z = Lz[d]
+                    for g in 1:$P
+                        w_yz = Ly[g] * w_z
+                        for b_idx in 1:$P
+                            f_interp += Lx[b_idx] * w_yz * src[b_idx, g, d, α, b_orig]
+                        end
                     end
                 end
             end
@@ -1036,7 +1130,7 @@ macro _boris_2d_kernels(P)
                 ivy_p = clamp(floor(Int, (vy_orig - grid.vmin[2]) * grid.dv_inv[2]) + 1, 1, nvy)
                 ivz_p = clamp(floor(Int, (vz_orig - grid.vmin[3]) * grid.dv_inv[3]) + 1, 1, nvz)
 
-                b_orig = ix + Nx * (iy - 1) + Nx * Ny * (ivx_p - 1) + Nx * Ny * nvx * (ivy_p - 1) + Nx * Ny * nvx * nvy * (ivz_p - 1)
+                b_orig = _lookup_block_2d(block_coords, Nx, Ny, nvx, nvy, Int(ix), Int(iy), ivx_p, ivy_p, ivz_p)
 
                 xi_x = FT(2) * (vx_orig - (grid.vmin[1] + grid.dv[1] * FT(ivx_p - 1))) * grid.dv_inv[1] - one(FT)
                 xi_y = FT(2) * (vy_orig - (grid.vmin[2] + grid.dv[2] * FT(ivy_p - 1))) * grid.dv_inv[2] - one(FT)
@@ -1051,12 +1145,14 @@ macro _boris_2d_kernels(P)
                 Lz = lagrange4(ξ, xi_z)
 
                 f_interp = zero(FT)
-                for d in 1:$P
-                    w_z = Lz[d]
-                    for g in 1:$P
-                        w_yz = Ly[g] * w_z
-                        for b_idx in 1:$P
-                            f_interp += Lx[b_idx] * w_yz * src[b_idx, g, d, α_x, α_y, b_orig]
+                if b_orig != 0
+                    for d in 1:$P
+                        w_z = Lz[d]
+                        for g in 1:$P
+                            w_yz = Ly[g] * w_z
+                            for b_idx in 1:$P
+                                f_interp += Lx[b_idx] * w_yz * src[b_idx, g, d, α_x, α_y, b_orig]
+                            end
                         end
                     end
                 end
@@ -1205,8 +1301,7 @@ macro _boris_3d_kernels(P)
                 ivy_p = clamp(floor(Int, (vy_orig - grid.vmin[2]) * grid.dv_inv[2]) + 1, 1, nvy)
                 ivz_p = clamp(floor(Int, (vz_orig - grid.vmin[3]) * grid.dv_inv[3]) + 1, 1, nvz)
 
-                b_orig = ix + Nx * (iy - 1) + Nx * Ny * (iz - 1) +
-                    Nx * Ny * Nz * (ivx_p - 1) + Nx * Ny * Nz * nvx * (ivy_p - 1) + Nx * Ny * Nz * nvx * nvy * (ivz_p - 1)
+                b_orig = _lookup_block_3d(block_coords, Nx, Ny, Nz, nvx, nvy, Int(ix), Int(iy), Int(iz), ivx_p, ivy_p, ivz_p)
 
                 xi_x = FT(2) * (vx_orig - (grid.vmin[1] + grid.dv[1] * FT(ivx_p - 1))) * grid.dv_inv[1] - one(FT)
                 xi_y = FT(2) * (vy_orig - (grid.vmin[2] + grid.dv[2] * FT(ivy_p - 1))) * grid.dv_inv[2] - one(FT)
@@ -1221,12 +1316,14 @@ macro _boris_3d_kernels(P)
                 Lz = lagrange4(ξ, xi_z)
 
                 f_interp = zero(FT)
-                for d in 1:$P
-                    w_z = Lz[d]
-                    for g in 1:$P
-                        w_yz = Ly[g] * w_z
-                        for b_idx in 1:$P
-                            f_interp += Lx[b_idx] * w_yz * src[b_idx, g, d, α_x, α_y, α_z, b_orig]
+                if b_orig != 0
+                    for d in 1:$P
+                        w_z = Lz[d]
+                        for g in 1:$P
+                            w_yz = Ly[g] * w_z
+                            for b_idx in 1:$P
+                                f_interp += Lx[b_idx] * w_yz * src[b_idx, g, d, α_x, α_y, α_z, b_orig]
+                            end
                         end
                     end
                 end

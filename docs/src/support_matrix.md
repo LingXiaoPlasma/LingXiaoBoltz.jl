@@ -75,7 +75,8 @@ Consequence: `docs/src/performance.md` publishes CPU numbers from CI and marks d
 | Coulomb collisions | ✓ | ✓ | ✓ | `test_coulomb_collisions.jl` |
 | Electron closure `:cgl` / `:inertial` | ✓ | ✓ | ✓ | `test_electron_closure.jl` |
 | Immersed obstacles | — | ✓ | ✓ | `test_obstacles.jl`, `test_obstacle_shapes.jl` |
-| Block-sparse velocity grid | ✓ | — | — | `test_sparse.jl` |
+| Block-sparse velocity grid | ✓ | ✓ | ✓ | `test_sparse.jl`, `test_3d3v_memory_phase17.jl` |
+| Decoupled velocity GLL degree `(Px, Pv)` | — | — | ✓ | `test_3d3v_memory_phase17.jl` |
 | Spatial AMR + 2:1 mortars | — | ✓ | — | `test_coupled_amr.jl` |
 | Curvilinear mapping | ✓ | ✓ | ✓ | `test_curvilinear.jl` |
 | IMEX ARK steppers | ✓ | ✓ | — | `test_imex.jl` |

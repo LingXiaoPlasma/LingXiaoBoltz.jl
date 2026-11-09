@@ -226,6 +226,10 @@ using VlasovDG
         include("test_physics.jl")
     end
 
+    @testset "Phase 17: 3D3V Memory Architecture & Block Sparsity" begin
+        include("test_3d3v_memory_phase17.jl")
+    end
+
     @testset "Documentation Integrity" begin
         include("test_docs.jl")
     end

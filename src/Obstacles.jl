@@ -273,11 +273,11 @@ Inside the obstacle body (``r \\le R_B``), particles are absorbed (or reflected/
 """
 function apply_obstacle_particles_2d!(
         pool::PhaseSpacePool2D3V,
-        obs::AbstractObstacle{FT},
+        obs::AbstractObstacle{FTO},
         grid::PhaseGrid2D3V{FT},
         basis::GLLBasis,
         n_active::Integer
-    ) where {FT}
+    ) where {FTO, FT}
     if !_use_native_cpu(pool.f)
         return _obstacle_particles_device!(pool.f, pool.block_coords, obs, (grid.xmin, grid.ymin, zero(FT)), (grid.dx, grid.dy, zero(FT)), basis, n_active, Val(2))
     end
@@ -400,12 +400,12 @@ Apply obstacle particle absorption to 3D3V distribution function.
 function apply_obstacle_particles_3d!(
         f::AbstractArray{FT, 7},
         block_coords::AbstractMatrix{<:Integer},
-        obs::AbstractObstacle{FT},
+        obs::AbstractObstacle{FTO},
         xmin::Real, ymin::Real, zmin::Real,
         dx::Real, dy::Real, dz::Real,
         basis::GLLBasis,
         n_active::Integer
-    ) where {FT}
+    ) where {FT, FTO}
     if !_use_native_cpu(f)
         return _obstacle_particles_device!(f, block_coords, obs, (FT(xmin), FT(ymin), FT(zmin)), (FT(dx), FT(dy), FT(dz)), basis, n_active, Val(3))
     end
@@ -428,7 +428,8 @@ function apply_obstacle_particles_3d!(
                     x = x_cell + FT(0.5) * (ξ[ax] + one(FT)) * FT(dx)
 
                     if is_inside_obstacle(obs, x, y, z)
-                        for vz_idx in 1:length(basis.ξ), vy_idx in 1:length(basis.ξ), vx_idx in 1:length(basis.ξ)
+                        Pv = size(f, 1)
+                        for vz_idx in 1:Pv, vy_idx in 1:Pv, vx_idx in 1:Pv
                             f[vx_idx, vy_idx, vz_idx, ax, ay, az, b] = zero(FT)
                         end
                     end
@@ -562,10 +563,11 @@ struct _DevObstacle{FT}
     a::SVector{3, FT}      # sphere/cylinder: (R, R, R); ellipsoid: semi-axes
 end
 
-_dev_obstacle(o::SphericalObstacle{FT}) where {FT} = _DevObstacle{FT}(1, 0, o.center, SVector(o.radius, o.radius, o.radius))
-_dev_obstacle(o::CylindricalObstacle{FT}) where {FT} =
-    _DevObstacle{FT}(2, o.axis === :x ? 1 : o.axis === :y ? 2 : 3, o.center, SVector(o.radius, o.radius, o.radius))
-_dev_obstacle(o::EllipsoidalObstacle{FT}) where {FT} = _DevObstacle{FT}(3, 0, o.center, o.semi_axes)
+_dev_obstacle(o::SphericalObstacle, ::Type{FT}) where {FT} = _DevObstacle{FT}(1, 0, SVector{3, FT}(o.center), SVector{3, FT}(o.radius, o.radius, o.radius))
+_dev_obstacle(o::CylindricalObstacle, ::Type{FT}) where {FT} =
+    _DevObstacle{FT}(2, o.axis === :x ? 1 : o.axis === :y ? 2 : 3, SVector{3, FT}(o.center), SVector{3, FT}(o.radius, o.radius, o.radius))
+_dev_obstacle(o::EllipsoidalObstacle, ::Type{FT}) where {FT} = _DevObstacle{FT}(3, 0, SVector{3, FT}(o.center), SVector{3, FT}(o.semi_axes))
+_dev_obstacle(o::AbstractObstacle{FT}) where {FT} = _dev_obstacle(o, FT)
 
 # Same expressions as `obstacle_distance` / `is_inside_obstacle` for each shape.
 @inline function _dev_distance(o::_DevObstacle{FT}, x::FT, y::FT, z::FT) where {FT}
@@ -610,7 +612,8 @@ end
         y = _node_coord(lo[2], h[2], ξ, Int(block_coords[2, b]), ay)
         z = ND == 3 ? _node_coord(lo[3], h[3], ξ, Int(block_coords[3, b]), az) : zero(FT)
         if zero_inside && _dev_inside(o, x, y, z)
-            for δ in 1:P, γ in 1:P, β in 1:P
+            Pv = size(f, 1)
+            for δ in 1:Pv, γ in 1:Pv, β in 1:Pv
                 if ND == 3
                     f[β, γ, δ, ax, ay, az, b] = zero(FT)
                 else
@@ -623,11 +626,12 @@ end
 
 function _obstacle_particles_device!(f, block_coords, obs, lo, h, basis::GLLBasis{P}, n_active, nd::Val{ND}) where {P, ND}
     n_active == 0 && return nothing
+    FT = eltype(lo)
     # 2D zeroes only for the three particle models it knows, 3D unconditionally,
     # as the host loops do.
     zero_inside = ND == 3 || obs.particle_bc in (:absorbing, :specular, :thermal)
     _obstacle_particles_kernel!(get_backend(f))(
-        f, block_coords, _dev_obstacle(obs), lo, h, basis, zero_inside, nd; ndrange = (P^ND, Int(n_active))
+        f, block_coords, _dev_obstacle(obs, FT), lo, h, basis, zero_inside, nd; ndrange = (P^ND, Int(n_active))
     )
     return nothing
 end
@@ -664,8 +668,9 @@ end
 end
 
 function _obstacle_fields_device!(F, obs, lo, h, basis, delta, is_conducting, decay_rate, nd)
+    FT = eltype(lo)
     _obstacle_fields_kernel!(get_backend(F[1]))(
-        F..., _dev_obstacle(obs), lo, h, basis, delta, is_conducting, decay_rate, nd; ndrange = size(F[1])
+        F..., _dev_obstacle(obs, FT), lo, h, basis, delta, is_conducting, decay_rate, nd; ndrange = size(F[1])
     )
     return nothing
 end

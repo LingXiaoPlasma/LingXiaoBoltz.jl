@@ -31,9 +31,14 @@ function setup_lunar_wake_3d(;
         B_imf::NTuple{3, Real} = (0.0, 0.5, 0.0),
         R_moon::Real = 1.2,
         stepper::Symbol = :ssprk3,
-        cfl::Real = 0.3
+        cfl::Real = 0.3,
+        sparse::Bool = false,
+        max_blocks::Union{Nothing, Int} = nothing,
+        P::Int = 4,
+        Pv::Int = P,
+        FT::Type = Float64,
+        FTF::Type = Float64
     )
-    FT = Float64
     v_bounds = ((-vmax, vmax), (-vmax, vmax), (-vmax, vmax))
 
     # 1. Instantiate 3D Simulation
@@ -49,7 +54,11 @@ function setup_lunar_wake_3d(;
         z_bounds = z_bounds,
         v_bounds = v_bounds,
         FT = FT,
-        FTF = FT,
+        FTF = FTF,
+        sparse = sparse,
+        max_blocks = max_blocks,
+        P = P,
+        Pv = Pv,
         stepper = stepper,
         cfl = cfl,
         periodic_x = false,
@@ -90,24 +99,33 @@ function setup_lunar_wake_3d(;
     fields.Bz .= B_imf[3]
     fields.psi .= 0.0
 
-    vth2 = 2.0 * T_sw
-    norm_const = n_sw / ((2π * T_sw)^1.5)
-    (; ξ) = basis
+    if sparse && mgr.n_active == 0
+        seed_maxwellian_blocks_3d!(
+            pool, mgr, basis, grid, Nx, Ny, Nz, Nv;
+            n0 = n_sw, u0 = (u_sw, 0.0, 0.0), vth = sqrt(T_sw),
+            periodic_x = false, periodic_y = false, periodic_z = false
+        )
+    else
+        vth2 = FT(2.0 * T_sw)
+        norm_const = FT(n_sw / ((2π * T_sw)^1.5))
+        basis_v = Pv == P ? basis : gll_basis(Val(Pv), FT)
+        ξv = basis_v.ξ
 
-    for b in 1:mgr.n_active
-        ivx = pool.block_coords[4, b]
-        ivy = pool.block_coords[5, b]
-        ivz = pool.block_coords[6, b]
+        for b in 1:mgr.n_active
+            ivx = pool.block_coords[4, b]
+            ivy = pool.block_coords[5, b]
+            ivz = pool.block_coords[6, b]
 
-        for δ in 1:4
-            vz = grid.vmin[3] + grid.dv[3] * ((ivz - 1) + 0.5 * (ξ[δ] + 1.0))
-            for γ in 1:4
-                vy = grid.vmin[2] + grid.dv[2] * ((ivy - 1) + 0.5 * (ξ[γ] + 1.0))
-                for β in 1:4
-                    vx = grid.vmin[1] + grid.dv[1] * ((ivx - 1) + 0.5 * (ξ[β] + 1.0))
-                    f_val = norm_const * exp(-((vx - u_sw)^2 + vy^2 + vz^2) / vth2)
-                    for az in 1:4, ay in 1:4, ax in 1:4
-                        pool.f[β, γ, δ, ax, ay, az, b] = f_val
+            for δ in 1:Pv
+                vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + FT(0.5) * (ξv[δ] + one(FT)))
+                for γ in 1:Pv
+                    vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + FT(0.5) * (ξv[γ] + one(FT)))
+                    for β in 1:Pv
+                        vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + FT(0.5) * (ξv[β] + one(FT)))
+                        f_val = norm_const * exp(-((vx - FT(u_sw))^2 + vy^2 + vz^2) / vth2)
+                        for az in 1:P, ay in 1:P, ax in 1:P
+                            pool.f[β, γ, δ, ax, ay, az, b] = f_val
+                        end
                     end
                 end
             end
