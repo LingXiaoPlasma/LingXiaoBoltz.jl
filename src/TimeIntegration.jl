@@ -279,16 +279,19 @@ function ssp_rk3_vlasov_step!(
         mgr::BlockManager;
         dt::Real,
         use_limiter::Bool = true,
+        limiter_mode::Symbol = :zhang_shu,
         bc::Union{Nothing, BoundaryCondition1D} = nothing,
         timer::Union{Nothing, TimerOutput} = nothing,
         Te::Real = 0.0,
         electron_model::Symbol = :isothermal,
         electron_mass::Real = 0.0,
-        work::Union{Nothing, StepWorkspace} = nothing
+        work::Union{Nothing, StepWorkspace} = nothing,
+        kwargs...
     ) where {A5, FT}
     backend = get_backend(pool.f)
     n_active = mgr.n_active
     Δt = FT(dt)
+    lim! = limiter_mode === :subcell ? subcell_limiter! : zhang_shu_limiter!
 
     copyto!(pool.f0, pool.f)
 
@@ -298,8 +301,8 @@ function ssp_rk3_vlasov_step!(
     end
     @optional_timeit timer "Vlasov DG RHS" vlasov_dg_rhs!(pool, fields, basis, grid, n_active)
     pool.f .= pool.f0 .+ Δt .* pool.rhs
-    if use_limiter
-        @optional_timeit timer "Positivity Limiter" zhang_shu_limiter!(pool, basis, n_active)
+    if use_limiter && limiter_mode !== :none
+        @optional_timeit timer "Positivity Limiter" lim!(pool, basis, n_active)
     end
 
     # Stage 2
@@ -308,8 +311,8 @@ function ssp_rk3_vlasov_step!(
     end
     @optional_timeit timer "Vlasov DG RHS" vlasov_dg_rhs!(pool, fields, basis, grid, n_active)
     pool.f .= FT(0.75) .* pool.f0 .+ FT(0.25) .* (pool.f .+ Δt .* pool.rhs)
-    if use_limiter
-        @optional_timeit timer "Positivity Limiter" zhang_shu_limiter!(pool, basis, n_active)
+    if use_limiter && limiter_mode !== :none
+        @optional_timeit timer "Positivity Limiter" lim!(pool, basis, n_active)
     end
 
     # Stage 3
@@ -318,8 +321,8 @@ function ssp_rk3_vlasov_step!(
     end
     @optional_timeit timer "Vlasov DG RHS" vlasov_dg_rhs!(pool, fields, basis, grid, n_active)
     pool.f .= FT(1 / 3) .* pool.f0 .+ FT(2 / 3) .* (pool.f .+ Δt .* pool.rhs)
-    if use_limiter
-        @optional_timeit timer "Positivity Limiter" zhang_shu_limiter!(pool, basis, n_active)
+    if use_limiter && limiter_mode !== :none
+        @optional_timeit timer "Positivity Limiter" lim!(pool, basis, n_active)
     end
 
     if bc !== nothing
@@ -347,16 +350,18 @@ function ssp_rk3_hybrid_step!(
         n_sub::Int = 5,
         Te::Real = 0.0,
         electron_model::Symbol = :isothermal,
+        gamma_e::Real = 5 / 3,
         electron_mass::Real = 0.0,
         eta::Real = 0.0,
         n_floor::Real = 1.0e-4,
         use_limiter::Bool = true,
+        limiter_mode::Symbol = :zhang_shu,
         periodic::Bool = true,
         bc::Union{Nothing, BoundaryCondition1D} = nothing,
         timer::Union{Nothing, TimerOutput} = nothing,
         work::Union{Nothing, StepWorkspace} = nothing
     ) where {FTF, FT}
-    o = (; n_sub, Te, electron_model, electron_mass, eta, n_floor, use_limiter, periodic, bc, timer, work)
+    o = (; n_sub, Te, electron_model, gamma_e, electron_mass, eta, n_floor, use_limiter, limiter_mode, periodic, bc, timer, work)
     return _strang_hybrid_step!(Val(:ssprk3), pool, fields, basis, grid, mgr.n_active, dt, o)
 end
 
@@ -375,16 +380,19 @@ function ssp_rk2_lowstorage_vlasov_step!(
         mgr::BlockManager;
         dt::Real,
         use_limiter::Bool = true,
+        limiter_mode::Symbol = :zhang_shu,
         bc::Union{Nothing, BoundaryCondition1D} = nothing,
         timer::Union{Nothing, TimerOutput} = nothing,
         Te::Real = 0.0,
         electron_model::Symbol = :isothermal,
         electron_mass::Real = 0.0,
-        work::Union{Nothing, StepWorkspace} = nothing
+        work::Union{Nothing, StepWorkspace} = nothing,
+        kwargs...
     ) where {A5, FT}
     backend = get_backend(pool.f)
     n_active = mgr.n_active
     Δt = FT(dt)
+    lim! = limiter_mode === :subcell ? subcell_limiter! : zhang_shu_limiter!
 
     copyto!(pool.f0, pool.f)
 
@@ -393,8 +401,8 @@ function ssp_rk2_lowstorage_vlasov_step!(
         @optional_timeit timer "Boundary Conditions" apply_boundary_conditions!(fields, pool, basis, grid, bc)
     end
     @optional_timeit timer "Vlasov DG RHS" vlasov_dg_stage_update!(pool.f, pool.f0, pool.f0, one(FT), zero(FT), Δt, pool, fields, basis, grid, n_active)
-    if use_limiter
-        @optional_timeit timer "Positivity Limiter" zhang_shu_limiter!(pool.f, basis, n_active)
+    if use_limiter && limiter_mode !== :none
+        @optional_timeit timer "Positivity Limiter" lim!(pool.f, basis, n_active)
     end
 
     # Stage 2: read f for stencils, read own nodes from f0, write f0
@@ -402,8 +410,8 @@ function ssp_rk2_lowstorage_vlasov_step!(
         @optional_timeit timer "Boundary Conditions" apply_boundary_conditions!(fields, pool, basis, grid, bc)
     end
     @optional_timeit timer "Vlasov DG RHS" vlasov_dg_stage_update!(pool.f0, pool.f, pool.f0, FT(0.5), FT(0.5), FT(0.5) * Δt, pool, fields, basis, grid, n_active)
-    if use_limiter
-        @optional_timeit timer "Positivity Limiter" zhang_shu_limiter!(pool.f0, basis, n_active)
+    if use_limiter && limiter_mode !== :none
+        @optional_timeit timer "Positivity Limiter" lim!(pool.f0, basis, n_active)
     end
 
     # Copy updated solution back to pool.f
@@ -433,16 +441,18 @@ function ssp_rk2_lowstorage_hybrid_step!(
         n_sub::Int = 5,
         Te::Real = 0.0,
         electron_model::Symbol = :isothermal,
+        gamma_e::Real = 5 / 3,
         electron_mass::Real = 0.0,
         eta::Real = 0.0,
         n_floor::Real = 1.0e-4,
         use_limiter::Bool = true,
+        limiter_mode::Symbol = :zhang_shu,
         periodic::Bool = true,
         bc::Union{Nothing, BoundaryCondition1D} = nothing,
         timer::Union{Nothing, TimerOutput} = nothing,
         work::Union{Nothing, StepWorkspace} = nothing
     ) where {FTF, FT}
-    o = (; n_sub, Te, electron_model, electron_mass, eta, n_floor, use_limiter, periodic, bc, timer, work)
+    o = (; n_sub, Te, electron_model, gamma_e, electron_mass, eta, n_floor, use_limiter, limiter_mode, periodic, bc, timer, work)
     return _strang_hybrid_step!(Val(:lowstorage_rk2), pool, fields, basis, grid, mgr.n_active, dt, o)
 end
 
@@ -462,6 +472,7 @@ function ssp_rk2_lowstorage_poisson_step!(
         q::Real = grid.qm,
         n0::Real = 1.0,
         use_limiter::Bool = true,
+        limiter_mode::Symbol = :zhang_shu,
         timer::Union{Nothing, TimerOutput} = nothing,
         Te::Real = 0.0,
         electron_model::Symbol = :isothermal,
@@ -472,6 +483,7 @@ function ssp_rk2_lowstorage_poisson_step!(
     backend = get_backend(pool.f)
     n_active = mgr.n_active
     Δt = FT(dt)
+    lim! = limiter_mode === :subcell ? subcell_limiter! : zhang_shu_limiter!
 
     copyto!(pool.f0, pool.f)
 
@@ -480,8 +492,8 @@ function ssp_rk2_lowstorage_poisson_step!(
     @optional_timeit timer "Poisson Solver" solve_poisson_1d!(fields.Ex, fields.n, grid.dx, basis; q = q, n0 = n0)
 
     @optional_timeit timer "Vlasov DG RHS" vlasov_dg_stage_update!(pool.f, pool.f0, pool.f0, one(FT), zero(FT), Δt, pool, fields, basis, grid, n_active)
-    if use_limiter
-        @optional_timeit timer "Positivity Limiter" zhang_shu_limiter!(pool.f, basis, n_active)
+    if use_limiter && limiter_mode !== :none
+        @optional_timeit timer "Positivity Limiter" lim!(pool.f, basis, n_active)
     end
 
     # Stage 2:
@@ -489,8 +501,8 @@ function ssp_rk2_lowstorage_poisson_step!(
     @optional_timeit timer "Poisson Solver" solve_poisson_1d!(fields.Ex, fields.n, grid.dx, basis; q = q, n0 = n0)
 
     @optional_timeit timer "Vlasov DG RHS" vlasov_dg_stage_update!(pool.f0, pool.f, pool.f0, FT(0.5), FT(0.5), FT(0.5) * Δt, pool, fields, basis, grid, n_active)
-    if use_limiter
-        @optional_timeit timer "Positivity Limiter" zhang_shu_limiter!(pool.f0, basis, n_active)
+    if use_limiter && limiter_mode !== :none
+        @optional_timeit timer "Positivity Limiter" lim!(pool.f0, basis, n_active)
     end
 
     copyto!(pool.f, pool.f0)
@@ -519,6 +531,7 @@ function ssp_rk2_lowstorage_hybrid_step_2d!(
         n_sub::Int = 5,
         Te::Real = 0.0,
         electron_model::Symbol = :isothermal,
+        gamma_e::Real = 5 / 3,
         electron_mass::Real = 0.0,
         eta::Real = 0.0,
         n_floor::Real = 1.0e-4,
@@ -531,11 +544,12 @@ function ssp_rk2_lowstorage_hybrid_step_2d!(
         halo_begin = nothing,
         halo_wait = nothing,
         use_limiter::Bool = true,
+        limiter_mode::Symbol = :zhang_shu,
         timer::Union{Nothing, TimerOutput} = nothing,
         work::Union{Nothing, StepWorkspace} = nothing
     ) where {FTF, FT}
     o = (;
-        n_sub, Te, electron_model, electron_mass, eta, n_floor, use_limiter, periodic,
+        n_sub, Te, electron_model, gamma_e, electron_mass, eta, n_floor, use_limiter, limiter_mode, periodic,
         B0x, B0y, B0z, obstacle, bcs, halo_begin, halo_wait, timer, work,
     )
     return _strang_hybrid_step!(Val(:lowstorage_rk2), pool, fields, basis, grid, mgr.n_active, dt, o)
@@ -558,6 +572,7 @@ function ssp_rk3_hybrid_step_2d!(
         n_sub::Int = 5,
         Te::Real = 0.0,
         electron_model::Symbol = :isothermal,
+        gamma_e::Real = 5 / 3,
         electron_mass::Real = 0.0,
         eta::Real = 0.0,
         n_floor::Real = 1.0e-4,
@@ -570,11 +585,12 @@ function ssp_rk3_hybrid_step_2d!(
         halo_begin = nothing,
         halo_wait = nothing,
         use_limiter::Bool = true,
+        limiter_mode::Symbol = :zhang_shu,
         timer::Union{Nothing, TimerOutput} = nothing,
         work::Union{Nothing, StepWorkspace} = nothing
     ) where {FTF, FT}
     o = (;
-        n_sub, Te, electron_model, electron_mass, eta, n_floor, use_limiter, periodic,
+        n_sub, Te, electron_model, gamma_e, electron_mass, eta, n_floor, use_limiter, limiter_mode, periodic,
         B0x, B0y, B0z, obstacle, bcs, halo_begin, halo_wait, timer, work,
     )
     return _strang_hybrid_step!(Val(:ssprk3), pool, fields, basis, grid, mgr.n_active, dt, o)
@@ -614,6 +630,7 @@ function ssp_rk3_hybrid_step_3d!(
         n_sub::Int = 5,
         Te::Real = 0.0,
         electron_model::Symbol = :isothermal,
+        gamma_e::Real = 5 / 3,
         electron_mass::Real = 0.0,
         eta::Real = 0.0,
         n_floor::Real = 1.0e-4,
@@ -626,11 +643,12 @@ function ssp_rk3_hybrid_step_3d!(
         halo_begin = nothing,
         halo_wait = nothing,
         use_limiter::Bool = true,
+        limiter_mode::Symbol = :zhang_shu,
         timer::Union{Nothing, TimerOutput} = nothing,
         work::Union{Nothing, StepWorkspace} = nothing
     ) where {FTF, FT}
     o = (;
-        n_sub, Te, electron_model, electron_mass, eta, n_floor, use_limiter, periodic,
+        n_sub, Te, electron_model, gamma_e, electron_mass, eta, n_floor, use_limiter, limiter_mode, periodic,
         B0x, B0y, B0z, obstacle, bcs, halo_begin, halo_wait, timer, work,
     )
     return _strang_hybrid_step!(Val(:ssprk3), pool, fields, basis, grid, mgr.n_active, dt, o)
@@ -653,6 +671,7 @@ function ssp_rk2_lowstorage_hybrid_step_3d!(
         n_sub::Int = 5,
         Te::Real = 0.0,
         electron_model::Symbol = :isothermal,
+        gamma_e::Real = 5 / 3,
         electron_mass::Real = 0.0,
         eta::Real = 0.0,
         n_floor::Real = 1.0e-4,
@@ -665,11 +684,12 @@ function ssp_rk2_lowstorage_hybrid_step_3d!(
         halo_begin = nothing,
         halo_wait = nothing,
         use_limiter::Bool = true,
+        limiter_mode::Symbol = :zhang_shu,
         timer::Union{Nothing, TimerOutput} = nothing,
         work::Union{Nothing, StepWorkspace} = nothing
     ) where {FTF, FT}
     o = (;
-        n_sub, Te, electron_model, electron_mass, eta, n_floor, use_limiter, periodic,
+        n_sub, Te, electron_model, gamma_e, electron_mass, eta, n_floor, use_limiter, limiter_mode, periodic,
         B0x, B0y, B0z, obstacle, bcs, halo_begin, halo_wait, timer, work,
     )
     return _strang_hybrid_step!(Val(:lowstorage_rk2), pool, fields, basis, grid, mgr.n_active, dt, o)
@@ -729,6 +749,8 @@ const _HS23 = Union{_HS2, _HS3}
 @inline _has_B0(o) = (o.B0x !== nothing) || (o.B0y !== nothing) || (o.B0z !== nothing)
 # Multi-species runs put the mass-weighted bulk velocity in the motional term of Ohm's law.
 @inline _u_bulk(o) = haskey(o, :u_bulk) ? o.u_bulk : nothing
+@inline _gamma_e(o) = haskey(o, :gamma_e) ? o.gamma_e : (5 / 3)
+@inline _limiter_mode(o) = haskey(o, :limiter_mode) ? o.limiter_mode : :zhang_shu
 
 # Field used by the Vlasov force term: the evolved field itself, or B0 + B1 in a
 # scratch triple when a background field is split off.
@@ -783,10 +805,24 @@ _hs_moments!(h::_HS3) = compute_moments_3d!(h.fields, h.pool, h.basis, h.grid, h
 
 function _hs_ohm!(h::_HS1)
     o = h.o
+    if o.electron_model === :inertial && o.electron_mass > 0.0
+        compute_ohm_electric_field!(
+            h.fields, h.basis, h.grid.dx_inv;
+            Te = o.Te, eta = o.eta, n_floor = o.n_floor, periodic = o.periodic, work = o.work,
+            electron_model = :isothermal, gamma_e = _gamma_e(o), u_bulk = _u_bulk(o)
+        )
+        dBy = o.work === nothing ? similar(h.fields.By) : o.work.dRHS[2]
+        dBz = o.work === nothing ? similar(h.fields.Bz) : o.work.dRHS[3]
+        faraday_rhs!(dBy, dBz, h.fields.Ez, h.fields.Ey, h.basis, h.grid.dx_inv; periodic = o.periodic)
+        FieldSolver._solve_inertial_helmholtz_1d!(
+            dBy, dBz, h.fields, h.basis, h.grid.dx_inv, o.electron_mass, o.n_floor; periodic = o.periodic
+        )
+        return nothing
+    end
     return compute_ohm_electric_field!(
         h.fields, h.basis, h.grid.dx_inv;
         Te = o.Te, eta = o.eta, n_floor = o.n_floor, periodic = o.periodic, work = o.work,
-        electron_model = o.electron_model, electron_mass = o.electron_mass, u_bulk = _u_bulk(o)
+        electron_model = o.electron_model, gamma_e = _gamma_e(o), electron_mass = o.electron_mass, u_bulk = _u_bulk(o)
     )
 end
 function _hs_ohm!(h::_HS2)
@@ -795,7 +831,7 @@ function _hs_ohm!(h::_HS2)
         h.fields, h.basis, h.grid.dx_inv, h.grid.dy_inv;
         Te = o.Te, eta = o.eta, n_floor = o.n_floor, periodic = o.periodic,
         B0x = o.B0x, B0y = o.B0y, B0z = o.B0z, work = o.work,
-        electron_model = o.electron_model, electron_mass = o.electron_mass, u_bulk = _u_bulk(o)
+        electron_model = o.electron_model, gamma_e = _gamma_e(o), electron_mass = o.electron_mass, u_bulk = _u_bulk(o)
     )
 end
 function _hs_ohm!(h::_HS3)
@@ -804,7 +840,7 @@ function _hs_ohm!(h::_HS3)
         h.fields, h.basis, h.grid.dx_inv, h.grid.dy_inv, h.grid.dz_inv;
         Te = o.Te, eta = o.eta, n_floor = o.n_floor, periodic = o.periodic,
         B0x = o.B0x, B0y = o.B0y, B0z = o.B0z, work = o.work,
-        electron_model = o.electron_model, electron_mass = o.electron_mass, u_bulk = _u_bulk(o)
+        electron_model = o.electron_model, gamma_e = _gamma_e(o), electron_mass = o.electron_mass, u_bulk = _u_bulk(o)
     )
 end
 
@@ -813,7 +849,7 @@ function _hs_faraday!(h::_HS1, τ, m)
     return solve_fields_subcycled!(
         h.fields, h.basis, h.grid.dx_inv, τ;
         n_sub = m, Te = o.Te, eta = o.eta, n_floor = o.n_floor, periodic = o.periodic,
-        work = o.work, electron_model = o.electron_model, electron_mass = o.electron_mass, u_bulk = _u_bulk(o)
+        work = o.work, electron_model = o.electron_model, gamma_e = _gamma_e(o), electron_mass = o.electron_mass, u_bulk = _u_bulk(o)
     )
 end
 function _hs_faraday!(h::_HS2, τ, m)
@@ -822,7 +858,7 @@ function _hs_faraday!(h::_HS2, τ, m)
         h.fields, h.basis, h.grid, τ;
         n_sub = m, Te = o.Te, eta = o.eta, n_floor = o.n_floor, periodic = o.periodic,
         B0x = o.B0x, B0y = o.B0y, B0z = o.B0z, post_stage_callback! = h.post, work = o.work,
-        electron_model = o.electron_model, electron_mass = o.electron_mass, u_bulk = _u_bulk(o)
+        electron_model = o.electron_model, gamma_e = _gamma_e(o), electron_mass = o.electron_mass, u_bulk = _u_bulk(o)
     )
 end
 function _hs_faraday!(h::_HS3, τ, m)
@@ -831,7 +867,7 @@ function _hs_faraday!(h::_HS3, τ, m)
         h.fields, h.basis, h.grid, τ;
         n_sub = m, Te = o.Te, eta = o.eta, n_floor = o.n_floor, periodic = o.periodic,
         B0x = o.B0x, B0y = o.B0y, B0z = o.B0z, post_stage_callback! = h.post, work = o.work,
-        electron_model = o.electron_model, electron_mass = o.electron_mass, u_bulk = _u_bulk(o)
+        electron_model = o.electron_model, gamma_e = _gamma_e(o), electron_mass = o.electron_mass, u_bulk = _u_bulk(o)
     )
 end
 
@@ -854,12 +890,12 @@ _hs_update!(h::_HS3, dest, src, base, cb, cs, cdt) = vlasov_dg_stage_update_3d!(
     Bx = h.B_tot[1], By = h.B_tot[2], Bz = h.B_tot[3]
 )
 
-_hs_limiter!(h::_HS1, f) = zhang_shu_limiter!(f, h.basis, h.n_active)
-_hs_limiter!(h::_HS2, f) = zhang_shu_limiter_2d!(f, h.basis, h.n_active)
-_hs_limiter!(h::_HS3, f) = zhang_shu_limiter_3d!(f, h.basis, h.n_active)
+_hs_limiter!(h::_HS1, f) = _limiter_mode(h.o) === :subcell ? subcell_limiter!(f, h.basis, h.n_active) : zhang_shu_limiter!(f, h.basis, h.n_active)
+_hs_limiter!(h::_HS2, f) = _limiter_mode(h.o) === :subcell ? subcell_limiter_2d!(f, h.basis, h.n_active) : zhang_shu_limiter_2d!(f, h.basis, h.n_active)
+_hs_limiter!(h::_HS3, f) = _limiter_mode(h.o) === :subcell ? subcell_limiter_3d!(f, h.basis, h.n_active) : zhang_shu_limiter_3d!(f, h.basis, h.n_active)
 
 function _hs_limit!(h, f)
-    if h.o.use_limiter
+    if h.o.use_limiter && _limiter_mode(h.o) !== :none
         @optional_timeit h.o.timer "Positivity Limiter" _hs_limiter!(h, f)
     end
     return nothing

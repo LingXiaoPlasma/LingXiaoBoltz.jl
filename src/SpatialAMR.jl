@@ -570,7 +570,8 @@ end
     step_amr_fields!(tree::QuadtreeGrid2D, fields::AMRFields2D{FT}, dt::Real; c_speed::Real = 1.0) where FT
 
 Advance AMR electromagnetic fields across quadtree elements over time step `dt`,
-evaluating non-conforming 2:1 mortar face fluxes.
+computing interior DG curl derivatives and evaluating conservative 2:1 non-conforming
+mortar face fluxes (`compute_mortar_face_flux`) across refined element interfaces.
 """
 function step_amr_fields!(
         tree::QuadtreeGrid2D,
@@ -579,15 +580,131 @@ function step_amr_fields!(
         c_speed::Real = 1.0
     ) where {FT}
     dt_ft = FT(dt)
+    basis = gll_basis4(FT)
+    D = basis.D
+    w = basis.w
+    wavespeed = FT(c_speed)
+
+    # 1. Advance E from current source and compute interior Faraday curl(-E)
+    dBx = Dict{Int32, SMatrix{4, 4, FT, 16}}()
+    dBy = Dict{Int32, SMatrix{4, 4, FT, 16}}()
+    dBz = Dict{Int32, SMatrix{4, 4, FT, 16}}()
 
     for lid in tree.leaf_ids
         if haskey(fields.Ex, lid) && haskey(fields.Jx, lid)
-            # Ohm's law / Maxwell step on AMR mesh
             fields.Ex[lid] = fields.Ex[lid] - dt_ft * fields.Jx[lid]
             fields.Ey[lid] = fields.Ey[lid] - dt_ft * fields.Jy[lid]
             fields.Ez[lid] = fields.Ez[lid] - dt_ft * fields.Jz[lid]
         end
+        if haskey(fields.Ex, lid) && haskey(fields.Bx, lid)
+            elem = tree.elements[lid]
+            dx_e = FT(elem.bounds[2] - elem.bounds[1])
+            dy_e = FT(elem.bounds[4] - elem.bounds[3])
+            jac_x = FT(2.0) / dx_e
+            jac_y = FT(2.0) / dy_e
+
+            Ex_e = fields.Ex[lid]
+            Ey_e = fields.Ey[lid]
+            Ez_e = fields.Ez[lid]
+
+            # Volume curl: dBx/dt = -dEz/dy, dBy/dt = dEz/dx, dBz/dt = -(dEy/dx - dEx/dy)
+            dEz_dx = jac_x * (D * Ez_e)
+            dEz_dy = jac_y * (Ez_e * D')
+            dEy_dx = jac_x * (D * Ey_e)
+            dEx_dy = jac_y * (Ex_e * D')
+
+            dBx[lid] = -dEz_dy
+            dBy[lid] = dEz_dx
+            dBz[lid] = -(dEy_dx - dEx_dy)
+        end
     end
+
+    # 2. Evaluate 2:1 mortar and conforming interface fluxes across vertical (x-normal) faces
+    leaves = tree.leaf_ids
+    tol = 1.0e-12
+    for lid in leaves
+        !haskey(dBz, lid) && continue
+        elem = tree.elements[lid]
+        xmin, xmax, ymin, ymax = elem.bounds
+        dx_c = FT(xmax - xmin)
+        jac_c = FT(2.0) / dx_c
+
+        # Find right neighbors (b2[1] ≈ xmax)
+        right_nbs = Int32[]
+        for oid in leaves
+            oid == lid && continue
+            b2 = tree.elements[oid].bounds
+            if abs(b2[1] - xmax) < tol && min(ymax, b2[4]) - max(ymin, b2[3]) > tol
+                push!(right_nbs, oid)
+            end
+        end
+
+        if length(right_nbs) == 1 && tree.elements[right_nbs[1]].level == elem.level
+            rid = right_nbs[1]
+            u_L = SVector{4, FT}(ntuple(j -> fields.Ey[lid][4, j], 4))
+            u_R = SVector{4, FT}(ntuple(j -> fields.Ey[rid][1, j], 4))
+            F_num = SVector{4, FT}(ntuple(j -> FT(0.5) * (u_L[j] + u_R[j]) - FT(0.5) * wavespeed * (u_R[j] - u_L[j]), 4))
+
+            pen_L = SMatrix{4, 4, FT, 16}(
+                ntuple(idx -> begin
+                    i = mod1(idx, 4); j = cld(idx, 4)
+                    i == 4 ? -(jac_c / w[4]) * (F_num[j] - u_L[j]) : zero(FT)
+                end, 16)
+            )
+            pen_R = SMatrix{4, 4, FT, 16}(
+                ntuple(idx -> begin
+                    i = mod1(idx, 4); j = cld(idx, 4)
+                    i == 1 ? (jac_c / w[1]) * (F_num[j] - u_R[j]) : zero(FT)
+                end, 16)
+            )
+            dBz[lid] = dBz[lid] + pen_L
+            dBz[rid] = dBz[rid] + pen_R
+        elseif length(right_nbs) == 2
+            # Sort fine neighbors by ymin (child 1 = lower, child 2 = upper)
+            if tree.elements[right_nbs[1]].bounds[3] > tree.elements[right_nbs[2]].bounds[3]
+                right_nbs[1], right_nbs[2] = right_nbs[2], right_nbs[1]
+            end
+            f1, f2 = right_nbs[1], right_nbs[2]
+            if tree.elements[f1].level == elem.level + 1 && tree.elements[f2].level == elem.level + 1
+                u_c = SVector{4, FT}(ntuple(j -> fields.Ey[lid][4, j], 4))
+                u_f1 = SVector{4, FT}(ntuple(j -> fields.Ey[f1][1, j], 4))
+                u_f2 = SVector{4, FT}(ntuple(j -> fields.Ey[f2][1, j], 4))
+                F_c, F1, F2 = compute_mortar_face_flux(tree.mortar, u_c, u_f1, u_f2, wavespeed)
+                jac_f = FT(2.0) * jac_c
+
+                pen_c = SMatrix{4, 4, FT, 16}(
+                    ntuple(idx -> begin
+                        i = mod1(idx, 4); j = cld(idx, 4)
+                        i == 4 ? -(jac_c / w[4]) * (F_c[j] - u_c[j]) : zero(FT)
+                    end, 16)
+                )
+                pen_f1 = SMatrix{4, 4, FT, 16}(
+                    ntuple(idx -> begin
+                        i = mod1(idx, 4); j = cld(idx, 4)
+                        i == 1 ? (jac_f / w[1]) * (F1[j] - u_f1[j]) : zero(FT)
+                    end, 16)
+                )
+                pen_f2 = SMatrix{4, 4, FT, 16}(
+                    ntuple(idx -> begin
+                        i = mod1(idx, 4); j = cld(idx, 4)
+                        i == 1 ? (jac_f / w[1]) * (F2[j] - u_f2[j]) : zero(FT)
+                    end, 16)
+                )
+                dBz[lid] = dBz[lid] + pen_c
+                dBz[f1] = dBz[f1] + pen_f1
+                dBz[f2] = dBz[f2] + pen_f2
+            end
+        end
+    end
+
+    for lid in leaves
+        if haskey(dBx, lid)
+            fields.Bx[lid] = fields.Bx[lid] + dt_ft * dBx[lid]
+            fields.By[lid] = fields.By[lid] + dt_ft * dBy[lid]
+            fields.Bz[lid] = fields.Bz[lid] + dt_ft * dBz[lid]
+        end
+    end
+
     return nothing
 end
 

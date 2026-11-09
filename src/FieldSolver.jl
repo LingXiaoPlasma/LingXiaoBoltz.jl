@@ -3,7 +3,8 @@ module FieldSolver
 using KernelAbstractions
 using ..BasisGLL
 using ..Grids
-using ..Workspace: StepWorkspace, validate_electron_model, inertia_workspace!
+using ..Workspace: StepWorkspace, validate_electron_model, inertia_workspace!,
+    refresh_adiabatic_pressure!
 using ..FieldKernels: sbp_derivative_device!, ohm_device_1d!, ohm_device_nd!, require_host_closure,
     subcycle_device!, foreach_node!
 using ..KernelsVlasovCPU: _use_native_cpu
@@ -205,6 +206,7 @@ function compute_ohm_electric_field!(
         periodic::Bool = true,
         B0_arr::Union{Nothing, AbstractArray{<:Real, 3}} = nothing,
         electron_model::Symbol = :isothermal,
+        gamma_e::Real = 5 / 3,
         electron_mass::Real = 0.0,
         dt_sub::Real = 0.0,
         J_prev::Union{Nothing, Tuple} = nothing,
@@ -231,7 +233,10 @@ function compute_ohm_electric_field!(
     # Current density: J = ∇ × B1 = (0, -∂Bz/∂x, ∂By/∂x)
     spatial_derivative_gll!(dBy_dx, fields.By, basis, dx_inv; periodic = periodic)
     spatial_derivative_gll!(dBz_dx, fields.Bz, basis, dx_inv; periodic = periodic)
-    if electron_model === :isothermal || electron_model === :inertial
+    if electron_model === :adiabatic
+        refresh_adiabatic_pressure!(fields, Te, gamma_e)
+        spatial_derivative_gll!(dn_dx, fields.Pe, basis, dx_inv; periodic = periodic)
+    elseif electron_model === :isothermal || electron_model === :inertial
         if Te > 0.0
             spatial_derivative_gll!(dn_dx, fields.n, basis, dx_inv; periodic = periodic)
         end
@@ -265,13 +270,13 @@ function compute_ohm_electric_field!(
         # the loop below.  :cgl and :inertial run the loop itself through `foreach_node!`.
         ohm_device_1d!(
             fields, (ubx, uby, ubz), dBy_dx, dBz_dx, dn_dx, B0_arr,
-            floor_val, Te_val, eta_val, electron_model === :pe
+            floor_val, Te_val, eta_val, electron_model === :pe || electron_model === :adiabatic
         )
         return nothing
     end
 
     # Closure-captured flag: a Symbol cannot be passed to a device kernel.
-    pe_model = electron_model === :pe
+    pe_model = electron_model === :pe || electron_model === :adiabatic
     _f_Bx = fields.Bx
     _f_By = fields.By
     _f_Bz = fields.Bz
@@ -379,6 +384,89 @@ function faraday_rhs!(
     return nothing
 end
 
+function _w_dot_1d(u::AbstractMatrix{FTF}, v::AbstractMatrix{FTF}, w) where {FTF}
+    s = zero(FTF)
+    @inbounds for ix in axes(u, 2), α in axes(u, 1)
+        s += FTF(w[α]) * u[α, ix] * v[α, ix]
+    end
+    return s
+end
+
+"""
+    _solve_inertial_helmholtz_1d!(dBy, dBz, fields, basis, dx_inv, electron_mass, n_floor; periodic=true)
+
+Solve the 1D electron-inertia Helmholtz system
+    (I - D_x (m_e / n) D_x) dB_⊥ = RHS_0
+using W-inner-product Conjugate Gradient (where `W D_x` is skew-symmetric so the
+operator is strictly symmetric positive-definite), and update `fields.Ey`,
+`fields.Ez` with the inertial contribution `+(m_e / n) ∂_t J`.
+"""
+function _solve_inertial_helmholtz_1d!(
+        dBy::AbstractMatrix{FTF},
+        dBz::AbstractMatrix{FTF},
+        fields::HybridFields1D{FTF},
+        basis::GLLBasis,
+        dx_inv::Real,
+        electron_mass::Real,
+        n_floor::Real;
+        periodic::Bool = true
+    ) where {FTF}
+    me = FTF(electron_mass)
+    nf = FTF(n_floor)
+    coef = similar(dBy)
+    @inbounds for i in eachindex(coef)
+        coef[i] = me / max(fields.n[i], nf)
+    end
+    tmp1 = similar(dBy)
+    tmp2 = similar(dBy)
+    r = similar(dBy)
+    p = similar(dBy)
+    Ap = similar(dBy)
+    w = basis.w
+
+    function apply_A!(out, u)
+        spatial_derivative_gll!(tmp1, u, basis, dx_inv; periodic = periodic)
+        @inbounds for i in eachindex(tmp1)
+            tmp1[i] *= coef[i]
+        end
+        spatial_derivative_gll!(tmp2, tmp1, basis, dx_inv; periodic = periodic)
+        @inbounds for i in eachindex(out)
+            out[i] = u[i] - tmp2[i]
+        end
+        return nothing
+    end
+
+    for rhs_sol in (dBy, dBz)
+        # Initial guess u = rhs_sol
+        apply_A!(Ap, rhs_sol)
+        @. r = rhs_sol - Ap
+        copyto!(p, r)
+        rsold = _w_dot_1d(r, r, w)
+        for _ in 1:64
+            rsold <= FTF(1.0e-26) && break
+            apply_A!(Ap, p)
+            pAp = _w_dot_1d(p, Ap, w)
+            pAp <= zero(FTF) && break
+            alpha = rsold / pAp
+            @. rhs_sol = rhs_sol + alpha * p
+            @. r = r - alpha * Ap
+            rsnew = _w_dot_1d(r, r, w)
+            rsnew <= FTF(1.0e-26) && break
+            @. p = r + (rsnew / rsold) * p
+            rsold = rsnew
+        end
+    end
+
+    # Update E_y, E_z with +(m_e / n) ∂_t J where ∂_t J_y = -D_x dBz, ∂_t J_z = +D_x dBy
+    spatial_derivative_gll!(tmp1, dBz, basis, dx_inv; periodic = periodic)
+    spatial_derivative_gll!(tmp2, dBy, basis, dx_inv; periodic = periodic)
+    @inbounds for i in eachindex(fields.Ey)
+        fields.Ey[i] -= coef[i] * tmp1[i]
+        fields.Ez[i] += coef[i] * tmp2[i]
+    end
+    return nothing
+end
+
 """
     solve_fields_subcycled!(fields, basis, dx_inv, dt_macro; n_sub=5, Te=0.0, eta=0.0, n_floor=1e-4, periodic=true, B0_arr=nothing)
 
@@ -397,6 +485,7 @@ function solve_fields_subcycled!(
         periodic::Bool = true,
         B0_arr::Union{Nothing, AbstractArray{<:Real, 3}} = nothing,
         electron_model::Symbol = :isothermal,
+        gamma_e::Real = 5 / 3,
         electron_mass::Real = 0.0,
         work::Union{Nothing, StepWorkspace} = nothing,
         u_bulk = nothing
@@ -415,7 +504,10 @@ function solve_fields_subcycled!(
         dBz = work.dRHS[3]
     end
 
-    if !_use_native_cpu(fields.Ex, fields.By) && electron_model in (:isothermal, :pe)
+    if electron_model === :adiabatic
+        refresh_adiabatic_pressure!(fields, Te, gamma_e)
+    end
+    if !_use_native_cpu(fields.Ex, fields.By) && electron_model in (:isothermal, :pe, :adiabatic)
         # Device arrays: three fused kernels per SSP-RK3 stage instead of ~10 launches
         # (FieldKernels.subcycle_device!); same arithmetic as the loop below.
         subcycle_device!(
@@ -431,6 +523,7 @@ function solve_fields_subcycled!(
         (work === nothing ?
             (similar(fields.By), similar(fields.Bz), similar(fields.By)) :
             inertia_workspace!(work, fields)) : nothing
+    ohm_model = inertial ? :isothermal : electron_model
 
     for _ in 1:n_sub
         copyto!(By0, fields.By)
@@ -446,10 +539,13 @@ function solve_fields_subcycled!(
         compute_ohm_electric_field!(
             fields, basis, dx_inv;
             Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, B0_arr = B0_arr,
-            work = work, electron_model = electron_model,
+            work = work, electron_model = ohm_model, gamma_e = gamma_e,
             electron_mass = electron_mass, dt_sub = dt_sub, J_prev = J_prev, u_bulk = u_bulk
         )
         faraday_rhs!(dBy, dBz, fields.Ez, fields.Ey, basis, dx_inv; periodic = periodic)
+        inertial && _solve_inertial_helmholtz_1d!(
+            dBy, dBz, fields, basis, dx_inv, electron_mass, n_floor; periodic = periodic
+        )
         fields.By .= By0 .+ dt_sub .* dBy
         fields.Bz .= Bz0 .+ dt_sub .* dBz
 
@@ -457,10 +553,13 @@ function solve_fields_subcycled!(
         compute_ohm_electric_field!(
             fields, basis, dx_inv;
             Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, B0_arr = B0_arr,
-            work = work, electron_model = electron_model,
+            work = work, electron_model = ohm_model, gamma_e = gamma_e,
             electron_mass = electron_mass, dt_sub = dt_sub, J_prev = J_prev, u_bulk = u_bulk
         )
         faraday_rhs!(dBy, dBz, fields.Ez, fields.Ey, basis, dx_inv; periodic = periodic)
+        inertial && _solve_inertial_helmholtz_1d!(
+            dBy, dBz, fields, basis, dx_inv, electron_mass, n_floor; periodic = periodic
+        )
         fields.By .= FTF(0.75) .* By0 .+ FTF(0.25) .* (fields.By .+ dt_sub .* dBy)
         fields.Bz .= FTF(0.75) .* Bz0 .+ FTF(0.25) .* (fields.Bz .+ dt_sub .* dBz)
 
@@ -468,10 +567,13 @@ function solve_fields_subcycled!(
         compute_ohm_electric_field!(
             fields, basis, dx_inv;
             Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, B0_arr = B0_arr,
-            work = work, electron_model = electron_model,
+            work = work, electron_model = ohm_model, gamma_e = gamma_e,
             electron_mass = electron_mass, dt_sub = dt_sub, J_prev = J_prev, u_bulk = u_bulk
         )
         faraday_rhs!(dBy, dBz, fields.Ez, fields.Ey, basis, dx_inv; periodic = periodic)
+        inertial && _solve_inertial_helmholtz_1d!(
+            dBy, dBz, fields, basis, dx_inv, electron_mass, n_floor; periodic = periodic
+        )
         fields.By .= FTF(1 / 3) .* By0 .+ FTF(2 / 3) .* (fields.By .+ dt_sub .* dBy)
         fields.Bz .= FTF(1 / 3) .* Bz0 .+ FTF(2 / 3) .* (fields.Bz .+ dt_sub .* dBz)
     end
@@ -480,9 +582,15 @@ function solve_fields_subcycled!(
     compute_ohm_electric_field!(
         fields, basis, dx_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, B0_arr = B0_arr,
-        work = work, electron_model = electron_model,
+        work = work, electron_model = ohm_model, gamma_e = gamma_e,
         electron_mass = electron_mass, dt_sub = dt_sub, J_prev = J_prev, u_bulk = u_bulk
     )
+    if inertial
+        faraday_rhs!(dBy, dBz, fields.Ez, fields.Ey, basis, dx_inv; periodic = periodic)
+        _solve_inertial_helmholtz_1d!(
+            dBy, dBz, fields, basis, dx_inv, electron_mass, n_floor; periodic = periodic
+        )
+    end
 
     return nothing
 end

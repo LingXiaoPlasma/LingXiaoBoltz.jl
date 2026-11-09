@@ -61,3 +61,97 @@ const PCAI_DECK = (
         control_growth_max = 3.0,
     ),
 )
+
+"""
+    WHISTLER_DECK
+
+Right-hand parallel-propagating Hall-whistler dispersion deck (Phase 16, M83).
+Tests the Hall term `(J × B)/n` across multiple `k d_i` values against the exact
+cold-ion Hall-MHD dispersion root `ω(k, m_e)`, plus the finite electron-inertia
+(`electron_model = :inertial`) frequency down-shift.
+"""
+const WHISTLER_DECK = (
+    name = "whistler",
+    kds_ci = (0.3, 0.45),
+    kds_full = (0.15, 0.3, 0.45),
+    beta = 0.02,
+    amp = 1.0e-4,
+    electron_mass_test = 0.5,
+    tol = (
+        omega_rel = 0.05,
+        gamma_over_omega_max = 0.02,
+        helicity_max = 0.05,
+    ),
+)
+
+"""
+    IAW_ADIABATIC_DECK
+
+Adiabatic electron closure variant of the `iaw` deck (`P_e = T_e n^{γ_e}`,
+`c_s = √(γ_e T_e)`), validating the √(5/3) sound-speed upshift relative to the
+isothermal closure (Phase 16, M84).
+"""
+const IAW_ADIABATIC_DECK = (
+    name = "iaw_adiabatic",
+    kd = 2π / 16,
+    Te = 1.0,
+    Ti_cold = 0.01,
+    gamma_e = 5 / 3,
+    amp = 0.02,
+    tol = (
+        omega_cold = 0.06,
+        ratio_rel = 0.05,
+    ),
+)
+
+"""
+    RESISTIVE_DECK
+
+Resistive magnetic-diffusion deck (`∂_t B = η ∇²B`, `γ = -η k²`, `ω = 0`;
+Phase 16, M84).
+"""
+const RESISTIVE_DECK = (
+    name = "resistive",
+    kd = 2π / 10.0,
+    eta = 0.05,
+    amp = 1.0e-3,
+    tol = (
+        gamma_rel = 0.05,
+        omega_max = 1.0e-3,
+    ),
+)
+
+"""
+    BIPOLAR_DECK
+
+Ambipolar / bipolar electric-field deck (`E_x = -(T_e/n) ∂_x n` for `B = 0, u = 0`;
+Phase 16, M84).
+"""
+const BIPOLAR_DECK = (
+    name = "bipolar",
+    kd = 2π / 16,
+    Te = 1.0,
+    amp = 0.05,
+    tol = (
+        rel_err = 0.02,
+    ),
+)
+
+"""
+    ZEROCURRENT_DECK
+
+Unperturbed neutral uniform-plasma equilibrium control (`B = 0`, `u = 0`;
+Phase 16, M84).
+"""
+const ZEROCURRENT_DECK = (
+    name = "zerocurrent",
+    Nx = 4,
+    Te = 0.5,
+    Ti = 0.5,
+    t_end = 2.0,
+    tol = (
+        B_max = 1.0e-12,
+        E_max = 1.0e-11,
+        u_max = 1.0e-11,
+    ),
+)

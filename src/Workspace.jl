@@ -6,20 +6,38 @@ using ..Grids2D: HybridFields2D, PhaseSpacePool2D3V
 using ..Grids3D: HybridFields3D, PhaseSpacePool3D3V
 
 export StepWorkspace, create_step_workspace, empty_step_workspace, collision_workspace!,
-    inertia_workspace!, validate_electron_model
+    inertia_workspace!, validate_electron_model, refresh_adiabatic_pressure!
 
 """
     validate_electron_model(model::Symbol)
 
 Check that `model` names a supported electron-pressure closure.
 
-Supported models are `:isothermal` (default, `Pe = n Te`), `:pe` (differentiate the
-`fields.Pe` array), `:cgl` (double-adiabatic tensor `Pe_par`/`Pe_perp`) and `:inertial`
-(isothermal pressure plus the `(m_e/n) ∂_t J` electron-inertia correction).
+Supported models are `:isothermal` (default, `Pe = n Te`), `:adiabatic` (`Pe = Te n^gamma_e`),
+`:pe` (differentiate the `fields.Pe` array), `:cgl` (double-adiabatic tensor `Pe_par`/`Pe_perp`)
+and `:inertial` (isothermal pressure plus the `(m_e/n) ∂_t J` electron-inertia correction).
 """
 @inline function validate_electron_model(model::Symbol)
-    model in (:isothermal, :pe, :cgl, :inertial) && return nothing
-    throw(ArgumentError("unknown electron_model = :$model (use :isothermal, :pe, :cgl or :inertial)"))
+    model in (:isothermal, :adiabatic, :pe, :cgl, :inertial) && return nothing
+    throw(ArgumentError("unknown electron_model = :$model (use :isothermal, :adiabatic, :pe, :cgl or :inertial)"))
+end
+
+"""
+    refresh_adiabatic_pressure!(fields, Te::Real, gamma_e::Real = 5/3)
+
+Fill `fields.Pe` with the barotropic adiabatic electron closure `P_e = T_e * n^gamma_e`.
+Valid on both host and device arrays.
+"""
+function refresh_adiabatic_pressure!(fields, Te::Real, gamma_e::Real = 5 / 3)
+    FTF = eltype(fields.Pe)
+    if Te <= 0
+        fill!(fields.Pe, zero(FTF))
+        return fields
+    end
+    te = FTF(Te)
+    ge = FTF(gamma_e)
+    @. fields.Pe = te * max(fields.n, zero(FTF))^ge
+    return fields
 end
 
 """

@@ -296,6 +296,7 @@ function compute_energy_partition(
         mgr::ManagerOrInt;
         Te::Real = 0.0,
         gamma_e::Real = 5 / 3,
+        electron_model::Symbol = :isothermal,
         include_electric::Bool = true
     ) where {FT}
     Nx = size(fields.By, 2)
@@ -308,9 +309,11 @@ function compute_energy_partition(
     E_mag = 0.0
     E_elec = 0.0
     total_mass = 0.0
+    total_pe = 0.0
     E_pe_par = 0.0
     E_pe_perp = 0.0
     has_cgl = fields.Pe_par !== nothing
+    use_pe = electron_model === :adiabatic || electron_model === :pe
     Bx_const = grid.Bx
 
     for ix in 1:Nx, α in 1:length(basis.ξ)
@@ -320,6 +323,9 @@ function compute_energy_partition(
         E_mag += 0.5 * wt * B_sq
         E_elec += 0.5 * wt * E_sq
         total_mass += wt * fields.n[α, ix]
+        if use_pe
+            total_pe += wt * fields.Pe[α, ix]
+        end
         if has_cgl
             # Energy of an anisotropic bi-Maxwellian: (1/2) P_par + P_perp per unit volume.
             E_pe_par += 0.5 * wt * fields.Pe_par[α, ix]
@@ -349,6 +355,7 @@ function compute_energy_partition(
     end
 
     E_fluid = has_cgl ? (E_pe_par + E_pe_perp) :
+        use_pe ? (total_pe / (Float64(gamma_e) - 1.0)) :
         ((Te > 0.0) ? (Float64(Te) / (Float64(gamma_e) - 1.0)) * total_mass : 0.0)
     E_tot = E_kin + E_mag + (include_electric ? E_elec : 0.0) + E_fluid
 
@@ -366,6 +373,7 @@ function compute_energy_partition(
         mgr::ManagerOrInt;
         Te::Real = 0.0,
         gamma_e::Real = 5 / 3,
+        electron_model::Symbol = :isothermal,
         include_electric::Bool = true
     ) where {FT}
     Nx, Ny = size(fields.n, 3), size(fields.n, 4)
@@ -377,9 +385,11 @@ function compute_energy_partition(
     E_mag = 0.0
     E_elec = 0.0
     total_mass = 0.0
+    total_pe = 0.0
     E_pe_par = 0.0
     E_pe_perp = 0.0
     has_cgl = fields.Pe_par !== nothing
+    use_pe = electron_model === :adiabatic || electron_model === :pe
 
     for iy in 1:Ny, ix in 1:Nx, αy in 1:length(basis.ξ), αx in 1:length(basis.ξ)
         wt = w[αx] * w[αy] * dxy_factor
@@ -388,6 +398,9 @@ function compute_energy_partition(
         E_mag += 0.5 * wt * B_sq
         E_elec += 0.5 * wt * E_sq
         total_mass += wt * fields.n[αx, αy, ix, iy]
+        if use_pe
+            total_pe += wt * fields.Pe[αx, αy, ix, iy]
+        end
         if has_cgl
             E_pe_par += 0.5 * wt * fields.Pe_par[αx, αy, ix, iy]
             E_pe_perp += wt * fields.Pe_perp[αx, αy, ix, iy]
@@ -415,6 +428,7 @@ function compute_energy_partition(
     end
 
     E_fluid = has_cgl ? (E_pe_par + E_pe_perp) :
+        use_pe ? (total_pe / (Float64(gamma_e) - 1.0)) :
         ((Te > 0.0) ? (Float64(Te) / (Float64(gamma_e) - 1.0)) * total_mass : 0.0)
     E_tot = E_kin + E_mag + (include_electric ? E_elec : 0.0) + E_fluid
 
@@ -432,6 +446,7 @@ function compute_energy_partition(
         mgr::ManagerOrInt;
         Te::Real = 0.0,
         gamma_e::Real = 5 / 3,
+        electron_model::Symbol = :isothermal,
         include_electric::Bool = true
     ) where {FT}
     Nx, Ny, Nz = size(fields.n, 4), size(fields.n, 5), size(fields.n, 6)
@@ -443,9 +458,11 @@ function compute_energy_partition(
     E_mag = 0.0
     E_elec = 0.0
     total_mass = 0.0
+    total_pe = 0.0
     E_pe_par = 0.0
     E_pe_perp = 0.0
     has_cgl = fields.Pe_par !== nothing
+    use_pe = electron_model === :adiabatic || electron_model === :pe
 
     for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx, αz in 1:length(basis.ξ), αy in 1:length(basis.ξ), αx in 1:length(basis.ξ)
         wt = w[αx] * w[αy] * w[αz] * dxyz_factor
@@ -454,6 +471,9 @@ function compute_energy_partition(
         E_mag += 0.5 * wt * B_sq
         E_elec += 0.5 * wt * E_sq
         total_mass += wt * fields.n[αx, αy, αz, ix, iy, iz]
+        if use_pe
+            total_pe += wt * fields.Pe[αx, αy, αz, ix, iy, iz]
+        end
         if has_cgl
             E_pe_par += 0.5 * wt * fields.Pe_par[αx, αy, αz, ix, iy, iz]
             E_pe_perp += wt * fields.Pe_perp[αx, αy, αz, ix, iy, iz]
@@ -481,6 +501,7 @@ function compute_energy_partition(
     end
 
     E_fluid = has_cgl ? (E_pe_par + E_pe_perp) :
+        use_pe ? (total_pe / (Float64(gamma_e) - 1.0)) :
         ((Te > 0.0) ? (Float64(Te) / (Float64(gamma_e) - 1.0)) * total_mass : 0.0)
     E_tot = E_kin + E_mag + (include_electric ? E_elec : 0.0) + E_fluid
 
@@ -492,12 +513,16 @@ end
 
 function compute_energy_partition(
         sim::Simulation; Te::Union{Nothing, Real} = nothing,
-        gamma_e::Real = 5 / 3, include_electric::Bool = true
+        gamma_e::Union{Nothing, Real} = nothing,
+        electron_model::Union{Nothing, Symbol} = nothing,
+        include_electric::Bool = true
     )
     actual_Te = Te === nothing ? Float64(get(sim.metadata, "Te", 0.0)) : Float64(Te)
+    actual_gamma_e = gamma_e === nothing ? Float64(get(sim.metadata, "gamma_e", 5 / 3)) : Float64(gamma_e)
+    actual_model = electron_model === nothing ? Symbol(get(sim.metadata, "electron_model", :isothermal)) : electron_model
     return compute_energy_partition(
         sim.fields, sim.pool, sim.basis, sim.grid, sim.mgr;
-        Te = actual_Te, gamma_e = gamma_e, include_electric = include_electric
+        Te = actual_Te, gamma_e = actual_gamma_e, electron_model = actual_model, include_electric = include_electric
     )
 end
 

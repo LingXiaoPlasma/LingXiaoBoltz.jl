@@ -100,7 +100,7 @@ function allocate_fields_3d(
         FTF::Type = Float64, P::Int = 4,
         electron_model::Symbol = :isothermal
     )
-    anisotropic = electron_model !== :isothermal
+    anisotropic = electron_model === :cgl
     Bx = KernelAbstractions.zeros(backend, FTF, P, P, P, Nx, Ny, Nz)
     By = KernelAbstractions.zeros(backend, FTF, P, P, P, Nx, Ny, Nz)
     Bz = KernelAbstractions.zeros(backend, FTF, P, P, P, Nx, Ny, Nz)

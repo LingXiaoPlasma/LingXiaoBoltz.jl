@@ -510,7 +510,7 @@ end
     end
 end
 
-_closure_tag(electron_model, Te) = electron_model === :pe ? :pe : (Te > 0.0 ? :te : :none)
+_closure_tag(electron_model, Te) = (electron_model === :pe || electron_model === :adiabatic) ? :pe : (Te > 0.0 ? :te : :none)
 
 """
     subcycle_device!(fields, basis, grid_or_dxinv, dt_macro, n_sub, opts, snapshots, rhs, post!)
@@ -529,7 +529,7 @@ function subcycle_device!(fields, basis::GLLBasis{P}, geom, dt_macro, n_sub::Int
     floor_val = FTF(o.n_floor); Te_val = FTF(o.Te); eta_val = FTF(o.eta)
     cl = Val(_closure_tag(o.electron_model, o.Te))
     ub = o.u_bulk === nothing ? (fields.ux, fields.uy, fields.uz) : o.u_bulk
-    Pe = o.electron_model === :pe ? fields.Pe : fields.n
+    Pe = (o.electron_model === :pe || o.electron_model === :adiabatic) ? fields.Pe : fields.n
     N = length(fields.Ex)
 
     if nd == 1
