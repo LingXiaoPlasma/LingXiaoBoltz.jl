@@ -230,6 +230,10 @@ using VlasovDG
         include("test_3d3v_memory_phase17.jl")
     end
 
+    @testset "Phase 18: Trixi & SciML Split-by-Space Integration" begin
+        include("test_phase18_trixi_sciml.jl")
+    end
+
     @testset "Documentation Integrity" begin
         include("test_docs.jl")
     end

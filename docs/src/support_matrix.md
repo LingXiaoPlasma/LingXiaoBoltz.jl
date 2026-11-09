@@ -26,6 +26,8 @@ the extra compile time and register pressure buy nothing the current physics nee
 | 1D3V / 2D3V / 3D3V Vlasov RHS and stage kernels | ✓ | ✓ | ✓ | ✓ | — | `test/test_degree_simulation.jl` |
 | Moment kernels (1D/2D/3D) | ✓ | ✓ | ✓ | ✓ | — | `test/test_degree_simulation.jl` |
 | Zhang–Shu limiter (1D/2D/3D) | ✓ | ✓ | ✓ | ✓ | — | `test/test_limiter.jl` |
+| Subcell positivity limiter (1D/2D/3D) | ✓ | ✓ | ✓ | ✓ | — | `test/test_phase18_trixi_sciml.jl` |
+| Trixi `MortarL2` & `StructuredMesh` adapters | ✓ | ✓ | ✓ | ✓ | — | `test/test_phase18_trixi_sciml.jl` |
 | Grids, pools, Ohm's law, Faraday–GLM, Poisson | ✓ | ✓ | ✓ | ✓ | — | `test/test_degree_simulation.jl`, `test/test_poisson_multidim.jl` |
 | Boundary conditions (1D/2D/3D) | ✓ | ✓ | ✓ | ✓ | — | `test/test_3d_boundaries.jl` |
 | Immersed obstacles | ✓ | ✓ | ✓ | ✓ | — | `test/test_obstacles.jl` |
@@ -71,6 +73,9 @@ Consequence: `docs/src/performance.md` publishes CPU numbers from CI and marks d
 | Background field splitting $\mathbf B_0+\mathbf B_1$ | ✓ | ✓ | ✓ | `test_field_splitting.jl` |
 | Poisson solver | ✓ | ✓ | ✓ | `test_poisson_multidim.jl` |
 | Zhang–Shu positivity limiter | ✓ | ✓ | ✓ | `test_limiter.jl` |
+| Subcell positivity limiter (`:subcell`) | ✓ | ✓ | ✓ | `test_phase18_trixi_sciml.jl` |
+| SciML / `OrdinaryDiffEqLowOrderRK` bridge | ✓ | ✓ | ✓ | `test_phase18_trixi_sciml.jl` |
+| Trixi `HybridFieldEquations` bridge | ✓ | ✓ | ✓ | `test_phase18_trixi_sciml.jl` |
 | Dougherty collisions | ✓ | ✓ | ✓ | `test_collisions.jl` |
 | Coulomb collisions | ✓ | ✓ | ✓ | `test_coulomb_collisions.jl` |
 | Electron closure `:cgl` / `:inertial` | ✓ | ✓ | ✓ | `test_electron_closure.jl` |
@@ -87,10 +92,11 @@ Consequence: `docs/src/performance.md` publishes CPU numbers from CI and marks d
 
 | `electron_model` | Meaning | Requires | Verified |
 | :--- | :--- | :--- | :--- |
-| `:isothermal` (default) | Scalar $P_e = n T_e$; the pre-Phase-11 behaviour, bitwise unchanged | — | `test_electron_closure.jl` |
+| `:isothermal` (default) | Scalar $P_e = n T_e$; the pre-Phase-11 behaviour, bitwise unchanged | — | `test_electron_closure.jl`, `test_physics.jl` |
+| `:adiabatic` | Scalar polytropic $P_e = T_e n^{\gamma_e}$ with sound speed $c_s = \sqrt{\gamma_e T_e}$ | `Te`, `gamma_e >= 1` | `test_electron_closure.jl`, `test_physics.jl` (`iaw` adiabatic) |
 | `:pe` | Differentiate the `Pe` array carried on the fields | `Te` | `test_electron_closure.jl` |
 | `:cgl` | Double-adiabatic tensor $\mathbf P_e$ with $P_{e\parallel}, P_{e\perp}$ | — | `test_electron_closure.jl` (mirror force 0.084 % at N = 32) |
-| `:inertial` | CGL plus $(m_e/n)\,\partial_t\mathbf J$ | `electron_mass > 0`, else `ArgumentError` | `test_electron_closure.jl` (whistler dispersion deferred) |
+| `:inertial` | Generalized Ohm's law plus $(m_e/n)\,\partial_t\mathbf J$ (1D Helmholtz / stage difference) | `electron_mass > 0`, else `ArgumentError` | `test_electron_closure.jl`, `test_physics.jl` (`whistler` inertial) |
 
 ### 3.3 Boundary conditions
 

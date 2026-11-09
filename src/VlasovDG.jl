@@ -61,7 +61,8 @@ include("KernelsLimiter.jl")
 using .KernelsLimiter
 export zhang_shu_limiter!, zhang_shu_limiter_kernel!,
     zhang_shu_limiter_2d!, zhang_shu_limiter_2d_kernel!,
-    zhang_shu_limiter_3d!, zhang_shu_limiter_3d_kernel!
+    zhang_shu_limiter_3d!, zhang_shu_limiter_3d_kernel!,
+    subcell_limiter!, subcell_limiter_2d!, subcell_limiter_3d!
 
 include("KernelsMoments.jl")
 using .KernelsMoments
@@ -97,7 +98,8 @@ export spatial_derivative_gll_3d_x!, spatial_derivative_gll_3d_y!, spatial_deriv
 
 include("ElectronClosure.jl")
 using .ElectronClosure
-export initialize_electron_pressure!, advance_electron_pressure_cgl!, cgl_pressure_available
+export initialize_electron_pressure!, refresh_adiabatic_pressure!,
+    advance_electron_pressure_cgl!, cgl_pressure_available
 
 include("Boundaries.jl")
 using .Boundaries
@@ -276,6 +278,32 @@ export ARKTableau,
     imex_ark2_vlasov_step_2d!,
     imex_ark2_hybrid_step_2d!,
     verify_imex_super_cfl_stability_1d
+
+include("SciMLInterface.jl")
+using .SciMLInterface
+export VlasovOperatorSplitting,
+    VlasovSciMLIntegrator,
+    cfl_stepsize_callback,
+    vlasov_ode_problem,
+    unpack_hybrid_ode_state!
+
+include("TrixiFieldBridge.jl")
+using .TrixiFieldBridge
+export HybridFieldEquations,
+    extract_electron_pressure,
+    hybrid_field_flux,
+    hybrid_field_source_terms,
+    limit_electron_pressure_zhang_shu!,
+    step_trixi_macroscopic_fields!
+
+include("TrixiMeshAdapter.jl")
+using .TrixiMeshAdapter
+export TrixiMortarL2Operators,
+    build_trixi_mortar_l2,
+    build_trixi_structured_metrics_2d,
+    build_trixi_structured_metrics_3d,
+    curvilinear_vlasov_x_advection_2d!,
+    apply_mortar_x_fluxes_2d!
 
 include("PrecompileWorkload.jl")
 

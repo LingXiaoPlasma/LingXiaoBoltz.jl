@@ -30,6 +30,8 @@ function setup_iaw(;
         Ti::Real = 0.08,
         kd::Real = 2π / 16,
         amp::Real = 0.02,
+        electron_model::Symbol = :isothermal,
+        gamma_e::Real = 5 / 3,
         Nx::Union{Nothing, Integer} = nothing,
         Nv::Union{Nothing, NTuple{3, Integer}} = nothing,
         t_end::Union{Nothing, Real} = nothing,
@@ -40,20 +42,24 @@ function setup_iaw(;
     nxe = Nx === nothing ? (tier === :full ? 12 : 8) : Int(Nx)
     nv = Nv === nothing ? (tier === :full ? (24, 10, 10) : (16, 8, 8)) : Nv
     tend = t_end === nothing ? (tier === :full ? 48.0 : 32.0) : Float64(t_end)
+    cs = electron_model === :adiabatic ? sqrt(Float64(gamma_e) * Float64(Te)) : sqrt(Float64(Te))
 
     spec = DeckSpec(
-        name = :iaw, tier = tier, Nx = nxe, P = 3, Nv = nv,
+        name = electron_model === :adiabatic ? :iaw_adiabatic : :iaw,
+        tier = tier, Nx = nxe, P = 3, Nv = nv,
         x_bounds = (0.0, L),
         v_bounds = ((-2.5, 2.5), (-2.0, 2.0), (-2.0, 2.0)),
         Bx = 0.0, Te = Te, T_par = Ti, T_perp = Ti,
-        dt = dt, t_end = tend
+        dt = dt, t_end = tend,
+        electron_model = electron_model, gamma_e = gamma_e
     )
     sim = build_deck(spec)
-    fill_acoustic_mode!(sim; n0 = 1.0, T = Ti, k = k, amp = amp, cs = sqrt(Float64(Te)))
+    fill_acoustic_mode!(sim; n0 = 1.0, T = Ti, k = k, amp = amp, cs = cs)
     compute_moments!(sim.fields, sim.pool, sim.basis, sim.grid, sim.mgr.n_active)
     compute_ohm_electric_field!(
         sim.fields, sim.basis, sim.grid.dx_inv;
-        Te = Float64(Te), periodic = true
+        Te = Float64(Te), gamma_e = Float64(gamma_e),
+        electron_model = electron_model, periodic = true
     )
     return sim, spec
 end

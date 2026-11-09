@@ -30,8 +30,10 @@ using ..FieldKernels: foreach_node!, _Conv
 using ..FieldSolver2D: spatial_derivative_gll_2d_x!, spatial_derivative_gll_2d_y!
 using ..FieldSolver3D: spatial_derivative_gll_3d_x!, spatial_derivative_gll_3d_y!,
     spatial_derivative_gll_3d_z!
+using ..Workspace: refresh_adiabatic_pressure!
 
-export initialize_electron_pressure!, advance_electron_pressure_cgl!, cgl_pressure_available
+export initialize_electron_pressure!, refresh_adiabatic_pressure!,
+    advance_electron_pressure_cgl!, cgl_pressure_available
 
 """
     cgl_pressure_available(fields) -> Bool
@@ -41,18 +43,25 @@ Whether the field container carries the anisotropic pressure arrays.
 @inline cgl_pressure_available(fields) = fields.Pe_par !== nothing && fields.Pe_perp !== nothing
 
 """
-    initialize_electron_pressure!(fields, Te)
+    initialize_electron_pressure!(fields, Te; gamma_e = 5/3, electron_model = :isothermal)
 
 Initialise the electron pressure arrays from a scalar temperature:
-`Pe = Pe_par = Pe_perp = n Te`.  A non-positive `Te` leaves the arrays untouched, which keeps
-the isothermal default bitwise identical.
+`Pe = Pe_par = Pe_perp = n Te` (or `Pe = Te * n^gamma_e` when `electron_model === :adiabatic`).
+A non-positive `Te` leaves the arrays untouched, which keeps the isothermal default bitwise identical.
 """
-function initialize_electron_pressure!(fields, Te::Real)
+function initialize_electron_pressure!(
+        fields, Te::Real;
+        gamma_e::Real = 5 / 3, electron_model::Symbol = :isothermal
+    )
     Te <= 0 && return fields
-    fields.Pe .= Te .* fields.n
+    if electron_model === :adiabatic
+        refresh_adiabatic_pressure!(fields, Te, gamma_e)
+    else
+        fields.Pe .= eltype(fields.Pe)(Te) .* fields.n
+    end
     if cgl_pressure_available(fields)
-        fields.Pe_par .= Te .* fields.n
-        fields.Pe_perp .= Te .* fields.n
+        fields.Pe_par .= eltype(fields.Pe)(Te) .* fields.n
+        fields.Pe_perp .= eltype(fields.Pe)(Te) .* fields.n
     end
     return fields
 end

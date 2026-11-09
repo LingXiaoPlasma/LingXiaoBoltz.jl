@@ -140,6 +140,11 @@ regression suite:
 | [`pcai`](demos/pcai.md) | Anisotropic ion kinetics + Hall term at $kd_i = 0.6$ | PlasmaBO/FLEKS $\gamma/\Omega_{ci} = 0.1621$, $\omega/\Omega_{ci} = 0.5805$ | $\gamma = 0.1547$, $\omega = 0.5736$ (CI); $\gamma = 0.1619$, $\omega = 0.5796$ at $P=4$ | `test/physics/deck_pcai.jl` |
 | `pcai` control | No instability without anisotropy | growth $\le 3\times$ | $0.28\times$ | `test/physics/deck_pcai.jl` |
 | `pcai` field/equilibrium | Ohm–Faraday branch and uniform anisotropic equilibrium | $\omega=-k^2$; $T_\perp/T_\parallel$ stays 3 | within 1 % and 0.2 % energy | `test/test_physics.jl` |
+| `whistler` | Right-hand Hall dispersion $(J \times B)/n$ across $kd_i \in \{0.3, 0.45\}$ | Exact Hall-MHD root $\omega/\Omega_{ci} = \{0.3484, 0.5625\}$ | $\{0.3454, 0.5613\}$ ($<1\%$) | `test/physics/deck_whistler.jl` |
+| `whistler` inertial | Electron inertia $(m_e/n)\partial_t\mathbf J$ frequency down-shift ($m_e=0.5$) | Exact root $\omega/\Omega_{ci} = 0.4772$ | $0.4745$ ($0.57\%$) | `test/physics/deck_whistler.jl` |
+| `iaw` adiabatic | Adiabatic closure $P_e = T_e n^{\gamma_e}$ ($\gamma_e = 5/3$) sound-speed upshift | $\omega_{\text{ad}}/\omega_{\text{iso}} = \sqrt{5/3} = 1.2910$ | $1.2581$ ($2.5\%$) | `test/physics/deck_iaw.jl` |
+| `resistive` | Magnetic diffusion $\partial_t\mathbf B = \eta\nabla^2\mathbf B$ | $\gamma = -\eta k^2 = -0.01974$, $\omega = 0$ | $\gamma = -0.01970$ ($0.2\%$) | `test/physics/deck_resistive.jl` |
+| `bipolar` / `zerocurrent` | Ambipolar field $E_x = -(T_e/n)\partial_x n$ and quiescent neutral control | Analytic profile; $\|\mathbf B,\mathbf E,\mathbf u\|_\infty \le 10^{-11}$ | $1.6\%$ $L^2$ error; $<10^{-12}$ | `test/physics/deck_resistive.jl` |
 | harness | SI↔hybrid unit translation used by every deck | FLEKS $\gamma/\Omega_{ci} = 0.162$ | $0.1621$ | `test/physics/reference.jl` |
 
 Two things the decks established that the qualitative demos could not:

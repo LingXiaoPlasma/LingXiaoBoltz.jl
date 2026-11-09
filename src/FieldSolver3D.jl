@@ -4,7 +4,8 @@ using StaticArrays
 using KernelAbstractions
 using ..BasisGLL
 using ..Grids3D
-using ..Workspace: StepWorkspace, validate_electron_model, inertia_workspace!
+using ..Workspace: StepWorkspace, validate_electron_model, inertia_workspace!,
+    refresh_adiabatic_pressure!
 using ..FieldKernels: sbp_derivative_device!, ohm_device_1d!, ohm_device_nd!, require_host_closure,
     subcycle_device!, foreach_node!
 using ..KernelsVlasovCPU: _use_native_cpu
@@ -327,6 +328,7 @@ function compute_ohm_electric_field_3d!(
         B0y::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
         B0z::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
         electron_model::Symbol = :isothermal,
+        gamma_e::Real = 5 / 3,
         electron_mass::Real = 0.0,
         dt_sub::Real = 0.0,
         J_prev::Union{Nothing, Tuple} = nothing,
@@ -368,7 +370,12 @@ function compute_ohm_electric_field_3d!(
     spatial_derivative_gll_3d_x!(dBy_dx, fields.By, basis, dx_inv; periodic = periodic)
     spatial_derivative_gll_3d_y!(dBx_dy, fields.Bx, basis, dy_inv; periodic = periodic)
 
-    if electron_model === :isothermal || electron_model === :inertial
+    if electron_model === :adiabatic
+        refresh_adiabatic_pressure!(fields, Te, gamma_e)
+        spatial_derivative_gll_3d_x!(dn_dx, fields.Pe, basis, dx_inv; periodic = periodic)
+        spatial_derivative_gll_3d_y!(dn_dy, fields.Pe, basis, dy_inv; periodic = periodic)
+        spatial_derivative_gll_3d_z!(dn_dz, fields.Pe, basis, dz_inv; periodic = periodic)
+    elseif electron_model === :isothermal || electron_model === :inertial
         if Te > 0.0
             spatial_derivative_gll_3d_x!(dn_dx, fields.n, basis, dx_inv; periodic = periodic)
             spatial_derivative_gll_3d_y!(dn_dy, fields.n, basis, dy_inv; periodic = periodic)
@@ -405,13 +412,13 @@ function compute_ohm_electric_field_3d!(
         ohm_device_nd!(
             fields, (ubx, uby, ubz), (B0x, B0y, B0z),
             (dBz_dy, dBy_dz, dBx_dz, dBz_dx, dBy_dx, dBx_dy), (dn_dx, dn_dy, dn_dz),
-            floor_val, Te_val, eta_val, electron_model === :pe, Val(3)
+            floor_val, Te_val, eta_val, electron_model === :pe || electron_model === :adiabatic, Val(3)
         )
         return nothing
     end
 
     # Closure-captured flag: a Symbol cannot be passed to a device kernel.
-    pe_model = electron_model === :pe
+    pe_model = electron_model === :pe || electron_model === :adiabatic
     _f_Bx = fields.Bx
     _f_By = fields.By
     _f_Bz = fields.Bz
@@ -597,6 +604,7 @@ function solve_fields_subcycled_3d!(
         B0z::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
         post_stage_callback!::F = nothing,
         electron_model::Symbol = :isothermal,
+        gamma_e::Real = 5 / 3,
         electron_mass::Real = 0.0,
         work::Union{Nothing, StepWorkspace} = nothing,
         u_bulk = nothing
@@ -618,7 +626,10 @@ function solve_fields_subcycled_3d!(
         dBx, dBy, dBz, dpsi = work.dRHS
     end
 
-    if !_use_native_cpu(fields.Ex, fields.Bx) && electron_model in (:isothermal, :pe)
+    if electron_model === :adiabatic
+        refresh_adiabatic_pressure!(fields, Te, gamma_e)
+    end
+    if !_use_native_cpu(fields.Ex, fields.Bx) && electron_model in (:isothermal, :pe, :adiabatic)
         # Device arrays: three fused kernels per SSP-RK3 stage instead of ~27 launches
         # (FieldKernels.subcycle_device!); same arithmetic as the loop below.
         subcycle_device!(
@@ -652,7 +663,7 @@ function solve_fields_subcycled_3d!(
             fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
             Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
             B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model,
-            electron_mass = electron_mass, dt_sub = dt_sub, J_prev = J_prev, u_bulk = u_bulk
+            gamma_e = gamma_e, electron_mass = electron_mass, dt_sub = dt_sub, J_prev = J_prev, u_bulk = u_bulk
         )
         if post_stage_callback! !== nothing
             post_stage_callback!(fields)
@@ -671,7 +682,7 @@ function solve_fields_subcycled_3d!(
             fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
             Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
             B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model,
-            electron_mass = electron_mass, dt_sub = dt_sub, J_prev = J_prev, u_bulk = u_bulk
+            gamma_e = gamma_e, electron_mass = electron_mass, dt_sub = dt_sub, J_prev = J_prev, u_bulk = u_bulk
         )
         if post_stage_callback! !== nothing
             post_stage_callback!(fields)
@@ -690,7 +701,7 @@ function solve_fields_subcycled_3d!(
             fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
             Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
             B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model,
-            electron_mass = electron_mass, dt_sub = dt_sub, J_prev = J_prev, u_bulk = u_bulk
+            gamma_e = gamma_e, electron_mass = electron_mass, dt_sub = dt_sub, J_prev = J_prev, u_bulk = u_bulk
         )
         if post_stage_callback! !== nothing
             post_stage_callback!(fields)
@@ -710,7 +721,7 @@ function solve_fields_subcycled_3d!(
         fields, basis, grid.dx_inv, grid.dy_inv, grid.dz_inv;
         Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
         B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model,
-        electron_mass = electron_mass, dt_sub = dt_sub, J_prev = J_prev, u_bulk = u_bulk
+        gamma_e = gamma_e, electron_mass = electron_mass, dt_sub = dt_sub, J_prev = J_prev, u_bulk = u_bulk
     )
     if post_stage_callback! !== nothing
         post_stage_callback!(fields)

@@ -56,6 +56,10 @@ struct DeckSpec
     dt::Float64
     t_end::Float64
     use_limiter::Bool
+    electron_model::Symbol
+    gamma_e::Float64
+    electron_mass::Float64
+    eta::Float64
 end
 
 function DeckSpec(;
@@ -73,14 +77,19 @@ function DeckSpec(;
         drift::NTuple{3, Real} = (0.0, 0.0, 0.0),
         dt::Real = 0.02,
         t_end::Real = 1.0,
-        use_limiter::Bool = false
+        use_limiter::Bool = false,
+        electron_model::Symbol = :isothermal,
+        gamma_e::Real = 5 / 3,
+        electron_mass::Real = 0.0,
+        eta::Real = 0.0
     )
     return DeckSpec(
         name, tier, Int(Nx), Int(P), NTuple{3, Int}(Nv),
         (Float64(x_bounds[1]), Float64(x_bounds[2])),
         ntuple(i -> (Float64(v_bounds[i][1]), Float64(v_bounds[i][2])), 3),
         Float64(Bx), Float64(Te), Float64(T_par), Float64(T_perp),
-        ntuple(i -> Float64(drift[i]), 3), Float64(dt), Float64(t_end), use_limiter
+        ntuple(i -> Float64(drift[i]), 3), Float64(dt), Float64(t_end), use_limiter,
+        electron_model, Float64(gamma_e), Float64(electron_mass), Float64(eta)
     )
 end
 
@@ -99,6 +108,9 @@ function build_deck(spec::DeckSpec)
         v_bounds = spec.v_bounds,
         Bx = spec.Bx,
         Te = spec.Te,
+        gamma_e = spec.gamma_e,
+        electron_model = spec.electron_model,
+        electron_mass = spec.electron_mass,
         P = spec.P,
         FT = Float64,
         FTF = Float64,
@@ -482,6 +494,8 @@ partition for inspection, but is not included in `E_tot`.
 energy_budget(sim) = compute_energy_partition(
     sim.fields, sim.pool, sim.basis, sim.grid, sim.mgr;
     Te = Float64(get(sim.metadata, "Te", 0.0)),
+    gamma_e = Float64(get(sim.metadata, "gamma_e", 5 / 3)),
+    electron_model = Symbol(get(sim.metadata, "electron_model", :isothermal)),
     include_electric = false,  # hybrid-Darwin Hamiltonian, not full Maxwell energy
 )
 
@@ -497,7 +511,7 @@ function run_deck(sim, spec::DeckSpec; measure)
     hist = Vector{NamedTuple}(undef, nsteps + 1)
     hist[1] = measure(sim, 0.0)
     for s in 1:nsteps
-        step!(sim; dt = dt, apply_limiter = spec.use_limiter)
+        step!(sim; dt = dt, apply_limiter = spec.use_limiter, eta = spec.eta)
         hist[s + 1] = measure(sim, s * dt)
     end
     return hist

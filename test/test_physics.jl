@@ -27,6 +27,8 @@ include(joinpath(PHYS_DIR, "manifest.jl"))
 include(joinpath(PHYS_DIR, "reference.jl"))
 include(joinpath(PHYS_DIR, "deck_iaw.jl"))
 include(joinpath(PHYS_DIR, "deck_pcai.jl"))
+include(joinpath(PHYS_DIR, "deck_whistler.jl"))
+include(joinpath(PHYS_DIR, "deck_resistive.jl"))
 
 @testset "Physics decks (Phase 16)" begin
     @testset "M80 deck harness" begin
@@ -228,5 +230,89 @@ include(joinpath(PHYS_DIR, "deck_pcai.jl"))
         e1 = energy_budget(sim)
         @test isapprox(d.T_perp / d.T_par, 3.0; atol = 0.01)
         @test abs(e1.E_tot / e0.E_tot - 1) < 0.002
+    end
+
+    @testset "M83 whistler: right-hand Hall dispersion & electron inertia" begin
+        wspec = WHISTLER_DECK
+        kds = physics_tier() === :full ? wspec.kds_full : wspec.kds_ci
+        omegas_meas = Float64[]
+        for kd in kds
+            res = run_whistler(; kd = kd, beta = wspec.beta, amp = wspec.amp)
+            @test isapprox(res.fit.omega, res.ref.omega; rtol = wspec.tol.omega_rel)
+            @test abs(res.fit.gamma) / res.fit.omega <= wspec.tol.gamma_over_omega_max
+            @test res.hist[end].ap / res.hist[end].am <= wspec.tol.helicity_max
+            push!(omegas_meas, res.fit.omega)
+            println(
+                "  whistler (kd = ", round(kd, digits = 3), "): ω/Ω_ci = ",
+                round(res.fit.omega, digits = 4), " (ref ",
+                round(res.ref.omega, digits = 4), "), γ/ω = ",
+                round(res.fit.gamma / res.fit.omega, digits = 5)
+            )
+        end
+        # Quadratic dispersion check: ω/k increases monotonically with k
+        @test omegas_meas[end] / kds[end] > omegas_meas[1] / kds[1]
+
+        # Finite electron inertia (electron_model = :inertial): down-shifts ω(k, m_e)
+        kd_in = kds[end]
+        me_test = wspec.electron_mass_test
+        res_in = run_whistler(;
+            kd = kd_in, beta = wspec.beta, amp = wspec.amp, electron_mass = me_test
+        )
+        @test res_in.fit.omega < omegas_meas[end]
+        @test isapprox(res_in.fit.omega, res_in.ref.omega; rtol = wspec.tol.omega_rel)
+        println(
+            "  whistler inertial (kd = ", round(kd_in, digits = 3),
+            ", m_e = ", me_test, "): ω/Ω_ci = ",
+            round(res_in.fit.omega, digits = 4), " (ref ",
+            round(res_in.ref.omega, digits = 4), ")"
+        )
+    end
+
+    @testset "M84 adiabatic IAW, resistive diffusion, bipolar & zerocurrent" begin
+        # 1. Adiabatic electron closure on cold-ion IAW: ω_ad / ω_iso ≈ √γ_e = √(5/3)
+        ad_spec = IAW_ADIABATIC_DECK
+        res_iso = run_iaw(;
+            Te = ad_spec.Te, Ti = ad_spec.Ti_cold, kd = ad_spec.kd,
+            electron_model = :isothermal, t_end = 20.0
+        )
+        hc_iso = res_iso.hist
+        A_iso = [complex(x.n_amp * cos(x.n_phase), x.n_amp * sin(x.n_phase)) for x in hc_iso]
+        f_iso = fit_mode([x.t for x in hc_iso], A_iso; t1 = 3.0, t2 = 19.0)
+
+        res_ad = run_iaw(;
+            Te = ad_spec.Te, Ti = ad_spec.Ti_cold, kd = ad_spec.kd,
+            electron_model = :adiabatic, gamma_e = ad_spec.gamma_e, t_end = 20.0
+        )
+        hc_ad = res_ad.hist
+        A_ad = [complex(x.n_amp * cos(x.n_phase), x.n_amp * sin(x.n_phase)) for x in hc_ad]
+        f_ad = fit_mode([x.t for x in hc_ad], A_ad; t1 = 3.0, t2 = 19.0)
+
+        kcs_ad = ad_spec.kd * sqrt(ad_spec.gamma_e * ad_spec.Te)
+        @test isapprox(f_ad.omega / kcs_ad, 1.0; atol = ad_spec.tol.omega_cold)
+        @test isapprox(f_ad.omega / f_iso.omega, sqrt(ad_spec.gamma_e); rtol = ad_spec.tol.ratio_rel)
+        println(
+            "  iaw_adiabatic: ω_ad/ω_iso = ", round(f_ad.omega / f_iso.omega, digits = 4),
+            " (ref √(5/3) = ", round(sqrt(ad_spec.gamma_e), digits = 4), ")"
+        )
+
+        # 2. Resistive magnetic diffusion: γ = -η k², ω ≈ 0
+        res_r = run_resistive()
+        @test isapprox(res_r.fit.gamma, res_r.gamma_ref; rtol = RESISTIVE_DECK.tol.gamma_rel)
+        @test abs(res_r.fit.omega) <= RESISTIVE_DECK.tol.omega_max
+        println(
+            "  resistive: γ = ", round(res_r.fit.gamma, digits = 5),
+            " (ref ", round(res_r.gamma_ref, digits = 5), ")"
+        )
+
+        # 3. Ambipolar / bipolar electric field E_x = -(T_e / n) ∂_x n
+        res_bip = run_bipolar_check()
+        @test res_bip.rel_err <= BIPOLAR_DECK.tol.rel_err
+        println("  bipolar: rel_err = ", round(res_bip.rel_err, digits = 6))
+
+        # 4. Zerocurrent neutral plasma equilibrium control
+        res_zc = run_zerocurrent()
+        @test res_zc.B_max <= ZEROCURRENT_DECK.tol.B_max
+        @test res_zc.E_max <= ZEROCURRENT_DECK.tol.E_max
+        @test res_zc.u_max <= ZEROCURRENT_DECK.tol.u_max
     end
 end

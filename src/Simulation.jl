@@ -3,6 +3,7 @@ module SimulationModule
 using KernelAbstractions
 using StaticArrays
 using TimerOutputs: TimerOutputs, TimerOutput, @timeit, reset_timer!, print_timer
+import SciMLBase: step!
 
 using ..BasisGLL: GLLBasis, GLLBasis4, gll_basis, gll_basis4
 using ..Grids: PhaseGrid1D3V, HybridFields1D, PhaseSpacePool1D3V, BlockManager,
@@ -184,11 +185,16 @@ function Simulation(
         P::Int = 4,
         Pv::Int = P,
         Te::Real = 0.0,
+        gamma_e::Real = 5 / 3,
         electron_model::Symbol = :isothermal,
         electron_mass::Real = 0.0,
+        limiter_mode::Symbol = :zhang_shu,
         partition = nothing
     )
     validate_electron_model(electron_model)
+    limiter_mode in (:zhang_shu, :subcell, :none) ||
+        throw(ArgumentError("unknown limiter_mode = $(repr(limiter_mode)); expected :zhang_shu, :subcell, or :none"))
+    gamma_e >= 1 || throw(ArgumentError("gamma_e must be >= 1 (got $gamma_e)"))
     electron_mass >= 0 || throw(ArgumentError("electron_mass must be non-negative (got $electron_mass)"))
     electron_model === :inertial && electron_mass <= 0 &&
         throw(ArgumentError("electron_model = :inertial requires electron_mass > 0"))
@@ -403,10 +409,12 @@ function Simulation(
         )
     end
 
-    initialize_electron_pressure!(fields, Te)
+    initialize_electron_pressure!(fields, Te; gamma_e = gamma_e, electron_model = electron_model)
     meta = Dict{String, Any}(
-        "Te" => Float64(Te), "electron_model" => electron_model,
-        "electron_mass" => Float64(electron_mass)
+        "Te" => Float64(Te), "gamma_e" => Float64(gamma_e),
+        "electron_model" => electron_model,
+        "electron_mass" => Float64(electron_mass),
+        "limiter_mode" => limiter_mode
     )
 
     return Simulation{FT, FTF, typeof(grid), typeof(basis), typeof(fields), typeof(pool), typeof(mgr), typeof(backend)}(
@@ -426,10 +434,12 @@ function step!(
         cfl = sim.cfl,
         n_sub = 5,
         apply_limiter = true,
+        limiter_mode = get(sim.metadata, "limiter_mode", :zhang_shu),
         boundary_cond = nothing,
         halo_begin = nothing,
         halo_wait = nothing,
         Te = get(sim.metadata, "Te", 0.0),
+        gamma_e = get(sim.metadata, "gamma_e", 5 / 3),
         electron_model = get(sim.metadata, "electron_model", :isothermal),
         electron_mass = get(sim.metadata, "electron_mass", 0.0),
         kwargs...
@@ -457,11 +467,13 @@ function step!(
                 dt = actual_dt,
                 n_sub = n_sub,
                 use_limiter = apply_limiter,
+                limiter_mode = limiter_mode,
                 bcs = boundary_cond,
                 halo_begin = halo_begin,
                 halo_wait = halo_wait,
                 timer = sim.timer,
                 Te = Te,
+                gamma_e = gamma_e,
                 electron_model = electron_model,
                 electron_mass = electron_mass,
                 work = sim.work,
@@ -473,11 +485,13 @@ function step!(
                 dt = actual_dt,
                 n_sub = n_sub,
                 use_limiter = apply_limiter,
+                limiter_mode = limiter_mode,
                 bcs = boundary_cond,
                 halo_begin = halo_begin,
                 halo_wait = halo_wait,
                 timer = sim.timer,
                 Te = Te,
+                gamma_e = gamma_e,
                 electron_model = electron_model,
                 electron_mass = electron_mass,
                 work = sim.work,
@@ -494,8 +508,10 @@ function step!(
                 halo_begin = halo_begin,
                 halo_wait = halo_wait,
                 use_limiter = apply_limiter,
+                limiter_mode = limiter_mode,
                 timer = sim.timer,
                 Te = Te,
+                gamma_e = gamma_e,
                 electron_model = electron_model,
                 electron_mass = electron_mass,
                 work = sim.work,
@@ -510,8 +526,10 @@ function step!(
                 halo_begin = halo_begin,
                 halo_wait = halo_wait,
                 use_limiter = apply_limiter,
+                limiter_mode = limiter_mode,
                 timer = sim.timer,
                 Te = Te,
+                gamma_e = gamma_e,
                 electron_model = electron_model,
                 electron_mass = electron_mass,
                 work = sim.work,
@@ -524,6 +542,7 @@ function step!(
                 sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
                 dt = actual_dt,
                 use_limiter = apply_limiter,
+                limiter_mode = limiter_mode,
                 timer = sim.timer,
                 Te = Te,
                 electron_model = electron_model,
@@ -536,6 +555,7 @@ function step!(
                 sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
                 dt = actual_dt,
                 use_limiter = apply_limiter,
+                limiter_mode = limiter_mode,
                 bc = boundary_cond,
                 timer = sim.timer,
                 Te = Te,
@@ -550,9 +570,11 @@ function step!(
                 dt = actual_dt,
                 n_sub = n_sub,
                 use_limiter = apply_limiter,
+                limiter_mode = limiter_mode,
                 bc = boundary_cond,
                 timer = sim.timer,
                 Te = Te,
+                gamma_e = gamma_e,
                 electron_model = electron_model,
                 electron_mass = electron_mass,
                 work = sim.work,
@@ -564,9 +586,11 @@ function step!(
                 dt = actual_dt,
                 n_sub = n_sub,
                 use_limiter = apply_limiter,
+                limiter_mode = limiter_mode,
                 bc = boundary_cond,
                 timer = sim.timer,
                 Te = Te,
+                gamma_e = gamma_e,
                 electron_model = electron_model,
                 electron_mass = electron_mass,
                 work = sim.work,
