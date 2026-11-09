@@ -81,16 +81,65 @@ and ignored the step-size difference.
 
 ## 3. Dynamic Block-Sparse Phase-Space Compression & Decoupled `(Px, Pv)` Velocity Basis
 
-For sparse kinetic distributions (such as solar wind foreshocks, electron beams, lunar wakes, and magnetic reconnection exhausts), dense velocity grids waste $>90\%$ of memory on near-zero tail regions ($f < 10^{-7}$).
+For sparse kinetic distributions (such as solar wind foreshocks, electron beams, lunar wakes, and magnetic reconnection exhausts), dense velocity grids waste $>90\%$ of memory on near-zero tail regions ($f < 10^{-7}$), and uniform $P^6$ 3D3V blocks require $4{,}096$ DOFs per block at $P = 4$.
 
-`VlasovDG.jl` provides dynamically adaptive block-sparse velocity grids across all three dimensions (`create_sparse_grid_1d3v`, `create_sparse_grid_2d3v`, `create_sparse_grid_3d3v`, or `Simulation(...; sparse = true)`):
-- **O(1) Flat Device Tables & Signed Neighbor Convention:** `block_coords` and `neighbors` are compact 2D device arrays using a signed neighbor convention (`nb > 0` active interior block, `nb == 0` vacuum trace `0`, `nb < 0` boundary ghost slot `-nb` in boundary-only `f_bc_*` face buffers).
-- **Dynamic Lifecycle (6D 12-Face Halo Activation):**
-  - `activate_halo_blocks!`: Dynamically activates adjacent blocks across both velocity faces (`±vx, ±vy, ±vz`) and spatial faces (`±x, ±y, ±z`) when boundary face flux exceeds $f_{\text{spawn}}$.
-  - `prune_empty_blocks!`: Automatically reclaims memory when block peak values drop below $f_{\text{prune}}$.
-- **Decoupled 3D3V Velocity Polynomial Degree (`Pv`):**
-  - In 3D3V, `Simulation(...; P = 4, Pv = 2, sparse = true)` decouples the velocity GLL node count $P_v \in \{2, 3, 4\}$ from the spatial GLL node count $P_x$, storing `(Pv, Pv, Pv, Px, Px, Px, max_blocks)`.
-  - Combining boundary-only ghost faces, 2-register `:lowstorage_rk2`, `Float32` phase-space storage (`FT = Float32, FTF = Float64`), 3D3V block sparsity ($4\text{--}8\%$ active blocks), and $P_v = 2$ or $P_v = 3$ reduces the memory footprint of a **$32^3 \times 8^3$ 3D3V simulation** from **$2{,}305\text{ GiB}$** (~550 GiB per register) down to **$2.80\text{--}18.67\text{ GiB}$ total** ($123\times\text{--}823\times$ reduction), fitting comfortably on a single workstation or 12 GB GPU (`test/test_3d3v_memory_phase17.jl`).
+`VlasovDG.jl` combines four orthogonal memory-reduction layers (`test/test_3d3v_memory_phase17.jl`):
+
+1. **Boundary-Only Ghost Buffers & Signed Neighbor Table (`M88`):**
+   - `f_bc_{x,y,z}_{left,right}` is allocated only for boundary blocks (`0` length on periodic axes without MPI exchange; `Ny * Nz * nvx * nvy * nvz` on non-periodic `x` faces, a $32\times$ reduction at $N = 32$).
+   - `pool.neighbors` uses a signed convention: `nb > 0` for active interior block `nb`, `nb == 0` for an inactive/vacuum neighbor (`zero(FT)`), and `nb < 0` for boundary/MPI ghost slot `k = -nb`.
+2. **Mixed-Precision Phase Space (`FT = Float32, FTF = Float64`):**
+   - Stores distribution registers (`pool.f`, `pool.f0`, `pool.f_bc_*`) in `Float32` while keeping electromagnetic fields (`Bx, By, Bz, Ex, Ey, Ez, psi`) and moment reductions (`n, ux, uy, uz`) in `Float64`.
+3. **1D3V / 2D3V / 3D3V Dynamic Block-Sparse Velocity Grids (`sparse = true`, `M89`):**
+   - Supported via `create_sparse_grid_1d3v`, `create_sparse_grid_2d3v`, `create_sparse_grid_3d3v`, or `Simulation(...; sparse = true)`.
+   - `activate_halo_blocks!`: Dynamically spawns adjacent blocks across both velocity faces (`±vx, ±vy, ±vz`) and spatial faces (`±x, ±y, ±z`, 10 faces in 2D3V and 12 faces in 3D3V) when face traces exceed $f_{\text{spawn}}$.
+   - `prune_empty_blocks!`: Reclaims blocks whose peak falls below $f_{\text{prune}}$ and compacts active blocks in lexicographic `(ix, iy, iz, ivx, ivy, ivz)` order.
+4. **Decoupled 3D3V Nodal GLL Velocity Degree (`Pv`, `M93`):**
+   - In 3D3V, `Simulation(...; P = 4, Pv = 3, sparse = true)` decouples the velocity GLL node count $P_v \in \{2, 3, 4\}$ from the spatial GLL node count $P_x = P$, storing `pool.f` with shape `(Pv, Pv, Pv, Px, Px, Px, max_blocks)`.
+   - Reduces per-block storage by $(4/3)^3 \approx 2.37\times$ at $P_v = 3$ ($1{,}728$ DOFs/block) and $(4/2)^3 = 8.0\times$ at $P_v = 2$ ($512$ DOFs/block, matching Gkeyll's $p_v = 1$ velocity order).
+
+### 3.1 $32^3 \times 8^3$ 3D3V Memory Scaling
+
+For a $32^3$ spatial $\times$ $8^3$ velocity block grid ($16{,}777{,}216$ total blocks):
+
+| Configuration | Precision & Stepper | Active Ratio | Total Memory (GiB) | Compression vs Baseline | Fits in 32 GB RAM / 12 GB GPU? |
+| :--- | :--- | ---: | ---: | ---: | :---: |
+| **0. Pre-Phase-17 Baseline (`f, f0, rhs` + 6D `f_bc_*`)** | `Float64`, `:ssprk3` | $100\%$ | **$2{,}305.12\text{ GiB}$** | $1.0\times$ | No / No |
+| **1. M88 Structural Fix Only (compact face `f_bc_*`)** | `Float32`, `:lowstorage_rk2` | $100\%$ | **$525.12\text{ GiB}$** | $4.4\times$ | No / No |
+| **2. M88 + M89 Block-Sparse `(Px=4, Pv=4)`** | `Float32`, `:lowstorage_rk2` | $8\%$ / $4\%$ | **$44.14\text{ GiB}$ / $22.07\text{ GiB}$** | $52.2\times$ / $104.4\times$ | At $4\%$ / No |
+| **3. M88 + M89 + Decoupled `(Px=4, Pv=3)`** | `Float32`, `:lowstorage_rk2` | $8\%$ / $4\%$ | **$18.67\text{ GiB}$ / $9.34\text{ GiB}$** | **$123.5\times$ / $246.9\times$** | **Yes / Yes (at $4\%$)** |
+| **4. M88 + M89 + Decoupled `(Px=4, Pv=2)`** | `Float32`, `:lowstorage_rk2` | $8\%$ / $4\%$ | **$5.59\text{ GiB}$ / $2.80\text{ GiB}$** | **$412.2\times$ / $824.4\times$** | **Yes / Yes** |
+
+### 3.2 Measured 3D3V Accuracy & Throughput (`M92` Benchmark Suite)
+
+Measured on a coupled 3D3V Circularly Polarized Alfvén Wave ($N_x=4, N_y=2, N_z=2, N_v=8^3$, 15 steps, $15.6\%$ active blocks [$1{,}280 / 8{,}192$ blocks], `:lowstorage_rk2`, `Float32` phase space / `Float64` fields) and a 3D3V Lunar Wake obstacle flow ($N_x=N_y=N_z=4, N_v=8^3$, 10 steps, $18.8\%$ active blocks [$6{,}144 / 32{,}768$ blocks]):
+
+| Configuration | DOFs / Block | Alfvén Wall Time (`ms/step`) | Speedup vs Dense | Mass Drift $|\Delta M|/M_0$ | Alfvén $\text{rel\_err}(B_y)$ | Lunar Wake $\text{rel\_err}(B_z)$ |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Dense `(Px=4, Pv=4)` Reference** | $4{,}096$ | $257.66\text{ ms}$ | $1.00\times$ | $1.29 \times 10^{-8}$ | $0.0$ | $0.0$ |
+| **Block-Sparse `(Px=4, Pv=4)`** | $4{,}096$ | **$33.41\text{ ms}$** | **$7.71\times$** | $2.75 \times 10^{-5}$ | $2.22 \times 10^{-5}$ | $1.53 \times 10^{-7}$ |
+| **Decoupled `(Px=4, Pv=3)` + Sparse** | $1{,}728$ | **$21.88\text{ ms}$** | **$11.78\times$** | $4.08 \times 10^{-5}$ | $1.26 \times 10^{-2}$ | $6.85 \times 10^{-4}$ |
+| **Decoupled `(Px=4, Pv=2)` + Sparse** | $512$ | **$7.95\text{ ms}$** | **$32.41\times$** | $1.23 \times 10^{-4}$ | $2.98 \times 10^{-2}$ | $3.92 \times 10^{-3}$ |
+
+### 3.3 Numerical & Physical Trade-Offs and Configuration Guidelines
+
+While **compact boundary buffers (`M88`)** have **zero numerical or physical cost** (bitwise identical to full-volume buffers), the other three levers introduce specific, tunable trade-offs:
+
+1. **Mixed Precision (`FT = Float32, FTF = Float64`):**
+   - **Trade-off:** Single-precision distribution storage sets a machine-epsilon floor of $\epsilon_{\text{f32}} \approx 1.19 \times 10^{-7}$, raising long-time periodic mass drift from $\sim 10^{-14}$ to $\sim 10^{-6}\text{--}10^{-5}$.
+   - **Physical impact:** Negligible for nonlinear space-plasma problems (shocks, wakes, magnetospheres, reconnection) where $\delta f / f_0 \sim 10^{-2}\text{--}1$, but unsuitable for tiny-amplitude linear wave/echo studies with $\delta f / f_0 \lesssim 10^{-6}$.
+2. **Dynamic Block Sparsity (`sparse = true`):**
+   - **Trade-off:** Blocks with $\max |f| < f_{\text{prune}}$ are dropped, truncating the extreme Maxwellian wings ($v \gtrsim 3.5\,v_{\text{th}}$) at the threshold level ($\sim 10^{-5}$ in mass and fourth-order moments). Specular conducting walls and Boris rotation use an $O(\log N_{\text{active}})$ binary search fallback (`_lookup_block_3d`) when `n_active < total_dense_blocks`.
+   - **Physical impact:** Tenuous suprathermal populations (such as diffuse foreshock beams with $n_{\text{beam}}/n_0 < f_{\text{spawn}}$) will be clipped unless $f_{\text{spawn}}$ and $f_{\text{prune}}$ are set below the beam density (e.g., $10^{-8}\text{--}10^{-7}$).
+3. **Decoupled Velocity Degree (`Pv < Px`):**
+   - **Trade-off (GLL Quadrature Exactness):** $P_v$-node Gauss–Lobatto–Legendre quadrature integrates polynomials exactly up to degree $2 P_v - 3$ (degree **5** for $P_v = 4$, degree **3** for $P_v = 3$, and degree **1** for $P_v = 2$). While discrete density $n = \int f\,d^3v$ is normalized to machine precision by `seed_maxwellian_blocks_3d!` and `InflowBoundary`, higher moments ($\mathbf{u}, \mathsf{P}$) incur quadrature errors when the thermal speed is narrower than a velocity block ($v_{\text{th}} \lesssim \Delta v$).
+   - **Trade-off (Velocity-Space Dissipation):** Lower velocity degree $p_v = P_v - 1$ increases upwind numerical dissipation across velocity-block faces, smoothing fine velocity-space filamentation (Landau phase mixing, sharp loss-cone boundaries, high cyclotron harmonics) unless $N_v$ is increased.
+
+| Physics Regime / Goal | Recommended Configuration | Memory at $32^3 \times 8^3$ | Rationale |
+| :--- | :--- | :--- | :--- |
+| **Linear dispersion, Landau damping, cyclotron resonances, fine velocity filamentation** | `P = 4, Pv = 4, sparse = true` (`Float64` or `Float32`) | $22\text{--}44\text{ GiB}$ (`Float32`) | Preserves full 4th-order ($p_v = 3$) velocity accuracy and degree-5 GLL quadrature while still achieving $50\times\text{--}100\times$ compression from `M88` + 3D3V block sparsity. |
+| **3D global magnetosphere, lunar wake, or bow shock on a workstation (balanced fidelity)** | `P = 4, Pv = 3, sparse = true, FT = Float32` | **$9.3\text{--}18.7\text{ GiB}$** | Retains quadratic ($p_v = 2$, Simpson-rule exactness) velocity profiles per block; captures magnetic field and wake profiles to $< 0.1\%\text{--}3\%$ at $12\times$ faster stepping. |
+| **Fast 3D exploratory runs or single 12 GB GPU memory budget** | `P = 4, Pv = 2, sparse = true, FT = Float32` (with $v_{\text{th}} \ge \Delta v$) | **$2.8\text{--}5.6\text{ GiB}$** | $412\times\text{--}824\times$ memory reduction and $32\times$ speedup; best when the thermal core spans $\ge 2$ velocity blocks per axis so linear ($p_v = 1$) elements resolve the core. |
 
 ---
 

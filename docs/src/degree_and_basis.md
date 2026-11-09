@@ -156,3 +156,22 @@ Practical guidance:
 
 Do not reach for `P = 5` to fix a resolution problem in velocity space — the velocity extents and
 element counts are almost always the cheaper lever.
+
+### 6.1 Decoupled 3D3V velocity degree (`Pv`)
+
+In 3D3V, the spatial node count `P` (`Px`) and velocity node count `Pv` can be chosen independently via the `Pv` keyword on `Simulation`, `create_dense_grid_3d3v`, and `create_sparse_grid_3d3v`:
+
+```julia
+sim = Simulation(
+    CPU();
+    dim = 3, Nx = 4, Ny = 4, Nz = 4, Nv = (6, 6, 6),
+    x_bounds = (-1.0, 1.0), y_bounds = (-1.0, 1.0), z_bounds = (-1.0, 1.0),
+    v_bounds = ((-4.0, 4.0), (-4.0, 4.0), (-4.0, 4.0)),
+    P = 4, Pv = 3, sparse = true, max_blocks = 4096,
+    FT = Float32, FTF = Float64, stepper = :lowstorage_rk2
+)
+size(sim.pool.f) == (3, 3, 3, 4, 4, 4, 4096)   # (Pv, Pv, Pv, Px, Px, Px, max_blocks)
+```
+
+- **Why decouple `(Px, Pv)`:** Keeping $P_x = 4$ preserves 4th-order spatial SBP-SAT field derivatives, Ohm's law, and immersed obstacle resolution, while lowering $P_v \in \{2, 3\}$ reduces phase-space memory and velocity work per block by $(4/P_v)^3$ ($2.37\times$ at $P_v = 3$, $8.0\times$ at $P_v = 2$).
+- **Quadrature & dissipation trade-off:** $P_v$-node GLL quadrature is exact up to polynomial degree $2 P_v - 3$ (degree 5 at $P_v = 4$, degree 3 at $P_v = 3$, degree 1 at $P_v = 2$). Use $P_v = 4$ for linear Landau/cyclotron resonance benchmarks, $P_v = 3$ for balanced 3D magnetospheric/wake production runs, and $P_v = 2$ for memory-constrained exploratory runs where the thermal spread spans $\ge 2$ velocity blocks ($\Delta v \le v_{\text{th}}$). See [Computational Performance & Benchmarking](performance.md) §3 for the full trade-off and memory scaling tables.
