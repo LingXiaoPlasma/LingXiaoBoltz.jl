@@ -207,5 +207,57 @@ using VlasovDG
         end
         curvilinear_spatial_advection_rhs_2d!(rhs_2d, f_2d, 1.0, 1.0, metric, basis64)
         @test maximum(abs, rhs_2d) > 0.05
+
+        # 4. Coupled curvilinear_vlasov_x_advection_2d! with inter-element upwind SAT fluxes
+        for P in (3, 4, 5)
+            basis_p = gll_basis(Val(P), Float64)
+            metric_p = compute_curvilinear_metric_2d(map_annular, Nx, Ny, basis_p)
+
+            f_const = fill(2.5, P, P, Nx, Ny)
+            rhs_const = zeros(Float64, P, P, Nx, Ny)
+            curvilinear_vlasov_x_advection_2d!(rhs_const, f_const, 1.2, -0.7, metric_p, basis_p)
+            @test maximum(abs, rhs_const) < 5.0e-12
+
+            # Place pulse in interior element (2, 2) so all 4 faces are conforming interior interfaces
+            f_pulse = zeros(Float64, P, P, Nx, Ny)
+            f_pulse[:, :, 2, 2] .= 1.0
+            rhs_pulse = zeros(Float64, P, P, Nx, Ny)
+            curvilinear_vlasov_x_advection_2d!(rhs_pulse, f_pulse, 1.0, 0.5, metric_p, basis_p)
+
+            w_p = basis_p.w
+            dM_dt = sum(
+                w_p[ax] * w_p[ay] * metric_p.J[ax, ay, ix, iy] * rhs_pulse[ax, ay, ix, iy]
+                    for iy in 1:Ny, ix in 1:Nx, ay in 1:P, ax in 1:P
+            )
+            @test abs(dM_dt) < 1.0e-13
+            @test maximum(abs, rhs_pulse[:, :, 3, 2]) > 0.01
+        end
+
+        # 5. Verify 6D PhaseSpacePool2D3V curvilinear_vlasov_x_advection_2d! matches 4D slice
+        #    on non-constant f (verifies +x/-x/+y/-y neighbor convention)
+        fill!(pool.f, 0.0)
+        for b in 1:mgr.n_active
+            ix = pool.block_coords[1, b]
+            iy = pool.block_coords[2, b]
+            if ix == 2 && iy == 2
+                pool.f[:, :, :, :, :, b] .= 1.0
+            end
+        end
+        curvilinear_vlasov_x_advection_2d!(pool, metric, basis64, grid, mgr)
+        for b in 1:mgr.n_active
+            ix = Int(pool.block_coords[1, b])
+            iy = Int(pool.block_coords[2, b])
+            ivx = Int(pool.block_coords[3, b])
+            ivy = Int(pool.block_coords[4, b])
+            if ivx == 1 && ivy == 1
+                vx_b1 = grid.vmin[1] + grid.dv[1] * (0.0 + (basis64.ξ[1] + 1.0) * 0.5)
+                vy_g1 = grid.vmin[2] + grid.dv[2] * (0.0 + (basis64.ξ[1] + 1.0) * 0.5)
+                f_slice = zeros(Float64, 4, 4, Nx, Ny)
+                f_slice[:, :, 2, 2] .= 1.0
+                rhs_slice = zeros(Float64, 4, 4, Nx, Ny)
+                curvilinear_vlasov_x_advection_2d!(rhs_slice, f_slice, vx_b1, vy_g1, metric, basis64)
+                @test isapprox(pool.rhs[1, 1, 1, :, :, b], rhs_slice[:, :, ix, iy]; atol = 1.0e-13)
+            end
+        end
     end
 end

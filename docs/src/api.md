@@ -127,9 +127,6 @@ Modules = [
     VlasovDG.SpatialAMR,
     VlasovDG.DistributedDomain,
     VlasovDG.Collisions,
-    VlasovDG.MultiSpecies,
-    VlasovDG.SciMLInterface,
-    VlasovDG.TrixiFieldBridge,
-    VlasovDG.TrixiMeshAdapter
+    VlasovDG.MultiSpecies
 ]
 ```

@@ -23,6 +23,7 @@ export AbstractCurvilinearMapping2D,
     verify_gcl_metric_invariants_2d,
     verify_gcl_metric_invariants_3d,
     curvilinear_spatial_advection_rhs_2d!,
+    curvilinear_vlasov_x_advection_2d!,
     verify_freestream_curvilinear_2d
 
 # ==============================================================================
@@ -632,6 +633,243 @@ function curvilinear_spatial_advection_rhs_2d!(
         mgr::BlockManager
     ) where {FT}
     return curvilinear_spatial_advection_rhs_2d!(pool, metrics, basis, grid, mgr.n_active)
+end
+
+"""
+    curvilinear_vlasov_x_advection_2d!(rhs::AbstractArray{FT, 4}, f_arr::AbstractArray{FT, 4},
+                                       vx::Real, vy::Real, metrics::CurvilinearMetric2D{FT},
+                                       basis::GLLBasis; periodic::NTuple{2, Bool} = (true, true)) where FT
+
+Evaluate the full 2D curvilinear spatial advection RHS (volume divergence + inter-element
+upwind SAT surface fluxes) for a 4D spatial slice `f_arr[ax, ay, ix, iy]` at velocity `(vx, vy)`:
+- Preserves uniform free-stream states `f ≡ C` to machine precision (`< 1e-14`) under the
+  discrete Geometric Conservation Law (GCL).
+- Conserves total Jacobian-weighted mass `∑ w_ax w_ay J f` to machine precision on periodic domains.
+- Propagates advected waves across curvilinear element interfaces via upwind numerical fluxes.
+"""
+function curvilinear_vlasov_x_advection_2d!(
+        rhs::AbstractArray{FT, 4},
+        f_arr::AbstractArray{FT, 4},
+        vx::Real,
+        vy::Real,
+        metrics::CurvilinearMetric2D{FT},
+        basis::GLLBasis;
+        periodic::NTuple{2, Bool} = (true, true)
+    ) where {FT}
+    P = length(basis.ξ)
+    Nx, Ny = metrics.Nx, metrics.Ny
+    D = basis.D
+    w = basis.w
+    vx_ft = FT(vx)
+    vy_ft = FT(vy)
+
+    F_xi = zeros(FT, P, P)
+    F_eta = zeros(FT, P, P)
+
+    @inbounds for iy in 1:Ny, ix in 1:Nx
+        # 1. Volume divergence in conservative contravariant form
+        for ay in 1:P, ax in 1:P
+            ju_xi = metrics.Ja_xi_1[ax, ay, ix, iy] * vx_ft + metrics.Ja_xi_2[ax, ay, ix, iy] * vy_ft
+            ju_eta = metrics.Ja_eta_1[ax, ay, ix, iy] * vx_ft + metrics.Ja_eta_2[ax, ay, ix, iy] * vy_ft
+            f_val = f_arr[ax, ay, ix, iy]
+            F_xi[ax, ay] = ju_xi * f_val
+            F_eta[ax, ay] = ju_eta * f_val
+        end
+
+        for ay in 1:P, ax in 1:P
+            dF_xi = zero(FT)
+            dF_eta = zero(FT)
+            for m in 1:P
+                dF_xi += FT(D[ax, m]) * F_xi[m, ay]
+                dF_eta += FT(D[ay, m]) * F_eta[ax, m]
+            end
+            rhs[ax, ay, ix, iy] = -metrics.inv_J[ax, ay, ix, iy] * (dF_xi + dF_eta)
+        end
+
+        # 2. Inter-element upwind SAT surface penalties along xi (ax = 1 and ax = P)
+        ix_L = ix > 1 ? ix - 1 : (periodic[1] ? Nx : 0)
+        ix_R = ix < Nx ? ix + 1 : (periodic[1] ? 1 : 0)
+
+        for ay in 1:P
+            if ix_L > 0
+                ju_xi_L = metrics.Ja_xi_1[1, ay, ix, iy] * vx_ft + metrics.Ja_xi_2[1, ay, ix, iy] * vy_ft
+                f_minus = f_arr[P, ay, ix_L, iy]
+                f_plus = f_arr[1, ay, ix, iy]
+                f_int = ju_xi_L * f_plus
+                f_star = FT(0.5) * ju_xi_L * (f_minus + f_plus) + FT(0.5) * abs(ju_xi_L) * (f_minus - f_plus)
+                rhs[1, ay, ix, iy] += metrics.inv_J[1, ay, ix, iy] * (f_star - f_int) / FT(w[1])
+            end
+
+            if ix_R > 0
+                ju_xi_R = metrics.Ja_xi_1[P, ay, ix, iy] * vx_ft + metrics.Ja_xi_2[P, ay, ix, iy] * vy_ft
+                f_minus = f_arr[P, ay, ix, iy]
+                f_plus = f_arr[1, ay, ix_R, iy]
+                f_int = ju_xi_R * f_minus
+                f_star = FT(0.5) * ju_xi_R * (f_minus + f_plus) + FT(0.5) * abs(ju_xi_R) * (f_minus - f_plus)
+                rhs[P, ay, ix, iy] -= metrics.inv_J[P, ay, ix, iy] * (f_star - f_int) / FT(w[P])
+            end
+        end
+
+        # 3. Inter-element upwind SAT surface penalties along eta (ay = 1 and ay = P)
+        iy_D = iy > 1 ? iy - 1 : (periodic[2] ? Ny : 0)
+        iy_U = iy < Ny ? iy + 1 : (periodic[2] ? 1 : 0)
+
+        for ax in 1:P
+            if iy_D > 0
+                ju_eta_D = metrics.Ja_eta_1[ax, 1, ix, iy] * vx_ft + metrics.Ja_eta_2[ax, 1, ix, iy] * vy_ft
+                f_minus = f_arr[ax, P, ix, iy_D]
+                f_plus = f_arr[ax, 1, ix, iy]
+                f_int = ju_eta_D * f_plus
+                f_star = FT(0.5) * ju_eta_D * (f_minus + f_plus) + FT(0.5) * abs(ju_eta_D) * (f_minus - f_plus)
+                rhs[ax, 1, ix, iy] += metrics.inv_J[ax, 1, ix, iy] * (f_star - f_int) / FT(w[1])
+            end
+
+            if iy_U > 0
+                ju_eta_U = metrics.Ja_eta_1[ax, P, ix, iy] * vx_ft + metrics.Ja_eta_2[ax, P, ix, iy] * vy_ft
+                f_minus = f_arr[ax, P, ix, iy]
+                f_plus = f_arr[ax, 1, ix, iy_U]
+                f_int = ju_eta_U * f_minus
+                f_star = FT(0.5) * ju_eta_U * (f_minus + f_plus) + FT(0.5) * abs(ju_eta_U) * (f_minus - f_plus)
+                rhs[ax, P, ix, iy] -= metrics.inv_J[ax, P, ix, iy] * (f_star - f_int) / FT(w[P])
+            end
+        end
+    end
+
+    return rhs
+end
+
+"""
+    curvilinear_vlasov_x_advection_2d!(rhs::AbstractArray{FT, 6}, f_arr::AbstractArray{FT, 6},
+                                       block_coords::AbstractMatrix{<:Integer},
+                                       neighbors::AbstractMatrix{<:Integer},
+                                       metrics::CurvilinearMetric2D{FT},
+                                       basis::GLLBasis, grid::PhaseGrid2D3V{FT},
+                                       n_active::Integer) where FT
+
+Evaluate the coupled 2D3V curvilinear spatial advection RHS (volume divergence +
+inter-element upwind SAT surface fluxes using `neighbors[1:4, b]` for `+x, -x, +y, -y`)
+over active velocity blocks `1:n_active`.
+"""
+function curvilinear_vlasov_x_advection_2d!(
+        rhs::AbstractArray{FT, 6},
+        f_arr::AbstractArray{FT, 6},
+        block_coords::AbstractMatrix{<:Integer},
+        neighbors::AbstractMatrix{<:Integer},
+        metrics::CurvilinearMetric2D{FT},
+        basis::GLLBasis,
+        grid::PhaseGrid2D3V{FT},
+        n_active::Integer
+    ) where {FT}
+    P = length(basis.ξ)
+    D = basis.D
+    w = basis.w
+    ξ = basis.ξ
+
+    fill!(rhs, zero(FT))
+
+    F_xi = zeros(FT, P, P)
+    F_eta = zeros(FT, P, P)
+
+    @inbounds for b in 1:n_active
+        ix = Int(block_coords[1, b])
+        iy = Int(block_coords[2, b])
+        ivx = Int(block_coords[3, b])
+        ivy = Int(block_coords[4, b])
+
+        # Grids2D stores +x in row 1, -x in row 2, +y in row 3, -y in row 4
+        nb_xR = Int(neighbors[1, b])
+        nb_xL = Int(neighbors[2, b])
+        nb_yU = Int(neighbors[3, b])
+        nb_yD = Int(neighbors[4, b])
+
+        for δ in 1:P, γ in 1:P, β in 1:P
+            vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
+            vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
+
+            for ay in 1:P, ax in 1:P
+                ju_xi = metrics.Ja_xi_1[ax, ay, ix, iy] * vx + metrics.Ja_xi_2[ax, ay, ix, iy] * vy
+                ju_eta = metrics.Ja_eta_1[ax, ay, ix, iy] * vx + metrics.Ja_eta_2[ax, ay, ix, iy] * vy
+                f_val = f_arr[β, γ, δ, ax, ay, b]
+                F_xi[ax, ay] = ju_xi * f_val
+                F_eta[ax, ay] = ju_eta * f_val
+            end
+
+            for ay in 1:P, ax in 1:P
+                dF_xi = zero(FT)
+                dF_eta = zero(FT)
+                for m in 1:P
+                    dF_xi += FT(D[ax, m]) * F_xi[m, ay]
+                    dF_eta += FT(D[ay, m]) * F_eta[ax, m]
+                end
+                rhs[β, γ, δ, ax, ay, b] = -metrics.inv_J[ax, ay, ix, iy] * (dF_xi + dF_eta)
+            end
+
+            # Inter-element xi faces
+            for ay in 1:P
+                if nb_xL > 0
+                    ju_xi_L = metrics.Ja_xi_1[1, ay, ix, iy] * vx + metrics.Ja_xi_2[1, ay, ix, iy] * vy
+                    f_minus = f_arr[β, γ, δ, P, ay, nb_xL]
+                    f_plus = f_arr[β, γ, δ, 1, ay, b]
+                    f_int = ju_xi_L * f_plus
+                    f_star = FT(0.5) * ju_xi_L * (f_minus + f_plus) + FT(0.5) * abs(ju_xi_L) * (f_minus - f_plus)
+                    rhs[β, γ, δ, 1, ay, b] += metrics.inv_J[1, ay, ix, iy] * (f_star - f_int) / FT(w[1])
+                end
+
+                if nb_xR > 0
+                    ju_xi_R = metrics.Ja_xi_1[P, ay, ix, iy] * vx + metrics.Ja_xi_2[P, ay, ix, iy] * vy
+                    f_minus = f_arr[β, γ, δ, P, ay, b]
+                    f_plus = f_arr[β, γ, δ, 1, ay, nb_xR]
+                    f_int = ju_xi_R * f_minus
+                    f_star = FT(0.5) * ju_xi_R * (f_minus + f_plus) + FT(0.5) * abs(ju_xi_R) * (f_minus - f_plus)
+                    rhs[β, γ, δ, P, ay, b] -= metrics.inv_J[P, ay, ix, iy] * (f_star - f_int) / FT(w[P])
+                end
+            end
+
+            # Inter-element eta faces
+            for ax in 1:P
+                if nb_yD > 0
+                    ju_eta_D = metrics.Ja_eta_1[ax, 1, ix, iy] * vx + metrics.Ja_eta_2[ax, 1, ix, iy] * vy
+                    f_minus = f_arr[β, γ, δ, ax, P, nb_yD]
+                    f_plus = f_arr[β, γ, δ, ax, 1, b]
+                    f_int = ju_eta_D * f_plus
+                    f_star = FT(0.5) * ju_eta_D * (f_minus + f_plus) + FT(0.5) * abs(ju_eta_D) * (f_minus - f_plus)
+                    rhs[β, γ, δ, ax, 1, b] += metrics.inv_J[ax, 1, ix, iy] * (f_star - f_int) / FT(w[1])
+                end
+
+                if nb_yU > 0
+                    ju_eta_U = metrics.Ja_eta_1[ax, P, ix, iy] * vx + metrics.Ja_eta_2[ax, P, ix, iy] * vy
+                    f_minus = f_arr[β, γ, δ, ax, P, b]
+                    f_plus = f_arr[β, γ, δ, ax, 1, nb_yU]
+                    f_int = ju_eta_U * f_minus
+                    f_star = FT(0.5) * ju_eta_U * (f_minus + f_plus) + FT(0.5) * abs(ju_eta_U) * (f_minus - f_plus)
+                    rhs[β, γ, δ, ax, P, b] -= metrics.inv_J[ax, P, ix, iy] * (f_star - f_int) / FT(w[P])
+                end
+            end
+        end
+    end
+    return rhs
+end
+
+function curvilinear_vlasov_x_advection_2d!(
+        pool::PhaseSpacePool2D3V{<:AbstractArray{FT, 6}},
+        metrics::CurvilinearMetric2D{FT},
+        basis::GLLBasis,
+        grid::PhaseGrid2D3V{FT},
+        n_active::Integer
+    ) where {FT}
+    return curvilinear_vlasov_x_advection_2d!(
+        pool.rhs, pool.f, pool.block_coords, pool.neighbors, metrics, basis, grid, n_active
+    )
+end
+
+function curvilinear_vlasov_x_advection_2d!(
+        pool::PhaseSpacePool2D3V{<:AbstractArray{FT, 6}},
+        metrics::CurvilinearMetric2D{FT},
+        basis::GLLBasis,
+        grid::PhaseGrid2D3V{FT},
+        mgr::BlockManager
+    ) where {FT}
+    return curvilinear_vlasov_x_advection_2d!(pool, metrics, basis, grid, mgr.n_active)
 end
 
 """
