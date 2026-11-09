@@ -921,7 +921,7 @@ _hs_copy_all!(hs, ::Val{Dst}, ::Val{Src}) where {Dst, Src} =
 # Shu–Osher SSP-RK3.  Stages 2 and 3 write `pool.rhs` (the update must not run in
 # place) and copy back, because every hook reads `pool.f`.
 function _hs_vlasov_flow!(::Val{:ssprk3}, hs, moments!, Δt::FT) where {FT}
-    foreach(h -> copyto!(h.pool.f0, h.pool.f), hs)
+    _hs_copy_all!(hs, Val(:f0), Val(:f))
     _hs_vlasov_stage!(hs, moments!, Val(:f), Val(:f0), Val(:f0), one(FT), zero(FT), Δt)
     _hs_limit_all!(hs, Val(:f))
     _hs_vlasov_stage!(hs, moments!, Val(:rhs), Val(:f), Val(:f0), FT(0.75), FT(0.25), FT(0.25) * Δt)
@@ -935,12 +935,12 @@ end
 
 # Two-register SSP-RK2 (Heun): only `pool.f` and `pool.f0` are touched.
 function _hs_vlasov_flow!(::Val{:lowstorage_rk2}, hs, moments!, Δt::FT) where {FT}
-    foreach(h -> copyto!(h.pool.f0, h.pool.f), hs)
+    _hs_copy_all!(hs, Val(:f0), Val(:f))
     _hs_vlasov_stage!(hs, moments!, Val(:f), Val(:f0), Val(:f0), one(FT), zero(FT), Δt)
     _hs_limit_all!(hs, Val(:f))
     _hs_vlasov_stage!(hs, moments!, Val(:f0), Val(:f), Val(:f0), FT(0.5), FT(0.5), FT(0.5) * Δt)
     _hs_limit_all!(hs, Val(:f0))
-    foreach(h -> copyto!(h.pool.f, h.pool.f0), hs)
+    _hs_copy_all!(hs, Val(:f), Val(:f0))
     return nothing
 end
 

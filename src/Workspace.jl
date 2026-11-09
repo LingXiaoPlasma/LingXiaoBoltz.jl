@@ -132,8 +132,9 @@ function collision_workspace!(work::StepWorkspace{FT}, pool, n_active::Integer) 
     B = work.coll_bufs
     if R === nothing || size(R) != dims
         R = similar(pool.f, dims)
-        B = (similar(pool.f, dims), similar(pool.f, dims), similar(pool.f, dims))
         work.R_raw = R
+    end
+    if B === nothing || size(B[1]) != size(pool.f)
         B = (similar(pool.f), similar(pool.f), similar(pool.f))
         work.coll_bufs = B
     end

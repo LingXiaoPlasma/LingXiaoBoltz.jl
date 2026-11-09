@@ -547,6 +547,19 @@ function create_ghost_exchange(
     # blocks touching a face are exchanged, so each buffer is sized by that count rather
     # than by every block in the pool.
     blocks = _face_block_lists(pool, dim)
+    if dim == 3
+        neigh_h = Array(pool.neighbors)
+        changed = false
+        for i in 1:6
+            nbr[i] >= 0 || continue
+            dir = isodd(i) ? i + 1 : i - 1
+            for (k, b) in enumerate(blocks[i])
+                neigh_h[dir, b] = -Int32(k)
+                changed = true
+            end
+        end
+        changed && copyto!(pool.neighbors, neigh_h)
+    end
     mk(nf) = zeros(eltype(f), ntuple(_ -> P, 3 + dim - 1)..., nf)
     send = [mk(length(blocks[i])) for i in 1:(2 * dim)]
     recv = [mk(length(blocks[i])) for i in 1:(2 * dim)]
@@ -600,18 +613,20 @@ neighbour (`nbr == -1`) keeps whatever the physical boundary conditions produced
 """
 function unpack_ghost_elements!(pool, ex::GhostExchange)
     planes = _ghost_planes(Val(ex.dim), pool)
+    n_pool_blocks = size(pool.f, ndims(pool.f))
     for i in 1:(2 * ex.dim)
         (ex.nbr[i] >= 0 && !isempty(ex.blocks[i])) || continue
         dst = planes[i]
         src = ex.recv[i]
         nd_dst = ndims(dst)
         nd_src = ndims(src)
+        compact = size(dst, nd_dst) < n_pool_blocks || ex.dim == 3
         # Slot k of the buffer holds the sender's k-th boundary block, so it belongs in this
-        # rank's k-th boundary block.  Using the absolute block number instead is only right
-        # when the subdomain is one element deep, where the two orderings coincide - which is
-        # why the defect was invisible to every existing test.
+        # rank's k-th boundary block. For compact 3D3V boundary-only ghost buffers, `dst` is
+        # indexed directly by slot `k`.
         for (k, b) in enumerate(ex.blocks[i])
-            copyto!(selectdim(dst, nd_dst, b), selectdim(src, nd_src, k))
+            dst_idx = compact ? k : b
+            copyto!(selectdim(dst, nd_dst, dst_idx), selectdim(src, nd_src, k))
         end
     end
     return nothing

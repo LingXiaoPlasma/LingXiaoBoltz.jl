@@ -11,7 +11,7 @@ using ..Grids2D: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V,
     create_dense_grid_2d3v
 using ..Grids3D: PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V,
     create_dense_grid_3d3v
-using ..BlockSparse: create_sparse_grid_1d3v
+using ..BlockSparse: create_sparse_grid_1d3v, create_sparse_grid_2d3v, create_sparse_grid_3d3v
 using ..TimeIntegration: ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, ssp_rk2_lowstorage_hybrid_step!,
     ssp_rk2_lowstorage_poisson_step!, compute_vlasov_dt,
     ssp_rk3_hybrid_step_2d!, ssp_rk2_lowstorage_hybrid_step_2d!,
@@ -182,6 +182,7 @@ function Simulation(
         periodic_z::Bool = true,
         periodic_v::Bool = false,
         P::Int = 4,
+        Pv::Int = P,
         Te::Real = 0.0,
         electron_model::Symbol = :isothermal,
         electron_mass::Real = 0.0,
@@ -217,29 +218,64 @@ function Simulation(
             actual_yb = (y0, y0 + actual_Ny * dy_g)
             actual_zb = (z0, z0 + actual_Nz * dz_g)
         end
-        res = create_dense_grid_3d3v(
-            backend;
-            Nx = Nx,
-            Ny = actual_Ny,
-            Nz = actual_Nz,
-            Nv = Nv,
-            x_bounds = actual_xb,
-            y_bounds = actual_yb,
-            z_bounds = actual_zb,
-            v_bounds = v_bounds,
-            FT = FT,
-            FTF = FTF,
-            qm = qm,
-            ch = ch,
-            cp = cp,
-            periodic_x = periodic_x,
-            periodic_y = periodic_y,
-            periodic_z = periodic_z,
-            periodic_v = periodic_v,
-            low_storage = low_storage,
-            P = P,
-            electron_model = electron_model
-        )
+        if sparse
+            nvx, nvy, nvz = Nv isa Integer ? (Int(Nv), Int(Nv), Int(Nv)) : (Int(Nv[1]), Int(Nv[2]), Int(Nv[3]))
+            total_dense = Nx * actual_Ny * actual_Nz * nvx * nvy * nvz
+            m_blocks = max_blocks === nothing ?
+                min(total_dense, max(Nx * actual_Ny * actual_Nz * max_blocks_factor, 32)) : Int(max_blocks)
+            init_blocks = initial_blocks === nothing ? NTuple{6, Int}[] : initial_blocks
+            res = create_sparse_grid_3d3v(
+                backend;
+                Nx = Nx,
+                Ny = actual_Ny,
+                Nz = actual_Nz,
+                Nv = Nv,
+                x_bounds = actual_xb,
+                y_bounds = actual_yb,
+                z_bounds = actual_zb,
+                v_bounds = v_bounds,
+                max_blocks = m_blocks,
+                initial_blocks = init_blocks,
+                FT = FT,
+                FTF = FTF,
+                qm = qm,
+                ch = ch,
+                cp = cp,
+                periodic_x = periodic_x,
+                periodic_y = periodic_y,
+                periodic_z = periodic_z,
+                periodic_v = periodic_v,
+                low_storage = low_storage,
+                P = P,
+                Pv = Pv,
+                electron_model = electron_model
+            )
+        else
+            res = create_dense_grid_3d3v(
+                backend;
+                Nx = Nx,
+                Ny = actual_Ny,
+                Nz = actual_Nz,
+                Nv = Nv,
+                x_bounds = actual_xb,
+                y_bounds = actual_yb,
+                z_bounds = actual_zb,
+                v_bounds = v_bounds,
+                FT = FT,
+                FTF = FTF,
+                qm = qm,
+                ch = ch,
+                cp = cp,
+                periodic_x = periodic_x,
+                periodic_y = periodic_y,
+                periodic_z = periodic_z,
+                periodic_v = periodic_v,
+                low_storage = low_storage,
+                P = P,
+                Pv = Pv,
+                electron_model = electron_model
+            )
+        end
         grid, pool, fields, mgr = res.grid, res.pool, res.fields, res.mgr
     elseif actual_dim == 2 && amr
         actual_Ny = Ny === nothing ? Nx : Ny
@@ -275,26 +311,56 @@ function Simulation(
     elseif actual_dim == 2
         actual_Ny = Ny === nothing ? Nx : Ny
         actual_yb = y_bounds === nothing ? x_bounds : y_bounds
-        res = create_dense_grid_2d3v(
-            backend;
-            Nx = Nx,
-            Ny = actual_Ny,
-            Nv = Nv,
-            x_bounds = x_bounds,
-            y_bounds = actual_yb,
-            v_bounds = v_bounds,
-            FT = FT,
-            FTF = FTF,
-            qm = qm,
-            ch = ch,
-            cp = cp,
-            periodic_x = periodic_x,
-            periodic_y = periodic_y,
-            periodic_v = periodic_v,
-            low_storage = low_storage,
-            P = P,
-            electron_model = electron_model
-        )
+        if sparse
+            nvx, nvy, nvz = Nv isa Integer ? (Int(Nv), Int(Nv), Int(Nv)) : (Int(Nv[1]), Int(Nv[2]), Int(Nv[3]))
+            total_dense = Nx * actual_Ny * nvx * nvy * nvz
+            m_blocks = max_blocks === nothing ?
+                min(total_dense, max(Nx * actual_Ny * max_blocks_factor, 32)) : Int(max_blocks)
+            init_blocks = initial_blocks === nothing ? NTuple{5, Int}[] : initial_blocks
+            res = create_sparse_grid_2d3v(
+                backend;
+                Nx = Nx,
+                Ny = actual_Ny,
+                Nv = Nv,
+                x_bounds = x_bounds,
+                y_bounds = actual_yb,
+                v_bounds = v_bounds,
+                max_blocks = m_blocks,
+                initial_blocks = init_blocks,
+                FT = FT,
+                FTF = FTF,
+                qm = qm,
+                ch = ch,
+                cp = cp,
+                periodic_x = periodic_x,
+                periodic_y = periodic_y,
+                periodic_v = periodic_v,
+                low_storage = low_storage,
+                P = P,
+                electron_model = electron_model
+            )
+        else
+            res = create_dense_grid_2d3v(
+                backend;
+                Nx = Nx,
+                Ny = actual_Ny,
+                Nv = Nv,
+                x_bounds = x_bounds,
+                y_bounds = actual_yb,
+                v_bounds = v_bounds,
+                FT = FT,
+                FTF = FTF,
+                qm = qm,
+                ch = ch,
+                cp = cp,
+                periodic_x = periodic_x,
+                periodic_y = periodic_y,
+                periodic_v = periodic_v,
+                low_storage = low_storage,
+                P = P,
+                electron_model = electron_model
+            )
+        end
         grid, pool, fields, mgr = res.grid, res.pool, res.fields, res.mgr
     elseif sparse
         nvx, nvy, nvz = Nv isa Integer ? (Nv, Nv, Nv) : Nv

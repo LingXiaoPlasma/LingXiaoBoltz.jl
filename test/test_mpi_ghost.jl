@@ -175,31 +175,30 @@ end
     unpack_ghost_elements!(poola, exa)
     unpack_ghost_elements!(poolb, exb)
 
-    # Only the packed (boundary) slots carry data: A's high face lands at the slots of A's
-    # high blocks inside the flat buffer, and B's low face at the slots of B's low blocks.
-    # Interior ghost entries are not part of the contract.
+    # Only the packed (boundary) slots carry data: A's high face lands at slot `k` of B's
+    # compact low-face buffer, and B's low face at slot `k` of A's compact high-face buffer.
     for (k, b) in enumerate(exb.blocks[1]), β in 1:4, γ in 1:4, δ in 1:4, ay in 1:4, az in 1:4
-        @test poolb.f_bc_x_left[β, γ, δ, ay, az, b] ==
+        @test poolb.f_bc_x_left[β, γ, δ, ay, az, k] ==
             poola.f[β, γ, δ, 4, ay, az, exa.blocks[2][k]]
     end
     for (k, b) in enumerate(exa.blocks[2]), β in 1:4, γ in 1:4, δ in 1:4, ay in 1:4, az in 1:4
-        @test poola.f_bc_x_right[β, γ, δ, ay, az, b] ==
+        @test poola.f_bc_x_right[β, γ, δ, ay, az, k] ==
             poolb.f[β, γ, δ, 1, ay, az, exb.blocks[1][k]]
     end
     for (k, b) in enumerate(exb.blocks[3]), β in 1:4, γ in 1:4, δ in 1:4, ax in 1:4, az in 1:4
-        @test poolb.f_bc_y_left[β, γ, δ, ax, az, b] ==
+        @test poolb.f_bc_y_left[β, γ, δ, ax, az, k] ==
             poola.f[β, γ, δ, ax, 4, az, exa.blocks[4][k]]
     end
     for (k, b) in enumerate(exa.blocks[4]), β in 1:4, γ in 1:4, δ in 1:4, ax in 1:4, az in 1:4
-        @test poola.f_bc_y_right[β, γ, δ, ax, az, b] ==
+        @test poola.f_bc_y_right[β, γ, δ, ax, az, k] ==
             poolb.f[β, γ, δ, ax, 1, az, exb.blocks[3][k]]
     end
     for (k, b) in enumerate(exb.blocks[5]), β in 1:4, γ in 1:4, δ in 1:4, ax in 1:4, ay in 1:4
-        @test poolb.f_bc_z_left[β, γ, δ, ax, ay, b] ==
+        @test poolb.f_bc_z_left[β, γ, δ, ax, ay, k] ==
             poola.f[β, γ, δ, ax, ay, 4, exa.blocks[6][k]]
     end
     for (k, b) in enumerate(exa.blocks[6]), β in 1:4, γ in 1:4, δ in 1:4, ax in 1:4, ay in 1:4
-        @test poola.f_bc_z_right[β, γ, δ, ax, ay, b] ==
+        @test poola.f_bc_z_right[β, γ, δ, ax, ay, k] ==
             poolb.f[β, γ, δ, ax, ay, 1, exb.blocks[5][k]]
     end
 end
@@ -249,7 +248,7 @@ end
         # written and are not part of the contract.
         for (k, b) in enumerate(ex.blocks[1]),
             β in 1:4, γ in 1:4, δ in 1:4, ay in 1:4, az in 1:4
-            @test pool.f_bc_x_left[β, γ, δ, ay, az, b] ==
+            @test pool.f_bc_x_left[β, γ, δ, ay, az, k] ==
                 pool.f[β, γ, δ, 4, ay, az, ex.blocks[2][k]]
         end
     elseif GHOST_HAS_MPI && GHOST_NRANKS in (2, 4)

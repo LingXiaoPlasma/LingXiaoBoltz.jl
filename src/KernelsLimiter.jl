@@ -261,9 +261,94 @@ macro _limiter_3d_kernels(P)
                 cpu_limiter_3d!(f_array, basis, n_active, FT(eps_tiny))
                 return nothing
             end
+            Pv = size(f_array, 1)
+            if Pv != $P
+                return zhang_shu_limiter_3d!(f_array, basis, gll_basis(Val(Pv), FT), n_active; eps_tiny = eps_tiny)
+            end
             backend = get_backend(f_array)
             kernel! = $(kname)(backend, ($P, $P, $P, $P))
             kernel!(f_array, basis, n_active, FT(eps_tiny); ndrange = ($P, $P, $P, $P * n_active))
+            return nothing
+        end
+    end)
+end
+
+macro _limiter_3d_pair_kernels(P, Pv)
+    (P isa Integer && Pv isa Integer) || error("@_limiter_3d_pair_kernels requires integer literals")
+    kname = Symbol("zhang_shu_limiter_3d_kernel_", P, "_", Pv)
+    inv_norm = 1.0 / (2.0^6)
+    return esc(quote
+        @kernel unsafe_indices = true function $(kname)(
+                f,
+                @Const(basis::GLLBasis{$P, FT}),
+                @Const(basis_v::GLLBasis{$Pv, FT}),
+                n_active::Int,
+                eps_tiny::FT
+            ) where {FT}
+            β, γ, δ, α_x = @index(Local, NTuple)
+            b = @index(Group, Linear)
+
+            w = basis.w
+            wv = basis_v.w
+            w_spatial_x = w[α_x]
+            w_vel = wv[β] * wv[γ] * wv[δ]
+
+            sh_w = @localmem FT ($Pv, $Pv, $Pv, $P)
+            sh_min = @localmem FT ($Pv, $Pv, $Pv, $P)
+
+            sum_yz = zero(FT)
+            min_yz = f[β, γ, δ, α_x, 1, 1, b]
+            for α_z in 1:$P, α_y in 1:$P
+                val = f[β, γ, δ, α_x, α_y, α_z, b]
+                sum_yz += val * (w_vel * w_spatial_x * w[α_y] * w[α_z])
+                min_yz = min(min_yz, val)
+            end
+
+            sh_w[β, γ, δ, α_x] = sum_yz
+            sh_min[β, γ, δ, α_x] = min_yz
+            @synchronize
+
+            if β == 1 && γ == 1 && δ == 1 && α_x == 1
+                sum_total = zero(FT)
+                f_min = sh_min[1, 1, 1, 1]
+                for a in 1:$P, d in 1:$Pv, c in 1:$Pv, r in 1:$Pv
+                    sum_total += sh_w[r, c, d, a]
+                    f_min = min(f_min, sh_min[r, c, d, a])
+                end
+                f_bar = sum_total * FT($inv_norm)
+
+                theta = one(FT)
+                if f_min < zero(FT) && f_bar > zero(FT)
+                    theta = min(one(FT), f_bar / (f_bar - f_min + eps_tiny))
+                elseif f_bar <= zero(FT)
+                    theta = zero(FT)
+                end
+
+                sh_w[1, 1, 1, 1] = theta
+                sh_w[1, 1, 1, 2] = f_bar
+            end
+            @synchronize
+
+            theta = sh_w[1, 1, 1, 1]
+            f_bar = sh_w[1, 1, 1, 2]
+
+            for α_z in 1:$P, α_y in 1:$P
+                val = f[β, γ, δ, α_x, α_y, α_z, b]
+                f[β, γ, δ, α_x, α_y, α_z, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
+            end
+        end
+
+        function zhang_shu_limiter_3d!(
+                f_array::AbstractArray{FT, 7}, basis::GLLBasis{$P, FT}, basis_v::GLLBasis{$Pv, FT},
+                n_active::Int; eps_tiny::Real = 1.0e-10
+            ) where {FT}
+            if _use_native_cpu(f_array)
+                cpu_limiter_3d!(f_array, basis, n_active, FT(eps_tiny), basis_v)
+                return nothing
+            end
+            backend = get_backend(f_array)
+            kernel! = $(kname)(backend, ($Pv, $Pv, $Pv, $P))
+            kernel!(f_array, basis, basis_v, n_active, FT(eps_tiny); ndrange = ($Pv, $Pv, $Pv, $P * n_active))
             return nothing
         end
     end)
@@ -283,6 +368,13 @@ end
 @_limiter_3d_kernels 3
 @_limiter_3d_kernels 4
 @_limiter_3d_kernels 5
+
+@_limiter_3d_pair_kernels 3 2
+@_limiter_3d_pair_kernels 4 2
+@_limiter_3d_pair_kernels 4 3
+@_limiter_3d_pair_kernels 5 2
+@_limiter_3d_pair_kernels 5 3
+@_limiter_3d_pair_kernels 5 4
 
 const zhang_shu_limiter_kernel! = zhang_shu_limiter_kernel_4
 const zhang_shu_limiter_2d_kernel! = zhang_shu_limiter_2d_kernel_4

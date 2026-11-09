@@ -16,7 +16,7 @@ module FieldKernels
 
 using KernelAbstractions
 using Atomix
-using ..BasisGLL: GLLBasis
+using ..BasisGLL: GLLBasis, gll_basis
 
 export sbp_derivative_device!, ohm_device_1d!, ohm_device_nd!, require_host_closure,
     require_host_arrays, moments_device!, subcycle_device!, foreach_node!
@@ -252,17 +252,17 @@ end
 
 @kernel function _moments_kernel!(
         n, nux, nuy, nuz, @Const(f), @Const(block_coords),
-        basis::GLLBasis{P, FT}, vmin, dv, vol_factor::FT, ::Val{ND}
-    ) where {P, FT, ND}
+        basis::GLLBasis{P, FT}, basis_v::GLLBasis{Pv, FT}, vmin, dv, vol_factor::FT, ::Val{ND}
+    ) where {P, Pv, FT, ND}
     s, b = @index(Global, NTuple)
     @inbounds begin
         FTF = eltype(n)
         sn = ntuple(d -> ((s - 1) ÷ P^(d - 1)) % P + 1, Val(ND))       # spatial node
         se = ntuple(d -> Int(block_coords[d, b]), Val(ND))            # spatial element
         ivx = block_coords[ND + 1, b]; ivy = block_coords[ND + 2, b]; ivz = block_coords[ND + 3, b]
-        ξ = basis.ξ; w = basis.w
+        ξ = basis_v.ξ; w = basis_v.w
         s0 = zero(FT); s1x = zero(FT); s1y = zero(FT); s1z = zero(FT)
-        for δ in 1:P, γ in 1:P, β in 1:P
+        for δ in 1:Pv, γ in 1:Pv, β in 1:Pv
             vx = vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
             vy = vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
             vz = vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
@@ -286,8 +286,10 @@ Accumulate the zeroth and first velocity moments of the first `n_active` blocks 
 function moments_device!(n, nux, nuy, nuz, f, block_coords, basis::GLLBasis{P, FT}, grid, vol_factor, n_active::Int, nd::Val{ND}) where {P, FT, ND}
     n_active == 0 && return nothing
     backend = get_backend(f)
+    Pv = size(f, 1)
+    basis_v = Pv == P ? basis : gll_basis(Val(Pv), FT)
     _moments_kernel!(backend)(
-        n, nux, nuy, nuz, f, block_coords, basis, grid.vmin, grid.dv, FT(vol_factor), nd;
+        n, nux, nuy, nuz, f, block_coords, basis, basis_v, grid.vmin, grid.dv, FT(vol_factor), nd;
         ndrange = (P^ND, n_active)
     )
     return nothing

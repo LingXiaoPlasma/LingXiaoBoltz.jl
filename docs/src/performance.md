@@ -79,16 +79,18 @@ and ignored the step-size difference.
 
 ---
 
-## 3. Dynamic Block-Sparse Phase-Space Compression
+## 3. Dynamic Block-Sparse Phase-Space Compression & Decoupled `(Px, Pv)` Velocity Basis
 
-For sparse kinetic distributions (such as solar wind foreshocks, electron beams, and magnetic reconnection exhausts), dense velocity grids waste $>90\%$ of memory on near-zero tail regions ($f < 10^{-7}$).
+For sparse kinetic distributions (such as solar wind foreshocks, electron beams, lunar wakes, and magnetic reconnection exhausts), dense velocity grids waste $>90\%$ of memory on near-zero tail regions ($f < 10^{-7}$).
 
-`VlasovDG.jl` provides dynamically adaptive block-sparse velocity grids (`create_sparse_grid_1d3v`):
-- **O(1) Flat Device Tables:** `block_coords` and `neighbors` are compact 1D/2D device arrays.
-- **Dynamic Lifecycle:**
-  - `activate_halo_blocks!`: Dynamically activates velocity blocks when boundary flux exceeds $f_{\text{spawn}}$.
-  - `prune_empty_blocks!`: Automatically reclaims memory when peak values drop below $f_{\text{prune}}$.
-- **Compression Ratio:** Delivers **$>500\times$ memory reduction** for concentrated beam and shock problems without loss of distribution tail fidelity.
+`VlasovDG.jl` provides dynamically adaptive block-sparse velocity grids across all three dimensions (`create_sparse_grid_1d3v`, `create_sparse_grid_2d3v`, `create_sparse_grid_3d3v`, or `Simulation(...; sparse = true)`):
+- **O(1) Flat Device Tables & Signed Neighbor Convention:** `block_coords` and `neighbors` are compact 2D device arrays using a signed neighbor convention (`nb > 0` active interior block, `nb == 0` vacuum trace `0`, `nb < 0` boundary ghost slot `-nb` in boundary-only `f_bc_*` face buffers).
+- **Dynamic Lifecycle (6D 12-Face Halo Activation):**
+  - `activate_halo_blocks!`: Dynamically activates adjacent blocks across both velocity faces (`±vx, ±vy, ±vz`) and spatial faces (`±x, ±y, ±z`) when boundary face flux exceeds $f_{\text{spawn}}$.
+  - `prune_empty_blocks!`: Automatically reclaims memory when block peak values drop below $f_{\text{prune}}$.
+- **Decoupled 3D3V Velocity Polynomial Degree (`Pv`):**
+  - In 3D3V, `Simulation(...; P = 4, Pv = 2, sparse = true)` decouples the velocity GLL node count $P_v \in \{2, 3, 4\}$ from the spatial GLL node count $P_x$, storing `(Pv, Pv, Pv, Px, Px, Px, max_blocks)`.
+  - Combining boundary-only ghost faces, 2-register `:lowstorage_rk2`, `Float32` phase-space storage (`FT = Float32, FTF = Float64`), 3D3V block sparsity ($4\text{--}8\%$ active blocks), and $P_v = 2$ or $P_v = 3$ reduces the memory footprint of a **$32^3 \times 8^3$ 3D3V simulation** from **$2{,}305\text{ GiB}$** (~550 GiB per register) down to **$2.80\text{--}18.67\text{ GiB}$ total** ($123\times\text{--}823\times$ reduction), fitting comfortably on a single workstation or 12 GB GPU (`test/test_3d3v_memory_phase17.jl`).
 
 ---
 

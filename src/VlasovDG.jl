@@ -141,10 +141,14 @@ export VelocityShells, classify_velocity_shells,
 include("BlockSparse.jl")
 using .BlockSparse
 export create_sparse_grid_1d3v,
+    create_sparse_grid_2d3v,
+    create_sparse_grid_3d3v,
     activate_halo_blocks!,
     prune_empty_blocks!,
     reorder_and_compact_blocks!,
-    get_active_block_ratio
+    get_active_block_ratio,
+    seed_maxwellian_blocks_2d!,
+    seed_maxwellian_blocks_3d!
 
 include("IO.jl")
 using .IO
