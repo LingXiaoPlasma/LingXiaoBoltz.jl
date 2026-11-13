@@ -118,16 +118,16 @@ Nothing downstream is allowed to assume four nodes. The parameter propagates thr
 At `P = 4` every one of these reproduces the pre-parameterisation result bitwise; that is what
 `test/reference_fingerprints.jl` guards.
 
-## 5. What is still `P = 4`
+## 5. Degree-parametric coverage caveats
 
-Two honest exceptions, both visible in the [Support Matrix](support_matrix.md) §1:
+One honest caveat, visible in the [Support Matrix](support_matrix.md) §1:
 
-- **Multi-species.** `compute_multispecies_moments_*!` and `step_multispecies_*!` are annotated
-  `basis::GLLBasis4{FT}` (`src/MultiSpecies.jl`), so a multi-species run is `P = 4` only.
-- **IMEX and curvilinear** are parametric but tested at `P = 3,4,5` only — there is no `P = 2`
-  coverage, and no order-of-accuracy gate for either.
+- **IMEX and curvilinear** are parametric in `P` (`GLLBasis{P}`), and are exercised at `P = 3, 4, 5`
+  only — there is no `P = 2` coverage, and no order-of-accuracy gate for either.
 
-Everything else in §4 is exercised at every supported degree by `test/test_degree_simulation.jl`.
+Everything else in §4 is exercised across supported degrees by `test/test_degree_simulation.jl`, and
+multi-species entry points (`src/physics/MultiSpecies.jl`) are parametric in `P` and tested at `P = 2, 3, 4, 5`
+in `test/test_multispecies_3d.jl`.
 
 ## 6. Choosing a degree
 

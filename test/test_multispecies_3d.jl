@@ -222,3 +222,105 @@ end
     @test all(isfinite, state.pools[2].f)
     @test all(isfinite, fields.uy)
 end
+
+@testset "Degree-parametric multi-species (P = 2, 3, 5)" begin
+    function fill_maxwell_deg!(pool, grid, basis, P, ND, n0, u, θ)
+        coords = Array(pool.block_coords)
+        ξ = basis.ξ
+        norm_M = n0 / (2π * θ)^1.5
+        vrow = ND + 1
+        sp_ranges = ntuple(_ -> 1:P, ND)
+        for b in 1:size(pool.f, ndims(pool.f))
+            ivx, ivy, ivz = coords[vrow, b], coords[vrow + 1, b], coords[vrow + 2, b]
+            for sp_idx in CartesianIndices(sp_ranges)
+                for δ in 1:P, γ in 1:P, β in 1:P
+                    vx = grid.vmin[1] + grid.dv[1] * (ivx - 1 + (ξ[β] + 1) * 0.5)
+                    vy = grid.vmin[2] + grid.dv[2] * (ivy - 1 + (ξ[γ] + 1) * 0.5)
+                    vz = grid.vmin[3] + grid.dv[3] * (ivz - 1 + (ξ[δ] + 1) * 0.5)
+                    d2 = (vx - u[1])^2 + (vy - u[2])^2 + (vz - u[3])^2
+                    pool.f[β, γ, δ, Tuple(sp_idx)..., b] = norm_M * exp(-d2 / (2θ))
+                end
+            end
+        end
+        return nothing
+    end
+
+    for P in (2, 3, 5)
+        basis = gll_basis(Val(P), Float64)
+        species = [SPEC_A, SPEC_B]
+        op = CoulombCollisionOperator(lnΛ = 10.0, nu_scale = 0.05)
+
+        # 1D3V
+        g1, pa1, f1, ma1 = create_dense_grid_1d3v(
+            CPU(); Nx = 2, Nv = (4, 4, 4), P = P, FT = Float64, FTF = Float64,
+            x_bounds = (0.0, 1.0), v_bounds = ((-6.0, 6.0), (-6.0, 6.0), (-6.0, 6.0))
+        )
+        _, pb1, _, mb1 = create_dense_grid_1d3v(
+            CPU(); Nx = 2, Nv = (4, 4, 4), P = P, FT = Float64, FTF = Float64,
+            x_bounds = (0.0, 1.0), v_bounds = ((-6.0, 6.0), (-6.0, 6.0), (-6.0, 6.0)),
+            qm = SPEC_B.qm
+        )
+        fill_maxwell_deg!(pa1, g1, basis, P, 1, 1.0, (0.2, 0.0, 0.0), 0.35)
+        fill_maxwell_deg!(pb1, g1, basis, P, 1, 0.5, (0.0, 0.2, 0.0), 0.4)
+        fa1 = allocate_fields_1d(CPU(), 2; P = P)
+        fb1 = allocate_fields_1d(CPU(), 2; P = P)
+        st1 = MultiSpeciesState1D(species, [pa1, pb1], [ma1, mb1], [fa1.n, fb1.n], [fa1.ux, fb1.ux], [fa1.uy, fb1.uy], [fa1.uz, fb1.uz])
+        ws1 = create_multispecies_workspace(f1)
+        m1_0 = [compute_total_mass(p, basis, g1, m) for (p, m) in zip(st1.pools, st1.mgrs)]
+        step_multispecies_1d!(st1, f1, basis, g1, 1.0e-3; N_sub_fields = 2, ws = ws1, use_limiter = false)
+        m1_1 = [compute_total_mass(p, basis, g1, m) for (p, m) in zip(st1.pools, st1.mgrs)]
+        @test isapprox(m1_1[1], m1_0[1]; rtol = 1.0e-10)
+        @test isapprox(m1_1[2], m1_0[2]; rtol = 1.0e-10)
+        @test all(isfinite, f1.n)
+        strang_coulomb_step_1d!(st1, f1, basis, g1, 1.0e-5; op = op, N_sub_fields = 2)
+        @test all(isfinite, st1.pools[1].f)
+
+        # 2D3V (6-arg legacy constructor)
+        g2, pa2, f2, ma2 = create_dense_grid_2d3v(
+            CPU(); Nx = 2, Ny = 2, Nv = (3, 3, 3), P = P, FT = Float64, FTF = Float64,
+            x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), v_bounds = ((-5.0, 5.0), (-5.0, 5.0), (-5.0, 5.0))
+        )
+        _, pb2, _, _ = create_dense_grid_2d3v(
+            CPU(); Nx = 2, Ny = 2, Nv = (3, 3, 3), P = P, FT = Float64, FTF = Float64,
+            x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), v_bounds = ((-5.0, 5.0), (-5.0, 5.0), (-5.0, 5.0)),
+            qm = SPEC_B.qm
+        )
+        fill_maxwell_deg!(pa2, g2, basis, P, 2, 1.0, (0.2, 0.0, 0.0), 0.35)
+        fill_maxwell_deg!(pb2, g2, basis, P, 2, 0.5, (0.0, 0.2, 0.0), 0.4)
+        fa2 = allocate_fields_2d(CPU(), 2, 2; P = P)
+        fb2 = allocate_fields_2d(CPU(), 2, 2; P = P)
+        st2 = MultiSpeciesState2D(species, [pa2, pb2], [fa2.n, fb2.n], [fa2.ux, fb2.ux], [fa2.uy, fb2.uy], [fa2.uz, fb2.uz])
+        ws2 = create_multispecies_workspace(f2)
+        m2_0 = [compute_total_mass(p, basis, g2, size(p.f, 6)) for p in st2.pools]
+        step_multispecies_2d!(st2, f2, basis, g2, 1.0e-3; N_sub_fields = 2, ws = ws2, use_limiter = false)
+        m2_1 = [compute_total_mass(p, basis, g2, size(p.f, 6)) for p in st2.pools]
+        @test isapprox(m2_1[1], m2_0[1]; rtol = 1.0e-10)
+        @test isapprox(m2_1[2], m2_0[2]; rtol = 1.0e-10)
+        @test all(isfinite, f2.n)
+
+        # 3D3V
+        g3, pa3, f3, ma3 = create_dense_grid_3d3v(
+            CPU(); Nx = 2, Ny = 2, Nz = 2, Nv = (2, 2, 2), P = P, FT = Float64, FTF = Float64,
+            x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), z_bounds = (0.0, 1.0),
+            v_bounds = ((-5.0, 5.0), (-5.0, 5.0), (-5.0, 5.0))
+        )
+        _, pb3, _, mb3 = create_dense_grid_3d3v(
+            CPU(); Nx = 2, Ny = 2, Nz = 2, Nv = (2, 2, 2), P = P, FT = Float64, FTF = Float64,
+            x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), z_bounds = (0.0, 1.0),
+            v_bounds = ((-5.0, 5.0), (-5.0, 5.0), (-5.0, 5.0)),
+            qm = SPEC_B.qm
+        )
+        fill_maxwell_deg!(pa3, g3, basis, P, 3, 1.0, (0.2, 0.0, 0.0), 0.35)
+        fill_maxwell_deg!(pb3, g3, basis, P, 3, 0.5, (0.0, 0.2, 0.0), 0.4)
+        fa3 = allocate_fields_3d(CPU(), 2, 2, 2; P = P)
+        fb3 = allocate_fields_3d(CPU(), 2, 2, 2; P = P)
+        st3 = MultiSpeciesState3D(species, [pa3, pb3], [ma3, mb3], [fa3.n, fb3.n], [fa3.ux, fb3.ux], [fa3.uy, fb3.uy], [fa3.uz, fb3.uz])
+        ws3 = create_multispecies_workspace(f3)
+        m3_0 = [compute_total_mass(p, basis, g3, m) for (p, m) in zip(st3.pools, st3.mgrs)]
+        step_multispecies_3d!(st3, f3, basis, g3, 1.0e-3; N_sub_fields = 2, ws = ws3, use_limiter = false)
+        m3_1 = [compute_total_mass(p, basis, g3, m) for (p, m) in zip(st3.pools, st3.mgrs)]
+        @test isapprox(m3_1[1], m3_0[1]; rtol = 1.0e-10)
+        @test isapprox(m3_1[2], m3_0[2]; rtol = 1.0e-10)
+        @test all(isfinite, f3.n)
+    end
+end

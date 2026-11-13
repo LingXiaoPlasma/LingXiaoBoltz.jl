@@ -257,6 +257,36 @@ end
         @test all(isfinite, sim3.fields.Pe_par)
         @test minimum(sim3.fields.Pe_par) >= 0.0
     end
+
+    @testset "CGL zero-allocation with StepWorkspace" begin
+        function _cgl_allocs(sim)
+            compute_ohm_electric_field_2d!(
+                sim.fields, sim.basis, sim.grid.dx_inv, sim.grid.dy_inv;
+                Te = 0.5, electron_model = :cgl, work = sim.work
+            )
+            advance_electron_pressure_cgl!(
+                sim.fields, sim.basis, sim.grid, 1.0e-5;
+                n_sub = 2, periodic = true, work = sim.work
+            )
+            a_ohm = @allocated compute_ohm_electric_field_2d!(
+                sim.fields, sim.basis, sim.grid.dx_inv, sim.grid.dy_inv;
+                Te = 0.5, electron_model = :cgl, work = sim.work
+            )
+            a_adv = @allocated advance_electron_pressure_cgl!(
+                sim.fields, sim.basis, sim.grid, 1.0e-5;
+                n_sub = 2, periodic = true, work = sim.work
+            )
+            return (a_ohm, a_adv)
+        end
+        sim2 = Simulation(
+            CPU(); dim = 2, Nx = 4, Ny = 4, Nv = (2, 2, 2),
+            x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0),
+            Te = 0.5, electron_model = :cgl
+        )
+        a_ohm, a_adv = _cgl_allocs(sim2)
+        @test a_ohm == 0
+        @test a_adv == 0
+    end
 end
 
 # ==============================================================================

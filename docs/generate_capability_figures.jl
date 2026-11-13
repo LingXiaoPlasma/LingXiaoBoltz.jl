@@ -111,7 +111,7 @@ end
 # 5. Curvilinear GCL — physical GLL meshes + metric & free-stream residuals
 # ---------------------------------------------------------------------------
 emit!("fig_curvilinear_gcl", "verify_gcl_metric_invariants_2d + verify_freestream_curvilinear_2d for P = 3, 4, 5",
-    ["src/Curvilinear.jl"]) do
+    ["src/numerics/Curvilinear.jl"]) do
     Ps = [3, 4, 5]
     annulus_map = AnnularSectorMapping2D(r_min = 1.0, r_max = 4.0, theta_min = 0.0, theta_max = 0.5π)
     sheath_map = ConformalSheathMapping2D(R_obs = 1.0, R_outer = 4.0, alpha = 2.5, theta_min = -0.5π, theta_max = 0.5π)

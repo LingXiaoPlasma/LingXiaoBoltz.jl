@@ -1,0 +1,184 @@
+module Workspace
+
+using KernelAbstractions
+using ..Grids: HybridFields1D, PhaseSpacePool1D3V
+using ..Grids: HybridFields2D, PhaseSpacePool2D3V
+using ..Grids: HybridFields3D, PhaseSpacePool3D3V
+
+export StepWorkspace, create_step_workspace, empty_step_workspace, collision_workspace!,
+    inertia_workspace!, cgl_workspace!, validate_electron_model, refresh_adiabatic_pressure!
+
+"""
+    validate_electron_model(model::Symbol)
+
+Check that `model` names a supported electron-pressure closure.
+
+Supported models are `:isothermal` (default, `Pe = n Te`), `:adiabatic` (`Pe = Te n^gamma_e`),
+`:pe` (differentiate the `fields.Pe` array), `:cgl` (double-adiabatic tensor `Pe_par`/`Pe_perp`)
+and `:inertial` (isothermal pressure plus the `(m_e/n) ∂_t J` electron-inertia correction).
+"""
+@inline function validate_electron_model(model::Symbol)
+    model in (:isothermal, :adiabatic, :pe, :cgl, :inertial) && return nothing
+    throw(ArgumentError("unknown electron_model = :$model (use :isothermal, :adiabatic, :pe, :cgl or :inertial)"))
+end
+
+"""
+    refresh_adiabatic_pressure!(fields, Te::Real, gamma_e::Real = 5/3)
+
+Fill `fields.Pe` with the barotropic adiabatic electron closure `P_e = T_e * n^gamma_e`.
+Valid on both host and device arrays.
+"""
+function refresh_adiabatic_pressure!(fields, Te::Real, gamma_e::Real = 5 / 3)
+    FTF = eltype(fields.Pe)
+    if Te <= 0
+        fill!(fields.Pe, zero(FTF))
+        return fields
+    end
+    te = FTF(Te)
+    ge = FTF(gamma_e)
+    @. fields.Pe = te * max(fields.n, zero(FTF))^ge
+    return fields
+end
+
+"""
+    StepWorkspace{FT, A, F}
+
+Pre-allocated scratch storage owned by a [`Simulation`](@ref) and threaded through the
+time steppers and field solvers.  Every buffer that used to be created with `similar`/`copy`
+inside the per-step hot path lives here, so that one `step!` performs no field-sized heap
+allocation.
+
+Field-sized buffers (element type `A`) are grouped as
+
+- `B_tot`: total magnetic field used by the Ohm solver when a background field is split off,
+- `B_old`: snapshots of `(Bx, By, Bz, psi)` for the time steppers' convex combinations,
+- `B_sub`: the same snapshots for the Faraday subcyclers.  They must be separate from
+  `B_old`: a stepper keeps the step-start field in `B_old` across a subcycler call,
+- `dRHS`: Faraday/GLM right-hand sides `(dBx, dBy, dBz, dpsi)`,
+- `d_dx`, `d_dy`, `d_dz` plus `d_extra`: twelve SBP derivative scratch slots.  The Ohm and
+  Faraday solvers are evaluated sequentially, so they share this pool.
+
+`R_raw` (the collision projection target, shaped like `pool.f`) is allocated lazily by
+[`collision_workspace!`](@ref) because it is as large as the distribution function itself.
+"""
+mutable struct StepWorkspace{FT, A, F}
+    B_tot::NTuple{3, A}
+    B_old::NTuple{4, A}
+    B_sub::NTuple{4, A}
+    dRHS::NTuple{4, A}
+    d_dx::A
+    d_dy::A
+    d_dz::A
+    # 12 shared SBP derivative slots; 1-9 are used by the isothermal Faraday/GLM/Ohm
+    # kernels, 10-12 are reserved for the CGL pressure-tensor divergence.
+    d_extra::NTuple{12, A}
+    R_raw::Union{Nothing, F}
+    coll_bufs::Union{Nothing, NTuple{3, F}}
+    A_solve::Union{Nothing, Matrix{FT}}
+    J_prev::Union{Nothing, NTuple{3, A}}   # current density at the previous sub-step (inertia)
+    cgl_pdiv::Union{Nothing, NTuple{3, A}} # CGL pressure-divergence scratch (Ppx, Ppy, Ppz)
+end
+
+_work_proto(fields::HybridFields1D) = fields.By
+_work_proto(fields::HybridFields2D) = fields.Bx
+_work_proto(fields::HybridFields3D) = fields.Bx
+
+"""
+    create_step_workspace(backend, fields, pool) -> StepWorkspace
+
+Allocate the workspace buffers for the discretisation described by `fields` and `pool`.
+Allocates on `backend`, i.e. device arrays when `fields` holds device arrays.
+"""
+function create_step_workspace(backend, fields, pool)
+    FT = eltype(pool.f)
+    proto = _work_proto(fields)
+    make() = similar(proto)
+
+    return StepWorkspace{FT, typeof(proto), typeof(pool.f)}(
+        (make(), make(), make()),
+        (make(), make(), make(), make()),
+        (make(), make(), make(), make()),
+        (make(), make(), make(), make()),
+        make(), make(), make(),
+        ntuple(_ -> make(), 12),
+        nothing, nothing,
+        nothing, nothing, nothing
+    )
+end
+
+"""
+    empty_step_workspace(FT) -> StepWorkspace
+
+Workspace with empty buffers, used by code paths (e.g. spatial AMR) that never touch the
+dense-grid scratch storage.
+"""
+function empty_step_workspace(FT::Type = Float64)
+    e = Vector{FT}()
+    return StepWorkspace{FT, Vector{FT}, Array{FT, 5}}(
+        (e, e, e), (e, e, e, e), (e, e, e, e), (e, e, e, e),
+        e, e, e, ntuple(_ -> e, 12), nothing, nothing, nothing, nothing, nothing
+    )
+end
+
+"""
+    cgl_workspace!(work::StepWorkspace, fields) -> (Ppx, Ppy, Ppz)
+
+Return the three divergence buffers used by the CGL pressure closure, allocating them
+lazily on first use so non-CGL simulations pay zero memory overhead.
+"""
+function cgl_workspace!(work::StepWorkspace, fields)
+    proto = _work_proto(fields)
+    pdiv = work.cgl_pdiv
+    if pdiv === nothing || size(pdiv[1]) != size(proto)
+        pdiv = (similar(proto), similar(proto), similar(proto))
+        work.cgl_pdiv = pdiv
+    end
+    return pdiv
+end
+
+"""
+    inertia_workspace!(work::StepWorkspace, fields) -> (Jx, Jy, Jz)
+
+Return the three current-density buffers used by the electron-inertia term
+`E_inertia = (m_e/n) ∂_t J`, allocating them on first use.
+"""
+function inertia_workspace!(work::StepWorkspace{FT}, fields) where {FT}
+    J = work.J_prev
+    if J === nothing || size(J[1]) != size(fields.By)
+        J = (similar(fields.By), similar(fields.By), similar(fields.By))
+        for j in J
+            fill!(j, zero(FT))
+        end
+        work.J_prev = J
+    end
+    return J
+end
+
+"""
+    collision_workspace!(work::StepWorkspace, pool, n_active) -> (R_raw, k1, k2, f_orig, A_solve)
+
+Return the collision buffers, allocating them on first use (and reallocating when the number
+of active blocks changes).  The buffers are host arrays with the same layout as `pool.f`
+restricted to `n_active` blocks, matching the host-side collision driver.
+"""
+function collision_workspace!(work::StepWorkspace{FT}, pool, n_active::Integer) where {FT}
+    dims = (size(pool.f)[1:(ndims(pool.f) - 1)]..., Int(n_active))
+    R = work.R_raw
+    B = work.coll_bufs
+    if R === nothing || size(R) != dims
+        R = similar(pool.f, dims)
+        work.R_raw = R
+    end
+    if B === nothing || size(B[1]) != size(pool.f)
+        B = (similar(pool.f), similar(pool.f), similar(pool.f))
+        work.coll_bufs = B
+    end
+    A = work.A_solve
+    if A === nothing
+        A = Matrix{FT}(undef, 5, 5)
+        work.A_solve = A
+    end
+    return R, B[1], B[2], B[3], A
+end
+
+end # module Workspace

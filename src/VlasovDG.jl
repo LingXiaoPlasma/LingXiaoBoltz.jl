@@ -1,6 +1,8 @@
 module VlasovDG
 
-include("Normalization.jl")
+include("core/TimerUtils.jl")
+
+include("core/Normalization.jl")
 using .Normalization
 export HybridUnits, to_normalized_velocity, to_si_velocity,
     to_normalized_length, to_si_length,
@@ -9,99 +11,86 @@ export HybridUnits, to_normalized_velocity, to_si_velocity,
     to_normalized_E, to_si_E,
     to_normalized_density, to_si_density
 
-include("BasisGLL.jl")
+include("core/BasisGLL.jl")
 using .BasisGLL
 export GLLBasis, GLLBasis4, gll_basis, gll_basis4
 
-include("Grids.jl")
+include("core/Grids.jl")
 using .Grids
-export PhaseGrid1D3V, HybridFields1D, PhaseSpacePool1D3V, BlockManager,
-    create_dense_grid_1d3v, allocate_fields_1d
-
-include("Grids2D.jl")
-using .Grids2D
-export PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V,
-    create_dense_grid_2d3v, allocate_fields_2d
-
-include("Grids3D.jl")
-using .Grids3D
-export PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V,
+const Grids2D = Grids
+const Grids3D = Grids
+export PhaseGrid, HybridFields, PhaseSpacePool,
+    PhaseGrid1D3V, HybridFields1D, PhaseSpacePool1D3V, BlockManager,
+    create_dense_grid_1d3v, allocate_fields_1d,
+    PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V,
+    create_dense_grid_2d3v, allocate_fields_2d,
+    PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V,
     create_dense_grid_3d3v, allocate_fields_3d
 
-include("Workspace.jl")
+include("core/Workspace.jl")
 using .Workspace
-export StepWorkspace, create_step_workspace, collision_workspace!
+export StepWorkspace, create_step_workspace, collision_workspace!, cgl_workspace!
 
-include("BackendServices.jl")
+include("core/BackendServices.jl")
 using .BackendServices
 export device_workspace, pinned_buffer, stage_to_host!, device_synchronize, device_kind
 
 # Native CPU element loops; imported by the kernel modules below for host arrays.
-include("KernelsVlasovCPU.jl")
+include("kernels/KernelsVlasovCPU.jl")
 
 # Barrier-free device kernels for the field operators and the moment reduction (host arrays
 # keep the field solvers' loops and the native CPU moments).
-include("FieldKernels.jl")
+include("fields/FieldKernels.jl")
 
-include("KernelsVlasov.jl")
+include("kernels/KernelsVlasov.jl")
 using .KernelsVlasov
 export vlasov_dg_rhs!, vlasov_dg_rhs_kernel!, vlasov_dg_stage_update!
 
-include("KernelsVlasov2D.jl")
+include("kernels/KernelsVlasov2D.jl")
 using .KernelsVlasov2D
 export vlasov_dg_rhs_2d!, vlasov_dg_rhs_2d_kernel!,
     vlasov_dg_stage_update_2d!, vlasov_dg_stage_update_2d_kernel!
 
-include("KernelsVlasov3D.jl")
+include("kernels/KernelsVlasov3D.jl")
 using .KernelsVlasov3D
 export vlasov_dg_rhs_3d!, vlasov_dg_rhs_3d_kernel!,
     vlasov_dg_stage_update_3d!, vlasov_dg_stage_update_3d_kernel!
 
-include("KernelsLimiter.jl")
+include("kernels/KernelsLimiter.jl")
 using .KernelsLimiter
 export zhang_shu_limiter!, zhang_shu_limiter_kernel!,
     zhang_shu_limiter_2d!, zhang_shu_limiter_2d_kernel!,
     zhang_shu_limiter_3d!, zhang_shu_limiter_3d_kernel!,
     subcell_limiter!, subcell_limiter_2d!, subcell_limiter_3d!
 
-include("KernelsMoments.jl")
+include("kernels/KernelsMoments.jl")
 using .KernelsMoments
-export compute_moments!
+const KernelsMoments2D = KernelsMoments
+const KernelsMoments3D = KernelsMoments
+export compute_moments!, compute_moments_2d!, compute_moments_3d!
 
-include("KernelsMoments2D.jl")
-using .KernelsMoments2D
-export compute_moments_2d!
-
-include("KernelsMoments3D.jl")
-using .KernelsMoments3D
-export compute_moments_3d!
-
-include("FieldSolver.jl")
+include("fields/FieldSolver.jl")
 using .FieldSolver
+const FieldSolver2D = FieldSolver
+const FieldSolver3D = FieldSolver
 export solve_fields_subcycled!, compute_ohm_electric_field!, cgl_pressure_divergence_1d!,
     spatial_derivative_gll!, faraday_rhs!,
-    solve_poisson_1d!
-
-include("FieldSolver2D.jl")
-using .FieldSolver2D
-export spatial_derivative_gll_2d_x!, spatial_derivative_gll_2d_y!,
+    solve_poisson_1d!,
+    spatial_derivative_gll_2d_x!, spatial_derivative_gll_2d_y!,
     fill_current_density_2d!,
     compute_ohm_electric_field_2d!, cgl_pressure_divergence_2d!,
-    faraday_glm_rhs_2d!, solve_fields_subcycled_2d!
-
-include("FieldSolver3D.jl")
-using .FieldSolver3D
-export spatial_derivative_gll_3d_x!, spatial_derivative_gll_3d_y!, spatial_derivative_gll_3d_z!,
+    faraday_glm_rhs_2d!, solve_fields_subcycled_2d!,
+    spatial_derivative_gll_3d_x!, spatial_derivative_gll_3d_y!, spatial_derivative_gll_3d_z!,
     fill_current_density_3d!,
     compute_ohm_electric_field_3d!, cgl_pressure_divergence_3d!,
     faraday_glm_rhs_3d!, solve_fields_subcycled_3d!
 
-include("ElectronClosure.jl")
+include("fields/ElectronClosure.jl")
 using .ElectronClosure
 export initialize_electron_pressure!, refresh_adiabatic_pressure!,
     advance_electron_pressure_cgl!, cgl_pressure_available
 
-include("Boundaries.jl")
+include("physics/Boundaries.jl")
 using .Boundaries
 export BoundaryCondition1D, apply_boundary_conditions!,
     AbstractBoundaryCondition, PeriodicBoundary, OutflowBoundary,
@@ -110,20 +99,20 @@ export BoundaryCondition1D, apply_boundary_conditions!,
     apply_domain_boundaries_2d!, apply_domain_boundaries_2d_fields!,
     apply_domain_boundaries_3d!, apply_domain_boundaries_3d_fields!
 
-include("FieldSplitting.jl")
+include("fields/FieldSplitting.jl")
 using .FieldSplitting
 export AbstractBackgroundField, UniformBackgroundField, DipoleField, LineDipole2D,
     evaluate_background_field,
     fill_background_field_1d!, fill_background_field_2d!, fill_background_field_3d!
 
-include("Obstacles.jl")
+include("physics/Obstacles.jl")
 using .Obstacles
 export AbstractObstacle, SphericalObstacle, CylindricalObstacle, EllipsoidalObstacle,
     is_inside_obstacle, obstacle_distance, obstacle_normal,
     apply_obstacle_particles_2d!, apply_obstacle_fields_2d!,
     apply_obstacle_particles_3d!, apply_obstacle_fields_3d!
 
-include("TimeIntegration.jl")
+include("numerics/TimeIntegration.jl")
 using .TimeIntegration
 export ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, compute_vlasov_dt,
     ssp_rk2_lowstorage_vlasov_step!, ssp_rk2_lowstorage_hybrid_step!,
@@ -131,7 +120,7 @@ export ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, compute_vlasov_dt,
     ssp_rk3_hybrid_step_2d!, ssp_rk2_lowstorage_hybrid_step_2d!,
     ssp_rk3_hybrid_step_3d!, ssp_rk2_lowstorage_hybrid_step_3d!
 
-include("CFLAlleviation.jl")
+include("numerics/CFLAlleviation.jl")
 using .CFLAlleviation
 export VelocityShells, classify_velocity_shells,
     lts_vlasov_step_1d!, lts_hybrid_step_1d!,
@@ -140,7 +129,7 @@ export VelocityShells, classify_velocity_shells,
     boris_rotation_step_2d!, boris_strang_step_2d!,
     boris_rotation_step_3d!
 
-include("BlockSparse.jl")
+include("parallel/BlockSparse.jl")
 using .BlockSparse
 export create_sparse_grid_1d3v,
     create_sparse_grid_2d3v,
@@ -152,12 +141,12 @@ export create_sparse_grid_1d3v,
     seed_maxwellian_blocks_2d!,
     seed_maxwellian_blocks_3d!
 
-include("IO.jl")
+include("simulation/IO.jl")
 using .IO
 export save_checkpoint, load_checkpoint, write_vtk_fields, write_vtk_vdf,
     load_vtk_fields, load_vtk_vdf, VTKFieldData, VTKVDFData
 
-include("SpatialAMR.jl")
+include("numerics/SpatialAMR.jl")
 using .SpatialAMR
 export MortarProjection4, compute_mortar_projection,
     project_coarse_to_fine, restrict_fine_to_coarse,
@@ -170,17 +159,17 @@ export MortarProjection4, compute_mortar_projection,
     refine_amr_element!, coarsen_amr_element!,
     adapt_grid!, step_amr_fields!
 
-include("Simulation.jl")
+include("simulation/Simulation.jl")
 using .SimulationModule
 export Simulation, step!, run_simulation!,
     AbstractCallback, VTKCallback, SummaryCallback,
     reset_timer!, print_timer
 
-include("AdaptiveTimeStepping.jl")
+include("numerics/AdaptiveTimeStepping.jl")
 using .AdaptiveTimeStepping
 export PIDTimeStepController, compute_pid_dt, reset_controller!, step_adaptive!
 
-include("Diagnostics.jl")
+include("simulation/Diagnostics.jl")
 using .Diagnostics
 export compute_total_mass, compute_total_momentum,
     compute_energy_partition, compute_total_energy,
@@ -195,7 +184,7 @@ export compute_total_mass, compute_total_momentum,
     resample_to_uniform_grid_2d,
     sample_trajectory_2d
 
-include("Collisions.jl")
+include("physics/Collisions.jl")
 using .Collisions
 export DoughertyCollisionOperator,
     compute_dougherty_collisions!,
@@ -212,7 +201,7 @@ export DoughertyCollisionOperator,
     verify_h_theorem,
     measure_temperature_relaxation
 
-include("DistributedDomain.jl")
+include("parallel/DistributedDomain.jl")
 using .DistributedDomain
 export DomainPartition2D, DomainPartition3D, HaloBuffer2D,
     create_domain_partition_2d, create_domain_partition_3d, allocate_halo_buffer_2d,
@@ -224,17 +213,17 @@ export DomainPartition2D, DomainPartition3D, HaloBuffer2D,
     GhostExchange, create_ghost_exchange, pack_ghost_elements!, unpack_ghost_elements!,
     DistributedHaloExchange, halo_exchange!, global_reduce
 
-include("MultiSpecies.jl")
+include("physics/MultiSpecies.jl")
 using .MultiSpecies
 export IonSpecies, Proton, Alpha, Oxygen,
-    MultiSpeciesState1D, MultiSpeciesState2D, MultiSpeciesState3D,
+    MultiSpeciesState, MultiSpeciesState1D, MultiSpeciesState2D, MultiSpeciesState3D,
     MultiSpeciesWorkspace, create_multispecies_workspace,
     compute_multispecies_moments_1d!, compute_multispecies_moments_2d!,
     compute_multispecies_moments_3d!,
     step_multispecies_1d!, step_multispecies_2d!, step_multispecies_3d!,
     strang_coulomb_step_1d!, strang_coulomb_step_2d!, strang_coulomb_step_3d!
 
-include("PoissonSolvers.jl")
+include("fields/PoissonSolvers.jl")
 using .PoissonSolvers
 export PoissonSolver2D,
     PoissonSolver3D,
@@ -243,7 +232,7 @@ export PoissonSolver2D,
     ssp_rk2_lowstorage_poisson_step_2d!,
     ssp_rk2_lowstorage_poisson_step_3d!
 
-include("Curvilinear.jl")
+include("numerics/Curvilinear.jl")
 using .Curvilinear
 export AbstractCurvilinearMapping2D,
     AbstractCurvilinearMapping3D,
@@ -262,7 +251,7 @@ export AbstractCurvilinearMapping2D,
     curvilinear_vlasov_x_advection_2d!,
     verify_freestream_curvilinear_2d
 
-include("IMEX.jl")
+include("numerics/IMEX.jl")
 using .IMEX
 export ARKTableau,
     ars222,
@@ -280,6 +269,6 @@ export ARKTableau,
     imex_ark2_hybrid_step_2d!,
     verify_imex_super_cfl_stability_1d
 
-include("PrecompileWorkload.jl")
+include("simulation/PrecompileWorkload.jl")
 
 end # module VlasovDG

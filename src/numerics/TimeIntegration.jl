@@ -1,0 +1,1029 @@
+module TimeIntegration
+
+using KernelAbstractions
+using ..BasisGLL
+using ..Grids
+using ..KernelsVlasov
+using ..KernelsLimiter
+using ..KernelsMoments
+using ..FieldSolver
+using ..Boundaries
+using ..KernelsVlasov2D
+using ..KernelsVlasov3D
+using ..Obstacles
+using ..Workspace: StepWorkspace, validate_electron_model
+using ..ElectronClosure: advance_electron_pressure_cgl!
+
+using TimerOutputs: TimerOutputs, TimerOutput
+using ..TimerUtils: @optional_timeit
+
+export ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, compute_vlasov_dt,
+    ssp_rk2_lowstorage_vlasov_step!, ssp_rk2_lowstorage_hybrid_step!,
+    ssp_rk2_lowstorage_poisson_step!,
+    ssp_rk3_hybrid_step_2d!, ssp_rk2_lowstorage_hybrid_step_2d!,
+    ssp_rk3_hybrid_step_3d!, ssp_rk2_lowstorage_hybrid_step_3d!
+
+# ---------------------------------------------------------------------------
+# Allocation-free helpers replacing the per-step closures of the hybrid steppers
+# ---------------------------------------------------------------------------
+
+@inline function _update_B_tot!(Bx_tot, By_tot, Bz_tot, fields, B0x, B0y, B0z)
+    if B0x === nothing
+        copyto!(Bx_tot, fields.Bx)
+    else
+        @. Bx_tot = fields.Bx + B0x
+    end
+    if B0y === nothing
+        copyto!(By_tot, fields.By)
+    else
+        @. By_tot = fields.By + B0y
+    end
+    if B0z === nothing
+        copyto!(Bz_tot, fields.Bz)
+    else
+        @. Bz_tot = fields.Bz + B0z
+    end
+    return nothing
+end
+
+# The fused stage update reads neighbour (and, in 3D3V, own-element) nodes of `f_src`
+# from global memory, so it must never write into `f_src`.  SSP-RK3 therefore stages
+# through `pool.rhs` and copies the active blocks back, because moments, ghost filling,
+# obstacle masks and the limiter all read `pool.f`.
+@inline function _copy_active!(dst, src, n_active)
+    selectdim(dst, ndims(dst), 1:n_active) .= selectdim(src, ndims(src), 1:n_active)
+    return nothing
+end
+
+@inline function _require_rhs(pool)
+    length(pool.rhs) == 0 && throw(ArgumentError("SSP-RK3 needs `pool.rhs` as a third register; this pool was built with `low_storage = true` (use the low-storage RK2 stepper instead)"))
+    return nothing
+end
+
+# Inter-rank ghost exchange hook.  `nothing` compiles to a no-op, so the serial path is
+# untouched; a distributed run passes a callable (see `DistributedHaloExchange`).
+@inline _apply_halo!(::Nothing) = nothing
+@inline _apply_halo!(halo) = halo()
+# Token form: `begin` returns the pending-request handle, `wait` consumes it.  Threading the
+# handle explicitly is what keeps the two halves from silently drifting out of sync.
+@inline _apply_halo!(::Nothing, ::Nothing) = nothing
+@inline _apply_halo!(halo, tok) = halo(tok)
+
+@inline function _apply_bc_and_obstacles_2d!(
+        fields, pool, basis, grid, n_active, bcs, obstacle, timer,
+        halo_begin = nothing, halo_wait = nothing
+    )
+    if bcs !== nothing
+        @optional_timeit timer "Boundary Conditions" apply_domain_boundaries_2d!(fields, pool, basis, grid, bcs, n_active)
+    end
+    if obstacle !== nothing
+        @optional_timeit timer "Obstacle Masking" begin
+            apply_obstacle_particles_2d!(pool, obstacle, grid, basis, n_active)
+            apply_obstacle_fields_2d!(fields, obstacle, grid, basis)
+        end
+    end
+    return nothing
+end
+
+@inline function _apply_bc_and_obstacles_3d!(
+        fields, pool, basis, grid, n_active, bcs, obstacle, timer,
+        halo_begin = nothing, halo_wait = nothing
+    )
+    if bcs !== nothing
+        @optional_timeit timer "Boundary Conditions" apply_domain_boundaries_3d!(fields, pool, basis, grid, bcs, n_active)
+    end
+    if obstacle !== nothing
+        @optional_timeit timer "Obstacle Masking" begin
+            apply_obstacle_particles_3d!(pool, obstacle, grid, basis, n_active)
+            apply_obstacle_fields_3d!(fields, obstacle, grid, basis)
+        end
+    end
+    return nothing
+end
+
+"""
+    PostStage2D / PostStage3D
+
+Immutable (isbits) post-subcycle callbacks applying the immersed obstacle mask and the
+outer field boundary conditions.  They replace the allocating closures previously created
+inside every hybrid time step.
+"""
+struct PostStage2D{O, B, G, Ba}
+    obstacle::O
+    bcs::B
+    grid::G
+    basis::Ba
+end
+
+function (p::PostStage2D)(fields)
+    if p.obstacle !== nothing
+        apply_obstacle_fields_2d!(fields, p.obstacle, p.grid, p.basis)
+    end
+    if p.bcs !== nothing
+        apply_domain_boundaries_2d_fields!(fields, p.bcs)
+    end
+    return nothing
+end
+
+struct PostStage3D{O, B, G, Ba}
+    obstacle::O
+    bcs::B
+    grid::G
+    basis::Ba
+end
+
+function (p::PostStage3D)(fields)
+    if p.obstacle !== nothing
+        apply_obstacle_fields_3d!(fields, p.obstacle, p.grid, p.basis)
+    end
+    if p.bcs !== nothing
+        apply_domain_boundaries_3d_fields!(fields, p.bcs)
+    end
+    return nothing
+end
+
+"""
+    compute_vlasov_dt(grid, fields, basis; c_cfl=0.3, p=3)
+
+Compute the stable explicit time step for the 4D unsplit Vlasov solver.
+Δt_V = [C_cfl / (2p + 1)] * [ v_max / Δx + ∑ (a_max,d / Δv_d) ]⁻¹
+"""
+function compute_vlasov_dt(grid::PhaseGrid1D3V{FT}, fields::HybridFields1D, basis::GLLBasis; c_cfl::Real = 0.3, p::Int = length(basis.ξ) - 1) where {FT}
+    v_abs_max = max(abs(grid.vmin[1]), abs(grid.vmin[2]), abs(grid.vmin[3]))
+    emax = max(maximum(abs, fields.Ex), maximum(abs, fields.Ey), maximum(abs, fields.Ez))
+    bmax = max(abs(grid.Bx), maximum(abs, fields.By), maximum(abs, fields.Bz))
+    a_max = grid.qm * (emax + v_abs_max * bmax)
+
+    rate_x = v_abs_max * grid.dx_inv
+    rate_v = a_max * (grid.dv_inv[1] + grid.dv_inv[2] + grid.dv_inv[3])
+
+    denom = rate_x + rate_v
+    if denom <= zero(FT)
+        denom = rate_x + 1.0e-4
+    end
+
+    cfl_factor = FT(c_cfl / (2 * p + 1))
+    return cfl_factor / denom
+end
+
+"""
+    compute_vlasov_dt(grid::PhaseGrid2D3V, fields::HybridFields2D, basis::GLLBasis; c_cfl=0.3, p=length(basis.ξ) - 1, B0x=nothing, B0y=nothing, B0z=nothing)
+
+Compute the stable explicit time step for the 5D (2D3V) unsplit Vlasov solver:
+Δt_V = [C_cfl / (2p + 1)] * [ v_max (1/Δx + 1/Δy) + ∑ (a_max,d / Δv_d) ]⁻¹
+"""
+function compute_vlasov_dt(
+        grid::PhaseGrid2D3V{FT},
+        fields::HybridFields2D,
+        basis::GLLBasis;
+        c_cfl::Real = 0.3,
+        p::Int = length(basis.ξ) - 1,
+        B0x::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+        B0y::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+        B0z::Union{Nothing, AbstractArray{<:Real, 4}} = nothing
+    ) where {FT}
+    v_abs_max = max(abs(grid.vmin[1]), abs(grid.vmin[2]), abs(grid.vmin[3]))
+    emax = max(maximum(abs, fields.Ex), maximum(abs, fields.Ey), maximum(abs, fields.Ez))
+    b1max = max(maximum(abs, fields.Bx), maximum(abs, fields.By), maximum(abs, fields.Bz))
+    b0max = zero(FT)
+    if B0x !== nothing
+        b0max = max(b0max, FT(maximum(abs, B0x)))
+    end
+    if B0y !== nothing
+        b0max = max(b0max, FT(maximum(abs, B0y)))
+    end
+    if B0z !== nothing
+        b0max = max(b0max, FT(maximum(abs, B0z)))
+    end
+    bmax = b1max + b0max
+    a_max = grid.qm * (emax + v_abs_max * bmax)
+
+    rate_x = v_abs_max * (grid.dx_inv + grid.dy_inv)
+    rate_v = a_max * (grid.dv_inv[1] + grid.dv_inv[2] + grid.dv_inv[3])
+
+    denom = rate_x + rate_v
+    if denom <= zero(FT)
+        denom = rate_x + 1.0e-4
+    end
+
+    cfl_factor = FT(c_cfl / (2 * p + 1))
+    return cfl_factor / denom
+end
+
+"""
+    compute_vlasov_dt(grid::PhaseGrid3D3V, fields::HybridFields3D, basis::GLLBasis; c_cfl=0.3, p=length(basis.ξ) - 1, B0x=nothing, B0y=nothing, B0z=nothing)
+
+Compute the stable explicit time step for the 6D (3D3V) unsplit Vlasov solver:
+Δt_V = [C_cfl / (2p + 1)] * [ v_max (1/Δx + 1/Δy + 1/Δz) + ∑ (a_max,d / Δv_d) ]⁻¹
+"""
+function compute_vlasov_dt(
+        grid::PhaseGrid3D3V{FT},
+        fields::HybridFields3D,
+        basis::GLLBasis;
+        c_cfl::Real = 0.3,
+        p::Int = length(basis.ξ) - 1,
+        B0x::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
+        B0y::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
+        B0z::Union{Nothing, AbstractArray{<:Real, 6}} = nothing
+    ) where {FT}
+    v_abs_max = max(abs(grid.vmin[1]), abs(grid.vmin[2]), abs(grid.vmin[3]))
+    emax = max(maximum(abs, fields.Ex), maximum(abs, fields.Ey), maximum(abs, fields.Ez))
+    b1max = max(maximum(abs, fields.Bx), maximum(abs, fields.By), maximum(abs, fields.Bz))
+    b0max = zero(FT)
+    if B0x !== nothing
+        b0max = max(b0max, FT(maximum(abs, B0x)))
+    end
+    if B0y !== nothing
+        b0max = max(b0max, FT(maximum(abs, B0y)))
+    end
+    if B0z !== nothing
+        b0max = max(b0max, FT(maximum(abs, B0z)))
+    end
+    bmax = b1max + b0max
+    a_max = grid.qm * (emax + v_abs_max * bmax)
+
+    rate_x = v_abs_max * (grid.dx_inv + grid.dy_inv + grid.dz_inv)
+    rate_v = a_max * (grid.dv_inv[1] + grid.dv_inv[2] + grid.dv_inv[3])
+
+    denom = rate_x + rate_v
+    if denom <= zero(FT)
+        denom = rate_x + 1.0e-4
+    end
+
+    cfl_factor = FT(c_cfl / (2 * p + 1))
+    return cfl_factor / denom
+end
+
+"""
+    ssp_rk3_vlasov_step!(pool, fields, basis, grid, mgr; dt, use_limiter=true)
+
+Pure Vlasov time step with frozen fields.
+"""
+function ssp_rk3_vlasov_step!(
+        pool::PhaseSpacePool1D3V{A5},
+        fields::HybridFields1D,
+        basis::GLLBasis,
+        grid::PhaseGrid1D3V{FT},
+        mgr::BlockManager;
+        dt::Real,
+        use_limiter::Bool = true,
+        limiter_mode::Symbol = :zhang_shu,
+        bc::Union{Nothing, BoundaryCondition1D} = nothing,
+        timer::Union{Nothing, TimerOutput} = nothing,
+        Te::Real = 0.0,
+        electron_model::Symbol = :isothermal,
+        electron_mass::Real = 0.0,
+        work::Union{Nothing, StepWorkspace} = nothing,
+        kwargs...
+    ) where {A5, FT}
+    backend = get_backend(pool.f)
+    n_active = mgr.n_active
+    Δt = FT(dt)
+    lim! = limiter_mode === :subcell ? subcell_limiter! : zhang_shu_limiter!
+
+    copyto!(pool.f0, pool.f)
+
+    # Stage 1
+    if bc !== nothing
+        @optional_timeit timer "Boundary Conditions" apply_boundary_conditions!(fields, pool, basis, grid, bc)
+    end
+    @optional_timeit timer "Vlasov DG RHS" vlasov_dg_rhs!(pool, fields, basis, grid, n_active)
+    pool.f .= pool.f0 .+ Δt .* pool.rhs
+    if use_limiter && limiter_mode !== :none
+        @optional_timeit timer "Positivity Limiter" lim!(pool, basis, n_active)
+    end
+
+    # Stage 2
+    if bc !== nothing
+        @optional_timeit timer "Boundary Conditions" apply_boundary_conditions!(fields, pool, basis, grid, bc)
+    end
+    @optional_timeit timer "Vlasov DG RHS" vlasov_dg_rhs!(pool, fields, basis, grid, n_active)
+    pool.f .= FT(0.75) .* pool.f0 .+ FT(0.25) .* (pool.f .+ Δt .* pool.rhs)
+    if use_limiter && limiter_mode !== :none
+        @optional_timeit timer "Positivity Limiter" lim!(pool, basis, n_active)
+    end
+
+    # Stage 3
+    if bc !== nothing
+        @optional_timeit timer "Boundary Conditions" apply_boundary_conditions!(fields, pool, basis, grid, bc)
+    end
+    @optional_timeit timer "Vlasov DG RHS" vlasov_dg_rhs!(pool, fields, basis, grid, n_active)
+    pool.f .= FT(1 / 3) .* pool.f0 .+ FT(2 / 3) .* (pool.f .+ Δt .* pool.rhs)
+    if use_limiter && limiter_mode !== :none
+        @optional_timeit timer "Positivity Limiter" lim!(pool, basis, n_active)
+    end
+
+    if bc !== nothing
+        @optional_timeit timer "Boundary Conditions" apply_boundary_conditions!(fields, pool, basis, grid, bc)
+    end
+    KernelAbstractions.synchronize(backend)
+    return nothing
+end
+
+"""
+    ssp_rk3_hybrid_step!(pool, fields, basis, grid, mgr; dt, n_sub=5, Te=0.0, eta=0.0, n_floor=1e-4, use_limiter=true, periodic=true, bc=nothing, timer=nothing)
+
+Fully self-consistent hybrid-Vlasov time step coupling kinetic ions and fluid electromagnetic fields.
+Strang splitting of the field and particle sub-flows, second order in `dt`: a subcycled
+Faraday/Ohm half step, an SSP-RK3 Vlasov step with `B` frozen, and a second field half step
+(see [`_strang_hybrid_step!`](@ref VlasovDG.TimeIntegration._strang_hybrid_step!)).
+"""
+function ssp_rk3_hybrid_step!(
+        pool::PhaseSpacePool1D3V,
+        fields::HybridFields1D{FTF},
+        basis::GLLBasis,
+        grid::PhaseGrid1D3V{FT},
+        mgr::BlockManager;
+        dt::Real,
+        n_sub::Int = 5,
+        Te::Real = 0.0,
+        electron_model::Symbol = :isothermal,
+        gamma_e::Real = 5 / 3,
+        electron_mass::Real = 0.0,
+        eta::Real = 0.0,
+        n_floor::Real = 1.0e-4,
+        use_limiter::Bool = true,
+        limiter_mode::Symbol = :zhang_shu,
+        periodic::Bool = true,
+        bc::Union{Nothing, BoundaryCondition1D} = nothing,
+        timer::Union{Nothing, TimerOutput} = nothing,
+        work::Union{Nothing, StepWorkspace} = nothing
+    ) where {FTF, FT}
+    o = (; n_sub, Te, electron_model, gamma_e, electron_mass, eta, n_floor, use_limiter, limiter_mode, periodic, bc, timer, work)
+    return _strang_hybrid_step!(Val(:ssprk3), pool, fields, basis, grid, mgr.n_active, dt, o)
+end
+
+"""
+    ssp_rk2_lowstorage_vlasov_step!(pool, fields, basis, grid, mgr; dt, use_limiter=true, bc=nothing)
+
+Low-storage 2-register SSP-RK2 time step for pure Vlasov advection (zero memory allocation for RHS).
+Stage 1: f = f0 + dt * L(f0)
+Stage 2: f0 = 0.5 * f0 + 0.5 * f + 0.5 * dt * L(f); copyto!(f, f0)
+"""
+function ssp_rk2_lowstorage_vlasov_step!(
+        pool::PhaseSpacePool1D3V{A5},
+        fields::HybridFields1D,
+        basis::GLLBasis,
+        grid::PhaseGrid1D3V{FT},
+        mgr::BlockManager;
+        dt::Real,
+        use_limiter::Bool = true,
+        limiter_mode::Symbol = :zhang_shu,
+        bc::Union{Nothing, BoundaryCondition1D} = nothing,
+        timer::Union{Nothing, TimerOutput} = nothing,
+        Te::Real = 0.0,
+        electron_model::Symbol = :isothermal,
+        electron_mass::Real = 0.0,
+        work::Union{Nothing, StepWorkspace} = nothing,
+        kwargs...
+    ) where {A5, FT}
+    backend = get_backend(pool.f)
+    n_active = mgr.n_active
+    Δt = FT(dt)
+    lim! = limiter_mode === :subcell ? subcell_limiter! : zhang_shu_limiter!
+
+    copyto!(pool.f0, pool.f)
+
+    # Stage 1: read f0, write f
+    if bc !== nothing
+        @optional_timeit timer "Boundary Conditions" apply_boundary_conditions!(fields, pool, basis, grid, bc)
+    end
+    @optional_timeit timer "Vlasov DG RHS" vlasov_dg_stage_update!(pool.f, pool.f0, pool.f0, one(FT), zero(FT), Δt, pool, fields, basis, grid, n_active)
+    if use_limiter && limiter_mode !== :none
+        @optional_timeit timer "Positivity Limiter" lim!(pool.f, basis, n_active)
+    end
+
+    # Stage 2: read f for stencils, read own nodes from f0, write f0
+    if bc !== nothing
+        @optional_timeit timer "Boundary Conditions" apply_boundary_conditions!(fields, pool, basis, grid, bc)
+    end
+    @optional_timeit timer "Vlasov DG RHS" vlasov_dg_stage_update!(pool.f0, pool.f, pool.f0, FT(0.5), FT(0.5), FT(0.5) * Δt, pool, fields, basis, grid, n_active)
+    if use_limiter && limiter_mode !== :none
+        @optional_timeit timer "Positivity Limiter" lim!(pool.f0, basis, n_active)
+    end
+
+    # Copy updated solution back to pool.f
+    copyto!(pool.f, pool.f0)
+
+    if bc !== nothing
+        @optional_timeit timer "Boundary Conditions" apply_boundary_conditions!(fields, pool, basis, grid, bc)
+    end
+    KernelAbstractions.synchronize(backend)
+    return nothing
+end
+
+"""
+    ssp_rk2_lowstorage_hybrid_step!(pool, fields, basis, grid, mgr; dt, n_sub=5, Te=0.0, eta=0.0, n_floor=1e-4, use_limiter=true, periodic=true, bc=nothing, timer=nothing)
+
+Low-storage 2-register SSP-RK2 time step coupling kinetic ions and fluid electromagnetic fields.
+Operates with strictly 2 memory registers (pool.f and pool.f0), reducing global device memory by 33%.
+The field/particle coupling is the same second-order Strang splitting as [`ssp_rk3_hybrid_step!`](@ref).
+"""
+function ssp_rk2_lowstorage_hybrid_step!(
+        pool::PhaseSpacePool1D3V,
+        fields::HybridFields1D{FTF},
+        basis::GLLBasis,
+        grid::PhaseGrid1D3V{FT},
+        mgr::BlockManager;
+        dt::Real,
+        n_sub::Int = 5,
+        Te::Real = 0.0,
+        electron_model::Symbol = :isothermal,
+        gamma_e::Real = 5 / 3,
+        electron_mass::Real = 0.0,
+        eta::Real = 0.0,
+        n_floor::Real = 1.0e-4,
+        use_limiter::Bool = true,
+        limiter_mode::Symbol = :zhang_shu,
+        periodic::Bool = true,
+        bc::Union{Nothing, BoundaryCondition1D} = nothing,
+        timer::Union{Nothing, TimerOutput} = nothing,
+        work::Union{Nothing, StepWorkspace} = nothing
+    ) where {FTF, FT}
+    o = (; n_sub, Te, electron_model, gamma_e, electron_mass, eta, n_floor, use_limiter, limiter_mode, periodic, bc, timer, work)
+    return _strang_hybrid_step!(Val(:lowstorage_rk2), pool, fields, basis, grid, mgr.n_active, dt, o)
+end
+
+"""
+    ssp_rk2_lowstorage_poisson_step!(pool, fields, basis, grid, mgr; dt, q=grid.qm, n0=1.0, use_limiter=true, timer=nothing, kwargs...)
+
+Low-storage 2-register SSP-RK2 time step coupling kinetic particles and electrostatic Poisson electric field.
+Operates with strictly 2 memory registers (`pool.f` and `pool.f0`).
+"""
+function ssp_rk2_lowstorage_poisson_step!(
+        pool::PhaseSpacePool1D3V,
+        fields::HybridFields1D{FTF},
+        basis::GLLBasis,
+        grid::PhaseGrid1D3V{FT},
+        mgr::BlockManager;
+        dt::Real,
+        q::Real = grid.qm,
+        n0::Real = 1.0,
+        use_limiter::Bool = true,
+        limiter_mode::Symbol = :zhang_shu,
+        timer::Union{Nothing, TimerOutput} = nothing,
+        Te::Real = 0.0,
+        electron_model::Symbol = :isothermal,
+        electron_mass::Real = 0.0,
+        work::Union{Nothing, StepWorkspace} = nothing,
+        kwargs...
+    ) where {FTF, FT}
+    backend = get_backend(pool.f)
+    n_active = mgr.n_active
+    Δt = FT(dt)
+    lim! = limiter_mode === :subcell ? subcell_limiter! : zhang_shu_limiter!
+
+    copyto!(pool.f0, pool.f)
+
+    # Stage 1:
+    @optional_timeit timer "Moment Reductions" compute_moments!(fields, pool, basis, grid, n_active)
+    @optional_timeit timer "Poisson Solver" solve_poisson_1d!(fields.Ex, fields.n, grid.dx, basis; q = q, n0 = n0)
+
+    @optional_timeit timer "Vlasov DG RHS" vlasov_dg_stage_update!(pool.f, pool.f0, pool.f0, one(FT), zero(FT), Δt, pool, fields, basis, grid, n_active)
+    if use_limiter && limiter_mode !== :none
+        @optional_timeit timer "Positivity Limiter" lim!(pool.f, basis, n_active)
+    end
+
+    # Stage 2:
+    @optional_timeit timer "Moment Reductions" compute_moments!(fields, pool, basis, grid, n_active)
+    @optional_timeit timer "Poisson Solver" solve_poisson_1d!(fields.Ex, fields.n, grid.dx, basis; q = q, n0 = n0)
+
+    @optional_timeit timer "Vlasov DG RHS" vlasov_dg_stage_update!(pool.f0, pool.f, pool.f0, FT(0.5), FT(0.5), FT(0.5) * Δt, pool, fields, basis, grid, n_active)
+    if use_limiter && limiter_mode !== :none
+        @optional_timeit timer "Positivity Limiter" lim!(pool.f0, basis, n_active)
+    end
+
+    copyto!(pool.f, pool.f0)
+
+    @optional_timeit timer "Moment Reductions" compute_moments!(fields, pool, basis, grid, n_active)
+    @optional_timeit timer "Poisson Solver" solve_poisson_1d!(fields.Ex, fields.n, grid.dx, basis; q = q, n0 = n0)
+
+    KernelAbstractions.synchronize(backend)
+    return nothing
+end
+
+
+"""
+    ssp_rk2_lowstorage_hybrid_step_2d!(pool, fields, basis, grid, mgr; dt, n_sub=5, Te=0.0, eta=0.0, n_floor=1e-4, periodic=true)
+
+Low-storage 2-register SSP-RK2 hybrid kinetic-fluid step in 2D3V phase space, with the
+second-order Strang field/particle coupling of [`ssp_rk3_hybrid_step!`](@ref).
+"""
+function ssp_rk2_lowstorage_hybrid_step_2d!(
+        pool::PhaseSpacePool2D3V,
+        fields::HybridFields2D{FTF},
+        basis::GLLBasis,
+        grid::PhaseGrid2D3V{FT},
+        mgr::BlockManager;
+        dt::Real,
+        n_sub::Int = 5,
+        Te::Real = 0.0,
+        electron_model::Symbol = :isothermal,
+        gamma_e::Real = 5 / 3,
+        electron_mass::Real = 0.0,
+        eta::Real = 0.0,
+        n_floor::Real = 1.0e-4,
+        periodic::Bool = true,
+        B0x::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+        B0y::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+        B0z::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+        obstacle::Union{Nothing, AbstractObstacle} = nothing,
+        bcs::Union{Nothing, DomainBoundaries2D} = nothing,
+        halo_begin = nothing,
+        halo_wait = nothing,
+        use_limiter::Bool = true,
+        limiter_mode::Symbol = :zhang_shu,
+        timer::Union{Nothing, TimerOutput} = nothing,
+        work::Union{Nothing, StepWorkspace} = nothing
+    ) where {FTF, FT}
+    o = (;
+        n_sub, Te, electron_model, gamma_e, electron_mass, eta, n_floor, use_limiter, limiter_mode, periodic,
+        B0x, B0y, B0z, obstacle, bcs, halo_begin, halo_wait, timer, work,
+    )
+    return _strang_hybrid_step!(Val(:lowstorage_rk2), pool, fields, basis, grid, mgr.n_active, dt, o)
+end
+
+"""
+    ssp_rk3_hybrid_step_2d!(pool, fields, basis, grid, mgr; dt, n_sub=5, Te=0.0, eta=0.0, n_floor=1e-4, periodic=true, B0x=nothing, B0y=nothing, B0z=nothing, obstacle=nothing, bcs=nothing, use_limiter=true, timer=nothing)
+
+Strang-coupled hybrid kinetic-fluid step in 2D3V phase space (SSP-RK3 Vlasov flow between two
+subcycled field half steps, second order in `dt`) with support for
+background magnetic field splitting, outer domain boundary conditions, and immersed obstacle electrodynamics.
+"""
+function ssp_rk3_hybrid_step_2d!(
+        pool::PhaseSpacePool2D3V,
+        fields::HybridFields2D{FTF},
+        basis::GLLBasis,
+        grid::PhaseGrid2D3V{FT},
+        mgr::BlockManager;
+        dt::Real,
+        n_sub::Int = 5,
+        Te::Real = 0.0,
+        electron_model::Symbol = :isothermal,
+        gamma_e::Real = 5 / 3,
+        electron_mass::Real = 0.0,
+        eta::Real = 0.0,
+        n_floor::Real = 1.0e-4,
+        periodic::Bool = true,
+        B0x::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+        B0y::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+        B0z::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+        obstacle::Union{Nothing, AbstractObstacle} = nothing,
+        bcs::Union{Nothing, DomainBoundaries2D} = nothing,
+        halo_begin = nothing,
+        halo_wait = nothing,
+        use_limiter::Bool = true,
+        limiter_mode::Symbol = :zhang_shu,
+        timer::Union{Nothing, TimerOutput} = nothing,
+        work::Union{Nothing, StepWorkspace} = nothing
+    ) where {FTF, FT}
+    o = (;
+        n_sub, Te, electron_model, gamma_e, electron_mass, eta, n_floor, use_limiter, limiter_mode, periodic,
+        B0x, B0y, B0z, obstacle, bcs, halo_begin, halo_wait, timer, work,
+    )
+    return _strang_hybrid_step!(Val(:ssprk3), pool, fields, basis, grid, mgr.n_active, dt, o)
+end
+
+"""
+    ssp_rk2_lowstorage_hybrid_step_2d!(pool, fields, basis, grid, dt; kwargs...)
+
+Convenience overload automatically wrapping active elements into a BlockManager.
+"""
+ssp_rk2_lowstorage_hybrid_step_2d!(pool::PhaseSpacePool2D3V, fields::HybridFields2D, basis::GLLBasis, grid::PhaseGrid2D3V, dt::Real; kwargs...) =
+    ssp_rk2_lowstorage_hybrid_step_2d!(pool, fields, basis, grid, BlockManager(size(pool.f, 6), size(pool.f, 6), Int32[]); dt = dt, kwargs...)
+
+"""
+    ssp_rk3_hybrid_step_2d!(pool, fields, basis, grid, dt; kwargs...)
+
+Convenience overload automatically wrapping active elements into a BlockManager.
+"""
+ssp_rk3_hybrid_step_2d!(pool::PhaseSpacePool2D3V, fields::HybridFields2D, basis::GLLBasis, grid::PhaseGrid2D3V, dt::Real; kwargs...) =
+    ssp_rk3_hybrid_step_2d!(pool, fields, basis, grid, BlockManager(size(pool.f, 6), size(pool.f, 6), Int32[]); dt = dt, kwargs...)
+
+"""
+    ssp_rk3_hybrid_step_3d!(pool, fields, basis, grid, mgr; dt, n_sub=5, Te=0.0, eta=0.0, n_floor=1e-4, periodic=true, B0x=nothing, B0y=nothing, B0z=nothing, obstacle=nothing, bcs=nothing, use_limiter=true)
+
+Strang-coupled hybrid kinetic-fluid step in 3D3V phase space (SSP-RK3 Vlasov flow between two
+subcycled field half steps, second order in `dt`).
+Couples 6D kinetic ions, 3D SBP-SAT Dedner GLM Maxwell-Faraday field solver, generalized Ohm's law,
+background magnetic field splitting, outer domain boundary conditions, and immersed obstacle electrodynamics.
+"""
+function ssp_rk3_hybrid_step_3d!(
+        pool::PhaseSpacePool3D3V,
+        fields::HybridFields3D{FTF},
+        basis::GLLBasis,
+        grid::PhaseGrid3D3V{FT},
+        mgr::BlockManager;
+        dt::Real,
+        n_sub::Int = 5,
+        Te::Real = 0.0,
+        electron_model::Symbol = :isothermal,
+        gamma_e::Real = 5 / 3,
+        electron_mass::Real = 0.0,
+        eta::Real = 0.0,
+        n_floor::Real = 1.0e-4,
+        periodic::Bool = true,
+        B0x::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
+        B0y::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
+        B0z::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
+        obstacle::Union{Nothing, AbstractObstacle} = nothing,
+        bcs::Union{Nothing, DomainBoundaries3D} = nothing,
+        halo_begin = nothing,
+        halo_wait = nothing,
+        use_limiter::Bool = true,
+        limiter_mode::Symbol = :zhang_shu,
+        timer::Union{Nothing, TimerOutput} = nothing,
+        work::Union{Nothing, StepWorkspace} = nothing
+    ) where {FTF, FT}
+    o = (;
+        n_sub, Te, electron_model, gamma_e, electron_mass, eta, n_floor, use_limiter, limiter_mode, periodic,
+        B0x, B0y, B0z, obstacle, bcs, halo_begin, halo_wait, timer, work,
+    )
+    return _strang_hybrid_step!(Val(:ssprk3), pool, fields, basis, grid, mgr.n_active, dt, o)
+end
+
+"""
+    ssp_rk2_lowstorage_hybrid_step_3d!(pool, fields, basis, grid, mgr; dt, n_sub=5, Te=0.0, eta=0.0, n_floor=1e-4, periodic=true, B0x=nothing, B0y=nothing, B0z=nothing, obstacle=nothing, bcs=nothing, use_limiter=true, timer=nothing)
+
+Low-storage 2-register SSP-RK2 hybrid kinetic-fluid step in 3D3V phase space, Strang-coupled
+to the field solver as in [`ssp_rk3_hybrid_step_3d!`](@ref).
+Operates with strictly 2 memory registers (`pool.f` and `pool.f0`), saving 33% phase-space device memory.
+"""
+function ssp_rk2_lowstorage_hybrid_step_3d!(
+        pool::PhaseSpacePool3D3V,
+        fields::HybridFields3D{FTF},
+        basis::GLLBasis,
+        grid::PhaseGrid3D3V{FT},
+        mgr::BlockManager;
+        dt::Real,
+        n_sub::Int = 5,
+        Te::Real = 0.0,
+        electron_model::Symbol = :isothermal,
+        gamma_e::Real = 5 / 3,
+        electron_mass::Real = 0.0,
+        eta::Real = 0.0,
+        n_floor::Real = 1.0e-4,
+        periodic::Bool = true,
+        B0x::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
+        B0y::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
+        B0z::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
+        obstacle::Union{Nothing, AbstractObstacle} = nothing,
+        bcs::Union{Nothing, DomainBoundaries3D} = nothing,
+        halo_begin = nothing,
+        halo_wait = nothing,
+        use_limiter::Bool = true,
+        limiter_mode::Symbol = :zhang_shu,
+        timer::Union{Nothing, TimerOutput} = nothing,
+        work::Union{Nothing, StepWorkspace} = nothing
+    ) where {FTF, FT}
+    o = (;
+        n_sub, Te, electron_model, gamma_e, electron_mass, eta, n_floor, use_limiter, limiter_mode, periodic,
+        B0x, B0y, B0z, obstacle, bcs, halo_begin, halo_wait, timer, work,
+    )
+    return _strang_hybrid_step!(Val(:lowstorage_rk2), pool, fields, basis, grid, mgr.n_active, dt, o)
+end
+
+"""
+    ssp_rk2_lowstorage_hybrid_step_3d!(pool, fields, basis, grid, dt; kwargs...)
+
+Convenience overload automatically wrapping active elements into a BlockManager.
+"""
+ssp_rk2_lowstorage_hybrid_step_3d!(pool::PhaseSpacePool3D3V, fields::HybridFields3D, basis::GLLBasis, grid::PhaseGrid3D3V, dt::Real; kwargs...) =
+    ssp_rk2_lowstorage_hybrid_step_3d!(pool, fields, basis, grid, BlockManager(size(pool.f, 7), size(pool.f, 7), Int32[]); dt = dt, kwargs...)
+
+"""
+    ssp_rk3_hybrid_step_3d!(pool, fields, basis, grid, dt; kwargs...)
+
+Convenience overload automatically wrapping active elements into a BlockManager.
+"""
+ssp_rk3_hybrid_step_3d!(pool::PhaseSpacePool3D3V, fields::HybridFields3D, basis::GLLBasis, grid::PhaseGrid3D3V, dt::Real; kwargs...) =
+    ssp_rk3_hybrid_step_3d!(pool, fields, basis, grid, BlockManager(size(pool.f, 7), size(pool.f, 7), Int32[]); dt = dt, kwargs...)
+
+# ==============================================================================
+# Strang-coupled hybrid step (Phase 14, M67)
+#
+# The hybrid state U = (f, B) is advanced as Φ_B(dt/2) ∘ Φ_A(dt) ∘ Φ_B(dt/2):
+#
+#   Φ_A  Vlasov with B frozen.  E is re-evaluated from the moments of the current f at
+#        every RK stage, so the SSP-RK3 / low-storage SSP-RK2 stages are consistent;
+#   Φ_B  Faraday/GLM with the moments frozen: the SSP-RK3 subcycler, cld(n_sub, 2)
+#        substeps per half step, so a substep never exceeds dt / n_sub.
+#
+# Strang splitting is second order whenever both sub-flows are integrated to at least
+# second order.  The previous scheme advanced B over a whole sub-interval after every
+# Vlasov stage; its stages had SSP-RK shape but the coupled update was first order
+# (test_temporal_convergence.jl).  The CGL pressure advance remains a final Lie sub-step.
+#
+# The six public hybrid steppers forward here; the dimension-specific calls are the
+# `_hs_*` hooks below, dispatched on the pool type.
+# ==============================================================================
+
+struct _HybridStep{Po, Fi, Ba, Gr, O, PS, BT}
+    pool::Po
+    fields::Fi
+    basis::Ba
+    grid::Gr
+    n_active::Int
+    o::O
+    post::PS
+    B_tot::BT
+end
+
+const _HS1 = _HybridStep{<:PhaseSpacePool1D3V}
+const _HS2 = _HybridStep{<:PhaseSpacePool2D3V}
+const _HS3 = _HybridStep{<:PhaseSpacePool3D3V}
+const _HS23 = Union{_HS2, _HS3}
+
+@inline _has_B0(o) = (o.B0x !== nothing) || (o.B0y !== nothing) || (o.B0z !== nothing)
+# Multi-species runs put the mass-weighted bulk velocity in the motional term of Ohm's law.
+@inline _u_bulk(o) = haskey(o, :u_bulk) ? o.u_bulk : nothing
+@inline _gamma_e(o) = haskey(o, :gamma_e) ? o.gamma_e : (5 / 3)
+@inline _limiter_mode(o) = haskey(o, :limiter_mode) ? o.limiter_mode : :zhang_shu
+
+# Field used by the Vlasov force term: the evolved field itself, or B0 + B1 in a
+# scratch triple when a background field is split off.
+function _B_tot_buffers(fields, o)
+    _has_B0(o) || return (fields.Bx, fields.By, fields.Bz)
+    o.work === nothing && return (similar(fields.Bx), similar(fields.By), similar(fields.Bz))
+    return o.work.B_tot
+end
+
+_hybrid_step(pool::PhaseSpacePool1D3V, fields, basis, grid, n, o) =
+    _HybridStep(pool, fields, basis, grid, n, o, nothing, nothing)
+_hybrid_step(pool::PhaseSpacePool2D3V, fields, basis, grid, n, o) =
+    _HybridStep(pool, fields, basis, grid, n, o, PostStage2D(o.obstacle, o.bcs, grid, basis), _B_tot_buffers(fields, o))
+_hybrid_step(pool::PhaseSpacePool3D3V, fields, basis, grid, n, o) =
+    _HybridStep(pool, fields, basis, grid, n, o, PostStage3D(o.obstacle, o.bcs, grid, basis), _B_tot_buffers(fields, o))
+
+# --- boundary conditions, obstacle masks, inter-rank halos --------------------
+
+function _hs_boundaries!(h::_HS1)
+    if h.o.bc !== nothing
+        @optional_timeit h.o.timer "Boundary Conditions" apply_boundary_conditions!(h.fields, h.pool, h.basis, h.grid, h.o.bc)
+    end
+    return nothing
+end
+_hs_boundaries!(h::_HS2) = _apply_bc_and_obstacles_2d!(h.fields, h.pool, h.basis, h.grid, h.n_active, h.o.bcs, h.o.obstacle, h.o.timer)
+_hs_boundaries!(h::_HS3) = _apply_bc_and_obstacles_3d!(h.fields, h.pool, h.basis, h.grid, h.n_active, h.o.bcs, h.o.obstacle, h.o.timer)
+
+_hs_halo_begin(::_HS1) = nothing
+_hs_halo_begin(h::_HS23) = _apply_halo!(h.o.halo_begin)
+_hs_halo_wait(::_HS1, tok) = nothing
+function _hs_halo_wait(h::_HS23, tok)
+    @optional_timeit h.o.timer "Halo Wait" _apply_halo!(h.o.halo_wait, tok)
+    return nothing
+end
+
+_hs_post!(::_HS1) = nothing
+_hs_post!(h::_HS23) = h.post(h.fields)
+
+function _hs_sync_B_tot!(h::_HS23)
+    if _has_B0(h.o)
+        _update_B_tot!(h.B_tot..., h.fields, h.o.B0x, h.o.B0y, h.o.B0z)
+    end
+    return nothing
+end
+_hs_sync_B_tot!(::_HS1) = nothing
+
+# --- moments, Ohm's law, Faraday subcycling ----------------------------------
+
+_hs_moments!(h::_HS1) = compute_moments!(h.fields, h.pool, h.basis, h.grid, h.n_active; n_floor = h.o.n_floor)
+_hs_moments!(h::_HS2) = compute_moments_2d!(h.fields, h.pool, h.basis, h.grid, h.n_active; n_floor = h.o.n_floor)
+_hs_moments!(h::_HS3) = compute_moments_3d!(h.fields, h.pool, h.basis, h.grid, h.n_active; n_floor = h.o.n_floor)
+
+function _hs_ohm!(h::_HS1)
+    o = h.o
+    if o.electron_model === :inertial && o.electron_mass > 0.0
+        compute_ohm_electric_field!(
+            h.fields, h.basis, h.grid.dx_inv;
+            Te = o.Te, eta = o.eta, n_floor = o.n_floor, periodic = o.periodic, work = o.work,
+            electron_model = :isothermal, gamma_e = _gamma_e(o), u_bulk = _u_bulk(o)
+        )
+        dBy = o.work === nothing ? similar(h.fields.By) : o.work.dRHS[2]
+        dBz = o.work === nothing ? similar(h.fields.Bz) : o.work.dRHS[3]
+        faraday_rhs!(dBy, dBz, h.fields.Ez, h.fields.Ey, h.basis, h.grid.dx_inv; periodic = o.periodic)
+        FieldSolver._solve_inertial_helmholtz_1d!(
+            dBy, dBz, h.fields, h.basis, h.grid.dx_inv, o.electron_mass, o.n_floor; periodic = o.periodic
+        )
+        return nothing
+    end
+    return compute_ohm_electric_field!(
+        h.fields, h.basis, h.grid.dx_inv;
+        Te = o.Te, eta = o.eta, n_floor = o.n_floor, periodic = o.periodic, work = o.work,
+        electron_model = o.electron_model, gamma_e = _gamma_e(o), electron_mass = o.electron_mass, u_bulk = _u_bulk(o)
+    )
+end
+function _hs_ohm!(h::_HS2)
+    o = h.o
+    return compute_ohm_electric_field_2d!(
+        h.fields, h.basis, h.grid.dx_inv, h.grid.dy_inv;
+        Te = o.Te, eta = o.eta, n_floor = o.n_floor, periodic = o.periodic,
+        B0x = o.B0x, B0y = o.B0y, B0z = o.B0z, work = o.work,
+        electron_model = o.electron_model, gamma_e = _gamma_e(o), electron_mass = o.electron_mass, u_bulk = _u_bulk(o)
+    )
+end
+function _hs_ohm!(h::_HS3)
+    o = h.o
+    return compute_ohm_electric_field_3d!(
+        h.fields, h.basis, h.grid.dx_inv, h.grid.dy_inv, h.grid.dz_inv;
+        Te = o.Te, eta = o.eta, n_floor = o.n_floor, periodic = o.periodic,
+        B0x = o.B0x, B0y = o.B0y, B0z = o.B0z, work = o.work,
+        electron_model = o.electron_model, gamma_e = _gamma_e(o), electron_mass = o.electron_mass, u_bulk = _u_bulk(o)
+    )
+end
+
+function _hs_faraday!(h::_HS1, τ, m)
+    o = h.o
+    return solve_fields_subcycled!(
+        h.fields, h.basis, h.grid.dx_inv, τ;
+        n_sub = m, Te = o.Te, eta = o.eta, n_floor = o.n_floor, periodic = o.periodic,
+        work = o.work, electron_model = o.electron_model, gamma_e = _gamma_e(o), electron_mass = o.electron_mass, u_bulk = _u_bulk(o)
+    )
+end
+function _hs_faraday!(h::_HS2, τ, m)
+    o = h.o
+    return solve_fields_subcycled_2d!(
+        h.fields, h.basis, h.grid, τ;
+        n_sub = m, Te = o.Te, eta = o.eta, n_floor = o.n_floor, periodic = o.periodic,
+        B0x = o.B0x, B0y = o.B0y, B0z = o.B0z, post_stage_callback! = h.post, work = o.work,
+        electron_model = o.electron_model, gamma_e = _gamma_e(o), electron_mass = o.electron_mass, u_bulk = _u_bulk(o)
+    )
+end
+function _hs_faraday!(h::_HS3, τ, m)
+    o = h.o
+    return solve_fields_subcycled_3d!(
+        h.fields, h.basis, h.grid, τ;
+        n_sub = m, Te = o.Te, eta = o.eta, n_floor = o.n_floor, periodic = o.periodic,
+        B0x = o.B0x, B0y = o.B0y, B0z = o.B0z, post_stage_callback! = h.post, work = o.work,
+        electron_model = o.electron_model, gamma_e = _gamma_e(o), electron_mass = o.electron_mass, u_bulk = _u_bulk(o)
+    )
+end
+
+_hs_cgl!(h::_HS1, dt) = advance_electron_pressure_cgl!(h.fields, h.basis, h.grid, dt; n_sub = h.o.n_sub, periodic = h.o.periodic, work = h.o.work)
+_hs_cgl!(h::_HS23, dt) = advance_electron_pressure_cgl!(
+    h.fields, h.basis, h.grid, dt; n_sub = h.o.n_sub, periodic = h.o.periodic,
+    B0x = h.o.B0x, B0y = h.o.B0y, B0z = h.o.B0z, work = h.o.work
+)
+
+# --- Vlasov stage update and limiter ------------------------------------------
+
+_hs_update!(h::_HS1, dest, src, base, cb, cs, cdt) =
+    vlasov_dg_stage_update!(dest, src, base, cb, cs, cdt, h.pool, h.fields, h.basis, h.grid, h.n_active)
+_hs_update!(h::_HS2, dest, src, base, cb, cs, cdt) = vlasov_dg_stage_update_2d!(
+    dest, src, base, cb, cs, cdt, h.pool, h.fields, h.basis, h.grid, h.n_active;
+    Bx = h.B_tot[1], By = h.B_tot[2], Bz = h.B_tot[3]
+)
+_hs_update!(h::_HS3, dest, src, base, cb, cs, cdt) = vlasov_dg_stage_update_3d!(
+    dest, src, base, cb, cs, cdt, h.pool, h.fields, h.basis, h.grid, h.n_active;
+    Bx = h.B_tot[1], By = h.B_tot[2], Bz = h.B_tot[3]
+)
+
+_hs_limiter!(h::_HS1, f) = _limiter_mode(h.o) === :subcell ? subcell_limiter!(f, h.basis, h.n_active) : zhang_shu_limiter!(f, h.basis, h.n_active)
+_hs_limiter!(h::_HS2, f) = _limiter_mode(h.o) === :subcell ? subcell_limiter_2d!(f, h.basis, h.n_active) : zhang_shu_limiter_2d!(f, h.basis, h.n_active)
+_hs_limiter!(h::_HS3, f) = _limiter_mode(h.o) === :subcell ? subcell_limiter_3d!(f, h.basis, h.n_active) : zhang_shu_limiter_3d!(f, h.basis, h.n_active)
+
+function _hs_limit!(h, f)
+    if h.o.use_limiter && _limiter_mode(h.o) !== :none
+        @optional_timeit h.o.timer "Positivity Limiter" _hs_limiter!(h, f)
+    end
+    return nothing
+end
+
+# --- the generic step -----------------------------------------------------------
+
+# The step operates on a collection `hs` of `_HybridStep`s that share one `fields`
+# object: one entry for a single-species run, one per ion species for a multi-species
+# run.  Field-side hooks (Ohm, Faraday, halo, post-stage mask, B_tot, CGL) run once
+# through `first(hs)`; particle-side hooks (ghost fill, stage update, limiter) run per
+# species.  `moments!(hs)` fills `fields.n`/`fields.u`: the species' own moments, or the
+# composite (quasineutral, charge-weighted) moments of all species.
+
+# The same pool with `f` replaced by another register of the same type (no copy), so
+# that moment and ghost kernels, which read `pool.f`, can be applied to stage registers.
+@inline function _pool_with_f(pool::T, f) where {T}
+    return T(ntuple(i -> fieldname(T, i) === :f ? f : getfield(pool, i), fieldcount(T))...)
+end
+
+# Re-evaluate E (Ohm's law, then the post-stage field mask) from the moments of the
+# register `arr` with B frozen.  Used by Vlasov flows whose stages are not all held in
+# `pool.f` (IMEX implicit stages, LTS shell registers).  Single-species steps only.
+function _hs_refresh_E!(h::_HybridStep, moments!, arr)
+    h2 = arr === h.pool.f ? h :
+        _HybridStep(_pool_with_f(h.pool, arr), h.fields, h.basis, h.grid, h.n_active, h.o, h.post, h.B_tot)
+    @optional_timeit h.o.timer "Moment Reductions" moments!((h2,))
+    @optional_timeit h.o.timer "Field Solver (Ohm's Law)" _hs_ohm!(h2)
+    _hs_post!(h2)
+    return nothing
+end
+
+struct _OwnMoments end
+(::_OwnMoments)(hs) = _hs_moments!(first(hs))
+
+# One Vlasov stage of Φ_A for every species: E from the moments of each `pool.f` (which
+# holds `S`) and the frozen B, then `D = c_base * B + c_src * S + c_dt * L(S)`, with
+# `D`, `S`, `B` naming pool registers.
+function _hs_vlasov_stage!(hs, moments!, ::Val{D}, ::Val{S}, ::Val{B}, c_base, c_src, c_dt) where {D, S, B}
+    h1 = first(hs)
+    tok = _hs_halo_begin(h1)
+    foreach(_hs_boundaries!, hs)
+    @optional_timeit h1.o.timer "Moment Reductions" moments!(hs)
+    @optional_timeit h1.o.timer "Field Solver (Ohm's Law)" _hs_ohm!(h1)
+    _hs_halo_wait(h1, tok)
+    _hs_post!(h1)
+    _hs_sync_B_tot!(h1)
+    @optional_timeit h1.o.timer "Vlasov DG RHS" for h in hs
+        p = h.pool
+        _hs_update!(h, getfield(p, D), getfield(p, S), getfield(p, B), c_base, c_src, c_dt)
+    end
+    return nothing
+end
+
+_hs_limit_all!(hs, ::Val{R}) where {R} = foreach(h -> _hs_limit!(h, getfield(h.pool, R)), hs)
+_hs_copy_all!(hs, ::Val{Dst}, ::Val{Src}) where {Dst, Src} =
+    foreach(h -> _copy_active!(getfield(h.pool, Dst), getfield(h.pool, Src), h.n_active), hs)
+
+# Shu–Osher SSP-RK3.  Stages 2 and 3 write `pool.rhs` (the update must not run in
+# place) and copy back, because every hook reads `pool.f`.
+function _hs_vlasov_flow!(::Val{:ssprk3}, hs, moments!, Δt::FT) where {FT}
+    _hs_copy_all!(hs, Val(:f0), Val(:f))
+    _hs_vlasov_stage!(hs, moments!, Val(:f), Val(:f0), Val(:f0), one(FT), zero(FT), Δt)
+    _hs_limit_all!(hs, Val(:f))
+    _hs_vlasov_stage!(hs, moments!, Val(:rhs), Val(:f), Val(:f0), FT(0.75), FT(0.25), FT(0.25) * Δt)
+    _hs_copy_all!(hs, Val(:f), Val(:rhs))
+    _hs_limit_all!(hs, Val(:f))
+    _hs_vlasov_stage!(hs, moments!, Val(:rhs), Val(:f), Val(:f0), FT(1 / 3), FT(2 / 3), FT(2 / 3) * Δt)
+    _hs_copy_all!(hs, Val(:f), Val(:rhs))
+    _hs_limit_all!(hs, Val(:f))
+    return nothing
+end
+
+# Two-register SSP-RK2 (Heun): only `pool.f` and `pool.f0` are touched.
+function _hs_vlasov_flow!(::Val{:lowstorage_rk2}, hs, moments!, Δt::FT) where {FT}
+    _hs_copy_all!(hs, Val(:f0), Val(:f))
+    _hs_vlasov_stage!(hs, moments!, Val(:f), Val(:f0), Val(:f0), one(FT), zero(FT), Δt)
+    _hs_limit_all!(hs, Val(:f))
+    _hs_vlasov_stage!(hs, moments!, Val(:f0), Val(:f), Val(:f0), FT(0.5), FT(0.5), FT(0.5) * Δt)
+    _hs_limit_all!(hs, Val(:f0))
+    _hs_copy_all!(hs, Val(:f), Val(:f0))
+    return nothing
+end
+
+# Φ_P(τ): moments of the current f (the electron velocity uses n and u_i), then the CGL
+# invariant advance.  Without the moment update, the half step at the start of a step
+# would use the moments left over from the previous step's last field half step.
+function _hs_pressure_half_step!(hs, moments!, τ)
+    h1 = first(hs)
+    foreach(_hs_boundaries!, hs)
+    @optional_timeit h1.o.timer "Moment Reductions" moments!(hs)
+    @optional_timeit h1.o.timer "CGL Pressure" _hs_cgl!(h1, τ)
+    return nothing
+end
+
+# Φ_B(τ): moments of the current f, then `m` subcycled Faraday/GLM substeps.  The
+# subcycler leaves E consistent with the updated B.
+function _hs_field_half_step!(hs, moments!, τ, m)
+    h1 = first(hs)
+    foreach(_hs_boundaries!, hs)
+    @optional_timeit h1.o.timer "Moment Reductions" moments!(hs)
+    @optional_timeit h1.o.timer "Faraday Subcycling" _hs_faraday!(h1, τ, m)
+    return nothing
+end
+
+"""
+    _strang_hybrid_step!(scheme, pool, fields, basis, grid, n_active, dt, o)
+    _strang_hybrid_step!(scheme, hs, moments!, dt)
+
+Advance the hybrid state by `dt` as `Φ_B(dt/2) ∘ Φ_A(dt) ∘ Φ_B(dt/2)`, where `Φ_A` is the
+Vlasov flow with `B` frozen (`scheme = Val(:ssprk3)` or `Val(:lowstorage_rk2)`) and
+`Φ_B` the subcycled Faraday/GLM flow with the ion moments frozen.  Second order in `dt`.
+`o` is the named tuple of stepper options assembled by the public steppers.
+
+The second form advances several ion species that share `fields`: `hs` holds one
+`_HybridStep` per species (each with its own `qm` in its grid) and `moments!(hs)` fills the
+composite moments.  All species take each Vlasov stage together with the same E.
+"""
+function _strang_hybrid_step!(scheme::Val, pool, fields, basis, grid, n_active::Integer, dt::Real, o)
+    return _strang_hybrid_step!(scheme, (_hybrid_step(pool, fields, basis, grid, Int(n_active), o),), _OwnMoments(), dt)
+end
+
+function _strang_hybrid_step!(scheme::Val, hs, moments!, dt::Real)
+    scheme isa Val{:ssprk3} && foreach(h -> _require_rhs(h.pool), hs)
+    h1 = first(hs)
+    n_half = max(1, cld(h1.o.n_sub, 2))
+    τ = dt / 2
+
+    # The CGL electron pressures are a third sub-flow Φ_P (advect the double-adiabatic
+    # invariants with u_e, ion moments and B frozen).  Composing it symmetrically,
+    # Φ_P(dt/2) Φ_B(dt/2) Φ_A(dt) Φ_B(dt/2) Φ_P(dt/2), keeps the step second order; the
+    # earlier single Φ_P(dt) at the end of the step was first order in the pressures.
+    cgl = h1.o.electron_model === :cgl
+    cgl && _hs_pressure_half_step!(hs, moments!, τ)
+    _hs_field_half_step!(hs, moments!, τ, n_half)
+    _hs_vlasov_flow!(scheme, hs, moments!, eltype(h1.pool.f)(dt))
+    _hs_field_half_step!(hs, moments!, τ, n_half)
+    cgl && _hs_pressure_half_step!(hs, moments!, τ)
+    KernelAbstractions.synchronize(get_backend(h1.pool.f))
+    return nothing
+end
+
+end # module TimeIntegration

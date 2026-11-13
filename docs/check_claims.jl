@@ -100,7 +100,8 @@ is not instantiated there does not exist at runtime.
 function instantiated_degrees(src_dir = _SRC_DIR)
     degrees = Set{Int}()
     for file in ("KernelsVlasov.jl", "KernelsVlasov2D.jl", "KernelsVlasov3D.jl")
-        path = joinpath(src_dir, file)
+        kpath = joinpath(src_dir, "kernels", file)
+        path = isfile(kpath) ? kpath : joinpath(src_dir, file)
         isfile(path) || continue
         for line in readlines(path)
             m = match(r"^@_vlasov_\w+_kernels\s+(\d+)\s*$", strip(line))

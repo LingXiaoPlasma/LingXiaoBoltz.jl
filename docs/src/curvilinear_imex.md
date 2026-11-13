@@ -172,7 +172,7 @@ The explicit step is expected to blow up (`explicit_unstable = true`) at `Ω_ci 
 
 ### 2.4 Degree support and limits
 
-`src/IMEX.jl` is parametrised on `length(basis.ξ)`; the tableau stage count is a separate,
+`src/numerics/IMEX.jl` is parametrised on `length(basis.ξ)`; the tableau stage count is a separate,
 degree-independent literal (4). Verified at `P = 3, 4, 5` (`test/test_imex_degree.jl`), `P = 4`
 bitwise unchanged. Not covered: 3D IMEX, and spatial order-of-accuracy measurement.
 

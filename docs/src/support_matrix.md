@@ -35,12 +35,10 @@ the extra compile time and register pressure buy nothing the current physics nee
 | IMEX ARK steppers | — | ✓ | ✓ | ✓ | — | `test/test_imex_degree.jl` |
 | CFL alleviation (LTS shells, Boris) | ✓ | ✓ | ✓ | ✓ | — | `test/test_cfl_degree.jl` |
 | Curvilinear metrics and GCL invariants | — | ✓ | ✓ | ✓ | — | `test/test_curvilinear_degree.jl` |
-| **Multi-species entry points** | — | — | ✓ | — | — | `test/test_multispecies_3d.jl` (`GLLBasis4`-typed) |
+| **Multi-species entry points** | ✓ | ✓ | ✓ | ✓ | — | `test/test_multispecies_3d.jl`, `test/test_parity_multispecies.jl` |
 | Precompiled (no first-call latency) | — | ✓ | ✓ | — | — | `test/test_precompile.jl` |
 
-**Caveat that matters in practice:** `compute_multispecies_moments_*!` and `step_multispecies_*!` are
-still annotated `basis::GLLBasis4{FT}` (`src/MultiSpecies.jl`), so a multi-species run is `P = 4`
-only. Everything else in the table is generic in `P`.
+Every entry in the table above is parametric in the polynomial node count `P` (via `GLLBasis{P}`).
 
 `P` is a compile-time parameter throughout: kernel `@localmem` sizes, launch geometry and loop bounds
 are literals emitted by parse-time macros (one instantiation per `P`), never a runtime loop. See

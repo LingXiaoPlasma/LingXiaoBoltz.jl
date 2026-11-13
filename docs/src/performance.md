@@ -172,7 +172,7 @@ gradients and the `B_tot` arrays). On a $4\times4\times(4,4,4)$ 2D3V grid that c
 **~820 KiB per `step!`** and became the dominant per-step memory traffic once the kernels
 themselves were allocation-free.
 
-`Simulation` now owns a `StepWorkspace` (`src/Workspace.jl`):
+`Simulation` now owns a `StepWorkspace` (`src/core/Workspace.jl`):
 
 ```julia
 mutable struct StepWorkspace{FT, A, F}
@@ -345,7 +345,7 @@ The KernelAbstractions kernels are written for GPUs: one work-item per node, a `
 `@synchronize` barriers. On the KernelAbstractions CPU backend that costs about 25 ns per degree of
 freedom per fused stage. For host `Array`s, the fused stage updates and moment reductions (1D3V,
 2D3V, 3D3V) and the 1D3V and 3D3V positivity limiters instead run as element loops
-(`src/KernelsVlasovCPU.jl`):
+(`src/kernels/KernelsVlasovCPU.jl`):
 - threads over blocks;
 - each row of the contiguous velocity index processed as a `StaticArrays` vector;
 - the moments formed per block in parallel, then accumulated in block order.
@@ -435,7 +435,7 @@ relative error is 1.6e-14.
 
 A full hybrid `step!` now runs on `CuArray`s, with scalar indexing disallowed:
 - the SBP-SAT derivatives and the generalized Ohm's law (isothermal and `:pe` closures) have
-  device kernels in `src/FieldKernels.jl`, written with the host loops' expressions in the same
+  device kernels in `src/fields/FieldKernels.jl`, written with the host loops' expressions in the same
   order. On the KA CPU backend they match the host loops **bitwise** (`test/test_cpu_kernels.jl`);
 - the device moment reduction is now barrier-free: one work-item per spatial node and block sums
   its `P³` velocity nodes. The old kernel let one work-item in `P³` do that sum while the rest

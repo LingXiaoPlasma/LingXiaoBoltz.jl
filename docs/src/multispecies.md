@@ -6,9 +6,9 @@ velocities** appear in the equations, and using one where the other belongs is a
 discretisation detail. The derivation is in
 [Mathematical Formulation](mathematical_formulation.md) §3.0.
 
-> [!WARNING]
-> Multi-species entry points are typed `basis::GLLBasis4`, i.e. **`P = 4` only**. See the
-> [Support Matrix](support_matrix.md) §1.
+> [!NOTE]
+> Multi-species entry points accept any `GLLBasis{P}` (tested at `P = 2, 3, 4, 5` in
+> `test/test_multispecies_3d.jl`). See the [Support Matrix](support_matrix.md) §1.
 
 ## 1. Species
 

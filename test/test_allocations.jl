@@ -20,8 +20,8 @@ using KernelAbstractions
 #      `similar(fields.Bx)` regression looks like.
 # ---------------------------------------------------------------------------
 
-const STEP_ALLOC_BUDGET = 64 * 1024      # bytes/step, KA launch overhead included
-const HELPER_ALLOC_BUDGET = 8 * 1024     # bytes/call for the individual hot kernels
+const STEP_ALLOC_BUDGET = 64 * 1024 + 6 * 1024 * (Threads.nthreads() - 1)      # bytes/step, KA + per-thread Task overhead
+const HELPER_ALLOC_BUDGET = 8 * 1024 + 512 * (Threads.nthreads() - 1)      # bytes/call for the individual hot kernels
 
 function warm_and_measure(f, args...; kwargs...)
     f(args...; kwargs...)

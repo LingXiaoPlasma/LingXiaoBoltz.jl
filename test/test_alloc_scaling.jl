@@ -16,7 +16,7 @@ using VlasovDG
 #   launch overhead, not from grid size.
 # ==============================================================================
 
-const ALLOC_ABS_BUDGET = 32 * 1024      # bytes/step, generous ceiling for launch overhead
+const ALLOC_ABS_BUDGET = 32 * 1024 + 6 * 1024 * (Threads.nthreads() - 1) # bytes/step (1-thread 32 KiB + Threads.@threads task overhead)
 const ALLOC_REFINE_RATIO = 1.05         # refined grid must not cost more than 5 % extra
 
 function _measure_step(sim; n = 3)

@@ -71,9 +71,9 @@ weakening the test — a scheme that drops one full order still fails by a wide 
   pure LTS step in `test_stepper_integrity.jl`).
 - Every hybrid step is gated at temporal order $\ge 1.8$ (§9), including the CGL electron
   pressures.
-- Multi-species moment and step entry points are `P = 4`-typed
-  (`compute_multispecies_moments_*!`, `step_multispecies_*!` in `src/MultiSpecies.jl`), so
-  multi-species runs have no $p$-refinement gate.
+- Multi-species moment and step entry points (`compute_multispecies_moments_*!`,
+  `step_multispecies_*!` in `src/physics/MultiSpecies.jl`) are parametric in `P` and verified at
+  `P = 2, 3, 4, 5`, though they have no separate $p$-refinement gate.
 - The current degree ceiling is $P \le 5$; see [Support Matrix](support_matrix.md) §1.
 
 ## 7. Reference fingerprints

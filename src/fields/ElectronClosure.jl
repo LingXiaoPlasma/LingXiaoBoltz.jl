@@ -1,0 +1,307 @@
+"""
+    ElectronClosure
+
+Optional double-adiabatic (Chew–Goldberger–Low, CGL) electron pressure closure.
+
+The default hybrid model closes Ohm's law with an isothermal scalar pressure
+``P_e = n T_e``.  When the grid is allocated with `electron_model = :cgl`, the anisotropic
+pressures ``P_{e\\parallel}`` and ``P_{e\\perp}`` are stored in the field container and
+
+```math
+\\frac{D}{Dt}\\left(\\frac{P_{e\\parallel} B^2}{n^3}\\right) = 0, \\qquad
+\\frac{D}{Dt}\\left(\\frac{P_{e\\perp}}{n B}\\right) = 0, \\qquad
+\\frac{D}{Dt} = \\partial_t + \\mathbf{u}_e\\cdot\\nabla,
+\\qquad \\mathbf{u}_e = \\mathbf{u}_i - \\frac{\\mathbf{J}}{n}
+```
+
+are advanced by advecting the two adiabatic invariants with the electron flow.  The
+pressure divergence entering Ohm's law is evaluated by `cgl_pressure_divergence_*!` in
+`FieldSolver`.
+"""
+module ElectronClosure
+
+using KernelAbstractions
+using ..BasisGLL
+using ..Grids
+using ..FieldSolver: spatial_derivative_gll!,
+    spatial_derivative_gll_2d_x!, spatial_derivative_gll_2d_y!,
+    spatial_derivative_gll_3d_x!, spatial_derivative_gll_3d_y!, spatial_derivative_gll_3d_z!
+using ..FieldKernels: foreach_node!, foreach_linear!, _Conv
+using ..Workspace: StepWorkspace, refresh_adiabatic_pressure!
+
+export initialize_electron_pressure!, refresh_adiabatic_pressure!,
+    advance_electron_pressure_cgl!, cgl_pressure_available
+
+"""
+    cgl_pressure_available(fields) -> Bool
+
+Whether the field container carries the anisotropic pressure arrays.
+"""
+@inline cgl_pressure_available(fields) = fields.Pe_par !== nothing && fields.Pe_perp !== nothing
+
+"""
+    initialize_electron_pressure!(fields, Te; gamma_e = 5/3, electron_model = :isothermal)
+
+Initialise the electron pressure arrays from a scalar temperature:
+`Pe = Pe_par = Pe_perp = n Te` (or `Pe = Te * n^gamma_e` when `electron_model === :adiabatic`).
+A non-positive `Te` leaves the arrays untouched, which keeps the isothermal default bitwise identical.
+"""
+function initialize_electron_pressure!(
+        fields, Te::Real;
+        gamma_e::Real = 5 / 3, electron_model::Symbol = :isothermal
+    )
+    Te <= 0 && return fields
+    if electron_model === :adiabatic
+        refresh_adiabatic_pressure!(fields, Te, gamma_e)
+    else
+        fields.Pe .= eltype(fields.Pe)(Te) .* fields.n
+    end
+    if cgl_pressure_available(fields)
+        fields.Pe_par .= eltype(fields.Pe)(Te) .* fields.n
+        fields.Pe_perp .= eltype(fields.Pe)(Te) .* fields.n
+    end
+    return fields
+end
+
+function _advect_euler_nd!(Aout, A, dA, ue, basis, grid, dt, periodic, ::Val{1})
+    spatial_derivative_gll!(dA, A, basis, grid.dx_inv; periodic = periodic)
+    @. Aout = A - dt * ue[1] * dA
+    return nothing
+end
+
+function _advect_euler_nd!(Aout, A, dA, ue, basis, grid, dt, periodic, ::Val{2})
+    spatial_derivative_gll_2d_x!(dA, A, basis, grid.dx_inv; periodic = periodic)
+    @. Aout = A - dt * ue[1] * dA
+    spatial_derivative_gll_2d_y!(dA, A, basis, grid.dy_inv; periodic = periodic)
+    @. Aout = Aout - dt * ue[2] * dA
+    return nothing
+end
+
+function _advect_euler_nd!(Aout, A, dA, ue, basis, grid, dt, periodic, ::Val{3})
+    spatial_derivative_gll_3d_x!(dA, A, basis, grid.dx_inv; periodic = periodic)
+    @. Aout = A - dt * ue[1] * dA
+    spatial_derivative_gll_3d_y!(dA, A, basis, grid.dy_inv; periodic = periodic)
+    @. Aout = Aout - dt * ue[2] * dA
+    spatial_derivative_gll_3d_z!(dA, A, basis, grid.dz_inv; periodic = periodic)
+    @. Aout = Aout - dt * ue[3] * dA
+    return nothing
+end
+
+# SSP-RK2 (Heun) for ∂A/∂t = -u_e·∇A at frozen u_e.
+function _advect_invariant!(A, dA, A0, A1, ue, basis, grid, dt, periodic, nd::Val)
+    copyto!(A0, A)
+    _advect_euler_nd!(A1, A0, dA, ue, basis, grid, dt, periodic, nd)
+    _advect_euler_nd!(A, A1, dA, ue, basis, grid, dt, periodic, nd)
+    half = eltype(A)(0.5)
+    @. A = half * A0 + half * A
+    return nothing
+end
+
+function _advance_cgl_nd!(
+        fields::HybridFields{ND},
+        basis::GLLBasis,
+        grid,
+        dt::Real,
+        n_sub::Int,
+        n_floor::Real,
+        periodic::Bool,
+        B0,
+        work::Union{Nothing, StepWorkspace},
+        nd::Val{ND}
+    ) where {ND}
+    Ppar = fields.Pe_par
+    Pperp = fields.Pe_perp
+    (Ppar === nothing || Pperp === nothing) && throw(ArgumentError(
+        "advance_electron_pressure_cgl! requires fields.Pe_par/Pe_perp; allocate the grid with electron_model = :cgl"
+    ))
+    FT = eltype(fields.By)
+    _FT = _Conv{FT}()
+    zFT = zero(FT)
+    dt_sub = FT(dt) / FT(n_sub)
+    floor = FT(n_floor)
+
+    ref = ND == 1 ? fields.By : fields.Bx
+    if work === nothing
+        A_par = similar(Ppar); A_perp = similar(Pperp)
+        Bmag = similar(Ppar); dA = similar(Ppar)
+        A0 = similar(Ppar); A1 = similar(Ppar)
+        uex = similar(Ppar); uey = similar(Ppar); uez = similar(Ppar)
+        d1 = similar(ref); d2 = similar(ref)
+        d3 = ND >= 2 ? similar(ref) : ref
+        d4 = ND >= 2 ? similar(ref) : ref
+        d5 = ND == 3 ? similar(ref) : ref
+        d6 = ND == 3 ? similar(ref) : ref
+    else
+        # `_hs_cgl!` runs outside subcycling so B_sub/dRHS/d_dx..d_extra[4] are free.
+        A_par, A_perp, Bmag, dA = work.B_sub
+        A0, A1, uex, uey = work.dRHS
+        uez = work.d_dx
+        d1 = work.d_dy
+        d2 = work.d_dz
+        d3 = ND >= 2 ? work.d_extra[1] : ref
+        d4 = ND >= 2 ? work.d_extra[2] : ref
+        d5 = ND == 3 ? work.d_extra[3] : ref
+        d6 = ND == 3 ? work.d_extra[4] : ref
+    end
+
+    _f_Bx = fields.Bx; _f_By = fields.By; _f_Bz = fields.Bz
+    _f_n = fields.n; _f_ux = fields.ux; _f_uy = fields.uy; _f_uz = fields.uz
+
+    hb0x = ND >= 2 && B0[1] !== nothing
+    hb0y = ND >= 2 && B0[2] !== nothing
+    hb0z = ND >= 2 && B0[3] !== nothing
+    _b0x = hb0x ? B0[1] : ref
+    _b0y = hb0y ? B0[2] : ref
+    _b0z = hb0z ? B0[3] : ref
+
+    for _ in 1:n_sub
+        if ND == 1
+            spatial_derivative_gll!(d1, fields.By, basis, grid.dx_inv; periodic = periodic)
+            spatial_derivative_gll!(d2, fields.Bz, basis, grid.dx_inv; periodic = periodic)
+            let A_par = A_par, A_perp = A_perp, B0 = B0, Bmag = Bmag, Ppar = Ppar, Pperp = Pperp,
+                    _f_By = _f_By, _f_Bz = _f_Bz, _f_n = _f_n,
+                    _f_ux = _f_ux, _f_uy = _f_uy, _f_uz = _f_uz, d1 = d1, d2 = d2,
+                    uex = uex, uey = uey, uez = uez, _FT = _FT
+                foreach_node!(ref) do α, ix
+                    local n_safe, inv_n, b0x, b0y, b0z, bx, by, bz, Bs, jy, jz
+                    n_safe = max(_f_n[α, ix], floor)
+                    inv_n = inv(n_safe)
+                    b0x = B0 === nothing ? zFT : _FT(B0[α, ix, 1])
+                    b0y = B0 === nothing ? zFT : _FT(B0[α, ix, 2])
+                    b0z = B0 === nothing ? zFT : _FT(B0[α, ix, 3])
+                    bx = _f_Bx + b0x
+                    by = _f_By[α, ix] + b0y
+                    bz = _f_Bz[α, ix] + b0z
+                    jy = -d2[α, ix]
+                    jz = d1[α, ix]
+                    Bs = max(sqrt(bx * bx + by * by + bz * bz), floor)
+                    Bmag[α, ix] = Bs
+                    uex[α, ix] = _f_ux[α, ix]
+                    uey[α, ix] = _f_uy[α, ix] - jy * inv_n
+                    uez[α, ix] = _f_uz[α, ix] - jz * inv_n
+                    A_par[α, ix] = Ppar[α, ix] * Bs * Bs / (n_safe * n_safe * n_safe)
+                    A_perp[α, ix] = Pperp[α, ix] / (n_safe * Bs)
+                end
+            end
+        else
+            if ND == 2
+                spatial_derivative_gll_2d_x!(d1, fields.By, basis, grid.dx_inv; periodic = periodic)
+                spatial_derivative_gll_2d_y!(d2, fields.Bx, basis, grid.dy_inv; periodic = periodic)
+                spatial_derivative_gll_2d_x!(d3, fields.Bz, basis, grid.dx_inv; periodic = periodic)
+                spatial_derivative_gll_2d_y!(d4, fields.Bz, basis, grid.dy_inv; periodic = periodic)
+            else
+                spatial_derivative_gll_3d_x!(d1, fields.By, basis, grid.dx_inv; periodic = periodic)
+                spatial_derivative_gll_3d_y!(d2, fields.Bx, basis, grid.dy_inv; periodic = periodic)
+                spatial_derivative_gll_3d_z!(d3, fields.Bx, basis, grid.dz_inv; periodic = periodic)
+                spatial_derivative_gll_3d_x!(d4, fields.Bz, basis, grid.dx_inv; periodic = periodic)
+                spatial_derivative_gll_3d_y!(d5, fields.Bz, basis, grid.dy_inv; periodic = periodic)
+                spatial_derivative_gll_3d_z!(d6, fields.By, basis, grid.dz_inv; periodic = periodic)
+            end
+
+            let A_par = A_par, A_perp = A_perp, _b0x = _b0x, _b0y = _b0y, _b0z = _b0z,
+                    Bmag = Bmag, Ppar = Ppar, Pperp = Pperp,
+                    _f_Bx = _f_Bx, _f_By = _f_By, _f_Bz = _f_Bz, _f_n = _f_n,
+                    _f_ux = _f_ux, _f_uy = _f_uy, _f_uz = _f_uz,
+                    d1 = d1, d2 = d2, d3 = d3, d4 = d4, d5 = d5, d6 = d6,
+                    uex = uex, uey = uey, uez = uez, _FT = _FT
+                foreach_linear!(ref) do i
+                    local n_safe, inv_n, b0x, b0y, b0z, bx, by, bz, Bs, jx, jy, jz
+                    n_safe = max(_f_n[i], floor)
+                    inv_n = inv(n_safe)
+                    b0x = hb0x ? _FT(_b0x[i]) : zFT
+                    b0y = hb0y ? _FT(_b0y[i]) : zFT
+                    b0z = hb0z ? _FT(_b0z[i]) : zFT
+                    bx = _f_Bx[i] + b0x
+                    by = _f_By[i] + b0y
+                    bz = _f_Bz[i] + b0z
+                    if ND == 2
+                        jx = d4[i]
+                        jy = -d3[i]
+                        jz = d1[i] - d2[i]
+                    else
+                        jx = d5[i] - d6[i]
+                        jy = d3[i] - d4[i]
+                        jz = d1[i] - d2[i]
+                    end
+                    Bs = max(sqrt(bx * bx + by * by + bz * bz), floor)
+                    Bmag[i] = Bs
+                    uex[i] = _f_ux[i] - jx * inv_n
+                    uey[i] = _f_uy[i] - jy * inv_n
+                    uez[i] = _f_uz[i] - jz * inv_n
+                    A_par[i] = Ppar[i] * Bs * Bs / (n_safe * n_safe * n_safe)
+                    A_perp[i] = Pperp[i] / (n_safe * Bs)
+                end
+            end
+        end
+
+        ue = (uex, uey, uez)
+        _advect_invariant!(A_par, dA, A0, A1, ue, basis, grid, dt_sub, periodic, nd)
+        _advect_invariant!(A_perp, dA, A0, A1, ue, basis, grid, dt_sub, periodic, nd)
+
+        let A_par = A_par, A_perp = A_perp, Bmag = Bmag, Ppar = Ppar, Pperp = Pperp, _f_n = _f_n
+            foreach_linear!(ref) do i
+                local n_val, Bs
+                n_val = _f_n[i]
+                Bs = Bmag[i]
+                Ppar[i] = max(A_par[i] * max(n_val, floor)^3 / (Bs * Bs), zFT)
+                Pperp[i] = max(A_perp[i] * max(n_val, floor) * Bs, zFT)
+            end
+        end
+    end
+    return nothing
+end
+
+"""
+    advance_electron_pressure_cgl!(fields, basis, grid, dt; n_sub=2, n_floor=1e-4, periodic=true, ..., work=nothing)
+
+Advance the CGL electron pressures `(Pe_par, Pe_perp)` over `dt` using `n_sub` SSP-RK2
+advection substeps of the Chew–Goldberger–Low adiabatic invariants. Reuses `work` buffers
+when supplied.
+"""
+function advance_electron_pressure_cgl!(
+        fields::HybridFields1D,
+        basis::GLLBasis,
+        grid,
+        dt::Real;
+        n_sub::Int = 2,
+        n_floor::Real = 1.0e-4,
+        periodic::Bool = true,
+        B0_arr::Union{Nothing, AbstractArray{<:Real, 3}} = nothing,
+        work::Union{Nothing, StepWorkspace} = nothing
+    )
+    return _advance_cgl_nd!(fields, basis, grid, dt, n_sub, n_floor, periodic, B0_arr, work, Val(1))
+end
+
+function advance_electron_pressure_cgl!(
+        fields::HybridFields2D,
+        basis::GLLBasis,
+        grid,
+        dt::Real;
+        n_sub::Int = 2,
+        n_floor::Real = 1.0e-4,
+        periodic::Bool = true,
+        B0x::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+        B0y::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+        B0z::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+        work::Union{Nothing, StepWorkspace} = nothing
+    )
+    return _advance_cgl_nd!(fields, basis, grid, dt, n_sub, n_floor, periodic, (B0x, B0y, B0z), work, Val(2))
+end
+
+function advance_electron_pressure_cgl!(
+        fields::HybridFields3D,
+        basis::GLLBasis,
+        grid,
+        dt::Real;
+        n_sub::Int = 2,
+        n_floor::Real = 1.0e-4,
+        periodic::Bool = true,
+        B0x::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
+        B0y::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
+        B0z::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
+        work::Union{Nothing, StepWorkspace} = nothing
+    )
+    return _advance_cgl_nd!(fields, basis, grid, dt, n_sub, n_floor, periodic, (B0x, B0y, B0z), work, Val(3))
+end
+
+end # module

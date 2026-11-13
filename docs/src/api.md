@@ -1,6 +1,6 @@
 # API Reference
 
-This page documents every type, struct and function across `VlasovDG.jl`. All 295 exported names
+This page documents every type, struct and function across `VlasovDG.jl`. All 306 exported names
 carry a docstring; `docs/check_api_coverage.jl` enforces that, and `docs/check_pages.jl` enforces
 that every submodule is listed below.
 
@@ -96,21 +96,15 @@ Modules = [
     VlasovDG.Normalization,
     VlasovDG.BasisGLL,
     VlasovDG.Grids,
-    VlasovDG.Grids2D,
-    VlasovDG.Grids3D,
     VlasovDG.Workspace,
     VlasovDG.BackendServices,
     VlasovDG.KernelsVlasov,
     VlasovDG.KernelsVlasov2D,
     VlasovDG.KernelsVlasov3D,
     VlasovDG.FieldSolver,
-    VlasovDG.FieldSolver2D,
-    VlasovDG.FieldSolver3D,
     VlasovDG.ElectronClosure,
     VlasovDG.KernelsLimiter,
     VlasovDG.KernelsMoments,
-    VlasovDG.KernelsMoments2D,
-    VlasovDG.KernelsMoments3D,
     VlasovDG.Boundaries,
     VlasovDG.FieldSplitting,
     VlasovDG.Obstacles,

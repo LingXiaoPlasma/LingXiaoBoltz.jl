@@ -121,4 +121,29 @@ using VlasovDG
         @test all(isfinite, fields.Ey)
         @test all(isfinite, fields.Ez)
     end
+
+    @testset "General polynomial degree P=3 background fields" begin
+        basis3 = gll_basis(Val(3))
+        dipole = DipoleField(center = (0.0, 0.0, 0.0), moment = (0.0, 0.0, -5.0), core_radius = 1.0)
+
+        g1, _, _, _ = create_dense_grid_1d3v(
+            CPU(); Nx = 4, Nv = (2, 2, 2), x_bounds = (-2.0, 2.0),
+            v_bounds = ((-1.0, 1.0), (-1.0, 1.0), (-1.0, 1.0)), P = 3
+        )
+        B0_1d = zeros(Float64, 3, 4, 3)
+        fill_background_field_1d!(B0_1d, dipole, g1, basis3)
+        @test all(isfinite, B0_1d)
+
+        g2, _, _, _ = create_dense_grid_2d3v(
+            CPU(); Nx = 4, Ny = 4, Nv = (2, 2, 2), x_bounds = (-2.0, 2.0), y_bounds = (-2.0, 2.0),
+            v_bounds = ((-1.0, 1.0), (-1.0, 1.0), (-1.0, 1.0)), P = 3
+        )
+        B0x2 = zeros(Float64, 3, 3, 4, 4); B0y2 = similar(B0x2); B0z2 = similar(B0x2)
+        fill_background_field_2d!(B0x2, B0y2, B0z2, dipole, g2, basis3)
+        @test all(isfinite, B0z2)
+
+        B0x3 = zeros(Float64, 3, 3, 3, 2, 2, 2); B0y3 = similar(B0x3); B0z3 = similar(B0x3)
+        fill_background_field_3d!(B0x3, B0y3, B0z3, dipole, -1.0, 1.0, 2, -1.0, 1.0, 2, -1.0, 1.0, 2, basis3)
+        @test all(isfinite, B0z3)
+    end
 end

@@ -94,6 +94,24 @@ end
     step!(b; dt = 1.0e-3)
     @test isapprox(a.pool.f, b.pool.f; rtol = 1.0e-13)
     @test isapprox(a.fields.By, b.fields.By; rtol = 1.0e-13)
+
+    # 2D Zhang-Shu positivity limiter: bitwise agreement with KA kernel for all P.
+    for P in (2, 3, 4, 5)
+        sim_l = _random_2d(P; seed = 41 + P)
+        f_orig = copy(sim_l.pool.f)
+        f_orig[:, :, :, :, :, 1] .-= 0.9
+        f_orig[:, :, :, :, :, 2] .-= 1.5
+        f_ka = copy(f_orig)
+        f_host = copy(f_orig)
+        _K2._FORCE_KA_CPU[] = true
+        try
+            zhang_shu_limiter_2d!(f_ka, sim_l.basis, size(f_ka, 6))
+        finally
+            _K2._FORCE_KA_CPU[] = false
+        end
+        zhang_shu_limiter_2d!(f_host, sim_l.basis, size(f_host, 6))
+        @test f_host == f_ka
+    end
 end
 
 # ------------------------------------------------------------------------------

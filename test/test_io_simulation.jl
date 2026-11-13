@@ -123,3 +123,81 @@ end
 
     rm(chk_file, force = true)
 end
+
+@testset "General degree P = 3 checkpoint & VTK round-trip" begin
+    backend = CPU()
+    P = 3
+    Nv = (2, 2, 2)
+    vb = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0))
+
+    # 1D3V
+    sim1 = Simulation(backend; dim = 1, Nx = 3, Nv = Nv, x_bounds = (0.0, 3.0), v_bounds = vb, P = P)
+    sim1.pool.f .= 0.1
+    sim1.fields.By .= 0.25
+    step!(sim1; dt = 1.0e-3, apply_limiter = false)
+    f1 = tempname() * ".jld2"
+    save_checkpoint(f1, sim1)
+    l1 = load_checkpoint(f1; backend = backend)
+    @test size(l1.pool.f)[1:4] == (P, P, P, P)
+    @test size(l1.fields.By) == size(sim1.fields.By)
+    @test l1.mgr.n_active == sim1.mgr.n_active
+    @test Array(l1.fields.By) ≈ Array(sim1.fields.By)
+    @test Array(l1.pool.f[:, :, :, :, 1:l1.mgr.n_active]) ≈ Array(sim1.pool.f[:, :, :, :, 1:sim1.mgr.n_active])
+    vtk1f = write_vtk_fields(tempname(), sim1)
+    vtk1v = write_vtk_vdf(tempname(), sim1, 1)
+    @test isfile(vtk1f[1]) && isfile(vtk1v[1])
+    f1d = load_vtk_fields(vtk1f[1])
+    @test length(f1d.coords.x) == 1 + (P - 1) * 3
+    v1d = load_vtk_vdf(vtk1v[1])
+    @test size(v1d.f) == (1 + (P - 1) * Nv[1], 1 + (P - 1) * Nv[2], 1 + (P - 1) * Nv[3])
+    foreach(p -> rm(p; force = true), (f1, vtk1f[1], vtk1v[1]))
+
+    # 2D3V
+    sim2 = Simulation(
+        backend; dim = 2, Nx = 2, Ny = 3, Nv = Nv,
+        x_bounds = (0.0, 2.0), y_bounds = (0.0, 3.0), v_bounds = vb, P = P
+    )
+    sim2.pool.f .= 0.1
+    sim2.fields.Bz .= 0.3
+    step!(sim2; dt = 1.0e-3, apply_limiter = false)
+    f2 = tempname() * ".jld2"
+    save_checkpoint(f2, sim2)
+    l2 = load_checkpoint(f2; backend = backend)
+    @test size(l2.pool.f)[1:5] == (P, P, P, P, P)
+    @test size(l2.fields.Bz) == size(sim2.fields.Bz)
+    @test l2.mgr.n_active == sim2.mgr.n_active
+    @test Array(l2.fields.Bz) ≈ Array(sim2.fields.Bz)
+    @test Array(l2.pool.f[:, :, :, :, :, 1:l2.mgr.n_active]) ≈ Array(sim2.pool.f[:, :, :, :, :, 1:sim2.mgr.n_active])
+    vtk2f = write_vtk_fields(tempname(), sim2)
+    vtk2v = write_vtk_vdf(tempname(), sim2, 1, 1)
+    @test isfile(vtk2f[1]) && isfile(vtk2v[1])
+    f2d = load_vtk_fields(vtk2f[1])
+    @test length(f2d.coords.x) == 1 + (P - 1) * 2
+    @test length(f2d.coords.y) == 1 + (P - 1) * 3
+    v2d = load_vtk_vdf(vtk2v[1])
+    @test size(v2d.f) == (1 + (P - 1) * Nv[1], 1 + (P - 1) * Nv[2], 1 + (P - 1) * Nv[3])
+    foreach(p -> rm(p; force = true), (f2, vtk2f[1], vtk2v[1]))
+
+    # 3D3V
+    sim3 = Simulation(
+        backend; dim = 3, Nx = 2, Ny = 2, Nz = 2, Nv = Nv,
+        x_bounds = (0.0, 2.0), y_bounds = (0.0, 2.0), z_bounds = (0.0, 2.0), v_bounds = vb, P = P
+    )
+    sim3.pool.f .= 0.1
+    sim3.fields.Bz .= 0.4
+    step!(sim3; dt = 1.0e-3, apply_limiter = false)
+    f3 = tempname() * ".jld2"
+    save_checkpoint(f3, sim3)
+    l3 = load_checkpoint(f3; backend = backend)
+    @test size(l3.pool.f) == size(sim3.pool.f)
+    @test Array(l3.fields.Bz) ≈ Array(sim3.fields.Bz)
+    @test Array(l3.pool.f[:, :, :, :, :, :, 1:l3.mgr.n_active]) ≈ Array(sim3.pool.f[:, :, :, :, :, :, 1:sim3.mgr.n_active])
+    vtk3f = write_vtk_fields(tempname(), sim3)
+    vtk3v = write_vtk_vdf(tempname(), sim3, 1, 1, 1)
+    @test isfile(vtk3f[1]) && isfile(vtk3v[1])
+    f3d = load_vtk_fields(vtk3f[1])
+    @test length(f3d.coords.x) == 1 + (P - 1) * 2
+    v3d = load_vtk_vdf(vtk3v[1])
+    @test size(v3d.f) == (1 + (P - 1) * Nv[1], 1 + (P - 1) * Nv[2], 1 + (P - 1) * Nv[3])
+    foreach(p -> rm(p; force = true), (f3, vtk3f[1], vtk3v[1]))
+end

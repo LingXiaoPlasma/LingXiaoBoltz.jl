@@ -319,4 +319,26 @@ using VlasovDG
         @test all(isfinite, fields.Ez)
         @test minimum(pool.f) >= 0.0
     end
+
+    @testset "General polynomial degree P=3 Vlasov-Poisson Steppers (2D & 3D)" begin
+        basis3 = gll_basis(Val(3))
+        g2, p2, f2, m2 = create_dense_grid_2d3v(
+            CPU(); Nx = 3, Ny = 3, Nv = (2, 2, 2), x_bounds = (0.0, 2π), y_bounds = (0.0, 2π),
+            v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0)), P = 3
+        )
+        s2 = PoissonSolver2D(f2, g2, basis3; periodic = (true, true))
+        p2.f .= 0.01
+        ssp_rk2_lowstorage_poisson_step_2d!(p2, f2, basis3, g2, m2, s2; dt = 0.01)
+        @test all(isfinite, p2.f) && all(isfinite, f2.Ex)
+
+        g3, p3, f3, m3 = create_dense_grid_3d3v(
+            CPU(); Nx = 2, Ny = 2, Nz = 2, Nv = (2, 2, 2),
+            x_bounds = (0.0, 2π), y_bounds = (0.0, 2π), z_bounds = (0.0, 2π),
+            v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0)), P = 3
+        )
+        s3 = PoissonSolver3D(f3, g3, basis3; periodic = (true, true, true))
+        p3.f .= 0.01
+        ssp_rk2_lowstorage_poisson_step_3d!(p3, f3, basis3, g3, m3, s3; dt = 0.01)
+        @test all(isfinite, p3.f) && all(isfinite, f3.Ex)
+    end
 end
