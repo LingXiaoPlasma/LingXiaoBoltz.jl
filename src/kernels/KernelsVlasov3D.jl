@@ -4,11 +4,44 @@ using KernelAbstractions
 using StaticArrays
 using ..BasisGLL
 using ..Grids
+using ..TimerUtils: @_fma
 # Host arrays use the native element loops of `KernelsVlasovCPU`; see `_use_native_cpu`.
 using ..KernelsVlasovCPU: cpu_stage_update_3d!, _use_native_cpu
 
 export vlasov_dg_rhs_3d!, vlasov_dg_rhs_3d_kernel!,
     vlasov_dg_stage_update_3d!, vlasov_dg_stage_update_3d_kernel!
+
+@noinline _throw_unsupported_pv_3d(pv::Int) = throw(ArgumentError("Unsupported velocity polynomial node count Pv = $pv (expected 2..5)"))
+
+@inline function _dispatch_vlasov_rhs_3d!(
+        pool, fields, basis::GLLBasis{P, FT}, grid, n_active::Int, Bx, By, Bz, pv::Int
+    ) where {P, FT}
+    if pv == 2
+        return vlasov_dg_rhs_3d!(pool, fields, basis, gll_basis(Val(2), FT), grid, n_active; Bx = Bx, By = By, Bz = Bz)
+    elseif pv == 3
+        return vlasov_dg_rhs_3d!(pool, fields, basis, gll_basis(Val(3), FT), grid, n_active; Bx = Bx, By = By, Bz = Bz)
+    elseif pv == 4
+        return vlasov_dg_rhs_3d!(pool, fields, basis, gll_basis(Val(4), FT), grid, n_active; Bx = Bx, By = By, Bz = Bz)
+    elseif pv == 5
+        return vlasov_dg_rhs_3d!(pool, fields, basis, gll_basis(Val(5), FT), grid, n_active; Bx = Bx, By = By, Bz = Bz)
+    end
+    return _throw_unsupported_pv_3d(pv)
+end
+
+@inline function _dispatch_vlasov_stage_3d!(
+        dest, f_src, f_base, c_base, c_src, c_dt, pool, fields, basis::GLLBasis{P, FT}, grid, n_active::Int, Bx, By, Bz, pv::Int
+    ) where {P, FT}
+    if pv == 2
+        return vlasov_dg_stage_update_3d!(dest, f_src, f_base, c_base, c_src, c_dt, pool, fields, basis, gll_basis(Val(2), FT), grid, n_active; Bx = Bx, By = By, Bz = Bz)
+    elseif pv == 3
+        return vlasov_dg_stage_update_3d!(dest, f_src, f_base, c_base, c_src, c_dt, pool, fields, basis, gll_basis(Val(3), FT), grid, n_active; Bx = Bx, By = By, Bz = Bz)
+    elseif pv == 4
+        return vlasov_dg_stage_update_3d!(dest, f_src, f_base, c_base, c_src, c_dt, pool, fields, basis, gll_basis(Val(4), FT), grid, n_active; Bx = Bx, By = By, Bz = Bz)
+    elseif pv == 5
+        return vlasov_dg_stage_update_3d!(dest, f_src, f_base, c_base, c_src, c_dt, pool, fields, basis, gll_basis(Val(5), FT), grid, n_active; Bx = Bx, By = By, Bz = Bz)
+    end
+    return _throw_unsupported_pv_3d(pv)
+end
 
 @inline function upwind_flux(vel::FT, f_L::FT, f_R::FT) where {FT}
     return vel > zero(FT) ? vel * f_L : vel * f_R
@@ -59,7 +92,7 @@ macro _vlasov_3d_kernels(P)
         @inbounds sh[β, γ, δ, ax] = f[β, γ, δ, ax, ay, az, b]
         @synchronize
 
-        @inbounds begin
+        @inbounds @_fma begin
             ix = block_coords[1, b]
             iy = block_coords[2, b]
             iz = block_coords[3, b]
@@ -95,10 +128,10 @@ macro _vlasov_3d_kernels(P)
             Lvz = zero(FT)
 
             for m in 1:$P
-                Lx += Dw[ax, m] * sh[β, γ, δ, m]
-                Lvx += Dw[β, m] * sh[m, γ, δ, ax]
-                Lvy += Dw[γ, m] * sh[β, m, δ, ax]
-                Lvz += Dw[δ, m] * sh[β, γ, m, ax]
+                Lx = Lx + Dw[ax, m] * sh[β, γ, δ, m]
+                Lvx = Lvx + Dw[β, m] * sh[m, γ, δ, ax]
+                Lvy = Lvy + Dw[γ, m] * sh[β, m, δ, ax]
+                Lvz = Lvz + Dw[δ, m] * sh[β, γ, m, ax]
             end
 
             Lx *= vx
@@ -109,13 +142,13 @@ macro _vlasov_3d_kernels(P)
             # Volume terms in y and z
             Ly = zero(FT)
             for m in 1:$P
-                Ly += Dw[ay, m] * f[β, γ, δ, ax, m, az, b]
+                Ly = Ly + Dw[ay, m] * f[β, γ, δ, ax, m, az, b]
             end
             Ly *= vy
 
             Lz = zero(FT)
             for m in 1:$P
-                Lz += Dw[az, m] * f[β, γ, δ, ax, ay, m, b]
+                Lz = Lz + Dw[az, m] * f[β, γ, δ, ax, ay, m, b]
             end
             Lz *= vz
 
@@ -123,33 +156,33 @@ macro _vlasov_3d_kernels(P)
             if β == $P
                 nb = neighbors[7, b]
                 fp = nb == 0 ? zero(FT) : f[1, γ, δ, ax, ay, az, nb]
-                Lvx += upwind_flux(ax_acc, sh[$P, γ, δ, ax], fp) * winv[$P]
+                Lvx = Lvx + upwind_flux(ax_acc, sh[$P, γ, δ, ax], fp) * winv[$P]
             elseif β == 1
                 nb = neighbors[8, b]
                 fm = nb == 0 ? zero(FT) : f[$P, γ, δ, ax, ay, az, nb]
-                Lvx -= upwind_flux(ax_acc, fm, sh[1, γ, δ, ax]) * winv[1]
+                Lvx = Lvx - upwind_flux(ax_acc, fm, sh[1, γ, δ, ax]) * winv[1]
             end
 
             # 2. Surface fluxes in vy (faces 9 & 10)
             if γ == $P
                 nb = neighbors[9, b]
                 fp = nb == 0 ? zero(FT) : f[β, 1, δ, ax, ay, az, nb]
-                Lvy += upwind_flux(ay_acc, sh[β, $P, δ, ax], fp) * winv[$P]
+                Lvy = Lvy + upwind_flux(ay_acc, sh[β, $P, δ, ax], fp) * winv[$P]
             elseif γ == 1
                 nb = neighbors[10, b]
                 fm = nb == 0 ? zero(FT) : f[β, $P, δ, ax, ay, az, nb]
-                Lvy -= upwind_flux(ay_acc, fm, sh[β, 1, δ, ax]) * winv[1]
+                Lvy = Lvy - upwind_flux(ay_acc, fm, sh[β, 1, δ, ax]) * winv[1]
             end
 
             # 3. Surface fluxes in vz (faces 11 & 12)
             if δ == $P
                 nb = neighbors[11, b]
                 fp = nb == 0 ? zero(FT) : f[β, γ, 1, ax, ay, az, nb]
-                Lvz += upwind_flux(az_acc, sh[β, γ, $P, ax], fp) * winv[$P]
+                Lvz = Lvz + upwind_flux(az_acc, sh[β, γ, $P, ax], fp) * winv[$P]
             elseif δ == 1
                 nb = neighbors[12, b]
                 fm = nb == 0 ? zero(FT) : f[β, γ, $P, ax, ay, az, nb]
-                Lvz -= upwind_flux(az_acc, fm, sh[β, γ, 1, ax]) * winv[1]
+                Lvz = Lvz - upwind_flux(az_acc, fm, sh[β, γ, 1, ax]) * winv[1]
             end
 
             # 4. Surface fluxes in x (faces 1 & 2); the domain ghost state comes from
@@ -157,33 +190,33 @@ macro _vlasov_3d_kernels(P)
             if ax == $P
                 nb = neighbors[1, b]
                 fp = nb > 0 ? f[β, γ, δ, 1, ay, az, nb] : (nb < 0 ? f_bc_x_right[β, γ, δ, ay, az, -nb] : zero(FT))
-                Lx += upwind_flux(vx, sh[β, γ, δ, $P], fp) * winv[$P]
+                Lx = Lx + upwind_flux(vx, sh[β, γ, δ, $P], fp) * winv[$P]
             elseif ax == 1
                 nb = neighbors[2, b]
                 fm = nb > 0 ? f[β, γ, δ, $P, ay, az, nb] : (nb < 0 ? f_bc_x_left[β, γ, δ, ay, az, -nb] : zero(FT))
-                Lx -= upwind_flux(vx, fm, sh[β, γ, δ, 1]) * winv[1]
+                Lx = Lx - upwind_flux(vx, fm, sh[β, γ, δ, 1]) * winv[1]
             end
 
             # 5. Surface fluxes in y (faces 3 & 4)
             if ay == $P
                 nb = neighbors[3, b]
                 fp = nb > 0 ? f[β, γ, δ, ax, 1, az, nb] : (nb < 0 ? f_bc_y_right[β, γ, δ, ax, az, -nb] : zero(FT))
-                Ly += upwind_flux(vy, f[β, γ, δ, ax, $P, az, b], fp) * winv[$P]
+                Ly = Ly + upwind_flux(vy, f[β, γ, δ, ax, $P, az, b], fp) * winv[$P]
             elseif ay == 1
                 nb = neighbors[4, b]
                 fm = nb > 0 ? f[β, γ, δ, ax, $P, az, nb] : (nb < 0 ? f_bc_y_left[β, γ, δ, ax, az, -nb] : zero(FT))
-                Ly -= upwind_flux(vy, fm, f[β, γ, δ, ax, 1, az, b]) * winv[1]
+                Ly = Ly - upwind_flux(vy, fm, f[β, γ, δ, ax, 1, az, b]) * winv[1]
             end
 
             # 6. Surface fluxes in z (faces 5 & 6)
             if az == $P
                 nb = neighbors[5, b]
                 fp = nb > 0 ? f[β, γ, δ, ax, ay, 1, nb] : (nb < 0 ? f_bc_z_right[β, γ, δ, ax, ay, -nb] : zero(FT))
-                Lz += upwind_flux(vz, f[β, γ, δ, ax, ay, $P, b], fp) * winv[$P]
+                Lz = Lz + upwind_flux(vz, f[β, γ, δ, ax, ay, $P, b], fp) * winv[$P]
             elseif az == 1
                 nb = neighbors[6, b]
                 fm = nb > 0 ? f[β, γ, δ, ax, ay, $P, nb] : (nb < 0 ? f_bc_z_left[β, γ, δ, ax, ay, -nb] : zero(FT))
-                Lz -= upwind_flux(vz, fm, f[β, γ, δ, ax, ay, 1, b]) * winv[1]
+                Lz = Lz - upwind_flux(vz, fm, f[β, γ, δ, ax, ay, 1, b]) * winv[1]
             end
 
             # Assemble full 6D semi-discrete RHS
@@ -217,7 +250,7 @@ function vlasov_dg_rhs_3d!(
     ) where {FT}
     Pv = size(pool.f, 1)
     if Pv != $P
-        return vlasov_dg_rhs_3d!(pool, fields, basis, gll_basis(Val(Pv), FT), grid, n_active; Bx = Bx, By = By, Bz = Bz)
+        return _dispatch_vlasov_rhs_3d!(pool, fields, basis, grid, n_active, Bx, By, Bz, Pv)
     end
     backend = get_backend(pool.f)
     kernel! = $(rhs_name)(backend, ($P, $P, $P, $P))
@@ -282,7 +315,7 @@ Fused 6D DG-GLL Vlasov kernel evaluating dest = c_base * f_base + c_src * f_src 
         @inbounds sh[β, γ, δ, ax] = f_src[β, γ, δ, ax, ay, az, b]
         @synchronize
 
-        @inbounds begin
+        @inbounds @_fma begin
             ix = block_coords[1, b]
             iy = block_coords[2, b]
             iz = block_coords[3, b]
@@ -315,10 +348,10 @@ Fused 6D DG-GLL Vlasov kernel evaluating dest = c_base * f_base + c_src * f_src 
             Lvz = zero(FT)
 
             for m in 1:$P
-                Lx += Dw[ax, m] * sh[β, γ, δ, m]
-                Lvx += Dw[β, m] * sh[m, γ, δ, ax]
-                Lvy += Dw[γ, m] * sh[β, m, δ, ax]
-                Lvz += Dw[δ, m] * sh[β, γ, m, ax]
+                Lx = Lx + Dw[ax, m] * sh[β, γ, δ, m]
+                Lvx = Lvx + Dw[β, m] * sh[m, γ, δ, ax]
+                Lvy = Lvy + Dw[γ, m] * sh[β, m, δ, ax]
+                Lvz = Lvz + Dw[δ, m] * sh[β, γ, m, ax]
             end
 
             Lx *= vx
@@ -328,13 +361,13 @@ Fused 6D DG-GLL Vlasov kernel evaluating dest = c_base * f_base + c_src * f_src 
 
             Ly = zero(FT)
             for m in 1:$P
-                Ly += Dw[ay, m] * f_src[β, γ, δ, ax, m, az, b]
+                Ly = Ly + Dw[ay, m] * f_src[β, γ, δ, ax, m, az, b]
             end
             Ly *= vy
 
             Lz = zero(FT)
             for m in 1:$P
-                Lz += Dw[az, m] * f_src[β, γ, δ, ax, ay, m, b]
+                Lz = Lz + Dw[az, m] * f_src[β, γ, δ, ax, ay, m, b]
             end
             Lz *= vz
 
@@ -342,62 +375,62 @@ Fused 6D DG-GLL Vlasov kernel evaluating dest = c_base * f_base + c_src * f_src 
             if β == $P
                 nb = neighbors[7, b]
                 fp = nb == 0 ? zero(FT) : f_src[1, γ, δ, ax, ay, az, nb]
-                Lvx += upwind_flux(ax_acc, sh[$P, γ, δ, ax], fp) * winv[$P]
+                Lvx = Lvx + upwind_flux(ax_acc, sh[$P, γ, δ, ax], fp) * winv[$P]
             elseif β == 1
                 nb = neighbors[8, b]
                 fm = nb == 0 ? zero(FT) : f_src[$P, γ, δ, ax, ay, az, nb]
-                Lvx -= upwind_flux(ax_acc, fm, sh[1, γ, δ, ax]) * winv[1]
+                Lvx = Lvx - upwind_flux(ax_acc, fm, sh[1, γ, δ, ax]) * winv[1]
             end
 
             if γ == $P
                 nb = neighbors[9, b]
                 fp = nb == 0 ? zero(FT) : f_src[β, 1, δ, ax, ay, az, nb]
-                Lvy += upwind_flux(ay_acc, sh[β, $P, δ, ax], fp) * winv[$P]
+                Lvy = Lvy + upwind_flux(ay_acc, sh[β, $P, δ, ax], fp) * winv[$P]
             elseif γ == 1
                 nb = neighbors[10, b]
                 fm = nb == 0 ? zero(FT) : f_src[β, $P, δ, ax, ay, az, nb]
-                Lvy -= upwind_flux(ay_acc, fm, sh[β, 1, δ, ax]) * winv[1]
+                Lvy = Lvy - upwind_flux(ay_acc, fm, sh[β, 1, δ, ax]) * winv[1]
             end
 
             if δ == $P
                 nb = neighbors[11, b]
                 fp = nb == 0 ? zero(FT) : f_src[β, γ, 1, ax, ay, az, nb]
-                Lvz += upwind_flux(az_acc, sh[β, γ, $P, ax], fp) * winv[$P]
+                Lvz = Lvz + upwind_flux(az_acc, sh[β, γ, $P, ax], fp) * winv[$P]
             elseif δ == 1
                 nb = neighbors[12, b]
                 fm = nb == 0 ? zero(FT) : f_src[β, γ, $P, ax, ay, az, nb]
-                Lvz -= upwind_flux(az_acc, fm, sh[β, γ, 1, ax]) * winv[1]
+                Lvz = Lvz - upwind_flux(az_acc, fm, sh[β, γ, 1, ax]) * winv[1]
             end
 
             # Surface fluxes in space (domain ghost states from `f_bc_*` at slot `-nb` when `nb < 0`)
             if ax == $P
                 nb = neighbors[1, b]
                 fp = nb > 0 ? f_src[β, γ, δ, 1, ay, az, nb] : (nb < 0 ? f_bc_x_right[β, γ, δ, ay, az, -nb] : zero(FT))
-                Lx += upwind_flux(vx, sh[β, γ, δ, $P], fp) * winv[$P]
+                Lx = Lx + upwind_flux(vx, sh[β, γ, δ, $P], fp) * winv[$P]
             elseif ax == 1
                 nb = neighbors[2, b]
                 fm = nb > 0 ? f_src[β, γ, δ, $P, ay, az, nb] : (nb < 0 ? f_bc_x_left[β, γ, δ, ay, az, -nb] : zero(FT))
-                Lx -= upwind_flux(vx, fm, sh[β, γ, δ, 1]) * winv[1]
+                Lx = Lx - upwind_flux(vx, fm, sh[β, γ, δ, 1]) * winv[1]
             end
 
             if ay == $P
                 nb = neighbors[3, b]
                 fp = nb > 0 ? f_src[β, γ, δ, ax, 1, az, nb] : (nb < 0 ? f_bc_y_right[β, γ, δ, ax, az, -nb] : zero(FT))
-                Ly += upwind_flux(vy, f_src[β, γ, δ, ax, $P, az, b], fp) * winv[$P]
+                Ly = Ly + upwind_flux(vy, f_src[β, γ, δ, ax, $P, az, b], fp) * winv[$P]
             elseif ay == 1
                 nb = neighbors[4, b]
                 fm = nb > 0 ? f_src[β, γ, δ, ax, $P, az, nb] : (nb < 0 ? f_bc_y_left[β, γ, δ, ax, az, -nb] : zero(FT))
-                Ly -= upwind_flux(vy, fm, f_src[β, γ, δ, ax, 1, az, b]) * winv[1]
+                Ly = Ly - upwind_flux(vy, fm, f_src[β, γ, δ, ax, 1, az, b]) * winv[1]
             end
 
             if az == $P
                 nb = neighbors[5, b]
                 fp = nb > 0 ? f_src[β, γ, δ, ax, ay, 1, nb] : (nb < 0 ? f_bc_z_right[β, γ, δ, ax, ay, -nb] : zero(FT))
-                Lz += upwind_flux(vz, f_src[β, γ, δ, ax, ay, $P, b], fp) * winv[$P]
+                Lz = Lz + upwind_flux(vz, f_src[β, γ, δ, ax, ay, $P, b], fp) * winv[$P]
             elseif az == 1
                 nb = neighbors[6, b]
                 fm = nb > 0 ? f_src[β, γ, δ, ax, ay, $P, nb] : (nb < 0 ? f_bc_z_left[β, γ, δ, ax, ay, -nb] : zero(FT))
-                Lz -= upwind_flux(vz, fm, f_src[β, γ, δ, ax, ay, 1, b]) * winv[1]
+                Lz = Lz - upwind_flux(vz, fm, f_src[β, γ, δ, ax, ay, 1, b]) * winv[1]
             end
 
             val_rhs = -(
@@ -448,9 +481,8 @@ function vlasov_dg_stage_update_3d!(
     end
     Pv = size(f_src, 1)
     if Pv != $P
-        return vlasov_dg_stage_update_3d!(
-            dest, f_src, f_base, c_base, c_src, c_dt, pool, fields,
-            basis, gll_basis(Val(Pv), FT), grid, n_active; Bx = Bx, By = By, Bz = Bz
+        return _dispatch_vlasov_stage_3d!(
+            dest, f_src, f_base, c_base, c_src, c_dt, pool, fields, basis, grid, n_active, Bx, By, Bz, Pv
         )
     end
     backend = get_backend(pool.f)
@@ -506,7 +538,7 @@ macro _vlasov_3d_pair_kernels(P, Pv)
                 @inbounds sh[β, γ, δ, ax] = f[β, γ, δ, ax, ay, az, b]
                 @synchronize
 
-                @inbounds begin
+                @inbounds @_fma begin
                     ix = block_coords[1, b]; iy = block_coords[2, b]; iz = block_coords[3, b]
                     ivx = block_coords[4, b]; ivy = block_coords[5, b]; ivz = block_coords[6, b]
                     Dwx = basis.D_weak; winvx = basis.w_inv
@@ -525,85 +557,85 @@ macro _vlasov_3d_pair_kernels(P, Pv)
 
                     Lx = zero(FT); Lvx = zero(FT); Lvy = zero(FT); Lvz = zero(FT)
                     for m in 1:$P
-                        Lx += Dwx[ax, m] * sh[β, γ, δ, m]
+                        Lx = Lx + Dwx[ax, m] * sh[β, γ, δ, m]
                     end
                     for m in 1:$Pv
-                        Lvx += Dwv[β, m] * sh[m, γ, δ, ax]
-                        Lvy += Dwv[γ, m] * sh[β, m, δ, ax]
-                        Lvz += Dwv[δ, m] * sh[β, γ, m, ax]
+                        Lvx = Lvx + Dwv[β, m] * sh[m, γ, δ, ax]
+                        Lvy = Lvy + Dwv[γ, m] * sh[β, m, δ, ax]
+                        Lvz = Lvz + Dwv[δ, m] * sh[β, γ, m, ax]
                     end
                     Lx *= vx; Lvx *= ax_acc; Lvy *= ay_acc; Lvz *= az_acc
 
                     Ly = zero(FT)
                     for m in 1:$P
-                        Ly += Dwx[ay, m] * f[β, γ, δ, ax, m, az, b]
+                        Ly = Ly + Dwx[ay, m] * f[β, γ, δ, ax, m, az, b]
                     end
                     Ly *= vy
 
                     Lz = zero(FT)
                     for m in 1:$P
-                        Lz += Dwx[az, m] * f[β, γ, δ, ax, ay, m, b]
+                        Lz = Lz + Dwx[az, m] * f[β, γ, δ, ax, ay, m, b]
                     end
                     Lz *= vz
 
                     if β == $Pv
                         nb = neighbors[7, b]
                         fp = nb == 0 ? zero(FT) : f[1, γ, δ, ax, ay, az, nb]
-                        Lvx += upwind_flux(ax_acc, sh[$Pv, γ, δ, ax], fp) * winvv[$Pv]
+                        Lvx = Lvx + upwind_flux(ax_acc, sh[$Pv, γ, δ, ax], fp) * winvv[$Pv]
                     elseif β == 1
                         nb = neighbors[8, b]
                         fm = nb == 0 ? zero(FT) : f[$Pv, γ, δ, ax, ay, az, nb]
-                        Lvx -= upwind_flux(ax_acc, fm, sh[1, γ, δ, ax]) * winvv[1]
+                        Lvx = Lvx - upwind_flux(ax_acc, fm, sh[1, γ, δ, ax]) * winvv[1]
                     end
 
                     if γ == $Pv
                         nb = neighbors[9, b]
                         fp = nb == 0 ? zero(FT) : f[β, 1, δ, ax, ay, az, nb]
-                        Lvy += upwind_flux(ay_acc, sh[β, $Pv, δ, ax], fp) * winvv[$Pv]
+                        Lvy = Lvy + upwind_flux(ay_acc, sh[β, $Pv, δ, ax], fp) * winvv[$Pv]
                     elseif γ == 1
                         nb = neighbors[10, b]
                         fm = nb == 0 ? zero(FT) : f[β, $Pv, δ, ax, ay, az, nb]
-                        Lvy -= upwind_flux(ay_acc, fm, sh[β, 1, δ, ax]) * winvv[1]
+                        Lvy = Lvy - upwind_flux(ay_acc, fm, sh[β, 1, δ, ax]) * winvv[1]
                     end
 
                     if δ == $Pv
                         nb = neighbors[11, b]
                         fp = nb == 0 ? zero(FT) : f[β, γ, 1, ax, ay, az, nb]
-                        Lvz += upwind_flux(az_acc, sh[β, γ, $Pv, ax], fp) * winvv[$Pv]
+                        Lvz = Lvz + upwind_flux(az_acc, sh[β, γ, $Pv, ax], fp) * winvv[$Pv]
                     elseif δ == 1
                         nb = neighbors[12, b]
                         fm = nb == 0 ? zero(FT) : f[β, γ, $Pv, ax, ay, az, nb]
-                        Lvz -= upwind_flux(az_acc, fm, sh[β, γ, 1, ax]) * winvv[1]
+                        Lvz = Lvz - upwind_flux(az_acc, fm, sh[β, γ, 1, ax]) * winvv[1]
                     end
 
                     if ax == $P
                         nb = neighbors[1, b]
                         fp = nb > 0 ? f[β, γ, δ, 1, ay, az, nb] : (nb < 0 ? f_bc_x_right[β, γ, δ, ay, az, -nb] : zero(FT))
-                        Lx += upwind_flux(vx, sh[β, γ, δ, $P], fp) * winvx[$P]
+                        Lx = Lx + upwind_flux(vx, sh[β, γ, δ, $P], fp) * winvx[$P]
                     elseif ax == 1
                         nb = neighbors[2, b]
                         fm = nb > 0 ? f[β, γ, δ, $P, ay, az, nb] : (nb < 0 ? f_bc_x_left[β, γ, δ, ay, az, -nb] : zero(FT))
-                        Lx -= upwind_flux(vx, fm, sh[β, γ, δ, 1]) * winvx[1]
+                        Lx = Lx - upwind_flux(vx, fm, sh[β, γ, δ, 1]) * winvx[1]
                     end
 
                     if ay == $P
                         nb = neighbors[3, b]
                         fp = nb > 0 ? f[β, γ, δ, ax, 1, az, nb] : (nb < 0 ? f_bc_y_right[β, γ, δ, ax, az, -nb] : zero(FT))
-                        Ly += upwind_flux(vy, f[β, γ, δ, ax, $P, az, b], fp) * winvx[$P]
+                        Ly = Ly + upwind_flux(vy, f[β, γ, δ, ax, $P, az, b], fp) * winvx[$P]
                     elseif ay == 1
                         nb = neighbors[4, b]
                         fm = nb > 0 ? f[β, γ, δ, ax, $P, az, nb] : (nb < 0 ? f_bc_y_left[β, γ, δ, ax, az, -nb] : zero(FT))
-                        Ly -= upwind_flux(vy, fm, f[β, γ, δ, ax, 1, az, b]) * winvx[1]
+                        Ly = Ly - upwind_flux(vy, fm, f[β, γ, δ, ax, 1, az, b]) * winvx[1]
                     end
 
                     if az == $P
                         nb = neighbors[5, b]
                         fp = nb > 0 ? f[β, γ, δ, ax, ay, 1, nb] : (nb < 0 ? f_bc_z_right[β, γ, δ, ax, ay, -nb] : zero(FT))
-                        Lz += upwind_flux(vz, f[β, γ, δ, ax, ay, $P, b], fp) * winvx[$P]
+                        Lz = Lz + upwind_flux(vz, f[β, γ, δ, ax, ay, $P, b], fp) * winvx[$P]
                     elseif az == 1
                         nb = neighbors[6, b]
                         fm = nb > 0 ? f[β, γ, δ, ax, ay, $P, nb] : (nb < 0 ? f_bc_z_left[β, γ, δ, ax, ay, -nb] : zero(FT))
-                        Lz -= upwind_flux(vz, fm, f[β, γ, δ, ax, ay, 1, b]) * winvx[1]
+                        Lz = Lz - upwind_flux(vz, fm, f[β, γ, δ, ax, ay, 1, b]) * winvx[1]
                     end
 
                     rhs[β, γ, δ, ax, ay, az, b] = -(
@@ -652,7 +684,7 @@ macro _vlasov_3d_pair_kernels(P, Pv)
                 @inbounds sh[β, γ, δ, ax] = f_src[β, γ, δ, ax, ay, az, b]
                 @synchronize
 
-                @inbounds begin
+                @inbounds @_fma begin
                     ix = block_coords[1, b]; iy = block_coords[2, b]; iz = block_coords[3, b]
                     ivx = block_coords[4, b]; ivy = block_coords[5, b]; ivz = block_coords[6, b]
                     Dwx = basis.D_weak; winvx = basis.w_inv
@@ -671,85 +703,85 @@ macro _vlasov_3d_pair_kernels(P, Pv)
 
                     Lx = zero(FT); Lvx = zero(FT); Lvy = zero(FT); Lvz = zero(FT)
                     for m in 1:$P
-                        Lx += Dwx[ax, m] * sh[β, γ, δ, m]
+                        Lx = Lx + Dwx[ax, m] * sh[β, γ, δ, m]
                     end
                     for m in 1:$Pv
-                        Lvx += Dwv[β, m] * sh[m, γ, δ, ax]
-                        Lvy += Dwv[γ, m] * sh[β, m, δ, ax]
-                        Lvz += Dwv[δ, m] * sh[β, γ, m, ax]
+                        Lvx = Lvx + Dwv[β, m] * sh[m, γ, δ, ax]
+                        Lvy = Lvy + Dwv[γ, m] * sh[β, m, δ, ax]
+                        Lvz = Lvz + Dwv[δ, m] * sh[β, γ, m, ax]
                     end
-                    Lx *= vx; Lvx *= ax_acc; Lvy *= ay_acc; Lvz *= az_acc
+                    Lx = Lx * vx; Lvx = Lvx * ax_acc; Lvy = Lvy * ay_acc; Lvz = Lvz * az_acc
 
                     Ly = zero(FT)
                     for m in 1:$P
-                        Ly += Dwx[ay, m] * f_src[β, γ, δ, ax, m, az, b]
+                        Ly = Ly + Dwx[ay, m] * f_src[β, γ, δ, ax, m, az, b]
                     end
-                    Ly *= vy
+                    Ly = Ly * vy
 
                     Lz = zero(FT)
                     for m in 1:$P
-                        Lz += Dwx[az, m] * f_src[β, γ, δ, ax, ay, m, b]
+                        Lz = Lz + Dwx[az, m] * f_src[β, γ, δ, ax, ay, m, b]
                     end
-                    Lz *= vz
+                    Lz = Lz * vz
 
                     if β == $Pv
                         nb = neighbors[7, b]
                         fp = nb == 0 ? zero(FT) : f_src[1, γ, δ, ax, ay, az, nb]
-                        Lvx += upwind_flux(ax_acc, sh[$Pv, γ, δ, ax], fp) * winvv[$Pv]
+                        Lvx = Lvx + upwind_flux(ax_acc, sh[$Pv, γ, δ, ax], fp) * winvv[$Pv]
                     elseif β == 1
                         nb = neighbors[8, b]
                         fm = nb == 0 ? zero(FT) : f_src[$Pv, γ, δ, ax, ay, az, nb]
-                        Lvx -= upwind_flux(ax_acc, fm, sh[1, γ, δ, ax]) * winvv[1]
+                        Lvx = Lvx - upwind_flux(ax_acc, fm, sh[1, γ, δ, ax]) * winvv[1]
                     end
 
                     if γ == $Pv
                         nb = neighbors[9, b]
                         fp = nb == 0 ? zero(FT) : f_src[β, 1, δ, ax, ay, az, nb]
-                        Lvy += upwind_flux(ay_acc, sh[β, $Pv, δ, ax], fp) * winvv[$Pv]
+                        Lvy = Lvy + upwind_flux(ay_acc, sh[β, $Pv, δ, ax], fp) * winvv[$Pv]
                     elseif γ == 1
                         nb = neighbors[10, b]
                         fm = nb == 0 ? zero(FT) : f_src[β, $Pv, δ, ax, ay, az, nb]
-                        Lvy -= upwind_flux(ay_acc, fm, sh[β, 1, δ, ax]) * winvv[1]
+                        Lvy = Lvy - upwind_flux(ay_acc, fm, sh[β, 1, δ, ax]) * winvv[1]
                     end
 
                     if δ == $Pv
                         nb = neighbors[11, b]
                         fp = nb == 0 ? zero(FT) : f_src[β, γ, 1, ax, ay, az, nb]
-                        Lvz += upwind_flux(az_acc, sh[β, γ, $Pv, ax], fp) * winvv[$Pv]
+                        Lvz = Lvz + upwind_flux(az_acc, sh[β, γ, $Pv, ax], fp) * winvv[$Pv]
                     elseif δ == 1
                         nb = neighbors[12, b]
                         fm = nb == 0 ? zero(FT) : f_src[β, γ, $Pv, ax, ay, az, nb]
-                        Lvz -= upwind_flux(az_acc, fm, sh[β, γ, 1, ax]) * winvv[1]
+                        Lvz = Lvz - upwind_flux(az_acc, fm, sh[β, γ, 1, ax]) * winvv[1]
                     end
 
                     if ax == $P
                         nb = neighbors[1, b]
                         fp = nb > 0 ? f_src[β, γ, δ, 1, ay, az, nb] : (nb < 0 ? f_bc_x_right[β, γ, δ, ay, az, -nb] : zero(FT))
-                        Lx += upwind_flux(vx, sh[β, γ, δ, $P], fp) * winvx[$P]
+                        Lx = Lx + upwind_flux(vx, sh[β, γ, δ, $P], fp) * winvx[$P]
                     elseif ax == 1
                         nb = neighbors[2, b]
                         fm = nb > 0 ? f_src[β, γ, δ, $P, ay, az, nb] : (nb < 0 ? f_bc_x_left[β, γ, δ, ay, az, -nb] : zero(FT))
-                        Lx -= upwind_flux(vx, fm, sh[β, γ, δ, 1]) * winvx[1]
+                        Lx = Lx - upwind_flux(vx, fm, sh[β, γ, δ, 1]) * winvx[1]
                     end
 
                     if ay == $P
                         nb = neighbors[3, b]
                         fp = nb > 0 ? f_src[β, γ, δ, ax, 1, az, nb] : (nb < 0 ? f_bc_y_right[β, γ, δ, ax, az, -nb] : zero(FT))
-                        Ly += upwind_flux(vy, f_src[β, γ, δ, ax, $P, az, b], fp) * winvx[$P]
+                        Ly = Ly + upwind_flux(vy, f_src[β, γ, δ, ax, $P, az, b], fp) * winvx[$P]
                     elseif ay == 1
                         nb = neighbors[4, b]
                         fm = nb > 0 ? f_src[β, γ, δ, ax, $P, az, nb] : (nb < 0 ? f_bc_y_left[β, γ, δ, ax, az, -nb] : zero(FT))
-                        Ly -= upwind_flux(vy, fm, f_src[β, γ, δ, ax, 1, az, b]) * winvx[1]
+                        Ly = Ly - upwind_flux(vy, fm, f_src[β, γ, δ, ax, 1, az, b]) * winvx[1]
                     end
 
                     if az == $P
                         nb = neighbors[5, b]
                         fp = nb > 0 ? f_src[β, γ, δ, ax, ay, 1, nb] : (nb < 0 ? f_bc_z_right[β, γ, δ, ax, ay, -nb] : zero(FT))
-                        Lz += upwind_flux(vz, f_src[β, γ, δ, ax, ay, $P, b], fp) * winvx[$P]
+                        Lz = Lz + upwind_flux(vz, f_src[β, γ, δ, ax, ay, $P, b], fp) * winvx[$P]
                     elseif az == 1
                         nb = neighbors[6, b]
                         fm = nb > 0 ? f_src[β, γ, δ, ax, ay, $P, nb] : (nb < 0 ? f_bc_z_left[β, γ, δ, ax, ay, -nb] : zero(FT))
-                        Lz -= upwind_flux(vz, fm, f_src[β, γ, δ, ax, ay, 1, b]) * winvx[1]
+                        Lz = Lz - upwind_flux(vz, fm, f_src[β, γ, δ, ax, ay, 1, b]) * winvx[1]
                     end
 
                     val_rhs = -(

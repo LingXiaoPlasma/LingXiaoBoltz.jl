@@ -9,7 +9,8 @@ using ..Grids: PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V
 using ..TimeIntegration: ssp_rk2_lowstorage_hybrid_step!,
     ssp_rk2_lowstorage_hybrid_step_2d!,
     ssp_rk2_lowstorage_hybrid_step_3d!
-using ..Workspace: StepWorkspace, collision_workspace!
+using ..Workspace: StepWorkspace, collision_workspace!, collision_cell_map!
+using ..TimerUtils: @_cpu_batch, @_fast_bcast!, @_fma, _host_array
 
 export DoughertyCollisionOperator,
     compute_dougherty_collisions!,
@@ -52,6 +53,716 @@ end
 @inline _n_active(mgr::BlockManager) = mgr.n_active
 @inline _n_active(n::Integer) = Int(n)
 
+@inline function _max_coord_in_row(coords::AbstractMatrix{<:Integer}, n_act::Int, row::Int)
+    m = 1
+    @inbounds for b in 1:n_act
+        v = Int(coords[row, b])
+        v > m && (m = v)
+    end
+    return m
+end
+
+@inline function _dougherty_vcoords(grid, ξ, ivx, ivy, ivz, β::Int, γ::Int, δ::Int, ::Type{FT}) where {FT}
+    vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
+    vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
+    vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
+    return vx, vy, vz
+end
+
+@inline function _apply_collision_rhs!(rhs::Array{FT, N}, R_raw::Array{FT, N}, n_act::Int, accumulate::Bool) where {FT, N}
+    n_act <= 0 && return nothing
+    stride = length(R_raw) ÷ size(R_raw, N)
+    n_tot = stride * n_act
+    if accumulate
+        @_cpu_batch for idx in 1:n_tot
+            @inbounds rhs[idx] += R_raw[idx]
+        end
+    else
+        @_cpu_batch for idx in 1:n_tot
+            @inbounds rhs[idx] = R_raw[idx]
+        end
+    end
+    return nothing
+end
+
+@inline function _apply_collision_rhs!(rhs::AbstractArray{FT, N}, R_raw::Array{FT, N}, n_act::Int, accumulate::Bool) where {FT, N}
+    if size(rhs, N) == n_act
+        if accumulate
+            rhs .+= R_raw
+        else
+            copyto!(rhs, R_raw)
+        end
+    else
+        dst_view = selectdim(rhs, N, 1:n_act)
+        if accumulate
+            dst_view .+= R_raw
+        else
+            copyto!(dst_view, R_raw)
+        end
+    end
+    return nothing
+end
+
+@inline function _copy_active_coll!(dst::Array{FT, N}, src::Array{FT, N}, n_act::Int) where {FT, N}
+    n_act <= 0 && return nothing
+    stride = length(dst) ÷ size(dst, N)
+    n_tot = stride * n_act
+    @_cpu_batch for idx in 1:n_tot
+        @inbounds dst[idx] = src[idx]
+    end
+    return nothing
+end
+
+@inline function _copy_active_coll!(dst, src, n_act::Int)
+    copyto!(dst, src)
+    return nothing
+end
+
+@inline function _axpy_active_coll!(f::Array{FT, N}, k1::Array{FT, N}, dt::FT, n_act::Int) where {FT, N}
+    n_act <= 0 && return nothing
+    stride = length(f) ÷ size(f, N)
+    n_tot = stride * n_act
+    @_cpu_batch for idx in 1:n_tot
+        @inbounds f[idx] = @_fma(f[idx] + dt * k1[idx])
+    end
+    return nothing
+end
+
+@inline function _axpy_active_coll!(f, k1, dt, n_act::Int)
+    f .+= dt .* k1
+    return nothing
+end
+
+@inline function _rk2_comb_active_coll!(f::Array{FT, N}, f0::Array{FT, N}, k2::Array{FT, N}, dt::FT, n_act::Int) where {FT, N}
+    n_act <= 0 && return nothing
+    stride = length(f) ÷ size(f, N)
+    n_tot = stride * n_act
+    half = FT(0.5)
+    @_cpu_batch for idx in 1:n_tot
+        @inbounds f[idx] = half * f0[idx] + half * @_fma(f[idx] + dt * k2[idx])
+    end
+    return nothing
+end
+
+@inline function _rk2_comb_active_coll!(f, f0, k2, dt, n_act::Int)
+    half = eltype(f)(0.5)
+    f .= half .* f0 .+ half .* (f .+ dt .* k2)
+    return nothing
+end
+
+function _dougherty_cell_1d!(
+        ix::Int,
+        R_raw::AbstractArray{FT, 5},
+        f_arr::AbstractArray{FT, 5},
+        coords::AbstractMatrix{<:Integer},
+        neigh::AbstractMatrix{<:Integer},
+        offsets::AbstractVector{Int32},
+        cell_blocks::AbstractVector{Int32},
+        D,
+        D2,
+        w,
+        ξ,
+        winv,
+        grid::PhaseGrid1D3V{FT},
+        vol_factor::FT,
+        nu::FT,
+        sigma::FT,
+        dens_floor::FT,
+        vth_floor_sq::FT,
+        cond_est::Float64,
+        conservative::Bool,
+        p_nodes::Int
+    ) where {FT}
+    b_start = Int(offsets[ix])
+    b_end = Int(offsets[ix + 1]) - 1
+    b_start > b_end && return nothing
+
+    dv = grid.dv
+    dv_inv = grid.dv_inv
+    s2x = FT(2) * dv_inv[1]
+    s2y = FT(2) * dv_inv[2]
+    s2z = FT(2) * dv_inv[3]
+    s2x2 = s2x * s2x
+    s2y2 = s2y * s2y
+    s2z2 = s2z * s2z
+    inv_sqrt_2pi3 = 1.0 # applied via ((2π * vth2)^1.5) below
+
+    @inbounds for α in 1:p_nodes
+        n_val = zero(FT)
+        Px = zero(FT)
+        Py = zero(FT)
+        Pz = zero(FT)
+        E2 = zero(FT)
+
+        for ptr in b_start:b_end
+            b = Int(cell_blocks[ptr])
+            ivx, ivy, ivz = coords[2, b], coords[3, b], coords[4, b]
+            for δ in 1:p_nodes, γ in 1:p_nodes, β in 1:p_nodes
+                vx, vy, vz = _dougherty_vcoords(grid, ξ, ivx, ivy, ivz, β, γ, δ, FT)
+                v2 = vx * vx + vy * vy + vz * vz
+                wt = w[β] * w[γ] * w[δ] * vol_factor
+                f_val = f_arr[β, γ, δ, α, b]
+                wf = wt * f_val
+                n_val += wf
+                Px = @_fma(Px + wf * vx)
+                Py = @_fma(Py + wf * vy)
+                Pz = @_fma(Pz + wf * vz)
+                E2 = @_fma(E2 + wf * v2)
+            end
+        end
+
+        if n_val < dens_floor
+            for ptr in b_start:b_end
+                b = Int(cell_blocks[ptr])
+                for δ in 1:p_nodes, γ in 1:p_nodes, β in 1:p_nodes
+                    R_raw[β, γ, δ, α, b] = zero(FT)
+                end
+            end
+            continue
+        end
+
+        ux = Px / n_val
+        uy = Py / n_val
+        uz = Pz / n_val
+        vth2 = max(vth_floor_sq, (E2 / n_val - (ux * ux + uy * uy + uz * uz)) / FT(3.0))
+
+        for ptr in b_start:b_end
+            b = Int(cell_blocks[ptr])
+            ivx, ivy, ivz = coords[2, b], coords[3, b], coords[4, b]
+            nb_px, nb_mx = neigh[3, b], neigh[4, b]
+            nb_py, nb_my = neigh[5, b], neigh[6, b]
+            nb_pz, nb_mz = neigh[7, b], neigh[8, b]
+
+            for δ in 1:p_nodes, γ in 1:p_nodes, β in 1:p_nodes
+                vx, vy, vz = _dougherty_vcoords(grid, ξ, ivx, ivy, ivz, β, γ, δ, FT)
+
+                s1x = zero(FT); s1y = zero(FT); s1z = zero(FT)
+                s2vx = zero(FT); s2vy = zero(FT); s2vz = zero(FT)
+                @_fma for m in 1:p_nodes
+                    fxm = f_arr[m, γ, δ, α, b]
+                    fym = f_arr[β, m, δ, α, b]
+                    fzm = f_arr[β, γ, m, α, b]
+                    s1x += D[β, m] * fxm
+                    s1y += D[γ, m] * fym
+                    s1z += D[δ, m] * fzm
+                    s2vx += D2[β, m] * fxm
+                    s2vy += D2[γ, m] * fym
+                    s2vz += D2[δ, m] * fzm
+                end
+
+                df_dvx = s2x * s1x
+                df_dvy = s2y * s1y
+                df_dvz = s2z * s1z
+                d2f_dvx2 = s2x2 * s2vx
+                d2f_dvy2 = s2y2 * s2vy
+                d2f_dvz2 = s2z2 * s2vz
+
+                val_f = f_arr[β, γ, δ, α, b]
+                div_drag = FT(3.0) * val_f + (vx - ux) * df_dvx + (vy - uy) * df_dvy + (vz - uz) * df_dvz
+                lap_diff = vth2 * (d2f_dvx2 + d2f_dvy2 + d2f_dvz2)
+
+                pen_vx = zero(FT)
+                if β == p_nodes && nb_px > 0
+                    jump_r = f_arr[1, γ, δ, α, nb_px] - val_f
+                    pen_vx = (sigma * dv_inv[1] * vth2) * jump_r * winv[p_nodes]
+                elseif β == 1 && nb_mx > 0
+                    jump_l = f_arr[p_nodes, γ, δ, α, nb_mx] - val_f
+                    pen_vx = (sigma * dv_inv[1] * vth2) * jump_l * winv[1]
+                end
+
+                pen_vy = zero(FT)
+                if γ == p_nodes && nb_py > 0
+                    jump_r = f_arr[β, 1, δ, α, nb_py] - val_f
+                    pen_vy = (sigma * dv_inv[2] * vth2) * jump_r * winv[p_nodes]
+                elseif γ == 1 && nb_my > 0
+                    jump_l = f_arr[β, p_nodes, δ, α, nb_my] - val_f
+                    pen_vy = (sigma * dv_inv[2] * vth2) * jump_l * winv[1]
+                end
+
+                pen_vz = zero(FT)
+                if δ == p_nodes && nb_pz > 0
+                    jump_r = f_arr[β, γ, 1, α, nb_pz] - val_f
+                    pen_vz = (sigma * dv_inv[3] * vth2) * jump_r * winv[p_nodes]
+                elseif δ == 1 && nb_mz > 0
+                    jump_l = f_arr[β, γ, p_nodes, α, nb_mz] - val_f
+                    pen_vz = (sigma * dv_inv[3] * vth2) * jump_l * winv[1]
+                end
+
+                R_raw[β, γ, δ, α, b] = nu * (div_drag + lap_diff + pen_vx + pen_vy + pen_vz)
+            end
+        end
+
+        if conservative
+            b1 = zero(FT); b2 = zero(FT); b3 = zero(FT); b4 = zero(FT); b5 = zero(FT)
+            for ptr in b_start:b_end
+                b = Int(cell_blocks[ptr])
+                ivx, ivy, ivz = coords[2, b], coords[3, b], coords[4, b]
+                for δ in 1:p_nodes, γ in 1:p_nodes, β in 1:p_nodes
+                    vx, vy, vz = _dougherty_vcoords(grid, ξ, ivx, ivy, ivz, β, γ, δ, FT)
+                    v2 = vx * vx + vy * vy + vz * vz
+                    wt = w[β] * w[γ] * w[δ] * vol_factor
+                    r_val = R_raw[β, γ, δ, α, b]
+                    wr = wt * r_val
+                    b1 += wr
+                    b2 = @_fma(b2 + wr * vx)
+                    b3 = @_fma(b3 + wr * vy)
+                    b4 = @_fma(b4 + wr * vz)
+                    b5 = @_fma(b5 + wr * v2)
+                end
+            end
+
+            b_vec = SVector{5, Float64}(Float64(b1), Float64(b2), Float64(b3), Float64(b4), Float64(b5))
+            norm_M = n_val / ((2π * vth2)^1.5)
+            A_mat = zero(MMatrix{5, 5, Float64, 25})
+
+            for ptr in b_start:b_end
+                b = Int(cell_blocks[ptr])
+                ivx, ivy, ivz = coords[2, b], coords[3, b], coords[4, b]
+                for δ in 1:p_nodes, γ in 1:p_nodes, β in 1:p_nodes
+                    vx, vy, vz = _dougherty_vcoords(grid, ξ, ivx, ivy, ivz, β, γ, δ, FT)
+                    v2 = vx * vx + vy * vy + vz * vz
+                    dist2 = (vx - ux)^2 + (vy - uy)^2 + (vz - uz)^2
+                    f_M = norm_M * exp(-dist2 / (2 * vth2))
+                    wt = Float64(w[β] * w[γ] * w[δ] * vol_factor * f_M)
+                    phi = SVector{5, Float64}(1.0, Float64(vx), Float64(vy), Float64(vz), Float64(v2))
+                    for j in 1:5, i in 1:5
+                        A_mat[i, j] = @_fma(A_mat[i, j] + wt * phi[i] * phi[j])
+                    end
+                end
+            end
+
+            for i in 1:5
+                A_mat[i, i] += cond_est
+            end
+            A_static = SMatrix{5, 5, Float64, 25}(A_mat)
+            lambda_vec = A_static \ b_vec
+
+            for ptr in b_start:b_end
+                b = Int(cell_blocks[ptr])
+                ivx, ivy, ivz = coords[2, b], coords[3, b], coords[4, b]
+                for δ in 1:p_nodes, γ in 1:p_nodes, β in 1:p_nodes
+                    vx, vy, vz = _dougherty_vcoords(grid, ξ, ivx, ivy, ivz, β, γ, δ, FT)
+                    v2 = vx * vx + vy * vy + vz * vz
+                    dist2 = (vx - ux)^2 + (vy - uy)^2 + (vz - uz)^2
+                    f_M = norm_M * exp(-dist2 / (2 * vth2))
+                    phi = SVector{5, Float64}(1.0, Float64(vx), Float64(vy), Float64(vz), Float64(v2))
+                    corr_dot = @_fma(
+                        lambda_vec[1] * phi[1] + lambda_vec[2] * phi[2] +
+                            lambda_vec[3] * phi[3] + lambda_vec[4] * phi[4] + lambda_vec[5] * phi[5]
+                    )
+                    R_raw[β, γ, δ, α, b] -= FT(corr_dot * f_M)
+                end
+            end
+        end
+    end
+    return nothing
+end
+
+function _dougherty_cell_2d!(
+        cell_idx::Int,
+        Nx::Int,
+        R_raw::AbstractArray{FT, 6},
+        f_arr::AbstractArray{FT, 6},
+        coords::AbstractMatrix{<:Integer},
+        neigh::AbstractMatrix{<:Integer},
+        offsets::AbstractVector{Int32},
+        cell_blocks::AbstractVector{Int32},
+        D,
+        D2,
+        w,
+        ξ,
+        winv,
+        grid::PhaseGrid2D3V{FT},
+        vol_factor::FT,
+        nu::FT,
+        sigma::FT,
+        dens_floor::FT,
+        vth_floor_sq::FT,
+        cond_est::Float64,
+        conservative::Bool,
+        p_nodes::Int
+    ) where {FT}
+    b_start = Int(offsets[cell_idx])
+    b_end = Int(offsets[cell_idx + 1]) - 1
+    b_start > b_end && return nothing
+
+    dv = grid.dv
+    dv_inv = grid.dv_inv
+    s2x = FT(2) * dv_inv[1]
+    s2y = FT(2) * dv_inv[2]
+    s2z = FT(2) * dv_inv[3]
+    s2x2 = s2x * s2x
+    s2y2 = s2y * s2y
+    s2z2 = s2z * s2z
+
+    @inbounds for αy in 1:p_nodes, αx in 1:p_nodes
+        n_val = zero(FT); Px = zero(FT); Py = zero(FT); Pz = zero(FT); E2 = zero(FT)
+        for ptr in b_start:b_end
+            b = Int(cell_blocks[ptr])
+            ivx, ivy, ivz = coords[3, b], coords[4, b], coords[5, b]
+            for δ in 1:p_nodes, γ in 1:p_nodes, β in 1:p_nodes
+                vx, vy, vz = _dougherty_vcoords(grid, ξ, ivx, ivy, ivz, β, γ, δ, FT)
+                v2 = vx * vx + vy * vy + vz * vz
+                wt = w[β] * w[γ] * w[δ] * vol_factor
+                f_val = f_arr[β, γ, δ, αx, αy, b]
+                wf = wt * f_val
+                n_val += wf
+                Px = @_fma(Px + wf * vx)
+                Py = @_fma(Py + wf * vy)
+                Pz = @_fma(Pz + wf * vz)
+                E2 = @_fma(E2 + wf * v2)
+            end
+        end
+
+        if n_val < dens_floor
+            for ptr in b_start:b_end
+                b = Int(cell_blocks[ptr])
+                for δ in 1:p_nodes, γ in 1:p_nodes, β in 1:p_nodes
+                    R_raw[β, γ, δ, αx, αy, b] = zero(FT)
+                end
+            end
+            continue
+        end
+
+        ux = Px / n_val
+        uy = Py / n_val
+        uz = Pz / n_val
+        vth2 = max(vth_floor_sq, (E2 / n_val - (ux * ux + uy * uy + uz * uz)) / FT(3.0))
+
+        for ptr in b_start:b_end
+            b = Int(cell_blocks[ptr])
+            ivx, ivy, ivz = coords[3, b], coords[4, b], coords[5, b]
+            nb_px, nb_mx = neigh[5, b], neigh[6, b]
+            nb_py, nb_my = neigh[7, b], neigh[8, b]
+            nb_pz, nb_mz = neigh[9, b], neigh[10, b]
+
+            for δ in 1:p_nodes, γ in 1:p_nodes, β in 1:p_nodes
+                vx, vy, vz = _dougherty_vcoords(grid, ξ, ivx, ivy, ivz, β, γ, δ, FT)
+
+                s1x = zero(FT); s1y = zero(FT); s1z = zero(FT)
+                s2vx = zero(FT); s2vy = zero(FT); s2vz = zero(FT)
+                @_fma for m in 1:p_nodes
+                    fxm = f_arr[m, γ, δ, αx, αy, b]
+                    fym = f_arr[β, m, δ, αx, αy, b]
+                    fzm = f_arr[β, γ, m, αx, αy, b]
+                    s1x += D[β, m] * fxm
+                    s1y += D[γ, m] * fym
+                    s1z += D[δ, m] * fzm
+                    s2vx += D2[β, m] * fxm
+                    s2vy += D2[γ, m] * fym
+                    s2vz += D2[δ, m] * fzm
+                end
+
+                df_dvx = s2x * s1x
+                df_dvy = s2y * s1y
+                df_dvz = s2z * s1z
+                d2f_dvx2 = s2x2 * s2vx
+                d2f_dvy2 = s2y2 * s2vy
+                d2f_dvz2 = s2z2 * s2vz
+
+                val_f = f_arr[β, γ, δ, αx, αy, b]
+                div_drag = FT(3.0) * val_f + (vx - ux) * df_dvx + (vy - uy) * df_dvy + (vz - uz) * df_dvz
+                lap_diff = vth2 * (d2f_dvx2 + d2f_dvy2 + d2f_dvz2)
+
+                pen_vx = zero(FT)
+                if β == p_nodes && nb_px > 0
+                    jump_r = f_arr[1, γ, δ, αx, αy, nb_px] - val_f
+                    pen_vx = (sigma * dv_inv[1] * vth2) * jump_r * winv[p_nodes]
+                elseif β == 1 && nb_mx > 0
+                    jump_l = f_arr[p_nodes, γ, δ, αx, αy, nb_mx] - val_f
+                    pen_vx = (sigma * dv_inv[1] * vth2) * jump_l * winv[1]
+                end
+
+                pen_vy = zero(FT)
+                if γ == p_nodes && nb_py > 0
+                    jump_r = f_arr[β, 1, δ, αx, αy, nb_py] - val_f
+                    pen_vy = (sigma * dv_inv[2] * vth2) * jump_r * winv[p_nodes]
+                elseif γ == 1 && nb_my > 0
+                    jump_l = f_arr[β, p_nodes, δ, αx, αy, nb_my] - val_f
+                    pen_vy = (sigma * dv_inv[2] * vth2) * jump_l * winv[1]
+                end
+
+                pen_vz = zero(FT)
+                if δ == p_nodes && nb_pz > 0
+                    jump_r = f_arr[β, γ, 1, αx, αy, nb_pz] - val_f
+                    pen_vz = (sigma * dv_inv[3] * vth2) * jump_r * winv[p_nodes]
+                elseif δ == 1 && nb_mz > 0
+                    jump_l = f_arr[β, γ, p_nodes, αx, αy, nb_mz] - val_f
+                    pen_vz = (sigma * dv_inv[3] * vth2) * jump_l * winv[1]
+                end
+
+                R_raw[β, γ, δ, αx, αy, b] = nu * (div_drag + lap_diff + pen_vx + pen_vy + pen_vz)
+            end
+        end
+
+        if conservative
+            b1 = zero(FT); b2 = zero(FT); b3 = zero(FT); b4 = zero(FT); b5 = zero(FT)
+            for ptr in b_start:b_end
+                b = Int(cell_blocks[ptr])
+                ivx, ivy, ivz = coords[3, b], coords[4, b], coords[5, b]
+                for δ in 1:p_nodes, γ in 1:p_nodes, β in 1:p_nodes
+                    vx, vy, vz = _dougherty_vcoords(grid, ξ, ivx, ivy, ivz, β, γ, δ, FT)
+                    v2 = vx * vx + vy * vy + vz * vz
+                    wt = w[β] * w[γ] * w[δ] * vol_factor
+                    r_val = R_raw[β, γ, δ, αx, αy, b]
+                    wr = wt * r_val
+                    b1 += wr
+                    b2 = @_fma(b2 + wr * vx)
+                    b3 = @_fma(b3 + wr * vy)
+                    b4 = @_fma(b4 + wr * vz)
+                    b5 = @_fma(b5 + wr * v2)
+                end
+            end
+
+            b_vec = SVector{5, Float64}(Float64(b1), Float64(b2), Float64(b3), Float64(b4), Float64(b5))
+            norm_M = n_val / ((2π * vth2)^1.5)
+            A_mat = zero(MMatrix{5, 5, Float64, 25})
+
+            for ptr in b_start:b_end
+                b = Int(cell_blocks[ptr])
+                ivx, ivy, ivz = coords[3, b], coords[4, b], coords[5, b]
+                for δ in 1:p_nodes, γ in 1:p_nodes, β in 1:p_nodes
+                    vx, vy, vz = _dougherty_vcoords(grid, ξ, ivx, ivy, ivz, β, γ, δ, FT)
+                    v2 = vx * vx + vy * vy + vz * vz
+                    dist2 = (vx - ux)^2 + (vy - uy)^2 + (vz - uz)^2
+                    f_M = norm_M * exp(-dist2 / (2 * vth2))
+                    wt = Float64(w[β] * w[γ] * w[δ] * vol_factor * f_M)
+                    phi = SVector{5, Float64}(1.0, Float64(vx), Float64(vy), Float64(vz), Float64(v2))
+                    for j in 1:5, i in 1:5
+                        A_mat[i, j] = @_fma(A_mat[i, j] + wt * phi[i] * phi[j])
+                    end
+                end
+            end
+
+            for i in 1:5
+                A_mat[i, i] += cond_est
+            end
+            A_static = SMatrix{5, 5, Float64, 25}(A_mat)
+            lambda_vec = A_static \ b_vec
+
+            for ptr in b_start:b_end
+                b = Int(cell_blocks[ptr])
+                ivx, ivy, ivz = coords[3, b], coords[4, b], coords[5, b]
+                for δ in 1:p_nodes, γ in 1:p_nodes, β in 1:p_nodes
+                    vx, vy, vz = _dougherty_vcoords(grid, ξ, ivx, ivy, ivz, β, γ, δ, FT)
+                    v2 = vx * vx + vy * vy + vz * vz
+                    dist2 = (vx - ux)^2 + (vy - uy)^2 + (vz - uz)^2
+                    f_M = norm_M * exp(-dist2 / (2 * vth2))
+                    phi = SVector{5, Float64}(1.0, Float64(vx), Float64(vy), Float64(vz), Float64(v2))
+                    corr_dot = @_fma(
+                        lambda_vec[1] * phi[1] + lambda_vec[2] * phi[2] +
+                            lambda_vec[3] * phi[3] + lambda_vec[4] * phi[4] + lambda_vec[5] * phi[5]
+                    )
+                    R_raw[β, γ, δ, αx, αy, b] -= FT(corr_dot * f_M)
+                end
+            end
+        end
+    end
+    return nothing
+end
+
+function _dougherty_cell_3d!(
+        cell_idx::Int,
+        R_raw::AbstractArray{FT, 7},
+        f_arr::AbstractArray{FT, 7},
+        coords::AbstractMatrix{<:Integer},
+        neigh::AbstractMatrix{<:Integer},
+        offsets::AbstractVector{Int32},
+        cell_blocks::AbstractVector{Int32},
+        D,
+        D2,
+        w,
+        ξ,
+        winv,
+        grid::PhaseGrid3D3V{FT},
+        vol_factor::FT,
+        nu::FT,
+        sigma::FT,
+        dens_floor::FT,
+        vth_floor_sq::FT,
+        cond_est::Float64,
+        conservative::Bool,
+        p_nodes::Int
+    ) where {FT}
+    b_start = Int(offsets[cell_idx])
+    b_end = Int(offsets[cell_idx + 1]) - 1
+    b_start > b_end && return nothing
+
+    dv = grid.dv
+    dv_inv = grid.dv_inv
+    s2x = FT(2) * dv_inv[1]
+    s2y = FT(2) * dv_inv[2]
+    s2z = FT(2) * dv_inv[3]
+    s2x2 = s2x * s2x
+    s2y2 = s2y * s2y
+    s2z2 = s2z * s2z
+
+    @inbounds for αz in 1:p_nodes, αy in 1:p_nodes, αx in 1:p_nodes
+        n_val = zero(FT); Px = zero(FT); Py = zero(FT); Pz = zero(FT); E2 = zero(FT)
+        for ptr in b_start:b_end
+            b = Int(cell_blocks[ptr])
+            ivx, ivy, ivz = coords[4, b], coords[5, b], coords[6, b]
+            for δ in 1:p_nodes, γ in 1:p_nodes, β in 1:p_nodes
+                vx, vy, vz = _dougherty_vcoords(grid, ξ, ivx, ivy, ivz, β, γ, δ, FT)
+                v2 = vx * vx + vy * vy + vz * vz
+                wt = w[β] * w[γ] * w[δ] * vol_factor
+                f_val = f_arr[β, γ, δ, αx, αy, αz, b]
+                wf = wt * f_val
+                n_val += wf
+                Px = @_fma(Px + wf * vx)
+                Py = @_fma(Py + wf * vy)
+                Pz = @_fma(Pz + wf * vz)
+                E2 = @_fma(E2 + wf * v2)
+            end
+        end
+
+        if n_val < dens_floor
+            for ptr in b_start:b_end
+                b = Int(cell_blocks[ptr])
+                for δ in 1:p_nodes, γ in 1:p_nodes, β in 1:p_nodes
+                    R_raw[β, γ, δ, αx, αy, αz, b] = zero(FT)
+                end
+            end
+            continue
+        end
+
+        ux = Px / n_val
+        uy = Py / n_val
+        uz = Pz / n_val
+        vth2 = max(vth_floor_sq, (E2 / n_val - (ux * ux + uy * uy + uz * uz)) / FT(3.0))
+
+        for ptr in b_start:b_end
+            b = Int(cell_blocks[ptr])
+            ivx, ivy, ivz = coords[4, b], coords[5, b], coords[6, b]
+            nb_px, nb_mx = neigh[7, b], neigh[8, b]
+            nb_py, nb_my = neigh[9, b], neigh[10, b]
+            nb_pz, nb_mz = neigh[11, b], neigh[12, b]
+
+            for δ in 1:p_nodes, γ in 1:p_nodes, β in 1:p_nodes
+                vx, vy, vz = _dougherty_vcoords(grid, ξ, ivx, ivy, ivz, β, γ, δ, FT)
+
+                s1x = zero(FT); s1y = zero(FT); s1z = zero(FT)
+                s2vx = zero(FT); s2vy = zero(FT); s2vz = zero(FT)
+                @_fma for m in 1:p_nodes
+                    fxm = f_arr[m, γ, δ, αx, αy, αz, b]
+                    fym = f_arr[β, m, δ, αx, αy, αz, b]
+                    fzm = f_arr[β, γ, m, αx, αy, αz, b]
+                    s1x += D[β, m] * fxm
+                    s1y += D[γ, m] * fym
+                    s1z += D[δ, m] * fzm
+                    s2vx += D2[β, m] * fxm
+                    s2vy += D2[γ, m] * fym
+                    s2vz += D2[δ, m] * fzm
+                end
+
+                df_dvx = s2x * s1x
+                df_dvy = s2y * s1y
+                df_dvz = s2z * s1z
+                d2f_dvx2 = s2x2 * s2vx
+                d2f_dvy2 = s2y2 * s2vy
+                d2f_dvz2 = s2z2 * s2vz
+
+                val_f = f_arr[β, γ, δ, αx, αy, αz, b]
+                div_drag = FT(3.0) * val_f + (vx - ux) * df_dvx + (vy - uy) * df_dvy + (vz - uz) * df_dvz
+                lap_diff = vth2 * (d2f_dvx2 + d2f_dvy2 + d2f_dvz2)
+
+                pen_vx = zero(FT)
+                if β == p_nodes && nb_px > 0
+                    jump_r = f_arr[1, γ, δ, αx, αy, αz, nb_px] - val_f
+                    pen_vx = (sigma * dv_inv[1] * vth2) * jump_r * winv[p_nodes]
+                elseif β == 1 && nb_mx > 0
+                    jump_l = f_arr[p_nodes, γ, δ, αx, αy, αz, nb_mx] - val_f
+                    pen_vx = (sigma * dv_inv[1] * vth2) * jump_l * winv[1]
+                end
+
+                pen_vy = zero(FT)
+                if γ == p_nodes && nb_py > 0
+                    jump_r = f_arr[β, 1, δ, αx, αy, αz, nb_py] - val_f
+                    pen_vy = (sigma * dv_inv[2] * vth2) * jump_r * winv[p_nodes]
+                elseif γ == 1 && nb_my > 0
+                    jump_l = f_arr[β, p_nodes, δ, αx, αy, αz, nb_my] - val_f
+                    pen_vy = (sigma * dv_inv[2] * vth2) * jump_l * winv[1]
+                end
+
+                pen_vz = zero(FT)
+                if δ == p_nodes && nb_pz > 0
+                    jump_r = f_arr[β, γ, 1, αx, αy, αz, nb_pz] - val_f
+                    pen_vz = (sigma * dv_inv[3] * vth2) * jump_r * winv[p_nodes]
+                elseif δ == 1 && nb_mz > 0
+                    jump_l = f_arr[β, γ, p_nodes, αx, αy, αz, nb_mz] - val_f
+                    pen_vz = (sigma * dv_inv[3] * vth2) * jump_l * winv[1]
+                end
+
+                R_raw[β, γ, δ, αx, αy, αz, b] = nu * (div_drag + lap_diff + pen_vx + pen_vy + pen_vz)
+            end
+        end
+
+        if conservative
+            b1 = zero(FT); b2 = zero(FT); b3 = zero(FT); b4 = zero(FT); b5 = zero(FT)
+            for ptr in b_start:b_end
+                b = Int(cell_blocks[ptr])
+                ivx, ivy, ivz = coords[4, b], coords[5, b], coords[6, b]
+                for δ in 1:p_nodes, γ in 1:p_nodes, β in 1:p_nodes
+                    vx, vy, vz = _dougherty_vcoords(grid, ξ, ivx, ivy, ivz, β, γ, δ, FT)
+                    v2 = vx * vx + vy * vy + vz * vz
+                    wt = w[β] * w[γ] * w[δ] * vol_factor
+                    r_val = R_raw[β, γ, δ, αx, αy, αz, b]
+                    wr = wt * r_val
+                    b1 += wr
+                    b2 = @_fma(b2 + wr * vx)
+                    b3 = @_fma(b3 + wr * vy)
+                    b4 = @_fma(b4 + wr * vz)
+                    b5 = @_fma(b5 + wr * v2)
+                end
+            end
+
+            b_vec = SVector{5, Float64}(Float64(b1), Float64(b2), Float64(b3), Float64(b4), Float64(b5))
+            norm_M = n_val / ((2π * vth2)^1.5)
+            A_mat = zero(MMatrix{5, 5, Float64, 25})
+
+            for ptr in b_start:b_end
+                b = Int(cell_blocks[ptr])
+                ivx, ivy, ivz = coords[4, b], coords[5, b], coords[6, b]
+                for δ in 1:p_nodes, γ in 1:p_nodes, β in 1:p_nodes
+                    vx, vy, vz = _dougherty_vcoords(grid, ξ, ivx, ivy, ivz, β, γ, δ, FT)
+                    v2 = vx * vx + vy * vy + vz * vz
+                    dist2 = (vx - ux)^2 + (vy - uy)^2 + (vz - uz)^2
+                    f_M = norm_M * exp(-dist2 / (2 * vth2))
+                    wt = Float64(w[β] * w[γ] * w[δ] * vol_factor * f_M)
+                    phi = SVector{5, Float64}(1.0, Float64(vx), Float64(vy), Float64(vz), Float64(v2))
+                    for j in 1:5, i in 1:5
+                        A_mat[i, j] = @_fma(A_mat[i, j] + wt * phi[i] * phi[j])
+                    end
+                end
+            end
+
+            for i in 1:5
+                A_mat[i, i] += cond_est
+            end
+            A_static = SMatrix{5, 5, Float64, 25}(A_mat)
+            lambda_vec = A_static \ b_vec
+
+            for ptr in b_start:b_end
+                b = Int(cell_blocks[ptr])
+                ivx, ivy, ivz = coords[4, b], coords[5, b], coords[6, b]
+                for δ in 1:p_nodes, γ in 1:p_nodes, β in 1:p_nodes
+                    vx, vy, vz = _dougherty_vcoords(grid, ξ, ivx, ivy, ivz, β, γ, δ, FT)
+                    v2 = vx * vx + vy * vy + vz * vz
+                    dist2 = (vx - ux)^2 + (vy - uy)^2 + (vz - uz)^2
+                    f_M = norm_M * exp(-dist2 / (2 * vth2))
+                    phi = SVector{5, Float64}(1.0, Float64(vx), Float64(vy), Float64(vz), Float64(v2))
+                    corr_dot = @_fma(
+                        lambda_vec[1] * phi[1] + lambda_vec[2] * phi[2] +
+                            lambda_vec[3] * phi[3] + lambda_vec[4] * phi[4] + lambda_vec[5] * phi[5]
+                    )
+                    R_raw[β, γ, δ, αx, αy, αz, b] -= FT(corr_dot * f_M)
+                end
+            end
+        end
+    end
+    return nothing
+end
+
 # ==============================================================================
 # 1. 1D3V Dougherty Collisions Kernel & Driver
 # ==============================================================================
@@ -80,230 +791,47 @@ function compute_dougherty_collisions!(
         return nothing
     end
 
-    f_arr = Array(pool.f)
-    coords = Array(pool.block_coords)
-    neigh = Array(pool.neighbors)
+    f_arr = _host_array(pool.f)
+    coords = _host_array(pool.block_coords)
+    neigh = _host_array(pool.neighbors)
 
     w = basis.w
     ξ = basis.ξ
     D = basis.D
     D2 = D * D
     winv = basis.w_inv
+    p_nodes = size(f_arr, 1)
 
     dv = grid.dv
-    dv_inv = grid.dv_inv
     vol_factor = (dv[1] * dv[2] * dv[3]) * FT(0.125)
 
-    Nx = Int(maximum(@view coords[1, 1:n_act]))
+    Nx = _max_coord_in_row(coords, n_act, 1)
     nu = FT(op.nu)
     sigma = FT(op.sigma)
     dens_floor = FT(op.floor)
     vth_floor_sq = FT(op.vth_floor)^2
+    cond_est = op.vth_floor * 1.0e-12
+    conservative = op.conservative
 
-    # Map blocks by spatial cell ix
-    blocks_by_ix = [Int[] for _ in 1:Nx]
-    for b in 1:n_act
-        ix = coords[1, b]
-        push!(blocks_by_ix[ix], b)
-    end
-
-    # Scratch buffer for unprojected and projected RHS
     if work === nothing
-        R_raw = zeros(FT, 4, 4, 4, 4, n_act)
-        A_ws = Matrix{Float64}(undef, 5, 5)
+        offsets, cell_blocks = collision_cell_map!(
+            Vector{Int32}(undef, Nx + 1), Vector{Int32}(undef, n_act), coords, n_act, (Nx,)
+        )
+        R_raw = zeros(FT, size(f_arr, 1), size(f_arr, 2), size(f_arr, 3), size(f_arr, 4), n_act)
     else
-        R_raw, _, _, _, A_ws = collision_workspace!(work, pool, n_act)
+        offsets, cell_blocks = collision_cell_map!(work, coords, n_act, (Nx,))
+        R_raw, _, _, _, _ = collision_workspace!(work, pool, n_act)
     end
 
-    # Process each spatial cell ix and local GLL node α
-    for ix in 1:Nx
-        active_b_ix = blocks_by_ix[ix]
-        if isempty(active_b_ix)
-            continue
-        end
-
-        for α in 1:length(basis.ξ)
-            # 1. Compute macroscopic moments at node (ix, α)
-            n_val = zero(FT)
-            Px = zero(FT)
-            Py = zero(FT)
-            Pz = zero(FT)
-            E2 = zero(FT)
-
-            for b in active_b_ix
-                ivx, ivy, ivz = coords[2, b], coords[3, b], coords[4, b]
-                for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
-                    vx = grid.vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
-                    vy = grid.vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
-                    vz = grid.vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
-                    v2 = vx^2 + vy^2 + vz^2
-
-                    wt = w[β] * w[γ] * w[δ] * vol_factor
-                    f_val = f_arr[β, γ, δ, α, b]
-
-                    n_val += wt * f_val
-                    Px += wt * f_val * vx
-                    Py += wt * f_val * vy
-                    Pz += wt * f_val * vz
-                    E2 += wt * f_val * v2
-                end
-            end
-
-            if n_val < dens_floor
-                continue
-            end
-
-            ux = Px / n_val
-            uy = Py / n_val
-            uz = Pz / n_val
-            vth2 = max(vth_floor_sq, (E2 / n_val - (ux^2 + uy^2 + uz^2)) / FT(3.0))
-
-            # 2. Compute unprojected DG collision RHS: R_raw
-            for b in active_b_ix
-                ivx, ivy, ivz = coords[2, b], coords[3, b], coords[4, b]
-                nb_px, nb_mx = neigh[3, b], neigh[4, b]
-                nb_py, nb_my = neigh[5, b], neigh[6, b]
-                nb_pz, nb_mz = neigh[7, b], neigh[8, b]
-
-                for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
-                    vx = grid.vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
-                    vy = grid.vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
-                    vz = grid.vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
-
-                    # Volume derivatives
-                    df_dvx = (FT(2) * dv_inv[1]) * sum(D[β, m] * f_arr[m, γ, δ, α, b] for m in 1:length(basis.ξ))
-                    df_dvy = (FT(2) * dv_inv[2]) * sum(D[γ, m] * f_arr[β, m, δ, α, b] for m in 1:length(basis.ξ))
-                    df_dvz = (FT(2) * dv_inv[3]) * sum(D[δ, m] * f_arr[β, γ, m, α, b] for m in 1:length(basis.ξ))
-
-                    d2f_dvx2 = (FT(2) * dv_inv[1])^2 * sum(D2[β, m] * f_arr[m, γ, δ, α, b] for m in 1:length(basis.ξ))
-                    d2f_dvy2 = (FT(2) * dv_inv[2])^2 * sum(D2[γ, m] * f_arr[β, m, δ, α, b] for m in 1:length(basis.ξ))
-                    d2f_dvz2 = (FT(2) * dv_inv[3])^2 * sum(D2[δ, m] * f_arr[β, γ, m, α, b] for m in 1:length(basis.ξ))
-
-                    # Divergence of drag + thermal diffusion
-                    val_f = f_arr[β, γ, δ, α, b]
-                    div_drag = FT(3.0) * val_f + (vx - ux) * df_dvx + (vy - uy) * df_dvy + (vz - uz) * df_dvz
-                    lap_diff = vth2 * (d2f_dvx2 + d2f_dvy2 + d2f_dvz2)
-
-                    # Inter-block jump penalties for C0 continuity in velocity space
-                    pen_vx = zero(FT)
-                    if β == 4 && nb_px > 0
-                        jump_r = f_arr[1, γ, δ, α, nb_px] - val_f
-                        pen_vx += (sigma * dv_inv[1] * vth2) * jump_r * winv[4]
-                    elseif β == 1 && nb_mx > 0
-                        jump_l = f_arr[4, γ, δ, α, nb_mx] - val_f
-                        pen_vx += (sigma * dv_inv[1] * vth2) * jump_l * winv[1]
-                    end
-
-                    pen_vy = zero(FT)
-                    if γ == 4 && nb_py > 0
-                        jump_r = f_arr[β, 1, δ, α, nb_py] - val_f
-                        pen_vy += (sigma * dv_inv[2] * vth2) * jump_r * winv[4]
-                    elseif γ == 1 && nb_my > 0
-                        jump_l = f_arr[β, 4, δ, α, nb_my] - val_f
-                        pen_vy += (sigma * dv_inv[2] * vth2) * jump_l * winv[1]
-                    end
-
-                    pen_vz = zero(FT)
-                    if δ == 4 && nb_pz > 0
-                        jump_r = f_arr[β, γ, 1, α, nb_pz] - val_f
-                        pen_vz += (sigma * dv_inv[3] * vth2) * jump_r * winv[4]
-                    elseif δ == 1 && nb_mz > 0
-                        jump_l = f_arr[β, γ, 4, α, nb_mz] - val_f
-                        pen_vz += (sigma * dv_inv[3] * vth2) * jump_l * winv[1]
-                    end
-
-                    R_raw[β, γ, δ, α, b] = nu * (div_drag + lap_diff + pen_vx + pen_vy + pen_vz)
-                end
-            end
-
-            # 3. Exact discrete conservative projection
-            if op.conservative
-                # Evaluate raw moment errors
-                b1 = zero(FT); b2 = zero(FT); b3 = zero(FT); b4 = zero(FT); b5 = zero(FT)
-
-                for b in active_b_ix
-                    ivx, ivy, ivz = coords[2, b], coords[3, b], coords[4, b]
-                    for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
-                        vx = grid.vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
-                        vy = grid.vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
-                        vz = grid.vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
-                        v2 = vx^2 + vy^2 + vz^2
-
-                        wt = w[β] * w[γ] * w[δ] * vol_factor
-                        r_val = R_raw[β, γ, δ, α, b]
-
-                        b1 += wt * r_val
-                        b2 += wt * r_val * vx
-                        b3 += wt * r_val * vy
-                        b4 += wt * r_val * vz
-                        b5 += wt * r_val * v2
-                    end
-                end
-
-                b_vec = SVector{5, Float64}(Float64(b1), Float64(b2), Float64(b3), Float64(b4), Float64(b5))
-
-                # Assemble 5x5 Gram matrix A with local Maxwellian weights
-                norm_M = n_val / ((2π * vth2)^1.5)
-                A_mat = fill!(A_ws, 0.0)
-
-                for b in active_b_ix
-                    ivx, ivy, ivz = coords[2, b], coords[3, b], coords[4, b]
-                    for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
-                        vx = grid.vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
-                        vy = grid.vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
-                        vz = grid.vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
-                        v2 = vx^2 + vy^2 + vz^2
-
-                        dist2 = (vx - ux)^2 + (vy - uy)^2 + (vz - uz)^2
-                        f_M = norm_M * exp(-dist2 / (2 * vth2))
-
-                        wt = Float64(w[β] * w[γ] * w[δ] * vol_factor * f_M)
-                        phi = SVector{5, Float64}(1.0, Float64(vx), Float64(vy), Float64(vz), Float64(v2))
-
-                        for j in 1:5, i in 1:5
-                            A_mat[i, j] += wt * phi[i] * phi[j]
-                        end
-                    end
-                end
-
-                # Regularize diagonal in case of extreme under-resolved velocity grids
-                cond_est = op.vth_floor * 1.0e-12
-                for i in 1:5
-                    A_mat[i, i] += cond_est
-                end
-                A_static = SMatrix{5, 5, Float64}(A_mat)
-                lambda_vec = A_static \ b_vec
-
-                # Subtract conservative projection correction
-                for b in active_b_ix
-                    ivx, ivy, ivz = coords[2, b], coords[3, b], coords[4, b]
-                    for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
-                        vx = grid.vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
-                        vy = grid.vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
-                        vz = grid.vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
-                        v2 = vx^2 + vy^2 + vz^2
-
-                        dist2 = (vx - ux)^2 + (vy - uy)^2 + (vz - uz)^2
-                        f_M = norm_M * exp(-dist2 / (2 * vth2))
-
-                        phi = SVector{5, Float64}(1.0, Float64(vx), Float64(vy), Float64(vz), Float64(v2))
-                        corr_dot = lambda_vec[1] * phi[1] + lambda_vec[2] * phi[2] + lambda_vec[3] * phi[3] + lambda_vec[4] * phi[4] + lambda_vec[5] * phi[5]
-                        corr = FT(corr_dot * f_M)
-
-                        R_raw[β, γ, δ, α, b] -= corr
-                    end
-                end
-            end
-        end
+    @_cpu_batch for ix in 1:Nx
+        _dougherty_cell_1d!(
+            ix, R_raw, f_arr, coords, neigh, offsets, cell_blocks,
+            D, D2, w, ξ, winv, grid, vol_factor, nu, sigma,
+            dens_floor, vth_floor_sq, cond_est, conservative, p_nodes
+        )
     end
 
-    # Copy / accumulate into device or array buffer
-    if accumulate
-        rhs .+= R_raw
-    else
-        copyto!(rhs, R_raw)
-    end
-
+    _apply_collision_rhs!(rhs, R_raw, n_act, accumulate)
     return nothing
 end
 
@@ -334,213 +862,49 @@ function compute_dougherty_collisions!(
         return nothing
     end
 
-    f_arr = Array(pool.f)
-    coords = Array(pool.block_coords)
-    neigh = Array(pool.neighbors)
+    f_arr = _host_array(pool.f)
+    coords = _host_array(pool.block_coords)
+    neigh = _host_array(pool.neighbors)
 
     w = basis.w
     ξ = basis.ξ
     D = basis.D
     D2 = D * D
     winv = basis.w_inv
+    p_nodes = size(f_arr, 1)
 
     dv = grid.dv
-    dv_inv = grid.dv_inv
     vol_factor = (dv[1] * dv[2] * dv[3]) * FT(0.125)
 
-    Nx = Int(maximum(@view coords[1, 1:n_act]))
-    Ny = Int(maximum(@view coords[2, 1:n_act]))
+    Nx = _max_coord_in_row(coords, n_act, 1)
+    Ny = _max_coord_in_row(coords, n_act, 2)
+    n_cells = Nx * Ny
     nu = FT(op.nu)
     sigma = FT(op.sigma)
     dens_floor = FT(op.floor)
     vth_floor_sq = FT(op.vth_floor)^2
-
-    blocks_by_spatial = [Int[] for _ in 1:Nx, _ in 1:Ny]
-    for b in 1:n_act
-        ix, iy = coords[1, b], coords[2, b]
-        push!(blocks_by_spatial[ix, iy], b)
-    end
+    cond_est = op.vth_floor * 1.0e-12
+    conservative = op.conservative
 
     if work === nothing
-        R_raw = zeros(FT, 4, 4, 4, 4, 4, n_act)
-        A_ws = Matrix{Float64}(undef, 5, 5)
+        offsets, cell_blocks = collision_cell_map!(
+            Vector{Int32}(undef, n_cells + 1), Vector{Int32}(undef, n_act), coords, n_act, (Nx, Ny)
+        )
+        R_raw = zeros(FT, size(f_arr, 1), size(f_arr, 2), size(f_arr, 3), size(f_arr, 4), size(f_arr, 5), n_act)
     else
-        R_raw, _, _, _, A_ws = collision_workspace!(work, pool, n_act)
+        offsets, cell_blocks = collision_cell_map!(work, coords, n_act, (Nx, Ny))
+        R_raw, _, _, _, _ = collision_workspace!(work, pool, n_act)
     end
 
-    for iy in 1:Ny, ix in 1:Nx
-        active_b_cell = blocks_by_spatial[ix, iy]
-        if isempty(active_b_cell)
-            continue
-        end
-
-        for αy in 1:length(basis.ξ), αx in 1:length(basis.ξ)
-            # 1. Moments at (ix, iy, αx, αy)
-            n_val = zero(FT); Px = zero(FT); Py = zero(FT); Pz = zero(FT); E2 = zero(FT)
-            for b in active_b_cell
-                ivx, ivy, ivz = coords[3, b], coords[4, b], coords[5, b]
-                for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
-                    vx = grid.vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
-                    vy = grid.vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
-                    vz = grid.vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
-                    v2 = vx^2 + vy^2 + vz^2
-
-                    wt = w[β] * w[γ] * w[δ] * vol_factor
-                    f_val = f_arr[β, γ, δ, αx, αy, b]
-
-                    n_val += wt * f_val
-                    Px += wt * f_val * vx
-                    Py += wt * f_val * vy
-                    Pz += wt * f_val * vz
-                    E2 += wt * f_val * v2
-                end
-            end
-
-            if n_val < dens_floor
-                continue
-            end
-
-            ux = Px / n_val
-            uy = Py / n_val
-            uz = Pz / n_val
-            vth2 = max(vth_floor_sq, (E2 / n_val - (ux^2 + uy^2 + uz^2)) / FT(3.0))
-
-            # 2. Raw RHS
-            for b in active_b_cell
-                ivx, ivy, ivz = coords[3, b], coords[4, b], coords[5, b]
-                nb_px, nb_mx = neigh[5, b], neigh[6, b]
-                nb_py, nb_my = neigh[7, b], neigh[8, b]
-                nb_pz, nb_mz = neigh[9, b], neigh[10, b]
-
-                for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
-                    vx = grid.vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
-                    vy = grid.vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
-                    vz = grid.vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
-
-                    df_dvx = (FT(2) * dv_inv[1]) * sum(D[β, m] * f_arr[m, γ, δ, αx, αy, b] for m in 1:length(basis.ξ))
-                    df_dvy = (FT(2) * dv_inv[2]) * sum(D[γ, m] * f_arr[β, m, δ, αx, αy, b] for m in 1:length(basis.ξ))
-                    df_dvz = (FT(2) * dv_inv[3]) * sum(D[δ, m] * f_arr[β, γ, m, αx, αy, b] for m in 1:length(basis.ξ))
-
-                    d2f_dvx2 = (FT(2) * dv_inv[1])^2 * sum(D2[β, m] * f_arr[m, γ, δ, αx, αy, b] for m in 1:length(basis.ξ))
-                    d2f_dvy2 = (FT(2) * dv_inv[2])^2 * sum(D2[γ, m] * f_arr[β, m, δ, αx, αy, b] for m in 1:length(basis.ξ))
-                    d2f_dvz2 = (FT(2) * dv_inv[3])^2 * sum(D2[δ, m] * f_arr[β, γ, m, αx, αy, b] for m in 1:length(basis.ξ))
-
-                    val_f = f_arr[β, γ, δ, αx, αy, b]
-                    div_drag = FT(3.0) * val_f + (vx - ux) * df_dvx + (vy - uy) * df_dvy + (vz - uz) * df_dvz
-                    lap_diff = vth2 * (d2f_dvx2 + d2f_dvy2 + d2f_dvz2)
-
-                    pen_vx = zero(FT)
-                    if β == 4 && nb_px > 0
-                        jump_r = f_arr[1, γ, δ, αx, αy, nb_px] - val_f
-                        pen_vx += (sigma * dv_inv[1] * vth2) * jump_r * winv[4]
-                    elseif β == 1 && nb_mx > 0
-                        jump_l = f_arr[4, γ, δ, αx, αy, nb_mx] - val_f
-                        pen_vx += (sigma * dv_inv[1] * vth2) * jump_l * winv[1]
-                    end
-
-                    pen_vy = zero(FT)
-                    if γ == 4 && nb_py > 0
-                        jump_r = f_arr[β, 1, δ, αx, αy, nb_py] - val_f
-                        pen_vy += (sigma * dv_inv[2] * vth2) * jump_r * winv[4]
-                    elseif γ == 1 && nb_my > 0
-                        jump_l = f_arr[β, 4, δ, αx, αy, nb_my] - val_f
-                        pen_vy += (sigma * dv_inv[2] * vth2) * jump_l * winv[1]
-                    end
-
-                    pen_vz = zero(FT)
-                    if δ == 4 && nb_pz > 0
-                        jump_r = f_arr[β, γ, 1, αx, αy, nb_pz] - val_f
-                        pen_vz += (sigma * dv_inv[3] * vth2) * jump_r * winv[4]
-                    elseif δ == 1 && nb_mz > 0
-                        jump_l = f_arr[β, γ, 4, αx, αy, nb_mz] - val_f
-                        pen_vz += (sigma * dv_inv[3] * vth2) * jump_l * winv[1]
-                    end
-
-                    R_raw[β, γ, δ, αx, αy, b] = nu * (div_drag + lap_diff + pen_vx + pen_vy + pen_vz)
-                end
-            end
-
-            # 3. Conservative projection
-            if op.conservative
-                b1 = zero(FT); b2 = zero(FT); b3 = zero(FT); b4 = zero(FT); b5 = zero(FT)
-                for b in active_b_cell
-                    ivx, ivy, ivz = coords[3, b], coords[4, b], coords[5, b]
-                    for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
-                        vx = grid.vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
-                        vy = grid.vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
-                        vz = grid.vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
-                        v2 = vx^2 + vy^2 + vz^2
-
-                        wt = w[β] * w[γ] * w[δ] * vol_factor
-                        r_val = R_raw[β, γ, δ, αx, αy, b]
-
-                        b1 += wt * r_val
-                        b2 += wt * r_val * vx
-                        b3 += wt * r_val * vy
-                        b4 += wt * r_val * vz
-                        b5 += wt * r_val * v2
-                    end
-                end
-
-                b_vec = SVector{5, Float64}(Float64(b1), Float64(b2), Float64(b3), Float64(b4), Float64(b5))
-                norm_M = n_val / ((2π * vth2)^1.5)
-                A_mat = fill!(A_ws, 0.0)
-
-                for b in active_b_cell
-                    ivx, ivy, ivz = coords[3, b], coords[4, b], coords[5, b]
-                    for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
-                        vx = grid.vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
-                        vy = grid.vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
-                        vz = grid.vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
-                        v2 = vx^2 + vy^2 + vz^2
-
-                        dist2 = (vx - ux)^2 + (vy - uy)^2 + (vz - uz)^2
-                        f_M = norm_M * exp(-dist2 / (2 * vth2))
-
-                        wt = Float64(w[β] * w[γ] * w[δ] * vol_factor * f_M)
-                        phi = SVector{5, Float64}(1.0, Float64(vx), Float64(vy), Float64(vz), Float64(v2))
-
-                        for j in 1:5, i in 1:5
-                            A_mat[i, j] += wt * phi[i] * phi[j]
-                        end
-                    end
-                end
-
-                cond_est = op.vth_floor * 1.0e-12
-                for i in 1:5
-                    A_mat[i, i] += cond_est
-                end
-                A_static = SMatrix{5, 5, Float64}(A_mat)
-                lambda_vec = A_static \ b_vec
-
-                for b in active_b_cell
-                    ivx, ivy, ivz = coords[3, b], coords[4, b], coords[5, b]
-                    for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
-                        vx = grid.vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
-                        vy = grid.vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
-                        vz = grid.vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
-                        v2 = vx^2 + vy^2 + vz^2
-
-                        dist2 = (vx - ux)^2 + (vy - uy)^2 + (vz - uz)^2
-                        f_M = norm_M * exp(-dist2 / (2 * vth2))
-
-                        phi = SVector{5, Float64}(1.0, Float64(vx), Float64(vy), Float64(vz), Float64(v2))
-                        corr_dot = lambda_vec[1] * phi[1] + lambda_vec[2] * phi[2] + lambda_vec[3] * phi[3] + lambda_vec[4] * phi[4] + lambda_vec[5] * phi[5]
-                        corr = FT(corr_dot * f_M)
-
-                        R_raw[β, γ, δ, αx, αy, b] -= corr
-                    end
-                end
-            end
-        end
+    @_cpu_batch for cell_idx in 1:n_cells
+        _dougherty_cell_2d!(
+            cell_idx, Nx, R_raw, f_arr, coords, neigh, offsets, cell_blocks,
+            D, D2, w, ξ, winv, grid, vol_factor, nu, sigma,
+            dens_floor, vth_floor_sq, cond_est, conservative, p_nodes
+        )
     end
 
-    if accumulate
-        rhs .+= R_raw
-    else
-        copyto!(rhs, R_raw)
-    end
-
+    _apply_collision_rhs!(rhs, R_raw, n_act, accumulate)
     return nothing
 end
 
@@ -571,214 +935,53 @@ function compute_dougherty_collisions!(
         return nothing
     end
 
-    f_arr = Array(pool.f)
-    coords = Array(pool.block_coords)
-    neigh = Array(pool.neighbors)
+    f_arr = _host_array(pool.f)
+    coords = _host_array(pool.block_coords)
+    neigh = _host_array(pool.neighbors)
 
     w = basis.w
     ξ = basis.ξ
     D = basis.D
     D2 = D * D
     winv = basis.w_inv
+    p_nodes = size(f_arr, 1)
 
     dv = grid.dv
-    dv_inv = grid.dv_inv
     vol_factor = (dv[1] * dv[2] * dv[3]) * FT(0.125)
 
-    Nx = Int(maximum(@view coords[1, 1:n_act]))
-    Ny = Int(maximum(@view coords[2, 1:n_act]))
-    Nz = Int(maximum(@view coords[3, 1:n_act]))
+    Nx = _max_coord_in_row(coords, n_act, 1)
+    Ny = _max_coord_in_row(coords, n_act, 2)
+    Nz = _max_coord_in_row(coords, n_act, 3)
+    n_cells = Nx * Ny * Nz
     nu = FT(op.nu)
     sigma = FT(op.sigma)
     dens_floor = FT(op.floor)
     vth_floor_sq = FT(op.vth_floor)^2
-
-    blocks_by_spatial = [Int[] for _ in 1:Nx, _ in 1:Ny, _ in 1:Nz]
-    for b in 1:n_act
-        ix, iy, iz = coords[1, b], coords[2, b], coords[3, b]
-        push!(blocks_by_spatial[ix, iy, iz], b)
-    end
+    cond_est = op.vth_floor * 1.0e-12
+    conservative = op.conservative
 
     if work === nothing
-        R_raw = zeros(FT, 4, 4, 4, 4, 4, 4, n_act)
-        A_ws = Matrix{Float64}(undef, 5, 5)
+        offsets, cell_blocks = collision_cell_map!(
+            Vector{Int32}(undef, n_cells + 1), Vector{Int32}(undef, n_act), coords, n_act, (Nx, Ny, Nz)
+        )
+        R_raw = zeros(
+            FT, size(f_arr, 1), size(f_arr, 2), size(f_arr, 3),
+            size(f_arr, 4), size(f_arr, 5), size(f_arr, 6), n_act
+        )
     else
-        R_raw, _, _, _, A_ws = collision_workspace!(work, pool, n_act)
+        offsets, cell_blocks = collision_cell_map!(work, coords, n_act, (Nx, Ny, Nz))
+        R_raw, _, _, _, _ = collision_workspace!(work, pool, n_act)
     end
 
-    for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx
-        active_b_cell = blocks_by_spatial[ix, iy, iz]
-        if isempty(active_b_cell)
-            continue
-        end
-
-        for αz in 1:length(basis.ξ), αy in 1:length(basis.ξ), αx in 1:length(basis.ξ)
-            # 1. Moments at (ix, iy, iz, αx, αy, αz)
-            n_val = zero(FT); Px = zero(FT); Py = zero(FT); Pz = zero(FT); E2 = zero(FT)
-            for b in active_b_cell
-                ivx, ivy, ivz = coords[4, b], coords[5, b], coords[6, b]
-                for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
-                    vx = grid.vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
-                    vy = grid.vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
-                    vz = grid.vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
-                    v2 = vx^2 + vy^2 + vz^2
-
-                    wt = w[β] * w[γ] * w[δ] * vol_factor
-                    f_val = f_arr[β, γ, δ, αx, αy, αz, b]
-
-                    n_val += wt * f_val
-                    Px += wt * f_val * vx
-                    Py += wt * f_val * vy
-                    Pz += wt * f_val * vz
-                    E2 += wt * f_val * v2
-                end
-            end
-
-            if n_val < dens_floor
-                continue
-            end
-
-            ux = Px / n_val
-            uy = Py / n_val
-            uz = Pz / n_val
-            vth2 = max(vth_floor_sq, (E2 / n_val - (ux^2 + uy^2 + uz^2)) / FT(3.0))
-
-            # 2. Raw RHS
-            for b in active_b_cell
-                ivx, ivy, ivz = coords[4, b], coords[5, b], coords[6, b]
-                nb_px, nb_mx = neigh[7, b], neigh[8, b]
-                nb_py, nb_my = neigh[9, b], neigh[10, b]
-                nb_pz, nb_mz = neigh[11, b], neigh[12, b]
-
-                for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
-                    vx = grid.vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
-                    vy = grid.vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
-                    vz = grid.vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
-
-                    df_dvx = (FT(2) * dv_inv[1]) * sum(D[β, m] * f_arr[m, γ, δ, αx, αy, αz, b] for m in 1:length(basis.ξ))
-                    df_dvy = (FT(2) * dv_inv[2]) * sum(D[γ, m] * f_arr[β, m, δ, αx, αy, αz, b] for m in 1:length(basis.ξ))
-                    df_dvz = (FT(2) * dv_inv[3]) * sum(D[δ, m] * f_arr[β, γ, m, αx, αy, αz, b] for m in 1:length(basis.ξ))
-
-                    d2f_dvx2 = (FT(2) * dv_inv[1])^2 * sum(D2[β, m] * f_arr[m, γ, δ, αx, αy, αz, b] for m in 1:length(basis.ξ))
-                    d2f_dvy2 = (FT(2) * dv_inv[2])^2 * sum(D2[γ, m] * f_arr[β, m, δ, αx, αy, αz, b] for m in 1:length(basis.ξ))
-                    d2f_dvz2 = (FT(2) * dv_inv[3])^2 * sum(D2[δ, m] * f_arr[β, γ, m, αx, αy, αz, b] for m in 1:length(basis.ξ))
-
-                    val_f = f_arr[β, γ, δ, αx, αy, αz, b]
-                    div_drag = FT(3.0) * val_f + (vx - ux) * df_dvx + (vy - uy) * df_dvy + (vz - uz) * df_dvz
-                    lap_diff = vth2 * (d2f_dvx2 + d2f_dvy2 + d2f_dvz2)
-
-                    pen_vx = zero(FT)
-                    if β == 4 && nb_px > 0
-                        jump_r = f_arr[1, γ, δ, αx, αy, αz, nb_px] - val_f
-                        pen_vx += (sigma * dv_inv[1] * vth2) * jump_r * winv[4]
-                    elseif β == 1 && nb_mx > 0
-                        jump_l = f_arr[4, γ, δ, αx, αy, αz, nb_mx] - val_f
-                        pen_vx += (sigma * dv_inv[1] * vth2) * jump_l * winv[1]
-                    end
-
-                    pen_vy = zero(FT)
-                    if γ == 4 && nb_py > 0
-                        jump_r = f_arr[β, 1, δ, αx, αy, αz, nb_py] - val_f
-                        pen_vy += (sigma * dv_inv[2] * vth2) * jump_r * winv[4]
-                    elseif γ == 1 && nb_my > 0
-                        jump_l = f_arr[β, 4, δ, αx, αy, αz, nb_my] - val_f
-                        pen_vy += (sigma * dv_inv[2] * vth2) * jump_l * winv[1]
-                    end
-
-                    pen_vz = zero(FT)
-                    if δ == 4 && nb_pz > 0
-                        jump_r = f_arr[β, γ, 1, αx, αy, αz, nb_pz] - val_f
-                        pen_vz += (sigma * dv_inv[3] * vth2) * jump_r * winv[4]
-                    elseif δ == 1 && nb_mz > 0
-                        jump_l = f_arr[β, γ, 4, αx, αy, αz, nb_mz] - val_f
-                        pen_vz += (sigma * dv_inv[3] * vth2) * jump_l * winv[1]
-                    end
-
-                    R_raw[β, γ, δ, αx, αy, αz, b] = nu * (div_drag + lap_diff + pen_vx + pen_vy + pen_vz)
-                end
-            end
-
-            # 3. Conservative projection
-            if op.conservative
-                b1 = zero(FT); b2 = zero(FT); b3 = zero(FT); b4 = zero(FT); b5 = zero(FT)
-                for b in active_b_cell
-                    ivx, ivy, ivz = coords[4, b], coords[5, b], coords[6, b]
-                    for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
-                        vx = grid.vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
-                        vy = grid.vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
-                        vz = grid.vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
-                        v2 = vx^2 + vy^2 + vz^2
-
-                        wt = w[β] * w[γ] * w[δ] * vol_factor
-                        r_val = R_raw[β, γ, δ, αx, αy, αz, b]
-
-                        b1 += wt * r_val
-                        b2 += wt * r_val * vx
-                        b3 += wt * r_val * vy
-                        b4 += wt * r_val * vz
-                        b5 += wt * r_val * v2
-                    end
-                end
-
-                b_vec = SVector{5, Float64}(Float64(b1), Float64(b2), Float64(b3), Float64(b4), Float64(b5))
-                norm_M = n_val / ((2π * vth2)^1.5)
-                A_mat = fill!(A_ws, 0.0)
-
-                for b in active_b_cell
-                    ivx, ivy, ivz = coords[4, b], coords[5, b], coords[6, b]
-                    for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
-                        vx = grid.vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
-                        vy = grid.vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
-                        vz = grid.vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
-                        v2 = vx^2 + vy^2 + vz^2
-
-                        dist2 = (vx - ux)^2 + (vy - uy)^2 + (vz - uz)^2
-                        f_M = norm_M * exp(-dist2 / (2 * vth2))
-
-                        wt = Float64(w[β] * w[γ] * w[δ] * vol_factor * f_M)
-                        phi = SVector{5, Float64}(1.0, Float64(vx), Float64(vy), Float64(vz), Float64(v2))
-
-                        for j in 1:5, i in 1:5
-                            A_mat[i, j] += wt * phi[i] * phi[j]
-                        end
-                    end
-                end
-
-                cond_est = op.vth_floor * 1.0e-12
-                for i in 1:5
-                    A_mat[i, i] += cond_est
-                end
-                A_static = SMatrix{5, 5, Float64}(A_mat)
-                lambda_vec = A_static \ b_vec
-
-                for b in active_b_cell
-                    ivx, ivy, ivz = coords[4, b], coords[5, b], coords[6, b]
-                    for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
-                        vx = grid.vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
-                        vy = grid.vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
-                        vz = grid.vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
-                        v2 = vx^2 + vy^2 + vz^2
-
-                        dist2 = (vx - ux)^2 + (vy - uy)^2 + (vz - uz)^2
-                        f_M = norm_M * exp(-dist2 / (2 * vth2))
-
-                        phi = SVector{5, Float64}(1.0, Float64(vx), Float64(vy), Float64(vz), Float64(v2))
-                        corr_dot = lambda_vec[1] * phi[1] + lambda_vec[2] * phi[2] + lambda_vec[3] * phi[3] + lambda_vec[4] * phi[4] + lambda_vec[5] * phi[5]
-                        corr = FT(corr_dot * f_M)
-
-                        R_raw[β, γ, δ, αx, αy, αz, b] -= corr
-                    end
-                end
-            end
-        end
+    @_cpu_batch for cell_idx in 1:n_cells
+        _dougherty_cell_3d!(
+            cell_idx, R_raw, f_arr, coords, neigh, offsets, cell_blocks,
+            D, D2, w, ξ, winv, grid, vol_factor, nu, sigma,
+            dens_floor, vth_floor_sq, cond_est, conservative, p_nodes
+        )
     end
 
-    if accumulate
-        rhs .+= R_raw
-    else
-        copyto!(rhs, R_raw)
-    end
-
+    _apply_collision_rhs!(rhs, R_raw, n_act, accumulate)
     return nothing
 end
 
@@ -802,20 +1005,21 @@ function dougherty_collision_step!(
         n_sub::Int = 1,
         work::Union{Nothing, StepWorkspace} = nothing
     ) where {A5, FT}
+    n_act = _n_active(mgr)
     sub_dt = FT(dt) / FT(n_sub)
     if work === nothing
         k1 = similar(pool.f)
         k2 = similar(pool.f)
         f_orig = similar(pool.f)
     else
-        _, k1, k2, f_orig, _ = collision_workspace!(work, pool, _n_active(mgr))
+        _, k1, k2, f_orig, _ = collision_workspace!(work, pool, n_act)
     end
     for _ in 1:n_sub
         compute_dougherty_collisions!(k1, pool, basis, grid, mgr; op = op, accumulate = false, work = work)
-        copyto!(f_orig, pool.f)
-        pool.f .+= sub_dt .* k1
+        _copy_active_coll!(f_orig, pool.f, n_act)
+        _axpy_active_coll!(pool.f, k1, sub_dt, n_act)
         compute_dougherty_collisions!(k2, pool, basis, grid, mgr; op = op, accumulate = false, work = work)
-        pool.f .= FT(0.5) .* f_orig .+ FT(0.5) .* (pool.f .+ sub_dt .* k2)
+        _rk2_comb_active_coll!(pool.f, f_orig, k2, sub_dt, n_act)
     end
     return nothing
 end
@@ -830,20 +1034,21 @@ function dougherty_collision_step!(
         n_sub::Int = 1,
         work::Union{Nothing, StepWorkspace} = nothing
     ) where {FT}
+    n_act = _n_active(mgr)
     sub_dt = FT(dt) / FT(n_sub)
     if work === nothing
         k1 = similar(pool.f)
         k2 = similar(pool.f)
         f_orig = similar(pool.f)
     else
-        _, k1, k2, f_orig, _ = collision_workspace!(work, pool, _n_active(mgr))
+        _, k1, k2, f_orig, _ = collision_workspace!(work, pool, n_act)
     end
     for _ in 1:n_sub
         compute_dougherty_collisions!(k1, pool, basis, grid, mgr; op = op, accumulate = false, work = work)
-        copyto!(f_orig, pool.f)
-        pool.f .+= sub_dt .* k1
+        _copy_active_coll!(f_orig, pool.f, n_act)
+        _axpy_active_coll!(pool.f, k1, sub_dt, n_act)
         compute_dougherty_collisions!(k2, pool, basis, grid, mgr; op = op, accumulate = false, work = work)
-        pool.f .= FT(0.5) .* f_orig .+ FT(0.5) .* (pool.f .+ sub_dt .* k2)
+        _rk2_comb_active_coll!(pool.f, f_orig, k2, sub_dt, n_act)
     end
     return nothing
 end
@@ -858,20 +1063,21 @@ function dougherty_collision_step!(
         n_sub::Int = 1,
         work::Union{Nothing, StepWorkspace} = nothing
     ) where {FT}
+    n_act = _n_active(mgr)
     sub_dt = FT(dt) / FT(n_sub)
     if work === nothing
         k1 = similar(pool.f)
         k2 = similar(pool.f)
         f_orig = similar(pool.f)
     else
-        _, k1, k2, f_orig, _ = collision_workspace!(work, pool, _n_active(mgr))
+        _, k1, k2, f_orig, _ = collision_workspace!(work, pool, n_act)
     end
     for _ in 1:n_sub
         compute_dougherty_collisions!(k1, pool, basis, grid, mgr; op = op, accumulate = false, work = work)
-        copyto!(f_orig, pool.f)
-        pool.f .+= sub_dt .* k1
+        _copy_active_coll!(f_orig, pool.f, n_act)
+        _axpy_active_coll!(pool.f, k1, sub_dt, n_act)
         compute_dougherty_collisions!(k2, pool, basis, grid, mgr; op = op, accumulate = false, work = work)
-        pool.f .= FT(0.5) .* f_orig .+ FT(0.5) .* (pool.f .+ sub_dt .* k2)
+        _rk2_comb_active_coll!(pool.f, f_orig, k2, sub_dt, n_act)
     end
     return nothing
 end
@@ -1268,9 +1474,8 @@ function compute_coulomb_collisions!(
     (S < 2 || op.nu_scale <= 0 || op.lnΛ <= 0) && return nothing
 
     work = ws === nothing ? create_coulomb_workspace(state) : ws
-    nact = size(f1, ndims(f1))
-    coords = Array(pools[1].block_coords)
-    neigh = Array(pools[1].neighbors)
+    coords = _host_array(pools[1].block_coords)
+    neigh = _host_array(pools[1].neighbors)
 
     # Host staging.  The operator below is a host loop (per-node 4×4 Gram solves of the
     # conservative projection).  Host arrays are used in place; device arrays are copied
@@ -1298,6 +1503,40 @@ function compute_coulomb_collisions!(
         active[s] = op.species === nothing || species[s].name in op.species
     end
 
+    if R == 1
+        _compute_coulomb_nd!(Val(1), f_all, rhs_host, work, coords, neigh, basis, grid, op, S, FT)
+    elseif R == 2
+        _compute_coulomb_nd!(Val(2), f_all, rhs_host, work, coords, neigh, basis, grid, op, S, FT)
+    elseif R == 3
+        _compute_coulomb_nd!(Val(3), f_all, rhs_host, work, coords, neigh, basis, grid, op, S, FT)
+    else
+        throw(ArgumentError("unsupported phase-space rank $(R); expected 1D, 2D or 3D"))
+    end
+
+    for s in 1:S
+        rhs_host[s] === rhs[s] || copyto!(rhs[s], rhs_host[s])
+    end
+    return nothing
+end
+
+function _compute_coulomb_nd!(
+        ::Val{R},
+        f_all,
+        rhs_host,
+        work::CoulombWorkspace,
+        coords,
+        neigh,
+        basis::GLLBasis{P},
+        grid,
+        op::CoulombCollisionOperator,
+        S::Int,
+        ::Type{FT}
+    ) where {R, P, FT}
+    f1 = f_all[1]
+    Z = work.charge
+    mass = work.mass
+    active = work.active
+
     w = basis.w
     w_inv = basis.w_inv
     ξ = basis.ξ
@@ -1320,12 +1559,14 @@ function compute_coulomb_collisions!(
     mom_vth2 = work.vth2
     nbr = 2R + 1          # first velocity-neighbour row of `neighbors`
     vrow = R + 1          # first velocity-block row of `block_coords`
+    spatial_dims = ntuple(d -> size(f1, 3 + d), Val(R))
+    half = FT(0.5)
 
-    for cell in CartesianIndices(work.blocks)
+    @inbounds for cell in CartesianIndices(work.blocks)
         blist = work.blocks[cell]
         isempty(blist) && continue
 
-        for nod in CartesianIndices(ntuple(d -> size(f1, 3 + d), R))
+        for nod in CartesianIndices(spatial_dims)
             nidx = Tuple(nod)
 
             # ---------------- 1. moments per species at this node ----------------
@@ -1335,17 +1576,19 @@ function compute_coulomb_collisions!(
                     fs = f_all[s]
                     for b in blist
                         ivx = coords[vrow, b]; ivy = coords[vrow + 1, b]; ivz = coords[vrow + 2, b]
-                        for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
-                            vx = vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
-                            vy = vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
-                            vz = vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
+                        for δ in 1:P, γ in 1:P, β in 1:P
+                            vx = vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * half)
+                            vy = vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * half)
+                            vz = vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * half)
                             wt = w[β] * w[γ] * w[δ] * vol
                             fv = fs[β, γ, δ, nidx..., b]
-                            ns += wt * fv
-                            px += wt * fv * vx
-                            py += wt * fv * vy
-                            pz += wt * fv * vz
-                            e2 += wt * fv * (vx * vx + vy * vy + vz * vz)
+                            ns = @_fma(ns + wt * fv)
+                            wtfv = wt * fv
+                            px = @_fma(px + wtfv * vx)
+                            py = @_fma(py + wtfv * vy)
+                            pz = @_fma(pz + wtfv * vz)
+                            v2 = @_fma(vx * vx + @_fma(vy * vy + vz * vz))
+                            e2 = @_fma(e2 + wtfv * v2)
                         end
                     end
                 end
@@ -1379,11 +1622,11 @@ function compute_coulomb_collisions!(
                     nbp_y = neigh[nbr + 2, b]; nbm_y = neigh[nbr + 3, b]
                     nbp_z = neigh[nbr + 4, b]; nbm_z = neigh[nbr + 5, b]
 
-                    vxs = ntuple(m -> vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[m] + one(FT)) * FT(0.5)), Val(P))
-                    vys = ntuple(m -> vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[m] + one(FT)) * FT(0.5)), Val(P))
-                    vzs = ntuple(m -> vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[m] + one(FT)) * FT(0.5)), Val(P))
+                    vxs = ntuple(m -> vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[m] + one(FT)) * half), Val(P))
+                    vys = ntuple(m -> vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[m] + one(FT)) * half), Val(P))
+                    vzs = ntuple(m -> vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[m] + one(FT)) * half), Val(P))
 
-                    for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
+                    for δ in 1:P, γ in 1:P, β in 1:P
                         val = fα[β, γ, δ, nidx..., b]
                         fx = ntuple(k -> fα[k, γ, δ, nidx..., b], Val(P))
                         fy = ntuple(k -> fα[β, k, δ, nidx..., b], Val(P))
@@ -1402,28 +1645,21 @@ function compute_coulomb_collisions!(
                             cy = vys[γ] - uβy
                             cz = vzs[δ] - uβz
 
-                            # DG weak form of  C = Σ_d ∂_d F_d,
-                            #   F_d = ν(|v-u_β|) (c_d f + (T_β/m_α) ∂_d f),
-                            # with an BR2/SIPG face flux
-                            #   F̂ = {F} - σ ν (T_β/m_α) [f]/Δv.
-                            # The volume term telescopes (mass is conserved exactly) and the
-                            # face flux supplies both consistency and the jump penalty that
-                            # couples neighbouring velocity blocks.
                             sx = zero(FT); sy = zero(FT); sz = zero(FT)
                             FxR = zero(FT); FxL = zero(FT); νxR = zero(FT); νxL = zero(FT)
                             FyR = zero(FT); FyL = zero(FT); νyR = zero(FT); νyL = zero(FT)
                             FzR = zero(FT); FzL = zero(FT); νzR = zero(FT); νzL = zero(FT)
-                            for m in 1:length(basis.ξ)
+                            for m in 1:P
                                 dfx_raw = D[m, 1] * fx[1]
                                 for k in 2:P
-                                    dfx_raw += D[m, k] * fx[k]
+                                    dfx_raw = @_fma(dfx_raw + D[m, k] * fx[k])
                                 end
                                 dfm = dscale[1] * dfx_raw
                                 cxm = vxs[m] - uβx
                                 s2 = max(cxm * cxm + cy * cy + cz * cz, vcut2) + θβ
                                 νm = nu0 / (s2 * sqrt(s2))
                                 Fm = νm * (cxm * fx[m] + diff * dfm)
-                                sx += Dw[β, m] * Fm
+                                sx = @_fma(sx + Dw[β, m] * Fm)
                                 if m == P
                                     FxR = Fm; νxR = νm
                                 elseif m == 1
@@ -1432,14 +1668,14 @@ function compute_coulomb_collisions!(
 
                                 dfy_raw = D[m, 1] * fy[1]
                                 for k in 2:P
-                                    dfy_raw += D[m, k] * fy[k]
+                                    dfy_raw = @_fma(dfy_raw + D[m, k] * fy[k])
                                 end
                                 dfm = dscale[2] * dfy_raw
                                 cym = vys[m] - uβy
                                 s2 = max(cx * cx + cym * cym + cz * cz, vcut2) + θβ
                                 νm = nu0 / (s2 * sqrt(s2))
                                 Fm = νm * (cym * fy[m] + diff * dfm)
-                                sy += Dw[γ, m] * Fm
+                                sy = @_fma(sy + Dw[γ, m] * Fm)
                                 if m == P
                                     FyR = Fm; νyR = νm
                                 elseif m == 1
@@ -1448,14 +1684,14 @@ function compute_coulomb_collisions!(
 
                                 dfz_raw = D[m, 1] * fz[1]
                                 for k in 2:P
-                                    dfz_raw += D[m, k] * fz[k]
+                                    dfz_raw = @_fma(dfz_raw + D[m, k] * fz[k])
                                 end
                                 dfm = dscale[3] * dfz_raw
                                 czm = vzs[m] - uβz
                                 s2 = max(cx * cx + cy * cy + czm * czm, vcut2) + θβ
                                 νm = nu0 / (s2 * sqrt(s2))
                                 Fm = νm * (czm * fz[m] + diff * dfm)
-                                sz += Dw[δ, m] * Fm
+                                sz = @_fma(sz + Dw[δ, m] * Fm)
                                 if m == P
                                     FzR = Fm; νzR = νm
                                 elseif m == 1
@@ -1469,66 +1705,66 @@ function compute_coulomb_collisions!(
                             # boundary, where the no-flux condition F̂ = 0 is imposed.
                             if β == P && nbp > 0
                                 fnb = fα[1, γ, δ, nidx..., nbp]
-                                dfnb_raw = D[1, 1] * fα[1, γ, δ, nidx..., nbp]
+                                dfnb_raw = D[1, 1] * fnb
                                 for k in 2:P
-                                    dfnb_raw += D[1, k] * fα[k, γ, δ, nidx..., nbp]
+                                    dfnb_raw = @_fma(dfnb_raw + D[1, k] * fα[k, γ, δ, nidx..., nbp])
                                 end
                                 dfnb = dscale[1] * dfnb_raw
-                                Fhat = 0.5 * (FxR + νxR * (cx * fnb + diff * dfnb)) -
+                                Fhat = half * (FxR + νxR * (cx * fnb + diff * dfnb)) -
                                     sigma * νxR * diff * dv_inv[1] * (fnb - val)
                                 acc += dscale[1] * Fhat * w_inv[P]
                             elseif β == 1 && nbm > 0
                                 fnb = fα[P, γ, δ, nidx..., nbm]
                                 dfnb_raw = D[P, 1] * fα[1, γ, δ, nidx..., nbm]
                                 for k in 2:P
-                                    dfnb_raw += D[P, k] * fα[k, γ, δ, nidx..., nbm]
+                                    dfnb_raw = @_fma(dfnb_raw + D[P, k] * fα[k, γ, δ, nidx..., nbm])
                                 end
                                 dfnb = dscale[1] * dfnb_raw
-                                Fhat = 0.5 * (FxL + νxL * (cx * fnb + diff * dfnb)) -
+                                Fhat = half * (FxL + νxL * (cx * fnb + diff * dfnb)) -
                                     sigma * νxL * diff * dv_inv[1] * (fnb - val)
                                 acc -= dscale[1] * Fhat * w_inv[1]
                             end
 
                             if γ == P && nbp_y > 0
                                 fnb = fα[β, 1, δ, nidx..., nbp_y]
-                                dfnb_raw = D[1, 1] * fα[β, 1, δ, nidx..., nbp_y]
+                                dfnb_raw = D[1, 1] * fnb
                                 for k in 2:P
-                                    dfnb_raw += D[1, k] * fα[β, k, δ, nidx..., nbp_y]
+                                    dfnb_raw = @_fma(dfnb_raw + D[1, k] * fα[β, k, δ, nidx..., nbp_y])
                                 end
                                 dfnb = dscale[2] * dfnb_raw
-                                Fhat = 0.5 * (FyR + νyR * (cy * fnb + diff * dfnb)) -
+                                Fhat = half * (FyR + νyR * (cy * fnb + diff * dfnb)) -
                                     sigma * νyR * diff * dv_inv[2] * (fnb - val)
                                 acc += dscale[2] * Fhat * w_inv[P]
                             elseif γ == 1 && nbm_y > 0
                                 fnb = fα[β, P, δ, nidx..., nbm_y]
                                 dfnb_raw = D[P, 1] * fα[β, 1, δ, nidx..., nbm_y]
                                 for k in 2:P
-                                    dfnb_raw += D[P, k] * fα[β, k, δ, nidx..., nbm_y]
+                                    dfnb_raw = @_fma(dfnb_raw + D[P, k] * fα[β, k, δ, nidx..., nbm_y])
                                 end
                                 dfnb = dscale[2] * dfnb_raw
-                                Fhat = 0.5 * (FyL + νyL * (cy * fnb + diff * dfnb)) -
+                                Fhat = half * (FyL + νyL * (cy * fnb + diff * dfnb)) -
                                     sigma * νyL * diff * dv_inv[2] * (fnb - val)
                                 acc -= dscale[2] * Fhat * w_inv[1]
                             end
 
                             if δ == P && nbp_z > 0
                                 fnb = fα[β, γ, 1, nidx..., nbp_z]
-                                dfnb_raw = D[1, 1] * fα[β, γ, 1, nidx..., nbp_z]
+                                dfnb_raw = D[1, 1] * fnb
                                 for k in 2:P
-                                    dfnb_raw += D[1, k] * fα[β, γ, k, nidx..., nbp_z]
+                                    dfnb_raw = @_fma(dfnb_raw + D[1, k] * fα[β, γ, k, nidx..., nbp_z])
                                 end
                                 dfnb = dscale[3] * dfnb_raw
-                                Fhat = 0.5 * (FzR + νzR * (cz * fnb + diff * dfnb)) -
+                                Fhat = half * (FzR + νzR * (cz * fnb + diff * dfnb)) -
                                     sigma * νzR * diff * dv_inv[3] * (fnb - val)
                                 acc += dscale[3] * Fhat * w_inv[P]
                             elseif δ == 1 && nbm_z > 0
                                 fnb = fα[β, γ, P, nidx..., nbm_z]
                                 dfnb_raw = D[P, 1] * fα[β, γ, 1, nidx..., nbm_z]
                                 for k in 2:P
-                                    dfnb_raw += D[P, k] * fα[β, γ, k, nidx..., nbm_z]
+                                    dfnb_raw = @_fma(dfnb_raw + D[P, k] * fα[β, γ, k, nidx..., nbm_z])
                                 end
                                 dfnb = dscale[3] * dfnb_raw
-                                Fhat = 0.5 * (FzL + νzL * (cz * fnb + diff * dfnb)) -
+                                Fhat = half * (FzL + νzL * (cz * fnb + diff * dfnb)) -
                                     sigma * νzL * diff * dv_inv[3] * (fnb - val)
                                 acc -= dscale[3] * Fhat * w_inv[1]
                             end
@@ -1553,16 +1789,18 @@ function compute_coulomb_collisions!(
                 b0 = zero(FT)
                 for b in blist
                     ivx = coords[vrow, b]; ivy = coords[vrow + 1, b]; ivz = coords[vrow + 2, b]
-                    for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
-                        vx = vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
-                        vy = vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
-                        vz = vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
+                    for δ in 1:P, γ in 1:P, β in 1:P
+                        vx = vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * half)
+                        vy = vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * half)
+                        vz = vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * half)
                         wt = w[β] * w[γ] * w[δ] * vol
                         rv = Rα[β, γ, δ, nidx..., b]
-                        b0 += wt * rv
+                        b0 = @_fma(b0 + wt * rv)
                         wtm = wt * mα
-                        bmom = (bmom[1] + wtm * rv * vx, bmom[2] + wtm * rv * vy, bmom[3] + wtm * rv * vz)
-                        ben += FT(0.5) * wtm * rv * (vx * vx + vy * vy + vz * vz)
+                        wtmr = wtm * rv
+                        bmom = (@_fma(bmom[1] + wtmr * vx), @_fma(bmom[2] + wtmr * vy), @_fma(bmom[3] + wtmr * vz))
+                        v2 = @_fma(vx * vx + @_fma(vy * vy + vz * vz))
+                        ben = @_fma(ben + half * wtmr * v2)
                     end
                 end
                 B0[α] = b0
@@ -1577,7 +1815,6 @@ function compute_coulomb_collisions!(
                 uαx = mom_u[1, α]; uαy = mom_u[2, α]; uαz = mom_u[3, α]
                 θα = mom_vth2[α]
                 norm_M = nα / (FT(2π) * θα)^FT(1.5)
-                fα = f_all[α]
 
                 M0 = zero(FT)
                 M1x = zero(FT); M1y = zero(FT); M1z = zero(FT)
@@ -1589,10 +1826,10 @@ function compute_coulomb_collisions!(
 
                 for b in blist
                     ivx = coords[vrow, b]; ivy = coords[vrow + 1, b]; ivz = coords[vrow + 2, b]
-                    for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
-                        vx = vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
-                        vy = vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
-                        vz = vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
+                    for δ in 1:P, γ in 1:P, β in 1:P
+                        vx = vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * half)
+                        vy = vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * half)
+                        vz = vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * half)
                         d2 = (vx - uαx)^2 + (vy - uαy)^2 + (vz - uαz)^2
                         g = w[β] * w[γ] * w[δ] * vol * norm_M * exp(-d2 / (2 * θα))
                         v2 = vx * vx + vy * vy + vz * vz
@@ -1671,10 +1908,10 @@ function compute_coulomb_collisions!(
 
                 for b in blist
                     ivx = coords[vrow, b]; ivy = coords[vrow + 1, b]; ivz = coords[vrow + 2, b]
-                    for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
-                        vx = vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
-                        vy = vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
-                        vz = vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
+                    for δ in 1:P, γ in 1:P, β in 1:P
+                        vx = vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * half)
+                        vy = vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * half)
+                        vz = vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * half)
                         d2 = (vx - uαx)^2 + (vy - uαy)^2 + (vz - uαz)^2
                         fM = norm_M * exp(-d2 / (2 * θα))
                         corr = (λ0 + μx * vx + μy * vy + μz * vz +
@@ -1684,10 +1921,6 @@ function compute_coulomb_collisions!(
                 end
             end
         end
-    end
-
-    for s in 1:S
-        rhs_host[s] === rhs[s] || copyto!(rhs[s], rhs_host[s])
     end
     return nothing
 end
@@ -1718,12 +1951,16 @@ function coulomb_collision_step!(
     for _ in 1:nstep
         compute_coulomb_collisions!(work.rhs, state, basis, grid; op = op, ws = work)
         for s in 1:S
-            copyto!(work.f0[s], pools[s].f)
-            @. pools[s].f = pools[s].f + sub_dt * work.rhs[s]
+            fs = pools[s].f
+            nact = size(fs, ndims(fs))
+            _copy_active_coll!(work.f0[s], fs, nact)
+            _axpy_active_coll!(fs, work.rhs[s], sub_dt, nact)
         end
         compute_coulomb_collisions!(work.k2, state, basis, grid; op = op, ws = work)
         for s in 1:S
-            @. pools[s].f = FT(0.5) * work.f0[s] + FT(0.5) * (pools[s].f + sub_dt * work.k2[s])
+            fs = pools[s].f
+            nact = size(fs, ndims(fs))
+            _rk2_comb_active_coll!(fs, work.f0[s], work.k2[s], sub_dt, nact)
         end
     end
     return nothing

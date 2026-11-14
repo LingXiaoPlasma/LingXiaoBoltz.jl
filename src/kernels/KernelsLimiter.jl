@@ -4,7 +4,10 @@ using KernelAbstractions
 using StaticArrays
 using ..BasisGLL
 using ..Grids
-using ..KernelsVlasovCPU: cpu_limiter_1d!, cpu_limiter_2d!, cpu_limiter_3d!, _use_native_cpu, @_cpu_threads
+using ..KernelsVlasovCPU: cpu_limiter_1d!, cpu_limiter_2d!, cpu_limiter_3d!, _use_native_cpu
+using ..TimerUtils: @_cpu_batch, @_fma
+
+@noinline _throw_unsupported_pv_lim(pv::Int) = throw(ArgumentError("Unsupported velocity polynomial node count Pv = $pv (expected 2..5)"))
 
 export zhang_shu_limiter!, zhang_shu_limiter_kernel!,
     zhang_shu_limiter_2d!, zhang_shu_limiter_2d_kernel!,
@@ -73,7 +76,7 @@ macro _limiter_1d_kernels(P)
             # `@synchronize`.  No work-item writes `f` before this point, so it is the
             # same value.
             val = f[β, γ, δ, α, b]
-            f[β, γ, δ, α, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
+            @_fma f[β, γ, δ, α, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
         end
 
         """
@@ -160,7 +163,7 @@ macro _limiter_2d_kernels(P)
 
             for α_y in 1:$P
                 val = f[β, γ, δ, α_x, α_y, b]
-                f[β, γ, δ, α_x, α_y, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
+                @_fma f[β, γ, δ, α_x, α_y, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
             end
         end
 
@@ -248,7 +251,7 @@ macro _limiter_3d_kernels(P)
 
             for α_z in 1:$P, α_y in 1:$P
                 val = f[β, γ, δ, α_x, α_y, α_z, b]
-                f[β, γ, δ, α_x, α_y, α_z, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
+                @_fma f[β, γ, δ, α_x, α_y, α_z, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
             end
         end
 
@@ -266,7 +269,17 @@ macro _limiter_3d_kernels(P)
             end
             Pv = size(f_array, 1)
             if Pv != $P
-                return zhang_shu_limiter_3d!(f_array, basis, gll_basis(Val(Pv), FT), n_active; eps_tiny = eps_tiny)
+                if Pv == 2
+                    return zhang_shu_limiter_3d!(f_array, basis, gll_basis(Val(2), FT), n_active; eps_tiny = eps_tiny)
+                elseif Pv == 3
+                    return zhang_shu_limiter_3d!(f_array, basis, gll_basis(Val(3), FT), n_active; eps_tiny = eps_tiny)
+                elseif Pv == 4
+                    return zhang_shu_limiter_3d!(f_array, basis, gll_basis(Val(4), FT), n_active; eps_tiny = eps_tiny)
+                elseif Pv == 5
+                    return zhang_shu_limiter_3d!(f_array, basis, gll_basis(Val(5), FT), n_active; eps_tiny = eps_tiny)
+                else
+                    return _throw_unsupported_pv_lim(Pv)
+                end
             end
             backend = get_backend(f_array)
             kernel! = $(kname)(backend, ($P, $P, $P, $P))
@@ -337,7 +350,7 @@ macro _limiter_3d_pair_kernels(P, Pv)
 
             for α_z in 1:$P, α_y in 1:$P
                 val = f[β, γ, δ, α_x, α_y, α_z, b]
-                f[β, γ, δ, α_x, α_y, α_z, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
+                @_fma f[β, γ, δ, α_x, α_y, α_z, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
             end
         end
 
@@ -409,7 +422,7 @@ zhang_shu_limiter_3d!(pool::PhaseSpacePool3D3V, basis::GLLBasis, n_active::Int; 
 #            entire velocity neighborhood has negative mean.
 # ------------------------------------------------------------------------------
 
-@inline function _subcell_velocity_slice!(
+@_fma @inline function _subcell_velocity_slice!(
         f::AbstractArray{FT}, base::Int, wv, eps_tiny::FT, ::Val{Pv}
     ) where {FT, Pv}
     @inbounds begin
@@ -434,50 +447,50 @@ zhang_shu_limiter_3d!(pool::PhaseSpacePool3D3V, basis::GLLBasis, n_active::Int; 
                 m_tot = zero(FT)
                 if β > 1
                     v1 = f[i - 1]
-                    v1 > zero(FT) && (m_tot += v1 * (wv[β - 1] * wv[γ] * wv[δ]))
+                    v1 > zero(FT) && (m_tot = m_tot + v1 * (wv[β - 1] * wv[γ] * wv[δ]))
                 end
                 if β < Pv
                     v2 = f[i + 1]
-                    v2 > zero(FT) && (m_tot += v2 * (wv[β + 1] * wv[γ] * wv[δ]))
+                    v2 > zero(FT) && (m_tot = m_tot + v2 * (wv[β + 1] * wv[γ] * wv[δ]))
                 end
                 if γ > 1
                     v3 = f[i - Pv]
-                    v3 > zero(FT) && (m_tot += v3 * (wv[β] * wv[γ - 1] * wv[δ]))
+                    v3 > zero(FT) && (m_tot = m_tot + v3 * (wv[β] * wv[γ - 1] * wv[δ]))
                 end
                 if γ < Pv
                     v4 = f[i + Pv]
-                    v4 > zero(FT) && (m_tot += v4 * (wv[β] * wv[γ + 1] * wv[δ]))
+                    v4 > zero(FT) && (m_tot = m_tot + v4 * (wv[β] * wv[γ + 1] * wv[δ]))
                 end
                 stride_z = Pv * Pv
                 if δ > 1
                     v5 = f[i - stride_z]
-                    v5 > zero(FT) && (m_tot += v5 * (wv[β] * wv[γ] * wv[δ - 1]))
+                    v5 > zero(FT) && (m_tot = m_tot + v5 * (wv[β] * wv[γ] * wv[δ - 1]))
                 end
                 if δ < Pv
                     v6 = f[i + stride_z]
-                    v6 > zero(FT) && (m_tot += v6 * (wv[β] * wv[γ] * wv[δ + 1]))
+                    v6 > zero(FT) && (m_tot = m_tot + v6 * (wv[β] * wv[γ] * wv[δ + 1]))
                 end
 
                 if m_tot > zero(FT)
                     frac = min(one(FT), D / m_tot)
                     keep = one(FT) - frac
                     if β > 1 && f[i - 1] > zero(FT)
-                        f[i - 1] *= keep
+                        f[i - 1] = f[i - 1] * keep
                     end
                     if β < Pv && f[i + 1] > zero(FT)
-                        f[i + 1] *= keep
+                        f[i + 1] = f[i + 1] * keep
                     end
                     if γ > 1 && f[i - Pv] > zero(FT)
-                        f[i - Pv] *= keep
+                        f[i - Pv] = f[i - Pv] * keep
                     end
                     if γ < Pv && f[i + Pv] > zero(FT)
-                        f[i + Pv] *= keep
+                        f[i + Pv] = f[i + Pv] * keep
                     end
                     if δ > 1 && f[i - stride_z] > zero(FT)
-                        f[i - stride_z] *= keep
+                        f[i - stride_z] = f[i - stride_z] * keep
                     end
                     if δ < Pv && f[i + stride_z] > zero(FT)
-                        f[i + stride_z] *= keep
+                        f[i + stride_z] = f[i + stride_z] * keep
                     end
                     f[i] = frac >= one(FT) ? (val + m_tot / w_i) : zero(FT)
                 end
@@ -491,7 +504,7 @@ zhang_shu_limiter_3d!(pool::PhaseSpacePool3D3V, basis::GLLBasis, n_active::Int; 
         for δ in 1:Pv, γ in 1:Pv, β in 1:Pv
             i = base + β + Pv * ((γ - 1) + Pv * (δ - 1))
             v = f[i]
-            sum_w += v * (wv[β] * wv[γ] * wv[δ])
+            sum_w = sum_w + v * (wv[β] * wv[γ] * wv[δ])
             f_min = min(f_min, v)
         end
         f_min >= zero(FT) && return false
@@ -514,7 +527,7 @@ end
 @inline _sp_weight(w, t, ::Val{2}) = @inbounds w[t[1]] * w[t[2]]
 @inline _sp_weight(w, t, ::Val{3}) = @inbounds w[t[1]] * w[t[2]] * w[t[3]]
 
-@inline function _subcell_block_nd!(
+@_fma @inline function _subcell_block_nd!(
         f::AbstractArray{FT}, w, wv, b::Int, eps_tiny::FT, ::Val{P}, ::Val{Pv}, ::Val{ND}
     ) where {FT, P, Pv, ND}
     @inbounds begin
@@ -533,7 +546,7 @@ end
             f_min_sp = typemax(FT)
             for s in CartesianIndices(sp_dims)
                 val = f[v, s, b]
-                s_w += val * _sp_weight(w, Tuple(s), Val(ND))
+                s_w = s_w + val * _sp_weight(w, Tuple(s), Val(ND))
                 f_min_sp = min(f_min_sp, val)
             end
             f_min_sp >= zero(FT) && continue
@@ -566,7 +579,7 @@ end
             ws = _sp_weight(w, Tuple(s), Val(ND))
             for δ in 1:Pv, γ in 1:Pv, β in 1:Pv
                 val = f[β, γ, δ, s, b]
-                sum_w += val * (wv[β] * wv[γ] * wv[δ] * ws)
+                sum_w = sum_w + val * (wv[β] * wv[γ] * wv[δ] * ws)
                 f_min = min(f_min, val)
             end
         end
@@ -599,8 +612,10 @@ function _subcell_limiter!(
     w = basis.w
     wv = basis_v.w
     if _use_native_cpu(f_array)
-        @_cpu_threads for b in 1:n_active
-            _subcell_block_nd!(f_array, w, wv, b, eps_ft, Val(P), Val(Pv), vnd)
+        vp = Val(P)
+        vpv = Val(Pv)
+        @_cpu_batch for b in 1:n_active
+            _subcell_block_nd!(f_array, w, wv, b, eps_ft, vp, vpv, vnd)
         end
         return nothing
     end
@@ -646,8 +661,18 @@ function subcell_limiter_3d!(
         eps_tiny::Real = 1.0e-10
     ) where {P, FT}
     Pv = size(f_array, 1)
-    basis_v = Pv == P ? basis : gll_basis(Val(Pv), FT)
-    return subcell_limiter_3d!(f_array, basis, basis_v, n_active; eps_tiny = eps_tiny)
+    if Pv == P
+        return subcell_limiter_3d!(f_array, basis, basis, n_active; eps_tiny = eps_tiny)
+    elseif Pv == 2
+        return subcell_limiter_3d!(f_array, basis, gll_basis(Val(2), FT), n_active; eps_tiny = eps_tiny)
+    elseif Pv == 3
+        return subcell_limiter_3d!(f_array, basis, gll_basis(Val(3), FT), n_active; eps_tiny = eps_tiny)
+    elseif Pv == 4
+        return subcell_limiter_3d!(f_array, basis, gll_basis(Val(4), FT), n_active; eps_tiny = eps_tiny)
+    elseif Pv == 5
+        return subcell_limiter_3d!(f_array, basis, gll_basis(Val(5), FT), n_active; eps_tiny = eps_tiny)
+    end
+    return _throw_unsupported_pv_lim(Pv)
 end
 
 subcell_limiter!(pool::PhaseSpacePool1D3V, basis::GLLBasis, n_active::Int; kwargs...) =

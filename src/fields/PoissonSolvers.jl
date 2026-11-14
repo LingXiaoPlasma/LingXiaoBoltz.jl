@@ -9,7 +9,7 @@ using ..BasisGLL: GLLBasis
 using ..Grids: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V
 using ..Grids: PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V
 using ..Grids: BlockManager
-using ..TimerUtils: @optional_timeit
+using ..TimerUtils: @optional_timeit, @_cpu_batch, @_fma
 using ..KernelsMoments: compute_moments_2d!, compute_moments_3d!
 using ..KernelsVlasov2D: vlasov_dg_stage_update_2d!
 using ..KernelsVlasov3D: vlasov_dg_stage_update_3d!
@@ -21,6 +21,21 @@ export PoissonSolver2D,
     solve_poisson_3d!,
     ssp_rk2_lowstorage_poisson_step_2d!,
     ssp_rk2_lowstorage_poisson_step_3d!
+
+@inline function _copy_active!(dst::Array{FT, N}, src::Array{FT, N}, n_active::Int) where {FT, N}
+    n_active <= 0 && return nothing
+    stride = length(dst) ÷ size(dst, N)
+    n_total = stride * n_active
+    @_cpu_batch for idx in 1:n_total
+        @inbounds dst[idx] = src[idx]
+    end
+    return nothing
+end
+
+@inline function _copy_active!(dst, src, n_active::Int)
+    selectdim(dst, ndims(dst), 1:n_active) .= selectdim(src, ndims(src), 1:n_active)
+    return nothing
+end
 
 # ==============================================================================
 # 1. 1D Global SBP Operator Builder (Periodic & Dirichlet)
@@ -239,12 +254,16 @@ function solve_poisson_2d!(
     mul!(solver.B_tilde, solver.tmp, solver.Vy)
 
     # 4. Diagonal eigenvalue inversion
-    for j in 1:solver.Ndof_y, i in 1:solver.Ndof_x
-        lam = solver.Lambda_x[i] + solver.Lambda_y[j]
-        if lam > 1.0e-10
-            solver.Phi_tilde[i, j] = solver.B_tilde[i, j] / lam
-        else
-            solver.Phi_tilde[i, j] = 0.0
+    ndof_x = solver.Ndof_x
+    ndof_y = solver.Ndof_y
+    lambda_x = solver.Lambda_x
+    lambda_y = solver.Lambda_y
+    b_tilde = solver.B_tilde
+    phi_tilde = solver.Phi_tilde
+    @_cpu_batch for j in 1:ndof_y
+        @inbounds for i in 1:ndof_x
+            lam = lambda_x[i] + lambda_y[j]
+            phi_tilde[i, j] = lam > 1.0e-10 ? b_tilde[i, j] / lam : 0.0
         end
     end
 
@@ -254,12 +273,17 @@ function solve_poisson_2d!(
 
     # 6. Scatter to element potential array
     fill!(solver.Phi_elem, 0.0)
-    for iy in 1:Ny, ix in 1:Nx
-        for ay in 1:P, ax in 1:P
-            gx = solver.elem2glob_x[ax, ix]
-            gy = solver.elem2glob_y[ay, iy]
+    p_nodes = P
+    elem2glob_x = solver.elem2glob_x
+    elem2glob_y = solver.elem2glob_y
+    phi_glob = solver.Phi_glob
+    phi_elem = solver.Phi_elem
+    @_cpu_batch for iy in 1:Ny
+        @inbounds for ix in 1:Nx, ay in 1:p_nodes, ax in 1:p_nodes
+            gx = elem2glob_x[ax, ix]
+            gy = elem2glob_y[ay, iy]
             if gx > 0 && gy > 0
-                solver.Phi_elem[ax, ay, ix, iy] = solver.Phi_glob[gx, gy]
+                phi_elem[ax, ay, ix, iy] = phi_glob[gx, gy]
             end
         end
     end
@@ -268,14 +292,20 @@ function solve_poisson_2d!(
     D = basis.D
     inv_hdx = 1.0 / half_dx
     inv_hdy = 1.0 / half_dy
-
-    for iy in 1:Ny, ix in 1:Nx
-        for ay in 1:P, ax in 1:P
-            dPhi_dx = inv_hdx * sum(D[ax, m] * solver.Phi_elem[m, ay, ix, iy] for m in 1:P)
-            dPhi_dy = inv_hdy * sum(D[ay, m] * solver.Phi_elem[ax, m, ix, iy] for m in 1:P)
-            fields.Ex[ax, ay, ix, iy] = FTF(-dPhi_dx)
-            fields.Ey[ax, ay, ix, iy] = FTF(-dPhi_dy)
-            fields.Ez[ax, ay, ix, iy] = zero(FTF)
+    ex = fields.Ex
+    ey = fields.Ey
+    ez = fields.Ez
+    @_cpu_batch for iy in 1:Ny
+        @inbounds for ix in 1:Nx, ay in 1:p_nodes, ax in 1:p_nodes
+            dPhi_dx = 0.0
+            dPhi_dy = 0.0
+            @_fma for m in 1:p_nodes
+                dPhi_dx += D[ax, m] * phi_elem[m, ay, ix, iy]
+                dPhi_dy += D[ay, m] * phi_elem[ax, m, ix, iy]
+            end
+            ex[ax, ay, ix, iy] = FTF(-(inv_hdx * dPhi_dx))
+            ey[ax, ay, ix, iy] = FTF(-(inv_hdy * dPhi_dy))
+            ez[ax, ay, ix, iy] = zero(FTF)
         end
     end
 
@@ -345,12 +375,16 @@ function solve_poisson_2d!(
     mul!(solver.Phi_glob, solver.tmp, solver.Vy')
 
     fill!(Phi, zero(FT))
-    for iy in 1:Ny, ix in 1:Nx
-        for ay in 1:P, ax in 1:P
-            gx = solver.elem2glob_x[ax, ix]
-            gy = solver.elem2glob_y[ay, iy]
+    p_nodes = P
+    elem2glob_x = solver.elem2glob_x
+    elem2glob_y = solver.elem2glob_y
+    phi_glob = solver.Phi_glob
+    @_cpu_batch for iy in 1:Ny
+        @inbounds for ix in 1:Nx, ay in 1:p_nodes, ax in 1:p_nodes
+            gx = elem2glob_x[ax, ix]
+            gy = elem2glob_y[ay, iy]
             if gx > 0 && gy > 0
-                Phi[ax, ay, ix, iy] = FT(solver.Phi_glob[gx, gy])
+                Phi[ax, ay, ix, iy] = FT(phi_glob[gx, gy])
             end
         end
     end
@@ -359,12 +393,16 @@ function solve_poisson_2d!(
     inv_hdx = 1.0 / half_dx
     inv_hdy = 1.0 / half_dy
 
-    for iy in 1:Ny, ix in 1:Nx
-        for ay in 1:P, ax in 1:P
-            dPhi_dx = inv_hdx * sum(D[ax, m] * Float64(Phi[m, ay, ix, iy]) for m in 1:P)
-            dPhi_dy = inv_hdy * sum(D[ay, m] * Float64(Phi[ax, m, ix, iy]) for m in 1:P)
-            Ex[ax, ay, ix, iy] = FT(-dPhi_dx)
-            Ey[ax, ay, ix, iy] = FT(-dPhi_dy)
+    @_cpu_batch for iy in 1:Ny
+        @inbounds for ix in 1:Nx, ay in 1:p_nodes, ax in 1:p_nodes
+            dPhi_dx = 0.0
+            dPhi_dy = 0.0
+            @_fma for m in 1:p_nodes
+                dPhi_dx += D[ax, m] * Float64(Phi[m, ay, ix, iy])
+                dPhi_dy += D[ay, m] * Float64(Phi[ax, m, ix, iy])
+            end
+            Ex[ax, ay, ix, iy] = FT(-(inv_hdx * dPhi_dx))
+            Ey[ax, ay, ix, iy] = FT(-(inv_hdy * dPhi_dy))
         end
     end
     return nothing
@@ -413,6 +451,18 @@ struct PoissonSolver3D
     Phi_tilde::Array{Float64, 3}
     Phi_glob::Array{Float64, 3}
     Phi_elem::Array{Float64, 6}
+    work1::Array{Float64, 3}
+    perm_yxz::Array{Float64, 3}
+    work2::Array{Float64, 3}
+    perm_zxy::Array{Float64, 3}
+    work3::Array{Float64, 3}
+    b_glob_2d::Matrix{Float64}
+    phi_tilde_2d::Matrix{Float64}
+    work1_2d::Matrix{Float64}
+    perm_yxz_2d::Matrix{Float64}
+    work2_2d::Matrix{Float64}
+    perm_zxy_2d::Matrix{Float64}
+    work3_2d::Matrix{Float64}
 end
 
 function PoissonSolver3D(
@@ -437,6 +487,19 @@ function PoissonSolver3D(
     Phi_tilde = zeros(Float64, Ndof_x, Ndof_y, Ndof_z)
     Phi_glob = zeros(Float64, Ndof_x, Ndof_y, Ndof_z)
     Phi_elem = zeros(Float64, P, P, P, Nx, Ny, Nz)
+    work1 = zeros(Float64, Ndof_x, Ndof_y, Ndof_z)
+    perm_yxz = zeros(Float64, Ndof_y, Ndof_x, Ndof_z)
+    work2 = zeros(Float64, Ndof_y, Ndof_x, Ndof_z)
+    perm_zxy = zeros(Float64, Ndof_z, Ndof_x, Ndof_y)
+    work3 = zeros(Float64, Ndof_z, Ndof_x, Ndof_y)
+
+    b_glob_2d = reshape(B_glob, Ndof_x, Ndof_y * Ndof_z)
+    phi_tilde_2d = reshape(Phi_tilde, Ndof_x, Ndof_y * Ndof_z)
+    work1_2d = reshape(work1, Ndof_x, Ndof_y * Ndof_z)
+    perm_yxz_2d = reshape(perm_yxz, Ndof_y, Ndof_x * Ndof_z)
+    work2_2d = reshape(work2, Ndof_y, Ndof_x * Ndof_z)
+    perm_zxy_2d = reshape(perm_zxy, Ndof_z, Ndof_x * Ndof_y)
+    work3_2d = reshape(work3, Ndof_z, Ndof_x * Ndof_y)
 
     return PoissonSolver3D(
         Nx, Ny, Nz, dx, dy, dz, Float64(Lx), Float64(Ly), Float64(Lz),
@@ -444,7 +507,9 @@ function PoissonSolver3D(
         Vx, Vy, Vz, Lambda_x, Lambda_y, Lambda_z,
         M_diag_x, M_diag_y, M_diag_z,
         elem2glob_x, elem2glob_y, elem2glob_z,
-        B_glob, B_tilde, Phi_tilde, Phi_glob, Phi_elem
+        B_glob, B_tilde, Phi_tilde, Phi_glob, Phi_elem,
+        work1, perm_yxz, work2, perm_zxy, work3,
+        b_glob_2d, phi_tilde_2d, work1_2d, perm_yxz_2d, work2_2d, perm_zxy_2d, work3_2d
     )
 end
 
@@ -524,43 +589,50 @@ function solve_poisson_3d!(
     end
 
     # Mode products forward: B_tilde = B_glob x1 Vx' x2 Vy' x3 Vz'
-    nx, ny, nz = solver.Ndof_x, solver.Ndof_y, solver.Ndof_z
-    B1 = reshape(solver.Vx' * reshape(solver.B_glob, nx, ny * nz), nx, ny, nz)
-    B1_perm = permutedims(B1, (2, 1, 3))
-    B2_perm = reshape(solver.Vy' * reshape(B1_perm, ny, nx * nz), ny, nx, nz)
-    B2 = permutedims(B2_perm, (2, 1, 3))
-    B2_perm3 = permutedims(B2, (3, 1, 2))
-    B3_perm = reshape(solver.Vz' * reshape(B2_perm3, nz, nx * ny), nz, nx, ny)
-    solver.B_tilde .= permutedims(B3_perm, (2, 3, 1))
+    mul!(solver.work1_2d, solver.Vx', solver.b_glob_2d)
+    permutedims!(solver.perm_yxz, solver.work1, (2, 1, 3))
+    mul!(solver.work2_2d, solver.Vy', solver.perm_yxz_2d)
+    permutedims!(solver.perm_zxy, solver.work2, (3, 2, 1))
+    mul!(solver.work3_2d, solver.Vz', solver.perm_zxy_2d)
+    permutedims!(solver.B_tilde, solver.work3, (2, 3, 1))
 
     # Diagonal inversion
-    for k in 1:nz, j in 1:ny, i in 1:nx
-        lam = solver.Lambda_x[i] + solver.Lambda_y[j] + solver.Lambda_z[k]
-        if lam > 1.0e-10
-            solver.Phi_tilde[i, j, k] = solver.B_tilde[i, j, k] / lam
-        else
-            solver.Phi_tilde[i, j, k] = 0.0
+    nx, ny, nz = solver.Ndof_x, solver.Ndof_y, solver.Ndof_z
+    lambda_x = solver.Lambda_x
+    lambda_y = solver.Lambda_y
+    lambda_z = solver.Lambda_z
+    b_tilde = solver.B_tilde
+    phi_tilde = solver.Phi_tilde
+    @_cpu_batch for k in 1:nz
+        @inbounds for j in 1:ny, i in 1:nx
+            lam = lambda_x[i] + lambda_y[j] + lambda_z[k]
+            phi_tilde[i, j, k] = lam > 1.0e-10 ? b_tilde[i, j, k] / lam : 0.0
         end
     end
 
     # Mode products backward: Phi_glob = Phi_tilde x1 Vx x2 Vy x3 Vz
-    P1 = reshape(solver.Vx * reshape(solver.Phi_tilde, nx, ny * nz), nx, ny, nz)
-    P1_perm = permutedims(P1, (2, 1, 3))
-    P2_perm = reshape(solver.Vy * reshape(P1_perm, ny, nx * nz), ny, nx, nz)
-    P2 = permutedims(P2_perm, (2, 1, 3))
-    P2_perm3 = permutedims(P2, (3, 1, 2))
-    P3_perm = reshape(solver.Vz * reshape(P2_perm3, nz, nx * ny), nz, nx, ny)
-    solver.Phi_glob .= permutedims(P3_perm, (2, 3, 1))
+    mul!(solver.work1_2d, solver.Vx, solver.phi_tilde_2d)
+    permutedims!(solver.perm_yxz, solver.work1, (2, 1, 3))
+    mul!(solver.work2_2d, solver.Vy, solver.perm_yxz_2d)
+    permutedims!(solver.perm_zxy, solver.work2, (3, 2, 1))
+    mul!(solver.work3_2d, solver.Vz, solver.perm_zxy_2d)
+    permutedims!(solver.Phi_glob, solver.work3, (2, 3, 1))
 
     # Scatter to element array
     fill!(solver.Phi_elem, 0.0)
-    for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx
-        for az in 1:P, ay in 1:P, ax in 1:P
-            gx = solver.elem2glob_x[ax, ix]
-            gy = solver.elem2glob_y[ay, iy]
-            gz = solver.elem2glob_z[az, iz]
+    p_nodes = P
+    elem2glob_x = solver.elem2glob_x
+    elem2glob_y = solver.elem2glob_y
+    elem2glob_z = solver.elem2glob_z
+    phi_glob = solver.Phi_glob
+    phi_elem = solver.Phi_elem
+    @_cpu_batch for iz in 1:Nz
+        @inbounds for iy in 1:Ny, ix in 1:Nx, az in 1:p_nodes, ay in 1:p_nodes, ax in 1:p_nodes
+            gx = elem2glob_x[ax, ix]
+            gy = elem2glob_y[ay, iy]
+            gz = elem2glob_z[az, iz]
             if gx > 0 && gy > 0 && gz > 0
-                solver.Phi_elem[ax, ay, az, ix, iy, iz] = solver.Phi_glob[gx, gy, gz]
+                phi_elem[ax, ay, az, ix, iy, iz] = phi_glob[gx, gy, gz]
             end
         end
     end
@@ -570,15 +642,23 @@ function solve_poisson_3d!(
     inv_hdx = 1.0 / half_dx
     inv_hdy = 1.0 / half_dy
     inv_hdz = 1.0 / half_dz
+    ex = fields.Ex
+    ey = fields.Ey
+    ez = fields.Ez
 
-    for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx
-        for az in 1:P, ay in 1:P, ax in 1:P
-            dPhi_dx = inv_hdx * sum(D[ax, m] * solver.Phi_elem[m, ay, az, ix, iy, iz] for m in 1:P)
-            dPhi_dy = inv_hdy * sum(D[ay, m] * solver.Phi_elem[ax, m, az, ix, iy, iz] for m in 1:P)
-            dPhi_dz = inv_hdz * sum(D[az, m] * solver.Phi_elem[ax, ay, m, ix, iy, iz] for m in 1:P)
-            fields.Ex[ax, ay, az, ix, iy, iz] = FTF(-dPhi_dx)
-            fields.Ey[ax, ay, az, ix, iy, iz] = FTF(-dPhi_dy)
-            fields.Ez[ax, ay, az, ix, iy, iz] = FTF(-dPhi_dz)
+    @_cpu_batch for iz in 1:Nz
+        @inbounds for iy in 1:Ny, ix in 1:Nx, az in 1:p_nodes, ay in 1:p_nodes, ax in 1:p_nodes
+            dPhi_dx = 0.0
+            dPhi_dy = 0.0
+            dPhi_dz = 0.0
+            @_fma for m in 1:p_nodes
+                dPhi_dx += D[ax, m] * phi_elem[m, ay, az, ix, iy, iz]
+                dPhi_dy += D[ay, m] * phi_elem[ax, m, az, ix, iy, iz]
+                dPhi_dz += D[az, m] * phi_elem[ax, ay, m, ix, iy, iz]
+            end
+            ex[ax, ay, az, ix, iy, iz] = FTF(-(inv_hdx * dPhi_dx))
+            ey[ax, ay, az, ix, iy, iz] = FTF(-(inv_hdy * dPhi_dy))
+            ez[ax, ay, az, ix, iy, iz] = FTF(-(inv_hdz * dPhi_dz))
         end
     end
 
@@ -636,40 +716,46 @@ function solve_poisson_3d!(
         end
     end
 
-    nx, ny, nz = solver.Ndof_x, solver.Ndof_y, solver.Ndof_z
-    B1 = reshape(solver.Vx' * reshape(solver.B_glob, nx, ny * nz), nx, ny, nz)
-    B1_perm = permutedims(B1, (2, 1, 3))
-    B2_perm = reshape(solver.Vy' * reshape(B1_perm, ny, nx * nz), ny, nx, nz)
-    B2 = permutedims(B2_perm, (2, 1, 3))
-    B2_perm3 = permutedims(B2, (3, 1, 2))
-    B3_perm = reshape(solver.Vz' * reshape(B2_perm3, nz, nx * ny), nz, nx, ny)
-    solver.B_tilde .= permutedims(B3_perm, (2, 3, 1))
+    mul!(solver.work1_2d, solver.Vx', solver.b_glob_2d)
+    permutedims!(solver.perm_yxz, solver.work1, (2, 1, 3))
+    mul!(solver.work2_2d, solver.Vy', solver.perm_yxz_2d)
+    permutedims!(solver.perm_zxy, solver.work2, (3, 2, 1))
+    mul!(solver.work3_2d, solver.Vz', solver.perm_zxy_2d)
+    permutedims!(solver.B_tilde, solver.work3, (2, 3, 1))
 
-    for k in 1:nz, j in 1:ny, i in 1:nx
-        lam = solver.Lambda_x[i] + solver.Lambda_y[j] + solver.Lambda_z[k]
-        if lam > 1.0e-10
-            solver.Phi_tilde[i, j, k] = solver.B_tilde[i, j, k] / lam
-        else
-            solver.Phi_tilde[i, j, k] = 0.0
+    nx, ny, nz = solver.Ndof_x, solver.Ndof_y, solver.Ndof_z
+    lambda_x = solver.Lambda_x
+    lambda_y = solver.Lambda_y
+    lambda_z = solver.Lambda_z
+    b_tilde = solver.B_tilde
+    phi_tilde = solver.Phi_tilde
+    @_cpu_batch for k in 1:nz
+        @inbounds for j in 1:ny, i in 1:nx
+            lam = lambda_x[i] + lambda_y[j] + lambda_z[k]
+            phi_tilde[i, j, k] = lam > 1.0e-10 ? b_tilde[i, j, k] / lam : 0.0
         end
     end
 
-    P1 = reshape(solver.Vx * reshape(solver.Phi_tilde, nx, ny * nz), nx, ny, nz)
-    P1_perm = permutedims(P1, (2, 1, 3))
-    P2_perm = reshape(solver.Vy * reshape(P1_perm, ny, nx * nz), ny, nx, nz)
-    P2 = permutedims(P2_perm, (2, 1, 3))
-    P2_perm3 = permutedims(P2, (3, 1, 2))
-    P3_perm = reshape(solver.Vz * reshape(P2_perm3, nz, nx * ny), nz, nx, ny)
-    solver.Phi_glob .= permutedims(P3_perm, (2, 3, 1))
+    mul!(solver.work1_2d, solver.Vx, solver.phi_tilde_2d)
+    permutedims!(solver.perm_yxz, solver.work1, (2, 1, 3))
+    mul!(solver.work2_2d, solver.Vy, solver.perm_yxz_2d)
+    permutedims!(solver.perm_zxy, solver.work2, (3, 2, 1))
+    mul!(solver.work3_2d, solver.Vz, solver.perm_zxy_2d)
+    permutedims!(solver.Phi_glob, solver.work3, (2, 3, 1))
 
     fill!(Phi, zero(FT))
-    for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx
-        for az in 1:P, ay in 1:P, ax in 1:P
-            gx = solver.elem2glob_x[ax, ix]
-            gy = solver.elem2glob_y[ay, iy]
-            gz = solver.elem2glob_z[az, iz]
+    p_nodes = P
+    elem2glob_x = solver.elem2glob_x
+    elem2glob_y = solver.elem2glob_y
+    elem2glob_z = solver.elem2glob_z
+    phi_glob = solver.Phi_glob
+    @_cpu_batch for iz in 1:Nz
+        @inbounds for iy in 1:Ny, ix in 1:Nx, az in 1:p_nodes, ay in 1:p_nodes, ax in 1:p_nodes
+            gx = elem2glob_x[ax, ix]
+            gy = elem2glob_y[ay, iy]
+            gz = elem2glob_z[az, iz]
             if gx > 0 && gy > 0 && gz > 0
-                Phi[ax, ay, az, ix, iy, iz] = FT(solver.Phi_glob[gx, gy, gz])
+                Phi[ax, ay, az, ix, iy, iz] = FT(phi_glob[gx, gy, gz])
             end
         end
     end
@@ -679,14 +765,19 @@ function solve_poisson_3d!(
     inv_hdy = 1.0 / half_dy
     inv_hdz = 1.0 / half_dz
 
-    for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx
-        for az in 1:P, ay in 1:P, ax in 1:P
-            dPhi_dx = inv_hdx * sum(D[ax, m] * Float64(Phi[m, ay, az, ix, iy, iz]) for m in 1:P)
-            dPhi_dy = inv_hdy * sum(D[ay, m] * Float64(Phi[ax, m, az, ix, iy, iz]) for m in 1:P)
-            dPhi_dz = inv_hdz * sum(D[az, m] * Float64(Phi[ax, ay, m, ix, iy, iz]) for m in 1:P)
-            Ex[ax, ay, az, ix, iy, iz] = FT(-dPhi_dx)
-            Ey[ax, ay, az, ix, iy, iz] = FT(-dPhi_dy)
-            Ez[ax, ay, az, ix, iy, iz] = FT(-dPhi_dz)
+    @_cpu_batch for iz in 1:Nz
+        @inbounds for iy in 1:Ny, ix in 1:Nx, az in 1:p_nodes, ay in 1:p_nodes, ax in 1:p_nodes
+            dPhi_dx = 0.0
+            dPhi_dy = 0.0
+            dPhi_dz = 0.0
+            @_fma for m in 1:p_nodes
+                dPhi_dx += D[ax, m] * Float64(Phi[m, ay, az, ix, iy, iz])
+                dPhi_dy += D[ay, m] * Float64(Phi[ax, m, az, ix, iy, iz])
+                dPhi_dz += D[az, m] * Float64(Phi[ax, ay, m, ix, iy, iz])
+            end
+            Ex[ax, ay, az, ix, iy, iz] = FT(-(inv_hdx * dPhi_dx))
+            Ey[ax, ay, az, ix, iy, iz] = FT(-(inv_hdy * dPhi_dy))
+            Ez[ax, ay, az, ix, iy, iz] = FT(-(inv_hdz * dPhi_dz))
         end
     end
 
@@ -720,7 +811,7 @@ function ssp_rk2_lowstorage_poisson_step_2d!(
     n_active = mgr.n_active
     Δt = FT(dt)
 
-    copyto!(pool.f0, pool.f)
+    _copy_active!(pool.f0, pool.f, n_active)
 
     # Stage 1:
     @optional_timeit timer "Moment Reductions" compute_moments_2d!(fields, pool, basis, grid, n_active)
@@ -740,7 +831,7 @@ function ssp_rk2_lowstorage_poisson_step_2d!(
         @optional_timeit timer "Positivity Limiter" zhang_shu_limiter_2d!(pool.f0, basis, n_active)
     end
 
-    copyto!(pool.f, pool.f0)
+    _copy_active!(pool.f, pool.f0, n_active)
 
     # Final moment and field update
     @optional_timeit timer "Moment Reductions" compute_moments_2d!(fields, pool, basis, grid, n_active)
@@ -773,7 +864,7 @@ function ssp_rk2_lowstorage_poisson_step_3d!(
     n_active = mgr.n_active
     Δt = FT(dt)
 
-    copyto!(pool.f0, pool.f)
+    _copy_active!(pool.f0, pool.f, n_active)
 
     # Stage 1:
     @optional_timeit timer "Moment Reductions" compute_moments_3d!(fields, pool, basis, grid, n_active)
@@ -793,7 +884,7 @@ function ssp_rk2_lowstorage_poisson_step_3d!(
         @optional_timeit timer "Positivity Limiter" zhang_shu_limiter_3d!(pool.f0, basis, n_active)
     end
 
-    copyto!(pool.f, pool.f0)
+    _copy_active!(pool.f, pool.f0, n_active)
 
     @optional_timeit timer "Moment Reductions" compute_moments_3d!(fields, pool, basis, grid, n_active)
     @optional_timeit timer "Poisson Solver" solve_poisson_3d!(fields, solver, basis, grid; q = q, n0 = n0)

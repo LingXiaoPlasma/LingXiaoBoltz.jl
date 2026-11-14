@@ -15,6 +15,8 @@ using ..TimeIntegration: ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, ssp_rk2_low
     ssp_rk2_lowstorage_poisson_step!, compute_vlasov_dt,
     ssp_rk3_hybrid_step_2d!, ssp_rk2_lowstorage_hybrid_step_2d!,
     ssp_rk3_hybrid_step_3d!, ssp_rk2_lowstorage_hybrid_step_3d!
+using ..PoissonSolvers: PoissonSolver2D, PoissonSolver3D,
+    ssp_rk2_lowstorage_poisson_step_2d!, ssp_rk2_lowstorage_poisson_step_3d!
 using ..SpatialAMR: QuadtreeGrid2D, AMRFields2D, create_quadtree_2d, allocate_amr_fields_2d,
     adapt_grid!, step_amr_fields!
 using ..Workspace: StepWorkspace, create_step_workspace, empty_step_workspace, validate_electron_model
@@ -401,45 +403,125 @@ function Simulation(
         "Te" => Float64(Te), "gamma_e" => Float64(gamma_e),
         "electron_model" => electron_model,
         "electron_mass" => Float64(electron_mass),
-        "limiter_mode" => limiter_mode
+        "limiter_mode" => limiter_mode,
+        "periodic_x" => Bool(periodic_x),
+        "periodic_y" => Bool(periodic_y),
+        "periodic_z" => Bool(periodic_z)
     )
 
-    return Simulation{FT, FTF, typeof(grid), typeof(basis), typeof(fields), typeof(pool), typeof(mgr), typeof(backend)}(
+    sim = Simulation{FT, FTF, typeof(grid), typeof(basis), typeof(fields), typeof(pool), typeof(mgr), typeof(backend)}(
         grid, basis, fields, pool, mgr, backend,
         zero(FT), 0, zero(FT), FT(cfl), 1, stepper, meta
     )
+    if stepper === :poisson_rk2
+        if actual_dim == 2
+            sim.work.poisson_solver = PoissonSolver2D(fields, grid, basis; periodic = (periodic_x, periodic_y))
+        elseif actual_dim == 3
+            sim.work.poisson_solver = PoissonSolver3D(fields, grid, basis; periodic = (periodic_x, periodic_y, periodic_z))
+        end
+    end
+    return sim
 end
 
-@inline _meta_float(d::Dict{String, Any}, k::String, def::FT) where {FT <: AbstractFloat} =
-    FT(get(d, k, def)::Real)::FT
-@inline _meta_sym(d::Dict{String, Any}, k::String, def::Symbol) =
-    (get(d, k, def)::Symbol)::Symbol
-@inline _meta_int(d::Dict{String, Any}, k::String, def::Int) =
-    Int(get(d, k, def)::Integer)::Int
+@inline function _meta_float(d::Dict{String, Any}, k::String, def::FT) where {FT <: AbstractFloat}
+    v = get(d, k, def)
+    v isa Float64 && return FT(v)
+    v isa Float32 && return FT(v)
+    v isa Int && return FT(v)
+    throw(TypeError(:_meta_float, k, Union{Float64, Float32, Int}, v))
+end
+@inline function _meta_sym(d::Dict{String, Any}, k::String, def::Symbol)
+    v = get(d, k, def)
+    v isa Symbol && return v
+    throw(TypeError(:_meta_sym, k, Symbol, v))
+end
+@inline function _meta_int(d::Dict{String, Any}, k::String, def::Int)
+    v = get(d, k, def)
+    v isa Int && return v
+    v isa Int32 && return Int(v)
+    throw(TypeError(:_meta_int, k, Union{Int, Int32}, v))
+end
+@inline function _meta_bool(d::Dict{String, Any}, k::String, def::Bool)
+    v = get(d, k, def)
+    v isa Bool && return v
+    throw(TypeError(:_meta_bool, k, Bool, v))
+end
+
+@inline function _get_poisson_solver_2d!(sim::Simulation)
+    s = sim.work.poisson_solver
+    if s === nothing
+        px = _meta_bool(sim.metadata, "periodic_x", true)
+        py = _meta_bool(sim.metadata, "periodic_y", true)
+        s = PoissonSolver2D(sim.fields, sim.grid, sim.basis; periodic = (px, py))
+        sim.work.poisson_solver = s
+    end
+    return s::PoissonSolver2D
+end
+
+@inline function _get_poisson_solver_3d!(sim::Simulation)
+    s = sim.work.poisson_solver
+    if s === nothing
+        px = _meta_bool(sim.metadata, "periodic_x", true)
+        py = _meta_bool(sim.metadata, "periodic_y", true)
+        pz = _meta_bool(sim.metadata, "periodic_z", true)
+        s = PoissonSolver3D(sim.fields, sim.grid, sim.basis; periodic = (px, py, pz))
+        sim.work.poisson_solver = s
+    end
+    return s::PoissonSolver3D
+end
 
 function _step_3d!(
         sim::Simulation, actual_dt, n_sub, apply_limiter, limiter_mode,
         boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass;
         kwargs...
     )
-    fn = sim.stepper === :lowstorage_rk2 ? ssp_rk2_lowstorage_hybrid_step_3d! : ssp_rk3_hybrid_step_3d!
-    return fn(
-        sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
-        dt = actual_dt,
-        n_sub = n_sub,
-        use_limiter = apply_limiter,
-        limiter_mode = limiter_mode,
-        bcs = boundary_cond,
-        halo_begin = halo_begin,
-        halo_wait = halo_wait,
-        timer = sim.timer,
-        Te = Te,
-        gamma_e = gamma_e,
-        electron_model = electron_model,
-        electron_mass = electron_mass,
-        work = sim.work,
-        kwargs...
-    )
+    stepper = sim.stepper
+    return if stepper === :poisson_rk2
+        solver = _get_poisson_solver_3d!(sim)
+        ssp_rk2_lowstorage_poisson_step_3d!(
+            sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr, solver;
+            dt = actual_dt,
+            use_limiter = apply_limiter,
+            timer = sim.timer,
+            kwargs...
+        )
+    elseif stepper === :lowstorage_rk2
+        ssp_rk2_lowstorage_hybrid_step_3d!(
+            sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
+            dt = actual_dt,
+            n_sub = n_sub,
+            use_limiter = apply_limiter,
+            limiter_mode = limiter_mode,
+            bcs = boundary_cond,
+            halo_begin = halo_begin,
+            halo_wait = halo_wait,
+            timer = sim.timer,
+            Te = Te,
+            gamma_e = gamma_e,
+            electron_model = electron_model,
+            electron_mass = electron_mass,
+            work = sim.work,
+            kwargs...
+        )
+    else
+        ssp_rk3_hybrid_step_3d!(
+            sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
+            dt = actual_dt,
+            n_sub = n_sub,
+            use_limiter = apply_limiter,
+            limiter_mode = limiter_mode,
+            bcs = boundary_cond,
+            halo_begin = halo_begin,
+            halo_wait = halo_wait,
+            timer = sim.timer,
+            Te = Te,
+            gamma_e = gamma_e,
+            electron_model = electron_model,
+            electron_mass = electron_mass,
+            work = sim.work,
+            kwargs...
+        )
+    end
 end
 
 function _step_2d!(
@@ -447,24 +529,53 @@ function _step_2d!(
         boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass;
         kwargs...
     )
-    fn = sim.stepper === :lowstorage_rk2 ? ssp_rk2_lowstorage_hybrid_step_2d! : ssp_rk3_hybrid_step_2d!
-    return fn(
-        sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
-        dt = actual_dt,
-        n_sub = n_sub,
-        bcs = boundary_cond,
-        halo_begin = halo_begin,
-        halo_wait = halo_wait,
-        use_limiter = apply_limiter,
-        limiter_mode = limiter_mode,
-        timer = sim.timer,
-        Te = Te,
-        gamma_e = gamma_e,
-        electron_model = electron_model,
-        electron_mass = electron_mass,
-        work = sim.work,
-        kwargs...
-    )
+    stepper = sim.stepper
+    return if stepper === :poisson_rk2
+        solver = _get_poisson_solver_2d!(sim)
+        ssp_rk2_lowstorage_poisson_step_2d!(
+            sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr, solver;
+            dt = actual_dt,
+            use_limiter = apply_limiter,
+            timer = sim.timer,
+            kwargs...
+        )
+    elseif stepper === :lowstorage_rk2
+        ssp_rk2_lowstorage_hybrid_step_2d!(
+            sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
+            dt = actual_dt,
+            n_sub = n_sub,
+            bcs = boundary_cond,
+            halo_begin = halo_begin,
+            halo_wait = halo_wait,
+            use_limiter = apply_limiter,
+            limiter_mode = limiter_mode,
+            timer = sim.timer,
+            Te = Te,
+            gamma_e = gamma_e,
+            electron_model = electron_model,
+            electron_mass = electron_mass,
+            work = sim.work,
+            kwargs...
+        )
+    else
+        ssp_rk3_hybrid_step_2d!(
+            sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
+            dt = actual_dt,
+            n_sub = n_sub,
+            bcs = boundary_cond,
+            halo_begin = halo_begin,
+            halo_wait = halo_wait,
+            use_limiter = apply_limiter,
+            limiter_mode = limiter_mode,
+            timer = sim.timer,
+            Te = Te,
+            gamma_e = gamma_e,
+            electron_model = electron_model,
+            electron_mass = electron_mass,
+            work = sim.work,
+            kwargs...
+        )
+    end
 end
 
 function _step_1d!(

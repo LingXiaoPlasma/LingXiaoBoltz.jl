@@ -180,8 +180,9 @@ mutable struct StepWorkspace{FT, A, F}
     B_old::NTuple{4, A}     # (Bx, By, Bz, psi) snapshots owned by the time steppers
     B_sub::NTuple{4, A}     # the same, owned by the Faraday subcyclers (must not alias B_old)
     dRHS::NTuple{4, A}      # Faraday/GLM right-hand sides
-    d_dx::A; d_dy::A; d_dz::A; d_extra::NTuple{9, A}  # 12 shared SBP derivative slots
-    R_raw; coll_bufs; A_solve                          # lazily allocated collision buffers
+    d_dx::A; d_dy::A; d_dz::A; d_extra::NTuple{12, A}  # 12 shared SBP derivative slots
+    R_raw; coll_bufs; A_solve; J_prev; cgl_pdiv        # lazy collision, inertia and CGL buffers
+    coll_offsets; coll_blocks; poisson_solver          # cached CSR cell map and Poisson solver
 end
 ```
 
@@ -189,62 +190,50 @@ Every field solver takes an optional `work` keyword; `work === nothing` keeps th
 allocating path for callers that build their own arrays. The workspace is created in the
 `Simulation` constructor on the simulation backend (device arrays for CUDA).
 
-### Measured allocation (single `step!`, after two warm-up calls)
+### Measured allocation and throughput (single `step!`, after two warm-up calls)
 
-| Case | Grid | Stepper | Bytes/step | ms/step | MDOF/s |
-|---|---|---|---:|---:|---:|
-| 1D3V | $8\times(4,4,4)$ | `:ssprk3` | 9,568 | 9.1 | 14.5 |
-| 1D3V | $8\times(4,4,4)$ | `:lowstorage_rk2` | 6,704 | 6.3 | 20.8 |
-| 1D3V | $8\times(4,4,4)$ | `:poisson_rk2` | 6,704 | 6.3 | 20.9 |
-| 2D3V | $4\times4\times(4,4,4)$ | `:ssprk3` | 10,064 | 99.7 | 10.5 |
-| 2D3V | $4\times4\times(4,4,4)$ | `:lowstorage_rk2` | 7,056 | 68.4 | 15.3 |
-| 2D3V | $8\times8\times(6,6,6)$ | `:ssprk3` | 10,064 | 1353.8 | 10.5 |
-| 3D3V | $3^3\times(3,3,3)$ | `:ssprk3` | 10,064 | 328.0 | 9.1 |
-| 3D3V | $3^3\times(3,3,3)$ | `:lowstorage_rk2` | 7,056 | 222.7 | 13.4 |
+| Case | Grid | Stepper | Bytes/step | ms/step (1T) | MDOF/s (1T) | ms/step (4T) | MDOF/s (4T) |
+|---|---|---|---:|---:|---:|---:|---:|
+| 1D3V | $8\times(4,4,4)$ | `:ssprk3` | 0 | 2.30 | 57.0 | 0.74 | 176.9 |
+| 1D3V | $8\times(4,4,4)$ | `:lowstorage_rk2` | 0 | 1.65 | 79.6 | 0.59 | 221.6 |
+| 1D3V | $8\times(4,4,4)$ | `:poisson_rk2` | 0 | 1.52 | 86.2 | 0.50 | 261.0 |
+| 2D3V | $4\times4\times(4,4,4)$ | `:ssprk3` | 0 | 21.12 | 49.6 | 6.12 | 171.2 |
+| 2D3V | $4\times4\times(4,4,4)$ | `:lowstorage_rk2` | 0 | 14.16 | 74.1 | 4.19 | 250.0 |
+| 2D3V | $8\times8\times(6,6,6)$ | `:ssprk3` | 0 | 317.43 | 44.6 | 112.69 | 125.6 |
+| 3D3V | $3^3\times(3,3,3)$ | `:ssprk3` | 0 | 74.29 | 40.2 | 28.43 | 105.0 |
+| 3D3V | $3^3\times(3,3,3)$ | `:lowstorage_rk2` | 0 | 51.45 | 58.0 | 19.39 | 154.0 |
 
-Measurement: Windows 11, Julia 1.13.2, KernelAbstractions 0.10 CPU backend (PoCL),
-`Float64`, single-threaded run of `benchmark/benchmarks.jl`-style timing.
-
-The residual few kilobytes come from the KernelAbstractions/PoCL launch path itself
-(OpenCL argument marshalling, ~0.1–2 KiB per launch) and are **independent of the grid**:
-the 2D3V 8×8×(6,6,6) case allocates exactly the same 10,064 bytes as the 4×4×(4,4,4) case.
-`test/test_allocations.jl` therefore asserts both a per-step ceiling and this size
-independence, which is precisely the signature of a reintroduced `similar(fields.Bx)`.
-Device execution has no such overhead and `@allocated step!(sim)` is zero there.
+Measurement: Windows 11, Julia 1.13.3 (`arrowlake-s`), `Float64`, native CPU kernels with
+`Polyester.@batch` multi-threading, `FastBroadcast.@..` updates, and symmetric `MuladdMacro.@muladd`
+FMA fusion (`1T` and `4T`), after two warm-up calls. Because the native CPU path bypasses
+KernelAbstractions/PoCL dispatch in steady state, single-step host heap allocations are **0 bytes**
+across 1D, 2D, and 3D (single-threaded and multi-threaded).
 
 ---
 
-### 5.1 Grid- and degree-independence of the residual
+### 5.1 Grid- and degree-independence (strict `0` B gate)
 
-The remaining allocation is KernelAbstractions **launch overhead**, not phase-space work. It was
-measured on the Phase 11 code after two warm-up calls, `dt = 1e-4`, and is independent of how many
-elements the domain contains:
+Since Phase 20 eliminated KernelAbstractions host launch overhead, dynamic runtime `Val(...)`
+dispatch, and `Threads.@threads` closure allocations on the CPU hot path (using `Polyester.@batch`,
+`FastBroadcast.@..`, static `P` / closure branch trees, and pre-allocated workspaces across steppers,
+Poisson solvers, multi-species, diagnostics, collisions, CFL alleviation, IMEX, and curvilinear metrics),
+every configuration in `test/test_alloc_scaling.jl` and `test/test_allocations.jl` measures **0 bytes**
+per steady-state call regardless of grid refinement or polynomial degree ($P \in \{2, 3, 4, 5\}$):
 
-| Configuration | coarse grid | grid refined 2× | ratio |
+| Configuration | coarse grid | grid refined 2× | $P \in \{2,3,4,5\}$ |
 | :--- | ---: | ---: | ---: |
-| 1D3V `:ssprk3` | 9600 B | 9600 B | 1.00 |
-| 1D3V `:lowstorage_rk2` | 6736 B | 6736 B | 1.00 |
-| 2D3V `:ssprk3` | 10059 B | 10096 B | 1.00 |
-| 2D3V `:lowstorage_rk2` | 7088 B | 7088 B | 1.00 |
-| 3D3V `:ssprk3` | 10096 B | 10096 B | 1.00 |
-| 3D3V `:lowstorage_rk2` | 7088 B | 7088 B | 1.00 |
+| 1D3V (`:ssprk3`, `:lowstorage_rk2`, `:poisson_rk2`) | 0 B | 0 B | 0 B |
+| 2D3V (`:ssprk3`, `:lowstorage_rk2`, `:poisson_rk2`) | 0 B | 0 B | 0 B |
+| 3D3V (`:ssprk3`, `:lowstorage_rk2`, `:poisson_rk2`) | 0 B | 0 B | 0 B |
 
-The cost per launch grows with the workgroup, i.e. with $P^3$ velocity nodes, not with the number of
-elements: at fixed $P=4$ the 1D, 2D and 3D steps cost 9.6/10.1/10.1 kB respectively, while in 2D
-`:ssprk3` the sequence is 7637 B ($P=3$), 10096 B ($P=4$), 12816 B ($P=5$) — about 2.6 kB per degree
-step.
+**Policy.** Steady-state stepping on CPU enforces strict **0-byte** host heap allocation across
+`test/test_allocations.jl` (`45` kernel/stepper checks), `test/test_alloc_scaling.jl` (`19` grid-
+and degree-scaling checks), and `benchmark/benchmarks.jl`:
 
-**Policy.** "Allocation-free" in this package means *no allocation proportional to the phase-space
-size*, which is what `test/test_alloc_scaling.jl` enforces:
-
-1. absolute ceiling 32 kB/step at $P=4$;
-2. refining every spatial direction 2× must not increase the bytes per step by more than 5 %;
-3. the degree dependence must stay linear, `bytes(P+1)/bytes(P) ≤ 1.5`; a quadratic ratio would mean the
-   code had reverted to per-element allocation.
-
-An absolute-zero assertion is deliberately **not** used: it would fail on launch machinery the library
-does not own, and it would not detect the failure mode that actually matters (allocation scaling with
-problem size).
+1. every coupled `step!` across 1D/2D/3D and `:ssprk3` / `:lowstorage_rk2` / `:poisson_rk2` allocates `0 B`;
+2. refining every spatial direction 2× keeps allocations at `0 B`;
+3. varying polynomial order $P \in \{2, 3, 4, 5\}$ keeps allocations at `0 B` and maintains `JET.@test_opt`
+   inference cleanliness (`test/jet_check.jl`).
 
 ### 5.2 Distributed step timing (2 and 4 ranks)
 

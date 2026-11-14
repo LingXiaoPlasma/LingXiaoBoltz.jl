@@ -97,7 +97,7 @@ SUITE["field_solver"] = BenchmarkGroup()
 
 SUITE["field_solver"]["1d_subcycle"] = @benchmarkable solve_fields_subcycled!(
     $(sim_1d_rk3.fields), $(sim_1d_rk3.basis), $(sim_1d_rk3.grid.dx_inv), 0.005;
-    n_sub = 5, Te = 0.5, periodic = true
+    n_sub = 5, Te = 0.5, periodic = true, work = $(sim_1d_rk3.work)
 )
 
 SUITE["field_solver"]["2d_glm"] = @benchmarkable solve_fields_subcycled_2d!(
@@ -183,9 +183,8 @@ SUITE["allocations"] = BenchmarkGroup()
 """
     step_allocations(sim; dt, warmup = 2) -> Int
 
-Bytes allocated by one `step!` after `warmup` calls.  KernelAbstractions' CPU backend
-(PoCL) allocates a small, grid-independent amount per kernel launch; the gate therefore
-asserts that the per-step allocation does not scale with the problem size.
+Bytes allocated by one `step!` after `warmup` calls.  Host CPU execution is strictly
+0-byte allocation (`a_small == 0 && a_large == 0`).
 """
 function step_allocations(sim; dt = 0.005, warmup::Int = 2)
     for _ in 1:warmup
@@ -201,15 +200,14 @@ SUITE["allocations"]["3d_step"] = @benchmarkable step_allocations($sim_3d_rk3; d
 """
     check_allocations() -> NamedTuple
 
-Assert that the per-step allocation is grid-size independent, the regression signal that
-`similar`/`copy` inside the steppers would produce.
+Assert that host `step!` allocates 0 bytes per step and is grid-size independent.
 """
 function check_allocations()
     small = Simulation(backend; dim = 2, Nx = 4, Ny = 4, Nv = (4, 4, 4), x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0))
     large = Simulation(backend; dim = 2, Nx = 8, Ny = 8, Nv = (6, 6, 6), x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0))
     a_small = step_allocations(small; dt = 1.0e-4)
     a_large = step_allocations(large; dt = 1.0e-4)
-    a_small == a_large || error("per-step allocation scales with grid size: $a_small (4x4) vs $a_large (8x8)")
+    (a_small == 0 && a_large == 0) || error("expected 0-byte per-step allocation on CPU, got $a_small (4x4) and $a_large (8x8)")
     return (small = a_small, large = a_large)
 end
 

@@ -4,8 +4,7 @@ using KernelAbstractions
 using StaticArrays
 using ..BasisGLL
 using ..Grids
-using ..Grids
-using ..Grids
+using ..TimerUtils: _host_array
 
 export create_sparse_grid_1d3v,
     create_sparse_grid_2d3v,
@@ -140,7 +139,7 @@ function reorder_and_compact_blocks!(
 
     # Rebuild 8-direction neighbor table
     pool.neighbors[:, :] .= 0
-    coords_current = Array(pool.block_coords)
+    coords_current = _host_array(pool.block_coords)
     Nx = Int(maximum(@view coords_current[1, 1:N_new]))
 
     # Hash table for O(1) coordinate lookup
@@ -219,9 +218,9 @@ function activate_halo_blocks!(
     ) where {P}
     nvx, nvy, nvz = Nv
     n_act = mgr.n_active
-    f_arr = Array(pool.f)
-    coords = Array(pool.block_coords)
-    neighbors = Array(pool.neighbors)
+    f_arr = _host_array(pool.f)
+    coords = _host_array(pool.block_coords)
+    neighbors = _host_array(pool.neighbors)
 
     new_requests = Set{NTuple{4, Int32}}()
 
@@ -357,8 +356,8 @@ function prune_empty_blocks!(
         periodic_x::Bool = true
     ) where {P}
     n_act = mgr.n_active
-    f_arr = Array(pool.f)
-    neighbors = Array(pool.neighbors)
+    f_arr = _host_array(pool.f)
+    neighbors = _host_array(pool.neighbors)
 
     prune_val = Float64(f_prune)
     block_peaks = zeros(Float64, n_act)
@@ -694,12 +693,12 @@ function activate_halo_blocks!(
     n_act = mgr.n_active
     n_act == 0 && return 0
 
-    f_arr = Array(@view pool.f[:, :, :, :, :, 1:n_act])
-    coords = Array(@view pool.block_coords[:, 1:n_act])
-    neighbors = Array(@view pool.neighbors[:, 1:n_act])
+    f_arr = _host_array(pool.f)
+    coords = _host_array(pool.block_coords)
+    neighbors = _host_array(pool.neighbors)
 
-    actual_Nx = Nx === nothing ? Int(maximum(@view coords[1, :])) : Nx
-    actual_Ny = Ny === nothing ? Int(maximum(@view coords[2, :])) : Ny
+    actual_Nx = Nx === nothing ? Int(maximum(@view coords[1, 1:n_act])) : Nx
+    actual_Ny = Ny === nothing ? Int(maximum(@view coords[2, 1:n_act])) : Ny
 
     active_set = Set{NTuple{5, Int32}}()
     sizehint!(active_set, n_act)
@@ -834,8 +833,8 @@ function prune_empty_blocks!(
     n_act = mgr.n_active
     n_act == 0 && return (n_pruned = 0, pruned_mass = 0.0)
 
-    f_arr = Array(@view pool.f[:, :, :, :, :, 1:n_act])
-    neighbors = Array(@view pool.neighbors[:, 1:n_act])
+    f_arr = _host_array(pool.f)
+    neighbors = _host_array(pool.neighbors)
 
     prune_val = Float64(f_prune)
     block_peaks = zeros(Float64, n_act)
@@ -1205,13 +1204,13 @@ function activate_halo_blocks!(
     n_act = mgr.n_active
     n_act == 0 && return 0
 
-    f_arr = Array(@view pool.f[:, :, :, :, :, :, 1:n_act])
-    coords = Array(@view pool.block_coords[:, 1:n_act])
-    neighbors = Array(@view pool.neighbors[:, 1:n_act])
+    f_arr = _host_array(pool.f)
+    coords = _host_array(pool.block_coords)
+    neighbors = _host_array(pool.neighbors)
 
-    actual_Nx = Nx === nothing ? Int(maximum(@view coords[1, :])) : Nx
-    actual_Ny = Ny === nothing ? Int(maximum(@view coords[2, :])) : Ny
-    actual_Nz = Nz === nothing ? Int(maximum(@view coords[3, :])) : Nz
+    actual_Nx = Nx === nothing ? Int(maximum(@view coords[1, 1:n_act])) : Nx
+    actual_Ny = Ny === nothing ? Int(maximum(@view coords[2, 1:n_act])) : Ny
+    actual_Nz = Nz === nothing ? Int(maximum(@view coords[3, 1:n_act])) : Nz
 
     active_set = Set{NTuple{6, Int32}}()
     sizehint!(active_set, n_act)
@@ -1371,8 +1370,8 @@ function prune_empty_blocks!(
     n_act = mgr.n_active
     n_act == 0 && return (n_pruned = 0, pruned_mass = 0.0)
 
-    f_arr = Array(@view pool.f[:, :, :, :, :, :, 1:n_act])
-    neighbors = Array(@view pool.neighbors[:, 1:n_act])
+    f_arr = _host_array(pool.f)
+    neighbors = _host_array(pool.neighbors)
 
     prune_val = Float64(f_prune)
     block_peaks = zeros(Float64, n_act)

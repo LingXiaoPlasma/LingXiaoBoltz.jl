@@ -1,9 +1,11 @@
 module Diagnostics
 
 using StaticArrays
+using Polyester: Polyester
 using FastInterpolations: linear_interp, cubic_interp, pchip_interp
 using ..BasisGLL
 using ..Grids
+using ..TimerUtils: _host_array, _try_enter_cpu_batch, _exit_cpu_batch, @_fma
 using ..SimulationModule: Simulation, AbstractCallback
 
 export compute_total_mass, compute_total_momentum,
@@ -34,14 +36,67 @@ const ManagerOrInt = Union{BlockManager, Integer}
 
 @inline _bx_sq(fields, grid::PhaseGrid1D3V, I) = Float64(grid.Bx)^2
 @inline _bx_sq(fields, grid::Union{PhaseGrid2D3V, PhaseGrid3D3V}, I) = Float64(fields.Bx[I])^2
+@inline _bx_arr(fields, ::PhaseGrid1D3V) = fields.By
+@inline _bx_arr(fields, ::Union{PhaseGrid2D3V, PhaseGrid3D3V}) = fields.Bx
+@inline _bx_sq_at(bx_arr, grid::PhaseGrid1D3V, I) = Float64(grid.Bx)^2
+@inline _bx_sq_at(bx_arr, grid::Union{PhaseGrid2D3V, PhaseGrid3D3V}, I) = Float64(bx_arr[I])^2
 
-@inline _sweight(w, I::CartesianIndex{2}, ::Val{1}, sfac) = w[I[1]] * sfac
-@inline _sweight(w, I::CartesianIndex{4}, ::Val{2}, sfac) = w[I[1]] * w[I[2]] * sfac
-@inline _sweight(w, I::CartesianIndex{6}, ::Val{3}, sfac) = w[I[1]] * w[I[2]] * w[I[3]] * sfac
+@inline _sweight(w, I::CartesianIndex{2}, ::Val{1}, sfac) = Float64(w[I[1]]) * sfac
+@inline _sweight(w, I::CartesianIndex{4}, ::Val{2}, sfac) = Float64(w[I[1]] * w[I[2]]) * sfac
+@inline _sweight(w, I::CartesianIndex{6}, ::Val{3}, sfac) = Float64(w[I[1]] * w[I[2]] * w[I[3]]) * sfac
 
-@inline _fweight(w, I::CartesianIndex{4}) = w[I[1]] * w[I[2]] * w[I[3]] * w[I[4]]
-@inline _fweight(w, I::CartesianIndex{5}) = w[I[1]] * w[I[2]] * w[I[3]] * w[I[4]] * w[I[5]]
-@inline _fweight(w, I::CartesianIndex{6}) = w[I[1]] * w[I[2]] * w[I[3]] * w[I[4]] * w[I[5]] * w[I[6]]
+@inline _fweight(w, I::CartesianIndex{4}) = Float64(w[I[1]] * w[I[2]] * w[I[3]] * w[I[4]])
+@inline _fweight(w, I::CartesianIndex{5}) = Float64(w[I[1]] * w[I[2]] * w[I[3]] * w[I[4]] * w[I[5]])
+@inline _fweight(w, I::CartesianIndex{6}) = Float64(w[I[1]] * w[I[2]] * w[I[3]] * w[I[4]] * w[I[5]] * w[I[6]])
+
+function _reduce_field_mass(n_arr, w, nd_val::Val{ND}, sfac::Float64) where {ND}
+    len = length(n_arr)
+    total_mass = 0.0
+    if n_arr isa Array && _try_enter_cpu_batch()
+        try
+            Polyester.@batch reduction = (
+                (+, total_mass),
+            ) for idx in 1:len
+                @inbounds begin
+                    I = CartesianIndices(n_arr)[idx]
+                    total_mass = @_fma(total_mass + _sweight(w, I, nd_val, sfac) * Float64(n_arr[I]))
+                end
+            end
+        finally
+            _exit_cpu_batch()
+        end
+    else
+        @inbounds for idx in 1:len
+            I = CartesianIndices(n_arr)[idx]
+            total_mass = @_fma(total_mass + _sweight(w, I, nd_val, sfac) * Float64(n_arr[I]))
+        end
+    end
+    return total_mass
+end
+
+function _reduce_kinetic_mass(f_arr, w, dims_nod, n_act::Int, scale::Float64)
+    total_mass = 0.0
+    if f_arr isa Array && _try_enter_cpu_batch()
+        try
+            Polyester.@batch reduction = (
+                (+, total_mass),
+            ) for b in 1:n_act
+                @inbounds for nod in CartesianIndices(dims_nod)
+                    total_mass = @_fma(total_mass + Float64(f_arr[nod, b]) * (_fweight(w, nod) * scale))
+                end
+            end
+        finally
+            _exit_cpu_batch()
+        end
+    else
+        @inbounds for b in 1:n_act
+            for nod in CartesianIndices(dims_nod)
+                total_mass = @_fma(total_mass + Float64(f_arr[nod, b]) * (_fweight(w, nod) * scale))
+            end
+        end
+    end
+    return total_mass
+end
 
 """
     compute_total_mass(fields, basis, grid)
@@ -50,13 +105,8 @@ Compute total mass by integrating macroscopic plasma density n across the spatia
 Supports 1D, 2D, and 3D spatial grids with high-order GLL quadrature.
 """
 function compute_total_mass(fields::HybridFields{ND}, basis::GLLBasis, grid::PhaseGrid{ND}) where {ND}
-    w = basis.w
-    sfac = _spatial_factor(grid)
-    total_mass = 0.0
-    for I in CartesianIndices(fields.n)
-        total_mass += _sweight(w, I, Val(ND), sfac) * fields.n[I]
-    end
-    return total_mass
+    n_arr = _host_array(fields.n)
+    return _reduce_field_mass(n_arr, basis.w, Val(ND), _spatial_factor(grid))
 end
 
 """
@@ -68,20 +118,14 @@ Compute total mass by directly integrating the kinetic distribution function f i
 function compute_total_mass(pool::PhaseSpacePool{ND}, basis::GLLBasis, grid::PhaseGrid{ND}, mgr::ManagerOrInt) where {ND}
     w = basis.w
     sfac = _spatial_factor(grid)
-    vol_factor = (grid.dv[1] * grid.dv[2] * grid.dv[3]) * 0.125
+    vol_factor = (Float64(grid.dv[1]) * Float64(grid.dv[2]) * Float64(grid.dv[3])) * 0.125
     scale = vol_factor * sfac
-    total_mass = 0.0
-    f_arr = Array(pool.f)
+    f_arr = _host_array(pool.f)
     n_act = _get_n_active(mgr)
     Pv = size(f_arr, 1)
     Px = size(f_arr, 4)
-    nod_ranges = CartesianIndices(ntuple(d -> d <= 3 ? Pv : Px, Val(3 + ND)))
-    for b in 1:n_act
-        for nod in nod_ranges
-            total_mass += f_arr[nod, b] * _fweight(w, nod) * scale
-        end
-    end
-    return total_mass
+    dims_nod = ntuple(d -> d <= 3 ? Pv : Px, Val(3 + ND))
+    return _reduce_kinetic_mass(f_arr, w, dims_nod, n_act, scale)
 end
 
 compute_total_mass(sim::Simulation; from_kinetic::Bool = false) =
@@ -92,6 +136,75 @@ compute_total_mass(sim::Simulation; from_kinetic::Bool = false) =
 # 2. Total Momentum Computation (P = ∫ m n u d^d x)
 # ==============================================================================
 
+function _reduce_field_momentum(n_arr, ux_arr, uy_arr, uz_arr, w, nd_val::Val{ND}, sfac::Float64) where {ND}
+    len = length(n_arr)
+    Px, Py, Pz = 0.0, 0.0, 0.0
+    if n_arr isa Array && _try_enter_cpu_batch()
+        try
+            Polyester.@batch reduction = ((+, Px), (+, Py), (+, Pz)) for idx in 1:len
+                @inbounds begin
+                    I = CartesianIndices(n_arr)[idx]
+                    wn = _sweight(w, I, nd_val, sfac) * Float64(n_arr[I])
+                    Px = @_fma(Px + wn * Float64(ux_arr[I]))
+                    Py = @_fma(Py + wn * Float64(uy_arr[I]))
+                    Pz = @_fma(Pz + wn * Float64(uz_arr[I]))
+                end
+            end
+        finally
+            _exit_cpu_batch()
+        end
+    else
+        @inbounds for idx in 1:len
+            I = CartesianIndices(n_arr)[idx]
+            wn = _sweight(w, I, nd_val, sfac) * Float64(n_arr[I])
+            Px = @_fma(Px + wn * Float64(ux_arr[I]))
+            Py = @_fma(Py + wn * Float64(uy_arr[I]))
+            Pz = @_fma(Pz + wn * Float64(uz_arr[I]))
+        end
+    end
+    return SVector{3, Float64}(Px, Py, Pz)
+end
+
+function _reduce_kinetic_momentum(f_arr, coords, w, ξ, grid, dims_nod, n_act::Int, vrow::Int, scale::Float64)
+    Px, Py, Pz = 0.0, 0.0, 0.0
+    vmin1, vmin2, vmin3 = Float64(grid.vmin[1]), Float64(grid.vmin[2]), Float64(grid.vmin[3])
+    dv1, dv2, dv3 = Float64(grid.dv[1]), Float64(grid.dv[2]), Float64(grid.dv[3])
+    if f_arr isa Array && _try_enter_cpu_batch()
+        try
+            Polyester.@batch reduction = ((+, Px), (+, Py), (+, Pz)) for b in 1:n_act
+                @inbounds begin
+                    ivx, ivy, ivz = coords[vrow, b], coords[vrow + 1, b], coords[vrow + 2, b]
+                    for nod in CartesianIndices(dims_nod)
+                        wf = Float64(f_arr[nod, b]) * (_fweight(w, nod) * scale)
+                        vx = vmin1 + dv1 * ((ivx - 1) + (Float64(ξ[nod[1]]) + 1.0) * 0.5)
+                        vy = vmin2 + dv2 * ((ivy - 1) + (Float64(ξ[nod[2]]) + 1.0) * 0.5)
+                        vz = vmin3 + dv3 * ((ivz - 1) + (Float64(ξ[nod[3]]) + 1.0) * 0.5)
+                        Px = @_fma(Px + wf * vx)
+                        Py = @_fma(Py + wf * vy)
+                        Pz = @_fma(Pz + wf * vz)
+                    end
+                end
+            end
+        finally
+            _exit_cpu_batch()
+        end
+    else
+        @inbounds for b in 1:n_act
+            ivx, ivy, ivz = coords[vrow, b], coords[vrow + 1, b], coords[vrow + 2, b]
+            for nod in CartesianIndices(dims_nod)
+                wf = Float64(f_arr[nod, b]) * (_fweight(w, nod) * scale)
+                vx = vmin1 + dv1 * ((ivx - 1) + (Float64(ξ[nod[1]]) + 1.0) * 0.5)
+                vy = vmin2 + dv2 * ((ivy - 1) + (Float64(ξ[nod[2]]) + 1.0) * 0.5)
+                vz = vmin3 + dv3 * ((ivz - 1) + (Float64(ξ[nod[3]]) + 1.0) * 0.5)
+                Px = @_fma(Px + wf * vx)
+                Py = @_fma(Py + wf * vy)
+                Pz = @_fma(Pz + wf * vz)
+            end
+        end
+    end
+    return SVector{3, Float64}(Px, Py, Pz)
+end
+
 """
     compute_total_momentum(fields, basis, grid)
     compute_total_momentum(sim::Simulation)
@@ -99,17 +212,10 @@ compute_total_mass(sim::Simulation; from_kinetic::Bool = false) =
 Compute total plasma momentum vector P = [Px, Py, Pz] across the spatial domain.
 """
 function compute_total_momentum(fields::HybridFields{ND}, basis::GLLBasis, grid::PhaseGrid{ND}) where {ND}
-    w = basis.w
-    sfac = _spatial_factor(grid)
-    Px, Py, Pz = 0.0, 0.0, 0.0
-    for I in CartesianIndices(fields.n)
-        wt = _sweight(w, I, Val(ND), sfac)
-        n_val = fields.n[I]
-        Px += wt * n_val * fields.ux[I]
-        Py += wt * n_val * fields.uy[I]
-        Pz += wt * n_val * fields.uz[I]
-    end
-    return SVector{3, Float64}(Px, Py, Pz)
+    return _reduce_field_momentum(
+        _host_array(fields.n), _host_array(fields.ux), _host_array(fields.uy), _host_array(fields.uz),
+        basis.w, Val(ND), _spatial_factor(grid)
+    )
 end
 
 """
@@ -119,33 +225,16 @@ Compute total plasma momentum directly by integrating v * f across phase space:
 P = ∫∫ v f d³v d^d x.
 """
 function compute_total_momentum(pool::PhaseSpacePool{ND}, basis::GLLBasis, grid::PhaseGrid{ND}, mgr::ManagerOrInt) where {ND}
-    w = basis.w
-    ξ = basis.ξ
     sfac = _spatial_factor(grid)
-    vol_factor = (grid.dv[1] * grid.dv[2] * grid.dv[3]) * 0.125
+    vol_factor = (Float64(grid.dv[1]) * Float64(grid.dv[2]) * Float64(grid.dv[3])) * 0.125
     scale = vol_factor * sfac
-    Px, Py, Pz = 0.0, 0.0, 0.0
-    f_arr = Array(pool.f)
-    coords = Array(pool.block_coords)
+    f_arr = _host_array(pool.f)
+    coords = _host_array(pool.block_coords)
     n_act = _get_n_active(mgr)
-    vrow = ND + 1
     Pv = size(f_arr, 1)
     Psp = size(f_arr, 4)
-    nod_ranges = CartesianIndices(ntuple(d -> d <= 3 ? Pv : Psp, Val(3 + ND)))
-    for b in 1:n_act
-        ivx, ivy, ivz = coords[vrow, b], coords[vrow + 1, b], coords[vrow + 2, b]
-        for nod in nod_ranges
-            weight = _fweight(w, nod) * scale
-            vx = grid.vmin[1] + grid.dv[1] * ((ivx - 1) + (ξ[nod[1]] + 1) * 0.5)
-            vy = grid.vmin[2] + grid.dv[2] * ((ivy - 1) + (ξ[nod[2]] + 1) * 0.5)
-            vz = grid.vmin[3] + grid.dv[3] * ((ivz - 1) + (ξ[nod[3]] + 1) * 0.5)
-            f_val = f_arr[nod, b]
-            Px += weight * f_val * vx
-            Py += weight * f_val * vy
-            Pz += weight * f_val * vz
-        end
-    end
-    return SVector{3, Float64}(Px, Py, Pz)
+    dims_nod = ntuple(d -> d <= 3 ? Pv : Psp, Val(3 + ND))
+    return _reduce_kinetic_momentum(f_arr, coords, basis.w, basis.ξ, grid, dims_nod, n_act, ND + 1, scale)
 end
 
 compute_total_momentum(sim::Simulation; from_kinetic::Bool = false) =
@@ -155,6 +244,99 @@ compute_total_momentum(sim::Simulation; from_kinetic::Bool = false) =
 # ==============================================================================
 # 3. Hamiltonian Energy Partitioning
 # ==============================================================================
+
+function _reduce_energy_fields(
+        n_arr, bx_arr, by_arr, bz_arr, ex_arr, ey_arr, ez_arr, pe_arr, pe_par, pe_perp,
+        w, grid, nd_val::Val{ND}, sfac::Float64, use_pe::Bool, has_cgl::Bool
+    ) where {ND}
+    len = length(n_arr)
+    E_mag = 0.0
+    E_elec = 0.0
+    total_mass = 0.0
+    total_pe = 0.0
+    E_pe_par = 0.0
+    E_pe_perp = 0.0
+    if n_arr isa Array && _try_enter_cpu_batch()
+        try
+            Polyester.@batch reduction = (
+                (+, E_mag), (+, E_elec), (+, total_mass), (+, total_pe), (+, E_pe_par), (+, E_pe_perp)
+            ) for idx in 1:len
+                @inbounds begin
+                    I = CartesianIndices(n_arr)[idx]
+                    wt = _sweight(w, I, nd_val, sfac)
+                    B_sq = _bx_sq_at(bx_arr, grid, I) + Float64(by_arr[I])^2 + Float64(bz_arr[I])^2
+                    E_sq = Float64(ex_arr[I])^2 + Float64(ey_arr[I])^2 + Float64(ez_arr[I])^2
+                    E_mag = @_fma(E_mag + 0.5 * wt * B_sq)
+                    E_elec = @_fma(E_elec + 0.5 * wt * E_sq)
+                    total_mass = @_fma(total_mass + wt * Float64(n_arr[I]))
+                    if use_pe
+                        total_pe = @_fma(total_pe + wt * Float64(pe_arr[I]))
+                    end
+                    if has_cgl
+                        E_pe_par = @_fma(E_pe_par + 0.5 * wt * Float64(pe_par[I]))
+                        E_pe_perp = @_fma(E_pe_perp + wt * Float64(pe_perp[I]))
+                    end
+                end
+            end
+        finally
+            _exit_cpu_batch()
+        end
+    else
+        @inbounds for idx in 1:len
+            I = CartesianIndices(n_arr)[idx]
+            wt = _sweight(w, I, nd_val, sfac)
+            B_sq = _bx_sq_at(bx_arr, grid, I) + Float64(by_arr[I])^2 + Float64(bz_arr[I])^2
+            E_sq = Float64(ex_arr[I])^2 + Float64(ey_arr[I])^2 + Float64(ez_arr[I])^2
+            E_mag = @_fma(E_mag + 0.5 * wt * B_sq)
+            E_elec = @_fma(E_elec + 0.5 * wt * E_sq)
+            total_mass = @_fma(total_mass + wt * Float64(n_arr[I]))
+            if use_pe
+                total_pe = @_fma(total_pe + wt * Float64(pe_arr[I]))
+            end
+            if has_cgl
+                E_pe_par = @_fma(E_pe_par + 0.5 * wt * Float64(pe_par[I]))
+                E_pe_perp = @_fma(E_pe_perp + wt * Float64(pe_perp[I]))
+            end
+        end
+    end
+    return E_mag, E_elec, total_mass, total_pe, E_pe_par, E_pe_perp
+end
+
+function _reduce_energy_kinetic(f_arr, coords, w, ξ, grid::PhaseGrid{ND, FT}, dims_nod, n_act::Int, vrow::Int, scale::Float64) where {ND, FT}
+    E_kin = 0.0
+    if f_arr isa Array && _try_enter_cpu_batch()
+        try
+            Polyester.@batch reduction = (
+                (+, E_kin),
+            ) for b in 1:n_act
+                @inbounds begin
+                    ivx, ivy, ivz = coords[vrow, b], coords[vrow + 1, b], coords[vrow + 2, b]
+                    for nod in CartesianIndices(dims_nod)
+                        vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[nod[1]] + 1) * 0.5)
+                        vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[nod[2]] + 1) * 0.5)
+                        vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[nod[3]] + 1) * 0.5)
+                        v_sq = vx * vx + vy * vy + vz * vz
+                        E_kin = @_fma(E_kin + 0.5 * Float64(v_sq) * Float64(f_arr[nod, b]) * _fweight(w, nod) * scale)
+                    end
+                end
+            end
+        finally
+            _exit_cpu_batch()
+        end
+    else
+        @inbounds for b in 1:n_act
+            ivx, ivy, ivz = coords[vrow, b], coords[vrow + 1, b], coords[vrow + 2, b]
+            for nod in CartesianIndices(dims_nod)
+                vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[nod[1]] + 1) * 0.5)
+                vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[nod[2]] + 1) * 0.5)
+                vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[nod[3]] + 1) * 0.5)
+                v_sq = vx * vx + vy * vy + vz * vz
+                E_kin = @_fma(E_kin + 0.5 * Float64(v_sq) * Float64(f_arr[nod, b]) * _fweight(w, nod) * scale)
+            end
+        end
+    end
+    return E_kin
+end
 
 """
     compute_energy_partition(fields, pool, basis, grid, mgr; Te=0.0, gamma_e=5/3, include_electric=true)
@@ -174,6 +356,70 @@ degree of freedom, use `include_electric = false` when monitoring conservation.
 
 Returns NamedTuple: `(E_tot, E_kin, E_mag, E_elec, E_fluid, E_pe_par, E_pe_perp)`.
 """
+function _compute_energy_partition(
+        fields::HybridFields{ND},
+        pool::PhaseSpacePool{ND},
+        basis::GLLBasis,
+        grid::PhaseGrid{ND, FT},
+        mgr::ManagerOrInt,
+        Te::Float64,
+        gamma_e::Float64,
+        electron_model::Symbol,
+        include_electric::Bool
+    ) where {ND, FT}
+    w = basis.w
+    ξ = basis.ξ
+    sfac = _spatial_factor(grid)
+    vol_factor = (Float64(grid.dv[1]) * Float64(grid.dv[2]) * Float64(grid.dv[3])) * 0.125
+    scale = vol_factor * sfac
+
+    has_cgl = fields.Pe_par !== nothing
+    use_pe = electron_model === :adiabatic || electron_model === :pe
+
+    n_arr = _host_array(fields.n)
+    bx_arr = _host_array(_bx_arr(fields, grid))
+    by_arr = _host_array(fields.By)
+    bz_arr = _host_array(fields.Bz)
+    ex_arr = _host_array(fields.Ex)
+    ey_arr = _host_array(fields.Ey)
+    ez_arr = _host_array(fields.Ez)
+    pe_arr = _host_array(fields.Pe)
+    pe_par = fields.Pe_par === nothing ? n_arr : _host_array(fields.Pe_par)
+    pe_perp = fields.Pe_perp === nothing ? n_arr : _host_array(fields.Pe_perp)
+
+    E_mag, E_elec, total_mass, total_pe, E_pe_par, E_pe_perp = _reduce_energy_fields(
+        n_arr, bx_arr, by_arr, bz_arr, ex_arr, ey_arr, ez_arr, pe_arr, pe_par, pe_perp,
+        w, grid, Val(ND), sfac, use_pe, has_cgl
+    )
+
+    coords = _host_array(pool.block_coords)
+    f_arr = _host_array(pool.f)
+    n_act = _get_n_active(mgr)
+    Pv = size(f_arr, 1)
+    Psp = size(f_arr, 4)
+    dims_nod = ntuple(d -> d <= 3 ? Pv : Psp, Val(3 + ND))
+    E_kin = _reduce_energy_kinetic(f_arr, coords, w, ξ, grid, dims_nod, n_act, ND + 1, scale)
+
+    E_fluid = has_cgl ? (E_pe_par + E_pe_perp) :
+        use_pe ? (total_pe / (gamma_e - 1.0)) :
+        ((Te > 0.0) ? (Te / (gamma_e - 1.0)) * total_mass : 0.0)
+    E_tot = E_kin + E_mag + (include_electric ? E_elec : 0.0) + E_fluid
+
+    return (
+        E_tot = E_tot, E_kin = E_kin, E_mag = E_mag, E_elec = E_elec, E_fluid = E_fluid,
+        E_pe_par = E_pe_par, E_pe_perp = E_pe_perp,
+    )
+end
+
+@inline function _meta_float(meta::Dict{String, Any}, key::String, default::Float64)::Float64
+    v = get(meta, key, default)
+    return v isa Float64 ? v : Float64(v::Real)
+end
+
+@inline function _meta_symbol(meta::Dict{String, Any}, key::String, default::Symbol)::Symbol
+    return get(meta, key, default)::Symbol
+end
+
 function compute_energy_partition(
         fields::HybridFields{ND},
         pool::PhaseSpacePool{ND},
@@ -185,68 +431,9 @@ function compute_energy_partition(
         electron_model::Symbol = :isothermal,
         include_electric::Bool = true
     ) where {ND, FT}
-    w = basis.w
-    ξ = basis.ξ
-    sfac = _spatial_factor(grid)
-    vol_factor = (grid.dv[1] * grid.dv[2] * grid.dv[3]) * 0.125
-    scale = vol_factor * sfac
-
-    # 1. Electromagnetic field energy & electron fluid energy
-    E_mag = 0.0
-    E_elec = 0.0
-    total_mass = 0.0
-    total_pe = 0.0
-    E_pe_par = 0.0
-    E_pe_perp = 0.0
-    has_cgl = fields.Pe_par !== nothing
-    use_pe = electron_model === :adiabatic || electron_model === :pe
-
-    for I in CartesianIndices(fields.n)
-        wt = _sweight(w, I, Val(ND), sfac)
-        B_sq = _bx_sq(fields, grid, I) + fields.By[I]^2 + fields.Bz[I]^2
-        E_sq = fields.Ex[I]^2 + fields.Ey[I]^2 + fields.Ez[I]^2
-        E_mag += 0.5 * wt * B_sq
-        E_elec += 0.5 * wt * E_sq
-        total_mass += wt * fields.n[I]
-        if use_pe
-            total_pe += wt * fields.Pe[I]
-        end
-        if has_cgl
-            # Energy of an anisotropic bi-Maxwellian: (1/2) P_par + P_perp per unit volume.
-            E_pe_par += 0.5 * wt * fields.Pe_par[I]
-            E_pe_perp += wt * fields.Pe_perp[I]
-        end
-    end
-
-    # 2. Ion kinetic energy: ½ ∫ v² f d³v dx
-    E_kin = 0.0
-    coords = Array(pool.block_coords)
-    f_arr = Array(pool.f)
-    n_act = _get_n_active(mgr)
-    vrow = ND + 1
-    Pv = size(f_arr, 1)
-    Psp = size(f_arr, 4)
-    nod_ranges = CartesianIndices(ntuple(d -> d <= 3 ? Pv : Psp, Val(3 + ND)))
-
-    for b in 1:n_act
-        ivx, ivy, ivz = coords[vrow, b], coords[vrow + 1, b], coords[vrow + 2, b]
-        for nod in nod_ranges
-            vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[nod[1]] + 1) * 0.5)
-            vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[nod[2]] + 1) * 0.5)
-            vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[nod[3]] + 1) * 0.5)
-            v_sq = vx^2 + vy^2 + vz^2
-            E_kin += 0.5 * v_sq * f_arr[nod, b] * _fweight(w, nod) * scale
-        end
-    end
-
-    E_fluid = has_cgl ? (E_pe_par + E_pe_perp) :
-        use_pe ? (total_pe / (Float64(gamma_e) - 1.0)) :
-        ((Te > 0.0) ? (Float64(Te) / (Float64(gamma_e) - 1.0)) * total_mass : 0.0)
-    E_tot = E_kin + E_mag + (include_electric ? E_elec : 0.0) + E_fluid
-
-    return (
-        E_tot = E_tot, E_kin = E_kin, E_mag = E_mag, E_elec = E_elec, E_fluid = E_fluid,
-        E_pe_par = E_pe_par, E_pe_perp = E_pe_perp,
+    return _compute_energy_partition(
+        fields, pool, basis, grid, mgr,
+        Float64(Te), Float64(gamma_e), electron_model, include_electric
     )
 end
 
@@ -256,12 +443,12 @@ function compute_energy_partition(
         electron_model::Union{Nothing, Symbol} = nothing,
         include_electric::Bool = true
     )
-    actual_Te = Te === nothing ? Float64(get(sim.metadata, "Te", 0.0)) : Float64(Te)
-    actual_gamma_e = gamma_e === nothing ? Float64(get(sim.metadata, "gamma_e", 5 / 3)) : Float64(gamma_e)
-    actual_model = electron_model === nothing ? Symbol(get(sim.metadata, "electron_model", :isothermal)) : electron_model
-    return compute_energy_partition(
-        sim.fields, sim.pool, sim.basis, sim.grid, sim.mgr;
-        Te = actual_Te, gamma_e = actual_gamma_e, electron_model = actual_model, include_electric = include_electric
+    actual_Te = Te === nothing ? _meta_float(sim.metadata, "Te", 0.0) : Float64(Te)
+    actual_gamma_e = gamma_e === nothing ? _meta_float(sim.metadata, "gamma_e", 5 / 3) : Float64(gamma_e)
+    actual_model = electron_model === nothing ? _meta_symbol(sim.metadata, "electron_model", :isothermal) : electron_model
+    return _compute_energy_partition(
+        sim.fields, sim.pool, sim.basis, sim.grid, sim.mgr,
+        actual_Te, actual_gamma_e, actual_model, include_electric
     )
 end
 
@@ -271,6 +458,39 @@ compute_total_energy(sim::Simulation; kwargs...) = compute_energy_partition(sim;
 # ==============================================================================
 # 4. Casimir Invariants & Kinetic Entropy
 # ==============================================================================
+
+function _reduce_casimir(f_arr, w, dims_nod, n_act::Int, scale::Float64, eps_val::Float64)
+    C2 = 0.0
+    S_kin = 0.0
+    if f_arr isa Array && _try_enter_cpu_batch()
+        try
+            Polyester.@batch reduction = ((+, C2), (+, S_kin)) for b in 1:n_act
+                @inbounds for nod in CartesianIndices(dims_nod)
+                    weight = _fweight(w, nod) * scale
+                    f_val = Float64(f_arr[nod, b])
+                    C2 = @_fma(C2 + 0.5 * weight * (f_val * f_val))
+                    if f_val > 0.0
+                        S_kin -= weight * f_val * log(f_val + eps_val)
+                    end
+                end
+            end
+        finally
+            _exit_cpu_batch()
+        end
+    else
+        @inbounds for b in 1:n_act
+            for nod in CartesianIndices(dims_nod)
+                weight = _fweight(w, nod) * scale
+                f_val = Float64(f_arr[nod, b])
+                C2 = @_fma(C2 + 0.5 * weight * (f_val * f_val))
+                if f_val > 0.0
+                    S_kin -= weight * f_val * log(f_val + eps_val)
+                end
+            end
+        end
+    end
+    return (C2 = C2, entropy = S_kin)
+end
 
 """
     compute_casimir_invariants(pool, basis, grid, mgr; epsilon=1e-12)
@@ -283,29 +503,16 @@ Compute kinetic Casimir invariants and entropy across the phase-space volume:
 function compute_casimir_invariants(pool::PhaseSpacePool{ND}, basis::GLLBasis, grid::PhaseGrid{ND}, mgr::ManagerOrInt; epsilon::Real = 1.0e-12) where {ND}
     w = basis.w
     sfac = _spatial_factor(grid)
-    vol_factor = (grid.dv[1] * grid.dv[2] * grid.dv[3]) * 0.125
+    vol_factor = (Float64(grid.dv[1]) * Float64(grid.dv[2]) * Float64(grid.dv[3])) * 0.125
     scale = vol_factor * sfac
     eps_val = Float64(epsilon)
 
-    C2 = 0.0
-    S_kin = 0.0
-    f_arr = Array(pool.f)
+    f_arr = _host_array(pool.f)
     n_act = _get_n_active(mgr)
     Pv = size(f_arr, 1)
     Psp = size(f_arr, 4)
-    nod_ranges = CartesianIndices(ntuple(d -> d <= 3 ? Pv : Psp, Val(3 + ND)))
-
-    for b in 1:n_act
-        for nod in nod_ranges
-            weight = _fweight(w, nod) * scale
-            f_val = f_arr[nod, b]
-            C2 += 0.5 * weight * f_val^2
-            if f_val > 0.0
-                S_kin -= weight * f_val * log(f_val + eps_val)
-            end
-        end
-    end
-    return (C2 = C2, entropy = S_kin)
+    dims_nod = ntuple(d -> d <= 3 ? Pv : Psp, Val(3 + ND))
+    return _reduce_casimir(f_arr, w, dims_nod, n_act, scale, eps_val)
 end
 
 compute_casimir_invariants(sim::Simulation; kwargs...) = compute_casimir_invariants(sim.pool, sim.basis, sim.grid, sim.mgr; kwargs...)
@@ -491,8 +698,8 @@ function extract_vdf_slice_vx_vy(
         ivz_probe::Union{Int, Nothing} = nothing,
         integrate_vz::Bool = (ivz_probe === nothing)
     ) where {A5}
-    coords = Array(pool.block_coords)
-    f_arr = Array(pool.f)
+    coords = _host_array(pool.block_coords)
+    f_arr = _host_array(pool.f)
 
     actual_nvx = nvx === nothing ? Int(maximum(@view coords[2, :])) : nvx
     actual_nvy = nvy === nothing ? Int(maximum(@view coords[3, :])) : nvy
@@ -559,8 +766,8 @@ function extract_vdf_slice_x_vx(
         ivy_probe::Union{Int, Nothing} = nothing,
         ivz_probe::Union{Int, Nothing} = nothing
     )
-    coords = Array(pool.block_coords)
-    f_arr = Array(pool.f)
+    coords = _host_array(pool.block_coords)
+    f_arr = _host_array(pool.f)
     ξ = basis.ξ
     Pv = size(f_arr, 1)
     Px = size(f_arr, 4)

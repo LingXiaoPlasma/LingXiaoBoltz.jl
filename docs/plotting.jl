@@ -887,7 +887,7 @@ function plot_degree_sweep(results, output_png::String)
     ax1 = Axis(fig[1, 1]; xlabel = "nodes per dimension P", ylabel = "kB allocated per step!",
                xticks = (Ps, string.(Ps)))
     barplot!(ax1, Ps, bytes ./ 1024; color = (:steelblue, 0.75), strokewidth = 1)
-    ylims!(ax1, 0, 1.22 * maximum(bytes) / 1024)
+    ylims!(ax1, 0, max(1.0, 1.22 * maximum(bytes) / 1024))
     for (i, b) in enumerate(bytes)
         text!(ax1, Ps[i], b / 1024, text = string(round(b / 1024; digits = 1), " kB"),
               align = (:center, :bottom), offset = (0, 4), fontsize = 10)

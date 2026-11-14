@@ -29,7 +29,8 @@ export PhaseGrid, HybridFields, PhaseSpacePool,
 
 include("core/Workspace.jl")
 using .Workspace
-export StepWorkspace, create_step_workspace, collision_workspace!, cgl_workspace!
+export StepWorkspace, create_step_workspace, create_field_workspace, collision_workspace!,
+    collision_cell_map!, cgl_workspace!
 
 include("core/BackendServices.jl")
 using .BackendServices
@@ -89,6 +90,15 @@ include("fields/ElectronClosure.jl")
 using .ElectronClosure
 export initialize_electron_pressure!, refresh_adiabatic_pressure!,
     advance_electron_pressure_cgl!, cgl_pressure_available
+
+include("fields/PoissonSolvers.jl")
+using .PoissonSolvers
+export PoissonSolver2D,
+    PoissonSolver3D,
+    solve_poisson_2d!,
+    solve_poisson_3d!,
+    ssp_rk2_lowstorage_poisson_step_2d!,
+    ssp_rk2_lowstorage_poisson_step_3d!
 
 include("physics/Boundaries.jl")
 using .Boundaries
@@ -223,15 +233,6 @@ export IonSpecies, Proton, Alpha, Oxygen,
     step_multispecies_1d!, step_multispecies_2d!, step_multispecies_3d!,
     strang_coulomb_step_1d!, strang_coulomb_step_2d!, strang_coulomb_step_3d!
 
-include("fields/PoissonSolvers.jl")
-using .PoissonSolvers
-export PoissonSolver2D,
-    PoissonSolver3D,
-    solve_poisson_2d!,
-    solve_poisson_3d!,
-    ssp_rk2_lowstorage_poisson_step_2d!,
-    ssp_rk2_lowstorage_poisson_step_3d!
-
 include("numerics/Curvilinear.jl")
 using .Curvilinear
 export AbstractCurvilinearMapping2D,
@@ -256,6 +257,8 @@ using .IMEX
 export ARKTableau,
     ars222,
     ars443,
+    IMEXWorkspace,
+    create_imex_workspace,
     imex_spatial_advection_rhs_1d!,
     imex_velocity_acceleration_rhs_1d!,
     imex_spatial_advection_rhs_2d!,

@@ -5,6 +5,7 @@ using ..BasisGLL
 using ..Grids
 using ..KernelsVlasovCPU: cpu_moments_1d!, cpu_moments_2d!, cpu_moments_3d!, _use_native_cpu
 using ..FieldKernels: moments_device!
+using ..TimerUtils: @_cpu_batch
 
 export compute_moments!, compute_moments_2d!, compute_moments_3d!
 
@@ -50,11 +51,13 @@ function _compute_moments!(
 
     floor_val = FTF(n_floor)
     if n_arr isa Array
-        @inbounds @simd for i in eachindex(n_arr)
-            denom = max(n_arr[i], floor_val)
-            ux_arr[i] = ux_arr[i] / denom
-            uy_arr[i] = uy_arr[i] / denom
-            uz_arr[i] = uz_arr[i] / denom
+        @_cpu_batch for i in eachindex(n_arr)
+            @inbounds begin
+                denom = max(n_arr[i], floor_val)
+                ux_arr[i] = ux_arr[i] / denom
+                uy_arr[i] = uy_arr[i] / denom
+                uz_arr[i] = uz_arr[i] / denom
+            end
         end
     else
         @. ux_arr = ux_arr / max(n_arr, floor_val)

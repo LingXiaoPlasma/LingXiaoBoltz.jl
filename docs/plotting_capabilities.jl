@@ -129,12 +129,12 @@ function plot_degree_sweep(results, output_png::String)
         ylabel = "Host memory allocated per step! [kB]",
         xticks = (Ps, xlabels)
     )
-    ylims!(ax3, 0, 1.38 * maximum(bytes_kb))
+    ylims!(ax3, 0, max(1.0, 1.38 * maximum(bytes_kb)))
     xlims!(ax3, 2.45, 5.55)
     barplot!(
         ax3, Ps, bytes_kb;
         color = (:steelblue, 0.80), strokecolor = :black, strokewidth = 1.2, width = 0.52,
-        label = "KA kernel launch overhead (grid-independent)"
+        label = "Steady-state host allocation per step!"
     )
     for (i, kb) in enumerate(bytes_kb)
         drift_str = drift[i] < 1.0e-15 ? "|Δm/m₀| < 10⁻¹⁵" : "|Δm/m₀| = $(round(drift[i]; sigdigits = 2))"

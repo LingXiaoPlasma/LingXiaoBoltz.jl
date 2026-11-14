@@ -138,7 +138,9 @@ imex_ark2_hybrid_step_1d!(
 
 The hybrid steps are Strang-coupled to the subcycled field solver, like the explicit hybrid steppers
 ([Mathematical Formulation](mathematical_formulation.md) §5.1): field half step, ARS(2,2,2) Vlasov step
-with B frozen, field half step. Inside the Vlasov step, E is re-evaluated from the moments of every
+with B frozen, field half step. Passing a pre-allocated `ws = create_imex_workspace(pool, fields, basis)`
+to `imex_ark2_vlasov_step_{1d,2d}!`, `imex_ark2_hybrid_step_{1d,2d}!`, or `imex_ark3_vlasov_step_1d!`
+reuses the stage buffers, active-cell map, and Krylov GMRES scratch so steady-state host stepping runs at `0 B` per step. Inside the Vlasov step, E is re-evaluated from the moments of every
 stage state. Each implicit stage is solved with E from its predictor, then E is recomputed from the
 solution and the stage solved once more. That predictor–corrector pass makes the coupled step
 **second order** (orders 2.02–2.10 for `f` and `By` in 1D and 2D, `test/test_temporal_convergence.jl`,

@@ -1,6 +1,6 @@
 # API Reference
 
-This page documents every type, struct and function across `VlasovDG.jl`. All 306 exported names
+This page documents every type, struct and function across `VlasovDG.jl`. All 310 exported names
 carry a docstring; `docs/check_api_coverage.jl` enforces that, and `docs/check_pages.jl` enforces
 that every submodule is listed below.
 
@@ -34,6 +34,8 @@ create_dense_grid_2d3v
 create_dense_grid_3d3v
 StepWorkspace
 create_step_workspace
+IMEXWorkspace
+create_imex_workspace
 ```
 
 ### Boundaries, obstacles and background fields

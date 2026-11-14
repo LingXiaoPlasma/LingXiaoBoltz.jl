@@ -1,6 +1,7 @@
 module FieldSolver
 
 using KernelAbstractions
+using MuladdMacro: @muladd
 using ..BasisGLL
 using ..Grids
 using ..Workspace: StepWorkspace, validate_electron_model, inertia_workspace!,
@@ -293,16 +294,18 @@ function cgl_pressure_divergence_1d!(
 
     let D = D, Ppx = Ppx, Ppy = Ppy, Ppz = Ppz, dD = dD, dPperp = dPperp, dbx = dbx, dby = dby, dbz = dbz
         foreach_linear!(fields.By) do i
-            local bx, by, bz, Dv, divb, bsD
-            bx = Ppx[i]
-            by = Ppy[i]
-            bz = Ppz[i]
-            Dv = D[i]
-            divb = dbx[i]
-            bsD = bx * dD[i]
-            Ppx[i] = dPperp[i] + bx * bsD + Dv * (divb * bx + bx * dbx[i])
-            Ppy[i] = by * bsD + Dv * (divb * by + bx * dby[i])
-            Ppz[i] = bz * bsD + Dv * (divb * bz + bx * dbz[i])
+            @muladd begin
+                local bx, by, bz, Dv, divb, bsD
+                bx = Ppx[i]
+                by = Ppy[i]
+                bz = Ppz[i]
+                Dv = D[i]
+                divb = dbx[i]
+                bsD = bx * dD[i]
+                Ppx[i] = dPperp[i] + bx * bsD + Dv * (divb * bx + bx * dbx[i])
+                Ppy[i] = by * bsD + Dv * (divb * by + bx * dby[i])
+                Ppz[i] = bz * bsD + Dv * (divb * bz + bx * dbz[i])
+            end
         end
     end
     return nothing
@@ -1315,7 +1318,7 @@ Uses exact polynomial antiderivative integration on GLL nodes (the nodal
 antiderivative matrix is precomputed for any degree), ensuring C⁰ continuity
 and eliminating numerical grid-scale oscillations.
 """
-function solve_poisson_1d!(
+@muladd function solve_poisson_1d!(
         Ex::AbstractMatrix{FTF},
         n::AbstractMatrix{FTF},
         dx::Real,
@@ -1331,39 +1334,39 @@ function solve_poisson_1d!(
     n0_val = FTF(n0)
 
     total_q = zero(FTF)
-    for ix in 1:Nx
+    @inbounds for ix in 1:Nx
         s = zero(FTF)
         for α in 1:P
-            s += FTF(w[α]) * (q_val * (n[α, ix] - n0_val))
+            s = s + FTF(w[α]) * (q_val * (n[α, ix] - n0_val))
         end
-        total_q += half_dx * s
+        total_q = total_q + half_dx * s
     end
     mean_corr = total_q / FTF(Nx * dx)
 
     I_face = zero(FTF)
     sum_E = zero(FTF)
 
-    for ix in 1:Nx
+    @inbounds for ix in 1:Nx
         for α in 1:P
             local_int = zero(FTF)
             for β in 1:P
                 rho_val = q_val * (n[β, ix] - n0_val) - mean_corr
-                local_int += FTF(M_int[α, β]) * rho_val
+                local_int = local_int + FTF(M_int[α, β]) * rho_val
             end
             val = I_face + half_dx * local_int
             Ex[α, ix] = val
-            sum_E += FTF(w[α]) * half_dx * val
+            sum_E = sum_E + FTF(w[α]) * half_dx * val
         end
         elem_charge = zero(FTF)
         for α in 1:P
-            elem_charge += FTF(w[α]) * (q_val * (n[α, ix] - n0_val) - mean_corr)
+            elem_charge = elem_charge + FTF(w[α]) * (q_val * (n[α, ix] - n0_val) - mean_corr)
         end
-        I_face += half_dx * elem_charge
+        I_face = I_face + half_dx * elem_charge
     end
 
     L = FTF(Nx * dx)
     mean_E = sum_E / L
-    for ix in 1:Nx, α in 1:P
+    @inbounds for ix in 1:Nx, α in 1:P
         Ex[α, ix] -= mean_E
     end
     return nothing

@@ -10,6 +10,8 @@ using ..KernelsMoments: compute_moments!, compute_moments_2d!, compute_moments_3
 using ..Boundaries: DomainBoundaries3D
 using ..Obstacles: AbstractObstacle
 using ..TimeIntegration: _strang_hybrid_step!, _hybrid_step
+using ..TimerUtils: @_cpu_batch, @_fma
+using ..Workspace: StepWorkspace, create_field_workspace
 using ..Collisions: CoulombCollisionOperator, CoulombWorkspace, coulomb_collision_step!,
     create_coulomb_workspace
 
@@ -134,21 +136,23 @@ Alias for [`MultiSpeciesState{3}`](@ref) in 3D3V.
 const MultiSpeciesState3D = MultiSpeciesState{3}
 
 """
-    MultiSpeciesWorkspace{FT, A}
+    MultiSpeciesWorkspace{FT, A, SW}
 
 Scratch space reused by the multi-species steppers. `ubulk` holds the
 mass-density-weighted ion bulk velocity used by the motional term of the Ohm law;
 it is distinct from `fields.ux/uy/uz`, which store the *charge-weighted* velocity
 `J_i / n_e` used by the Hall term. `msum` accumulates mass density during
-moment reductions without aliasing electron density.
+moment reductions without aliasing electron density. `step_work` caches the
+field-solver scratch workspace across steps.
 """
-struct MultiSpeciesWorkspace{FT, A}
+struct MultiSpeciesWorkspace{FT, A, SW <: Union{Nothing, StepWorkspace}}
     ubulk::NTuple{3, A}
     msum::A
+    step_work::SW
 end
 
 function MultiSpeciesWorkspace{FT, A}(u::NTuple{3, A}) where {FT, A}
-    return MultiSpeciesWorkspace{FT, A}(u, similar(u[1]))
+    return MultiSpeciesWorkspace{FT, A, Nothing}(u, similar(u[1]), nothing)
 end
 
 function create_multispecies_workspace(
@@ -158,7 +162,8 @@ function create_multispecies_workspace(
     # Seed with the charge-weighted velocity so the very first step is well defined;
     # the moments update overwrites it with the mass-weighted value.
     u = (copy(fields.ux), copy(fields.uy), copy(fields.uz))
-    return MultiSpeciesWorkspace{FT, typeof(u[1])}(u, similar(u[1]))
+    sw = create_field_workspace(fields)
+    return MultiSpeciesWorkspace{FT, typeof(u[1]), typeof(sw)}(u, similar(u[1]), sw)
 end
 
 function _compute_species_moments!(
@@ -196,6 +201,119 @@ function _compute_species_moments!(
     return compute_moments_3d!(dummy, state.pools[s_idx], basis, grid, state.mgrs[s_idx].n_active)
 end
 
+function _accum_species_moments!(
+        n_arr::Array, ux_arr::Array, uy_arr::Array, uz_arr::Array,
+        ns::Array, uxs::Array, uys::Array, uzs::Array,
+        Zs, ms, m_buf, ubulk
+    )
+    n_tot = length(n_arr)
+    if m_buf === nothing
+        @_cpu_batch for i in 1:n_tot
+            @inbounds begin
+                zn = Zs * ns[i]
+                n_arr[i] += zn
+                ux_arr[i] = @_fma(zn * uxs[i] + ux_arr[i])
+                uy_arr[i] = @_fma(zn * uys[i] + uy_arr[i])
+                uz_arr[i] = @_fma(zn * uzs[i] + uz_arr[i])
+            end
+        end
+    else
+        ub1, ub2, ub3 = ubulk
+        @_cpu_batch for i in 1:n_tot
+            @inbounds begin
+                n_val = ns[i]
+                zn = Zs * n_val
+                mn = ms * n_val
+                n_arr[i] += zn
+                ux_arr[i] = @_fma(zn * uxs[i] + ux_arr[i])
+                uy_arr[i] = @_fma(zn * uys[i] + uy_arr[i])
+                uz_arr[i] = @_fma(zn * uzs[i] + uz_arr[i])
+                m_buf[i] += mn
+                ub1[i] = @_fma(mn * uxs[i] + ub1[i])
+                ub2[i] = @_fma(mn * uys[i] + ub2[i])
+                ub3[i] = @_fma(mn * uzs[i] + ub3[i])
+            end
+        end
+    end
+    return nothing
+end
+
+function _accum_species_moments!(
+        n_arr, ux_arr, uy_arr, uz_arr, ns, uxs, uys, uzs, Zs, ms, m_buf, ubulk
+    )
+    @inbounds for i in eachindex(n_arr)
+        n_val = ns[i]
+        zn = Zs * n_val
+        n_arr[i] += zn
+        ux_arr[i] += zn * uxs[i]
+        uy_arr[i] += zn * uys[i]
+        uz_arr[i] += zn * uzs[i]
+        if m_buf !== nothing
+            mn = ms * n_val
+            m_buf[i] += mn
+            ubulk[1][i] += mn * uxs[i]
+            ubulk[2][i] += mn * uys[i]
+            ubulk[3][i] += mn * uzs[i]
+        end
+    end
+    return nothing
+end
+
+function _norm_species_moments!(
+        n_arr::Array{FT}, ux_arr::Array{FT}, uy_arr::Array{FT}, uz_arr::Array{FT},
+        m_buf, ubulk
+    ) where {FT}
+    n_tot = length(n_arr)
+    ne_floor = FT(1.0e-6)
+    mt_floor = FT(1.0e-12)
+    if m_buf === nothing
+        @_cpu_batch for i in 1:n_tot
+            @inbounds begin
+                inv_ne = one(FT) / max(n_arr[i], ne_floor)
+                ux_arr[i] *= inv_ne
+                uy_arr[i] *= inv_ne
+                uz_arr[i] *= inv_ne
+            end
+        end
+    else
+        ub1, ub2, ub3 = ubulk
+        @_cpu_batch for i in 1:n_tot
+            @inbounds begin
+                inv_ne = one(FT) / max(n_arr[i], ne_floor)
+                inv_mt = one(FT) / max(m_buf[i], mt_floor)
+                ux_arr[i] *= inv_ne
+                uy_arr[i] *= inv_ne
+                uz_arr[i] *= inv_ne
+                ub1[i] *= inv_mt
+                ub2[i] *= inv_mt
+                ub3[i] *= inv_mt
+            end
+        end
+    end
+    return nothing
+end
+
+function _norm_species_moments!(
+        n_arr::AbstractArray{FT}, ux_arr, uy_arr, uz_arr, m_buf, ubulk
+    ) where {FT}
+    ne_floor = FT(1.0e-6)
+    mt_floor = FT(1.0e-12)
+    if m_buf === nothing
+        @. ux_arr /= max(n_arr, ne_floor)
+        @. uy_arr /= max(n_arr, ne_floor)
+        @. uz_arr /= max(n_arr, ne_floor)
+    else
+        ub1, ub2, ub3 = ubulk
+        @. ux_arr /= max(n_arr, ne_floor)
+        @. uy_arr /= max(n_arr, ne_floor)
+        @. uz_arr /= max(n_arr, ne_floor)
+        @. ub1 /= max(m_buf, mt_floor)
+        @. ub2 /= max(m_buf, mt_floor)
+        @. ub3 /= max(m_buf, mt_floor)
+    end
+    return nothing
+end
+
 function _compute_multispecies_moments!(
         dim::Val{ND},
         fields,
@@ -211,7 +329,7 @@ function _compute_multispecies_moments!(
     fill!(fields.uz, zero(FT))
     m_buf = ubulk === nothing ? nothing : (msum === nothing ? similar(fields.n) : msum)
     if ubulk !== nothing
-        m_buf .= zero(FT)
+        fill!(m_buf, zero(FT))
         fill!(ubulk[1], zero(FT))
         fill!(ubulk[2], zero(FT))
         fill!(ubulk[3], zero(FT))
@@ -223,39 +341,14 @@ function _compute_multispecies_moments!(
         uys = state.uy_s[s_idx]
         uzs = state.uz_s[s_idx]
         _compute_species_moments!(dim, fields, state, s_idx, basis, grid, ns, uxs, uys, uzs)
-
-        Zs = sp.charge
-        ms = sp.mass
-        @inbounds for i in eachindex(fields.n)
-            n_val = ns[i]
-            zn = Zs * n_val
-            fields.n[i] += zn
-            fields.ux[i] += zn * uxs[i]
-            fields.uy[i] += zn * uys[i]
-            fields.uz[i] += zn * uzs[i]
-            if m_buf !== nothing
-                mn = ms * n_val
-                m_buf[i] += mn
-                ubulk[1][i] += mn * uxs[i]
-                ubulk[2][i] += mn * uys[i]
-                ubulk[3][i] += mn * uzs[i]
-            end
-        end
+        _accum_species_moments!(
+            fields.n, fields.ux, fields.uy, fields.uz,
+            ns, uxs, uys, uzs,
+            sp.charge, sp.mass, m_buf, ubulk
+        )
     end
 
-    @inbounds for i in eachindex(fields.n)
-        ne = max(fields.n[i], FT(1.0e-6))
-        fields.ux[i] /= ne
-        fields.uy[i] /= ne
-        fields.uz[i] /= ne
-        if m_buf !== nothing
-            mt = max(m_buf[i], FT(1.0e-12))
-            ubulk[1][i] /= mt
-            ubulk[2][i] /= mt
-            ubulk[3][i] /= mt
-        end
-    end
-
+    _norm_species_moments!(fields.n, fields.ux, fields.uy, fields.uz, m_buf, ubulk)
     return nothing
 end
 
@@ -346,6 +439,14 @@ _CompositeMoments(state::MultiSpeciesState{ND}, basis, grid, ubulk, msum) where 
 @inline _species_n_active(::Val{2}, state::MultiSpeciesState, s::Int) = size(state.pools[s].f, 6)
 @inline _species_n_active(::Val{3}, state::MultiSpeciesState, s::Int) = state.mgrs[s].n_active
 
+@inline function _build_species_hybrid(dim, state, fields, basis, grid, opts, s::Int)
+    return _hybrid_step(
+        state.pools[s], fields, basis,
+        _species_grid(dim, grid, state.species[s].qm),
+        _species_n_active(dim, state, s), opts
+    )
+end
+
 function _step_multispecies!(
         dim::Val{ND},
         state::MultiSpeciesState{ND, FT},
@@ -367,15 +468,26 @@ function _step_multispecies!(
         coulomb_collision_step!(state, basis, grid, FT(0.5) * Δt; op = coulomb, ws = cws)
     end
 
-    hs = [
-        _hybrid_step(
-            state.pools[s], fields, basis,
-            _species_grid(dim, grid, sp.qm),
-            _species_n_active(dim, state, s), opts
-        ) for (s, sp) in enumerate(state.species)
-    ]
-
-    _strang_hybrid_step!(Val(:lowstorage_rk2), hs, _CompositeMoments(state, basis, grid, ubulk, mws.msum), Δt)
+    nsp = length(state.species)
+    cm = _CompositeMoments(state, basis, grid, ubulk, mws.msum)
+    if nsp == 1
+        hs = (_build_species_hybrid(dim, state, fields, basis, grid, opts, 1),)
+        _strang_hybrid_step!(Val(:lowstorage_rk2), hs, cm, Δt)
+    elseif nsp == 2
+        hs = ntuple(s -> _build_species_hybrid(dim, state, fields, basis, grid, opts, s), Val(2))
+        _strang_hybrid_step!(Val(:lowstorage_rk2), hs, cm, Δt)
+    elseif nsp == 3
+        hs = ntuple(s -> _build_species_hybrid(dim, state, fields, basis, grid, opts, s), Val(3))
+        _strang_hybrid_step!(Val(:lowstorage_rk2), hs, cm, Δt)
+    elseif nsp == 4
+        hs = ntuple(s -> _build_species_hybrid(dim, state, fields, basis, grid, opts, s), Val(4))
+        _strang_hybrid_step!(Val(:lowstorage_rk2), hs, cm, Δt)
+    else
+        hs_vec = [
+            _build_species_hybrid(dim, state, fields, basis, grid, opts, s) for s in 1:nsp
+        ]
+        _strang_hybrid_step!(Val(:lowstorage_rk2), hs_vec, cm, Δt)
+    end
 
     if cws !== nothing
         coulomb_collision_step!(state, basis, grid, FT(0.5) * Δt; op = coulomb, ws = cws)
@@ -419,7 +531,7 @@ function step_multispecies_1d!(
     opts = (;
         n_sub = N_sub_fields, Te = FT(T_e), electron_model = :isothermal, electron_mass = 0.0,
         eta = FT(eta), n_floor = 1.0e-4, use_limiter = use_limiter, periodic = true, bc = nothing,
-        timer = nothing, work = nothing, u_bulk = mws.ubulk,
+        timer = nothing, work = mws.step_work, u_bulk = mws.ubulk,
     )
     return _step_multispecies!(
         Val(1), state, fields, basis, grid, dt, opts;
@@ -478,7 +590,7 @@ function step_multispecies_2d!(
         n_sub = N_sub_fields, Te = FT(T_e), electron_model = :isothermal, electron_mass = 0.0,
         eta = FT(eta), n_floor = 1.0e-4, use_limiter = use_limiter, periodic = true,
         B0x = nothing, B0y = nothing, B0z = nothing, obstacle = nothing, bcs = nothing,
-        halo_begin = nothing, halo_wait = nothing, timer = nothing, work = nothing, u_bulk = mws.ubulk,
+        halo_begin = nothing, halo_wait = nothing, timer = nothing, work = mws.step_work, u_bulk = mws.ubulk,
     )
     return _step_multispecies!(
         Val(2), state, fields, basis, grid, dt, opts;
@@ -543,7 +655,7 @@ function step_multispecies_3d!(
         n_sub = N_sub_fields, Te = FT(T_e), electron_model = electron_model, electron_mass = 0.0,
         eta = FT(eta), n_floor = 1.0e-4, use_limiter = use_limiter, periodic = true,
         B0x = nothing, B0y = nothing, B0z = nothing, obstacle = obstacle, bcs = bcs,
-        halo_begin = halo_begin, halo_wait = halo_wait, timer = nothing, work = nothing, u_bulk = mws.ubulk,
+        halo_begin = halo_begin, halo_wait = halo_wait, timer = nothing, work = mws.step_work, u_bulk = mws.ubulk,
     )
     return _step_multispecies!(
         Val(3), state, fields, basis, grid, dt, opts;

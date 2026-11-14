@@ -5,8 +5,9 @@ using ..Grids: HybridFields1D, PhaseSpacePool1D3V
 using ..Grids: HybridFields2D, PhaseSpacePool2D3V
 using ..Grids: HybridFields3D, PhaseSpacePool3D3V
 
-export StepWorkspace, create_step_workspace, empty_step_workspace, collision_workspace!,
-    inertia_workspace!, cgl_workspace!, validate_electron_model, refresh_adiabatic_pressure!
+export StepWorkspace, create_step_workspace, create_field_workspace, empty_step_workspace,
+    collision_workspace!, collision_cell_map!, inertia_workspace!, cgl_workspace!,
+    validate_electron_model, refresh_adiabatic_pressure!
 
 """
     validate_electron_model(model::Symbol)
@@ -77,6 +78,9 @@ mutable struct StepWorkspace{FT, A, F}
     A_solve::Union{Nothing, Matrix{FT}}
     J_prev::Union{Nothing, NTuple{3, A}}   # current density at the previous sub-step (inertia)
     cgl_pdiv::Union{Nothing, NTuple{3, A}} # CGL pressure-divergence scratch (Ppx, Ppy, Ppz)
+    coll_offsets::Union{Nothing, Vector{Int32}}
+    coll_blocks::Union{Nothing, Vector{Int32}}
+    poisson_solver::Any
 end
 
 _work_proto(fields::HybridFields1D) = fields.By
@@ -102,6 +106,31 @@ function create_step_workspace(backend, fields, pool)
         make(), make(), make(),
         ntuple(_ -> make(), 12),
         nothing, nothing,
+        nothing, nothing, nothing,
+        nothing, nothing, nothing
+    )
+end
+
+"""
+    create_field_workspace(fields) -> StepWorkspace
+
+Allocate the field-solver scratch buffers of [`StepWorkspace`](@ref) from `fields` without
+requiring a `PhaseSpacePool` (for example in multi-species steppers).
+"""
+function create_field_workspace(fields::Union{HybridFields1D, HybridFields2D, HybridFields3D})
+    proto = _work_proto(fields)
+    FT = eltype(proto)
+    make() = similar(proto)
+
+    return StepWorkspace{FT, typeof(proto), Array{FT, 5}}(
+        (make(), make(), make()),
+        (make(), make(), make(), make()),
+        (make(), make(), make(), make()),
+        (make(), make(), make(), make()),
+        make(), make(), make(),
+        ntuple(_ -> make(), 12),
+        nothing, nothing,
+        nothing, nothing, nothing,
         nothing, nothing, nothing
     )
 end
@@ -116,7 +145,8 @@ function empty_step_workspace(FT::Type = Float64)
     e = Vector{FT}()
     return StepWorkspace{FT, Vector{FT}, Array{FT, 5}}(
         (e, e, e), (e, e, e, e), (e, e, e, e), (e, e, e, e),
-        e, e, e, ntuple(_ -> e, 12), nothing, nothing, nothing, nothing, nothing
+        e, e, e, ntuple(_ -> e, 12), nothing, nothing, nothing, nothing, nothing,
+        nothing, nothing, nothing
     )
 end
 
@@ -179,6 +209,81 @@ function collision_workspace!(work::StepWorkspace{FT}, pool, n_active::Integer) 
         work.A_solve = A
     end
     return R, B[1], B[2], B[3], A
+end
+
+@inline _linear_spatial_cell(coords::AbstractMatrix{<:Integer}, b::Int, ::NTuple{1, Int}) = Int(coords[1, b])
+@inline _linear_spatial_cell(coords::AbstractMatrix{<:Integer}, b::Int, nc::NTuple{2, Int}) =
+    Int(coords[1, b]) + nc[1] * (Int(coords[2, b]) - 1)
+@inline _linear_spatial_cell(coords::AbstractMatrix{<:Integer}, b::Int, nc::NTuple{3, Int}) =
+    Int(coords[1, b]) + nc[1] * ((Int(coords[2, b]) - 1) + nc[2] * (Int(coords[3, b]) - 1))
+
+"""
+    collision_cell_map!(offsets, blocks, coords, n_active, ncells) -> (offsets, blocks)
+
+Build a 1-based Compressed Sparse Row (CSR) mapping from linear spatial cell index
+`1:prod(ncells)` to active phase-space block IDs in `1:n_active` using an in-place
+two-pass counting sort with zero steady-state heap allocations.
+"""
+function collision_cell_map!(
+        offsets::Vector{Int32},
+        blocks::Vector{Int32},
+        coords::AbstractMatrix{<:Integer},
+        n_active::Int,
+        ncells::NTuple{ND, Int}
+    ) where {ND}
+    n_cells = prod(ncells)
+    length(offsets) < n_cells + 1 && resize!(offsets, n_cells + 1)
+    length(blocks) < n_active && resize!(blocks, n_active)
+
+    @inbounds for c in 1:(n_cells + 1)
+        offsets[c] = Int32(0)
+    end
+    @inbounds for b in 1:n_active
+        cell = _linear_spatial_cell(coords, b, ncells)
+        offsets[cell + 1] += Int32(1)
+    end
+    @inbounds begin
+        offsets[1] = Int32(1)
+        for c in 1:n_cells
+            offsets[c + 1] += offsets[c]
+        end
+        for b in 1:n_active
+            cell = _linear_spatial_cell(coords, b, ncells)
+            pos = offsets[cell]
+            blocks[pos] = Int32(b)
+            offsets[cell] = pos + Int32(1)
+        end
+        for c in (n_cells + 1):-1:2
+            offsets[c] = offsets[c - 1]
+        end
+        offsets[1] = Int32(1)
+    end
+    return offsets, blocks
+end
+
+"""
+    collision_cell_map!(work::StepWorkspace, coords, n_active, ncells) -> (offsets, blocks)
+
+Workspace-backed overload of [`collision_cell_map!`](@ref) that caches CSR buffers on
+`work.coll_offsets` and `work.coll_blocks`.
+"""
+function collision_cell_map!(
+        work::StepWorkspace,
+        coords::AbstractMatrix{<:Integer},
+        n_active::Int,
+        ncells::NTuple{ND, Int}
+    ) where {ND}
+    offsets = work.coll_offsets
+    if offsets === nothing
+        offsets = Vector{Int32}(undef, prod(ncells) + 1)
+        work.coll_offsets = offsets
+    end
+    blocks = work.coll_blocks
+    if blocks === nothing
+        blocks = Vector{Int32}(undef, max(n_active, 1))
+        work.coll_blocks = blocks
+    end
+    return collision_cell_map!(offsets, blocks, coords, n_active, ncells)
 end
 
 end # module Workspace

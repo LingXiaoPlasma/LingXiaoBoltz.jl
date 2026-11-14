@@ -21,6 +21,7 @@ pressure divergence entering Ohm's law is evaluated by `cgl_pressure_divergence_
 module ElectronClosure
 
 using KernelAbstractions
+using MuladdMacro: @muladd
 using ..BasisGLL
 using ..Grids
 using ..FieldSolver: spatial_derivative_gll!,
@@ -28,6 +29,7 @@ using ..FieldSolver: spatial_derivative_gll!,
     spatial_derivative_gll_3d_x!, spatial_derivative_gll_3d_y!, spatial_derivative_gll_3d_z!
 using ..FieldKernels: foreach_node!, foreach_linear!, _Conv
 using ..Workspace: StepWorkspace, refresh_adiabatic_pressure!
+using ..TimerUtils: @_fast_bcast!
 
 export initialize_electron_pressure!, refresh_adiabatic_pressure!,
     advance_electron_pressure_cgl!, cgl_pressure_available
@@ -65,25 +67,28 @@ end
 
 function _advect_euler_nd!(Aout, A, dA, ue, basis, grid, dt, periodic, ::Val{1})
     spatial_derivative_gll!(dA, A, basis, grid.dx_inv; periodic = periodic)
-    @. Aout = A - dt * ue[1] * dA
+    ue1 = ue[1]
+    @muladd @_fast_bcast!(Aout, Aout = A - dt * ue1 * dA)
     return nothing
 end
 
 function _advect_euler_nd!(Aout, A, dA, ue, basis, grid, dt, periodic, ::Val{2})
+    ue1, ue2 = ue[1], ue[2]
     spatial_derivative_gll_2d_x!(dA, A, basis, grid.dx_inv; periodic = periodic)
-    @. Aout = A - dt * ue[1] * dA
+    @muladd @_fast_bcast!(Aout, Aout = A - dt * ue1 * dA)
     spatial_derivative_gll_2d_y!(dA, A, basis, grid.dy_inv; periodic = periodic)
-    @. Aout = Aout - dt * ue[2] * dA
+    @muladd @_fast_bcast!(Aout, Aout = Aout - dt * ue2 * dA)
     return nothing
 end
 
 function _advect_euler_nd!(Aout, A, dA, ue, basis, grid, dt, periodic, ::Val{3})
+    ue1, ue2, ue3 = ue[1], ue[2], ue[3]
     spatial_derivative_gll_3d_x!(dA, A, basis, grid.dx_inv; periodic = periodic)
-    @. Aout = A - dt * ue[1] * dA
+    @muladd @_fast_bcast!(Aout, Aout = A - dt * ue1 * dA)
     spatial_derivative_gll_3d_y!(dA, A, basis, grid.dy_inv; periodic = periodic)
-    @. Aout = Aout - dt * ue[2] * dA
+    @muladd @_fast_bcast!(Aout, Aout = Aout - dt * ue2 * dA)
     spatial_derivative_gll_3d_z!(dA, A, basis, grid.dz_inv; periodic = periodic)
-    @. Aout = Aout - dt * ue[3] * dA
+    @muladd @_fast_bcast!(Aout, Aout = Aout - dt * ue3 * dA)
     return nothing
 end
 
@@ -93,7 +98,7 @@ function _advect_invariant!(A, dA, A0, A1, ue, basis, grid, dt, periodic, nd::Va
     _advect_euler_nd!(A1, A0, dA, ue, basis, grid, dt, periodic, nd)
     _advect_euler_nd!(A, A1, dA, ue, basis, grid, dt, periodic, nd)
     half = eltype(A)(0.5)
-    @. A = half * A0 + half * A
+    @muladd @_fast_bcast!(A, A = half * A0 + half * A)
     return nothing
 end
 

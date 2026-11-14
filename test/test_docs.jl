@@ -1,4 +1,5 @@
 using Test
+using REPL
 
 # ==============================================================================
 # Documentation integrity gates (Phase 13).

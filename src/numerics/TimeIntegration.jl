@@ -50,6 +50,13 @@ end
 # from global memory, so it must never write into `f_src`.  SSP-RK3 therefore stages
 # through `pool.rhs` and copies the active blocks back, because moments, ghost filling,
 # obstacle masks and the limiter all read `pool.f`.
+@inline function _copy_active!(dst::Array{FT, N}, src::Array{FT, N}, n_active::Int) where {FT, N}
+    n_active <= 0 && return nothing
+    stride = length(dst) ÷ size(dst, N)
+    copyto!(dst, 1, src, 1, stride * n_active)
+    return nothing
+end
+
 @inline function _copy_active!(dst, src, n_active)
     selectdim(dst, ndims(dst), 1:n_active) .= selectdim(src, ndims(src), 1:n_active)
     return nothing

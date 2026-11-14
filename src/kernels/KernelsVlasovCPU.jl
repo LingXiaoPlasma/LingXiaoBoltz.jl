@@ -17,6 +17,7 @@ module KernelsVlasovCPU
 # ==============================================================================
 
 using StaticArrays
+using ..TimerUtils: @_cpu_batch, @_fma
 using ..BasisGLL: GLLBasis, gll_basis
 using ..Grids: PhaseGrid1D3V
 using ..Grids: PhaseGrid2D3V
@@ -26,10 +27,7 @@ export cpu_stage_update_1d!, cpu_moments_1d!, cpu_limiter_1d!,
     cpu_stage_update_2d!, cpu_moments_2d!, cpu_limiter_2d!,
     cpu_stage_update_3d!, cpu_moments_3d!, cpu_limiter_3d!
 
-# Avoid spawning Task closures when running single-threaded.
-macro _cpu_threads(ex)
-    return esc(:(Threads.nthreads() > 1 ? (Threads.@threads :static $ex) : $ex))
-end
+@noinline _throw_unsupported_pv(pv::Int) = throw(ArgumentError("Unsupported velocity polynomial node count Pv = $pv (expected 2..5)"))
 
 # Host arrays use these element loops (same arithmetic as the KernelAbstractions kernels,
 # several times faster on the CPU); device arrays use the KernelAbstractions kernels.
@@ -61,11 +59,12 @@ function cpu_stage_update_2d!(
         f_bc_x_left, f_bc_x_right, f_bc_y_left, f_bc_y_right,
         basis::GLLBasis{P, FT}, grid::PhaseGrid2D3V{FT}, n_active::Int
     ) where {P, FT}
-    @_cpu_threads for b in 1:n_active
+    vp = Val(P)
+    @_cpu_batch for b in 1:n_active
         _stage_block_2d!(
             dest, f_src, f_base, c_base, c_src, c_dt, Ex, Ey, Ez, Bx, By, Bz,
             block_coords, neighbors, f_bc_x_left, f_bc_x_right, f_bc_y_left, f_bc_y_right,
-            basis, grid, b, Val(P)
+            basis, grid, b, vp
         )
     end
     return nothing
@@ -80,7 +79,7 @@ end
 @inline _row5(a, γ, δ, k, b, ::Val{P}) where {P} = SVector{P}(ntuple(β -> @inbounds(a[β, γ, δ, k, b]), Val(P)))
 @inline _upwind(a::SVector, fm, fp) = ifelse.(a .> 0, a .* fm, a .* fp)
 
-@inline function _stage_block_2d!(
+@_fma @inline function _stage_block_2d!(
         dest, f, f_base, c_base::FT, c_src::FT, c_dt::FT, Ex, Ey, Ez, Bx, By, Bz,
         block_coords, neighbors, f_bc_x_left, f_bc_x_right, f_bc_y_left, f_bc_y_right,
         basis, grid, b, vp::Val{P}
@@ -108,8 +107,10 @@ end
                 vy = vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * half)
                 vz = vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * half)
                 a_x = fill(qm * (ex + vy * bz - vz * by), SVector{P, FT})
-                a_y = qm .* (ey .+ vz * bx .- vx .* bz)
-                a_z = qm .* (ez .+ vx .* by .- vy * bx)
+                ey_vzbx = ey + vz * bx
+                a_y = qm .* (ey_vzbx .- vx .* bz)
+                vyv = fill(vy, SVector{P, FT})
+                a_z = qm .* (ez .+ vx .* by .- vyv .* bx)
 
                 Lx = z; Lvx = z; Lvy = z; Lvz = z
                 for m in 1:P
@@ -128,9 +129,9 @@ end
                 # β faces touch lanes 1 and P only.
                 fpx = n_vxp == 0 ? zero(FT) : f[1, γ, δ, ax, ay, n_vxp]
                 fmx = n_vxm == 0 ? zero(FT) : f[P, γ, δ, ax, ay, n_vxm]
-                tP = (a_x[P] > 0 ? a_x[P] * f[P, γ, δ, ax, ay, b] : a_x[P] * fpx) * winv[P]
-                t1 = (a_x[1] > 0 ? a_x[1] * fmx : a_x[1] * f[1, γ, δ, ax, ay, b]) * winv[1]
-                Lvx = ifelse.(laneP, Lvx .+ tP, ifelse.(lane1, Lvx .- t1, Lvx))
+                tP = a_x[P] > 0 ? a_x[P] * f[P, γ, δ, ax, ay, b] : a_x[P] * fpx
+                t1 = a_x[1] > 0 ? a_x[1] * fmx : a_x[1] * f[1, γ, δ, ax, ay, b]
+                Lvx = ifelse.(laneP, Lvx .+ tP .* winv[P], ifelse.(lane1, Lvx .- t1 .* winv[1], Lvx))
 
                 own = _row(f, γ, δ, ax, ay, b, vp)
                 if γ == P
@@ -174,7 +175,7 @@ end
     return nothing
 end
 
-@inline function _block_moments!(
+@_fma @inline function _block_moments!(
         part, f, block_coords, basis_v, grid, b, ::Val{P}, ::Val{Pv}, ::Val{ND}
     ) where {P, Pv, ND}
     FT = eltype(f)
@@ -193,7 +194,7 @@ end
             s0 = zero(FT); s1x = zero(FT); s1y = zero(FT); s1z = zero(FT)
             for δ in 1:Pv, γ in 1:Pv, β in 1:Pv
                 m0 = f[β, γ, δ, sn, b] * (w[β] * w[γ] * w[δ])
-                s0 += m0; s1x += vx_v[β] * m0; s1y += vy_v[γ] * m0; s1z += vz_v[δ] * m0
+                s0 += m0; s1x = s1x + vx_v[β] * m0; s1y = s1y + vy_v[γ] * m0; s1z = s1z + vz_v[δ] * m0
             end
             k = o + 4 * idx
             part[k + 1] = s0; part[k + 2] = s1x; part[k + 3] = s1y; part[k + 4] = s1z
@@ -206,15 +207,18 @@ end
 function _cpu_moments!(
         n, nux, nuy, nuz, f::Array{FT}, block_coords, basis::GLLBasis{P, FT}, grid,
         vol_factor::FT, n_active::Int, ::Val{ND},
-        basis_v::GLLBasis{Pv, FT} = (size(f, 1) == P ? basis : gll_basis(Val(size(f, 1)), FT))
+        basis_v::GLLBasis{Pv, FT}
     ) where {FT, P, Pv, ND}
     n_active == 0 && return nothing
     FTF = eltype(n)
     sp_dims = ntuple(_ -> P, Val(ND))
     nsp = prod(sp_dims)
     part = _moment_scratch(FT, 4 * nsp * n_active)
-    @_cpu_threads for b in 1:n_active
-        _block_moments!(part, f, block_coords, basis_v, grid, b, Val(P), Val(Pv), Val(ND))
+    vp = Val(P)
+    vpv = Val(Pv)
+    vnd = Val(ND)
+    @_cpu_batch for b in 1:n_active
+        _block_moments!(part, f, block_coords, basis_v, grid, b, vp, vpv, vnd)
     end
     @inbounds for b in 1:n_active
         se = ntuple(d -> Int(block_coords[d, b]), Val(ND))
@@ -246,7 +250,7 @@ cpu_moments_2d!(
     f::Array{FT, 6}, block_coords, basis::GLLBasis{P, FT}, grid::PhaseGrid2D3V{FT},
     vol_factor::FT, n_active::Int
 ) where {FTF, FT, P} =
-    _cpu_moments!(n, nux, nuy, nuz, f, block_coords, basis, grid, vol_factor, n_active, Val(2))
+    _cpu_moments!(n, nux, nuy, nuz, f, block_coords, basis, grid, vol_factor, n_active, Val(2), basis)
 
 """
     cpu_limiter_2d!(f, basis, n_active, eps_tiny)
@@ -257,13 +261,14 @@ per `(β, γ, δ, x)` node, then over those P⁴ partials in the kernel's order,
 limited values are bitwise identical.
 """
 function cpu_limiter_2d!(f::Array{FT, 6}, basis::GLLBasis{P, FT}, n_active::Int, eps_tiny::FT) where {FT, P}
-    @_cpu_threads for b in 1:n_active
-        _limit_block_2d!(f, basis, b, eps_tiny, Val(P))
+    vp = Val(P)
+    @_cpu_batch for b in 1:n_active
+        _limit_block_2d!(f, basis, b, eps_tiny, vp)
     end
     return nothing
 end
 
-@inline function _limit_block_2d!(f, basis, b, eps_tiny::FT, ::Val{P}) where {FT, P}
+@_fma @inline function _limit_block_2d!(f, basis, b, eps_tiny::FT, ::Val{P}) where {FT, P}
     w = basis.w
     @inbounds begin
         sum_total = zero(FT)
@@ -297,15 +302,28 @@ end
 end
 
 # Per-block partial sums, grown on demand and reused, so steady-state stepping does not
-# allocate in proportion to the grid.  One buffer per element type; the lock makes
-# concurrent first use from several tasks safe (stepping itself is not reentrant).
+# allocate in proportion to the grid.  Dedicated Float64 / Float32 vectors avoid IdDict
+# boxing and closure captures on the hot path.
+const _SCRATCH_F64 = Float64[]
+const _SCRATCH_F32 = Float32[]
 const _SCRATCH = IdDict{Type, Vector}()
 const _SCRATCH_LOCK = ReentrantLock()
 function _moment_scratch(::Type{FT}, len::Int) where {FT}
-    return lock(_SCRATCH_LOCK) do
-        buf = get!(() -> FT[], _SCRATCH, FT)::Vector{FT}
-        length(buf) < len && resize!(buf, len)
-        buf
+    lock(_SCRATCH_LOCK)
+    try
+        if FT === Float64
+            length(_SCRATCH_F64) < len && resize!(_SCRATCH_F64, len)
+            return _SCRATCH_F64
+        elseif FT === Float32
+            length(_SCRATCH_F32) < len && resize!(_SCRATCH_F32, len)
+            return _SCRATCH_F32
+        else
+            buf = haskey(_SCRATCH, FT) ? (_SCRATCH[FT]::Vector{FT}) : (_SCRATCH[FT] = FT[])::Vector{FT}
+            length(buf) < len && resize!(buf, len)
+            return buf
+        end
+    finally
+        unlock(_SCRATCH_LOCK)
     end
 end
 
@@ -332,19 +350,43 @@ function cpu_stage_update_3d!(
         Ex, Ey, Ez, Bx, By, Bz, block_coords, neighbors,
         f_bc_x_left, f_bc_x_right, f_bc_y_left, f_bc_y_right, f_bc_z_left, f_bc_z_right,
         basis::GLLBasis{P, FT}, grid::PhaseGrid3D3V{FT}, n_active::Int,
-        basis_v::GLLBasis{Pv, FT} = (size(f_src, 1) == P ? basis : gll_basis(Val(size(f_src, 1)), FT))
+        basis_v::GLLBasis{Pv, FT}
     ) where {P, Pv, FT}
-    @_cpu_threads for b in 1:n_active
+    vp = Val(P)
+    vpv = Val(Pv)
+    @_cpu_batch for b in 1:n_active
         _stage_block_3d!(
             dest, f_src, f_base, c_base, c_src, c_dt, Ex, Ey, Ez, Bx, By, Bz,
             block_coords, neighbors, f_bc_x_left, f_bc_x_right, f_bc_y_left, f_bc_y_right,
-            f_bc_z_left, f_bc_z_right, basis, basis_v, grid, b, Val(P), Val(Pv)
+            f_bc_z_left, f_bc_z_right, basis, basis_v, grid, b, vp, vpv
         )
     end
     return nothing
 end
 
-@inline function _stage_block_3d!(
+function cpu_stage_update_3d!(
+        dest::Array{FT, 7}, f_src::Array{FT, 7}, f_base::Array{FT, 7},
+        c_base::FT, c_src::FT, c_dt::FT,
+        Ex, Ey, Ez, Bx, By, Bz, block_coords, neighbors,
+        f_bc_x_left, f_bc_x_right, f_bc_y_left, f_bc_y_right, f_bc_z_left, f_bc_z_right,
+        basis::GLLBasis{P, FT}, grid::PhaseGrid3D3V{FT}, n_active::Int
+    ) where {P, FT}
+    pv = size(f_src, 1)
+    if pv == P
+        return cpu_stage_update_3d!(dest, f_src, f_base, c_base, c_src, c_dt, Ex, Ey, Ez, Bx, By, Bz, block_coords, neighbors, f_bc_x_left, f_bc_x_right, f_bc_y_left, f_bc_y_right, f_bc_z_left, f_bc_z_right, basis, grid, n_active, basis)
+    elseif pv == 2
+        return cpu_stage_update_3d!(dest, f_src, f_base, c_base, c_src, c_dt, Ex, Ey, Ez, Bx, By, Bz, block_coords, neighbors, f_bc_x_left, f_bc_x_right, f_bc_y_left, f_bc_y_right, f_bc_z_left, f_bc_z_right, basis, grid, n_active, gll_basis(Val(2), FT))
+    elseif pv == 3
+        return cpu_stage_update_3d!(dest, f_src, f_base, c_base, c_src, c_dt, Ex, Ey, Ez, Bx, By, Bz, block_coords, neighbors, f_bc_x_left, f_bc_x_right, f_bc_y_left, f_bc_y_right, f_bc_z_left, f_bc_z_right, basis, grid, n_active, gll_basis(Val(3), FT))
+    elseif pv == 4
+        return cpu_stage_update_3d!(dest, f_src, f_base, c_base, c_src, c_dt, Ex, Ey, Ez, Bx, By, Bz, block_coords, neighbors, f_bc_x_left, f_bc_x_right, f_bc_y_left, f_bc_y_right, f_bc_z_left, f_bc_z_right, basis, grid, n_active, gll_basis(Val(4), FT))
+    elseif pv == 5
+        return cpu_stage_update_3d!(dest, f_src, f_base, c_base, c_src, c_dt, Ex, Ey, Ez, Bx, By, Bz, block_coords, neighbors, f_bc_x_left, f_bc_x_right, f_bc_y_left, f_bc_y_right, f_bc_z_left, f_bc_z_right, basis, grid, n_active, gll_basis(Val(5), FT))
+    end
+    return _throw_unsupported_pv(pv)
+end
+
+@_fma @inline function _stage_block_3d!(
         dest, f, f_base, c_base::FT, c_src::FT, c_dt::FT, Ex, Ey, Ez, Bx, By, Bz,
         block_coords, neighbors, f_bc_x_left, f_bc_x_right, f_bc_y_left, f_bc_y_right,
         f_bc_z_left, f_bc_z_right, basis, basis_v, grid, b, vpx::Val{P}, vp::Val{Pv}
@@ -374,8 +416,10 @@ end
                 vy = vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * half)
                 vz = vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * half)
                 a_x = fill(qm * (ex + vy * bz - vz * by), SVector{Pv, FT})
-                a_y = qm .* (ey .+ vz * bx .- vx .* bz)
-                a_z = qm .* (ez .+ vx .* by .- vy * bx)
+                ey_vzbx = ey + vz * bx
+                a_y = qm .* (ey_vzbx .- vx .* bz)
+                vyv = fill(vy, SVector{Pv, FT})
+                a_z = qm .* (ez .+ vx .* by .- vyv .* bx)
 
                 Lx = z; Lvx = z; Lvy = z; Lvz = z
                 for m in 1:P
@@ -401,9 +445,9 @@ end
                 # β faces touch lanes 1 and Pv only.
                 fpx = n_vxp == 0 ? zero(FT) : f[1, γ, δ, ax, ay, az, n_vxp]
                 fmx = n_vxm == 0 ? zero(FT) : f[Pv, γ, δ, ax, ay, az, n_vxm]
-                tP = (a_x[Pv] > 0 ? a_x[Pv] * f[Pv, γ, δ, ax, ay, az, b] : a_x[Pv] * fpx) * winvv[Pv]
-                t1 = (a_x[1] > 0 ? a_x[1] * fmx : a_x[1] * f[1, γ, δ, ax, ay, az, b]) * winvv[1]
-                Lvx = ifelse.(laneP, Lvx .+ tP, ifelse.(lane1, Lvx .- t1, Lvx))
+                tP = a_x[Pv] > 0 ? a_x[Pv] * f[Pv, γ, δ, ax, ay, az, b] : a_x[Pv] * fpx
+                t1 = a_x[1] > 0 ? a_x[1] * fmx : a_x[1] * f[1, γ, δ, ax, ay, az, b]
+                Lvx = ifelse.(laneP, Lvx .+ tP .* winvv[Pv], ifelse.(lane1, Lvx .- t1 .* winvv[1], Lvx))
 
                 own = _row(f, γ, δ, ax, ay, az, b, vp)
                 if γ == Pv
@@ -471,9 +515,29 @@ cpu_moments_3d!(
     n::AbstractArray{FTF, 6}, nux::AbstractArray{FTF, 6}, nuy::AbstractArray{FTF, 6}, nuz::AbstractArray{FTF, 6},
     f::Array{FT, 7}, block_coords, basis::GLLBasis{P, FT}, grid::PhaseGrid3D3V{FT},
     vol_factor::FT, n_active::Int,
-    basis_v::GLLBasis{Pv, FT} = (size(f, 1) == P ? basis : gll_basis(Val(size(f, 1)), FT))
+    basis_v::GLLBasis{Pv, FT}
 ) where {FTF, FT, P, Pv} =
     _cpu_moments!(n, nux, nuy, nuz, f, block_coords, basis, grid, vol_factor, n_active, Val(3), basis_v)
+
+function cpu_moments_3d!(
+        n::AbstractArray{FTF, 6}, nux::AbstractArray{FTF, 6}, nuy::AbstractArray{FTF, 6}, nuz::AbstractArray{FTF, 6},
+        f::Array{FT, 7}, block_coords, basis::GLLBasis{P, FT}, grid::PhaseGrid3D3V{FT},
+        vol_factor::FT, n_active::Int
+    ) where {FTF, FT, P}
+    pv = size(f, 1)
+    if pv == P
+        return _cpu_moments!(n, nux, nuy, nuz, f, block_coords, basis, grid, vol_factor, n_active, Val(3), basis)
+    elseif pv == 2
+        return _cpu_moments!(n, nux, nuy, nuz, f, block_coords, basis, grid, vol_factor, n_active, Val(3), gll_basis(Val(2), FT))
+    elseif pv == 3
+        return _cpu_moments!(n, nux, nuy, nuz, f, block_coords, basis, grid, vol_factor, n_active, Val(3), gll_basis(Val(3), FT))
+    elseif pv == 4
+        return _cpu_moments!(n, nux, nuy, nuz, f, block_coords, basis, grid, vol_factor, n_active, Val(3), gll_basis(Val(4), FT))
+    elseif pv == 5
+        return _cpu_moments!(n, nux, nuy, nuz, f, block_coords, basis, grid, vol_factor, n_active, Val(3), gll_basis(Val(5), FT))
+    end
+    return _throw_unsupported_pv(pv)
+end
 
 """
     cpu_limiter_3d!(f, basis, n_active, eps_tiny)
@@ -485,15 +549,33 @@ so θ, f̄ and the limited values are bitwise identical.
 """
 function cpu_limiter_3d!(
         f::Array{FT, 7}, basis::GLLBasis{P, FT}, n_active::Int, eps_tiny::FT,
-        basis_v::GLLBasis{Pv, FT} = (size(f, 1) == P ? basis : gll_basis(Val(size(f, 1)), FT))
+        basis_v::GLLBasis{Pv, FT}
     ) where {FT, P, Pv}
-    @_cpu_threads for b in 1:n_active
-        _limit_block_3d!(f, basis, basis_v, b, eps_tiny, Val(P), Val(Pv))
+    vp = Val(P)
+    vpv = Val(Pv)
+    @_cpu_batch for b in 1:n_active
+        _limit_block_3d!(f, basis, basis_v, b, eps_tiny, vp, vpv)
     end
     return nothing
 end
 
-@inline function _limit_block_3d!(f, basis, basis_v, b, eps_tiny::FT, ::Val{P}, ::Val{Pv}) where {FT, P, Pv}
+function cpu_limiter_3d!(f::Array{FT, 7}, basis::GLLBasis{P, FT}, n_active::Int, eps_tiny::FT) where {FT, P}
+    pv = size(f, 1)
+    if pv == P
+        return cpu_limiter_3d!(f, basis, n_active, eps_tiny, basis)
+    elseif pv == 2
+        return cpu_limiter_3d!(f, basis, n_active, eps_tiny, gll_basis(Val(2), FT))
+    elseif pv == 3
+        return cpu_limiter_3d!(f, basis, n_active, eps_tiny, gll_basis(Val(3), FT))
+    elseif pv == 4
+        return cpu_limiter_3d!(f, basis, n_active, eps_tiny, gll_basis(Val(4), FT))
+    elseif pv == 5
+        return cpu_limiter_3d!(f, basis, n_active, eps_tiny, gll_basis(Val(5), FT))
+    end
+    return _throw_unsupported_pv(pv)
+end
+
+@_fma @inline function _limit_block_3d!(f, basis, basis_v, b, eps_tiny::FT, ::Val{P}, ::Val{Pv}) where {FT, P, Pv}
     w = basis.w
     wv = basis_v.w
     @inbounds begin
@@ -548,16 +630,17 @@ function cpu_stage_update_1d!(
         c_base::FT, c_src::FT, c_dt::FT, Ex, Ey, Ez, By, Bz, block_coords, neighbors,
         f_bc_left, f_bc_right, basis::GLLBasis{P, FT}, grid::PhaseGrid1D3V{FT}, n_active::Int
     ) where {P, FT}
-    @_cpu_threads for b in 1:n_active
+    vp = Val(P)
+    @_cpu_batch for b in 1:n_active
         _stage_block_1d!(
             dest, f_src, f_base, c_base, c_src, c_dt, Ex, Ey, Ez, By, Bz,
-            block_coords, neighbors, f_bc_left, f_bc_right, basis, grid, b, Val(P)
+            block_coords, neighbors, f_bc_left, f_bc_right, basis, grid, b, vp
         )
     end
     return nothing
 end
 
-@inline function _stage_block_1d!(
+@_fma @inline function _stage_block_1d!(
         dest, f, f_base, c_base::FT, c_src::FT, c_dt::FT, Ex, Ey, Ez, By, Bz,
         block_coords, neighbors, f_bc_left, f_bc_right, basis, grid, b, vp::Val{P}
     ) where {FT, P}
@@ -583,8 +666,10 @@ end
                 vy = vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * half)
                 vz = vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * half)
                 a_x = fill(qm * (ex + vy * bz - vz * by), SVector{P, FT})
-                a_y = qm .* (ey .+ vz * bx .- vx .* bz)
-                a_z = qm .* (ez .+ vx .* by .- vy * bx)
+                ey_vzbx = ey + vz * bx
+                a_y = qm .* (ey_vzbx .- vx .* bz)
+                vyv = fill(vy, SVector{P, FT})
+                a_z = qm .* (ez .+ vx .* by .- vyv .* bx)
 
                 Lx = z; Lvx = z; Lvy = z; Lvz = z
                 for m in 1:P
@@ -597,9 +682,9 @@ end
 
                 fpx = n_vxp == 0 ? zero(FT) : f[1, γ, δ, α, n_vxp]
                 fmx = n_vxm == 0 ? zero(FT) : f[P, γ, δ, α, n_vxm]
-                tP = (a_x[P] > 0 ? a_x[P] * f[P, γ, δ, α, b] : a_x[P] * fpx) * winv[P]
-                t1 = (a_x[1] > 0 ? a_x[1] * fmx : a_x[1] * f[1, γ, δ, α, b]) * winv[1]
-                Lvx = ifelse.(laneP, Lvx .+ tP, ifelse.(lane1, Lvx .- t1, Lvx))
+                tP = a_x[P] > 0 ? a_x[P] * f[P, γ, δ, α, b] : a_x[P] * fpx
+                t1 = a_x[1] > 0 ? a_x[1] * fmx : a_x[1] * f[1, γ, δ, α, b]
+                Lvx = ifelse.(laneP, Lvx .+ tP .* winv[P], ifelse.(lane1, Lvx .- t1 .* winv[1], Lvx))
 
                 own = _row(f, γ, δ, α, b, vp)
                 if γ == P
@@ -647,7 +732,7 @@ cpu_moments_1d!(
     f::Array{FT, 5}, block_coords, basis::GLLBasis{P, FT}, grid::PhaseGrid1D3V{FT},
     vol_factor::FT, n_active::Int
 ) where {FTF, FT, P} =
-    _cpu_moments!(n, nux, nuy, nuz, f, block_coords, basis, grid, vol_factor, n_active, Val(1))
+    _cpu_moments!(n, nux, nuy, nuz, f, block_coords, basis, grid, vol_factor, n_active, Val(1), basis)
 
 """
     cpu_limiter_1d!(f, basis, n_active, eps_tiny)
@@ -657,13 +742,14 @@ single thread reduces the P⁴ weighted values in `(α, δ, γ, β)` order; this
 so the result is bitwise identical.
 """
 function cpu_limiter_1d!(f::Array{FT, 5}, basis::GLLBasis{P, FT}, n_active::Int, eps_tiny::FT) where {FT, P}
-    @_cpu_threads for b in 1:n_active
-        _limit_block_1d!(f, basis, b, eps_tiny, Val(P))
+    vp = Val(P)
+    @_cpu_batch for b in 1:n_active
+        _limit_block_1d!(f, basis, b, eps_tiny, vp)
     end
     return nothing
 end
 
-@inline function _limit_block_1d!(f, basis, b, eps_tiny::FT, ::Val{P}) where {FT, P}
+@_fma @inline function _limit_block_1d!(f, basis, b, eps_tiny::FT, ::Val{P}) where {FT, P}
     w = basis.w
     @inbounds begin
         sum_w = zero(FT)

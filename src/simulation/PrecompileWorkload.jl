@@ -34,9 +34,10 @@ using KernelAbstractions: CPU
         ssp_rk3_hybrid_step!(pool1, fields1, basis, grid1, mgr1; dt = 0.01, n_sub = 2)
         solve_poisson_1d!(fields1.Ex, fields1.n, grid1.dx_inv, basis)
 
-        # IMEX 1D3V steppers
-        imex_ark2_vlasov_step_1d!(pool1, fields1, basis, grid1, mgr1; dt = 0.01)
-        imex_ark2_hybrid_step_1d!(pool1, fields1, basis, grid1, mgr1; dt = 0.01, n_sub = 2)
+        # IMEX 1D3V steppers (default and zero-alloc IMEXWorkspace path)
+        ws_imex1 = create_imex_workspace(pool1, fields1, basis)
+        imex_ark2_vlasov_step_1d!(pool1, fields1, basis, grid1, mgr1; dt = 0.01, ws = ws_imex1)
+        imex_ark2_hybrid_step_1d!(pool1, fields1, basis, grid1, mgr1; dt = 0.01, n_sub = 2, ws = ws_imex1)
 
         # 2. 2D3V Core Kinetic & Hybrid Pipeline
         grid2, pool2, fields2, mgr2 = create_dense_grid_2d3v(
@@ -62,9 +63,10 @@ using KernelAbstractions: CPU
         solve_fields_subcycled_2d!(fields2, basis, grid2, 0.01; n_sub = 2)
         ssp_rk3_hybrid_step_2d!(pool2, fields2, basis, grid2, mgr2; dt = 0.01, n_sub = 2)
 
-        # IMEX 2D3V steppers
-        imex_ark2_vlasov_step_2d!(pool2, fields2, basis, grid2, mgr2; dt = 0.01)
-        imex_ark2_hybrid_step_2d!(pool2, fields2, basis, grid2, mgr2; dt = 0.01, n_sub = 2)
+        # IMEX 2D3V steppers (zero-alloc IMEXWorkspace path)
+        ws_imex2 = create_imex_workspace(pool2, fields2, basis)
+        imex_ark2_vlasov_step_2d!(pool2, fields2, basis, grid2, mgr2; dt = 0.01, ws = ws_imex2)
+        imex_ark2_hybrid_step_2d!(pool2, fields2, basis, grid2, mgr2; dt = 0.01, n_sub = 2, ws = ws_imex2)
 
         # 3. 3D3V Core Kinetic Reductions
         grid3, pool3, fields3, mgr3 = create_dense_grid_3d3v(
@@ -84,18 +86,37 @@ using KernelAbstractions: CPU
         compute_moments_3d!(fields3, pool3, basis, grid3, mgr3.n_active)
         zhang_shu_limiter_3d!(pool3, basis, mgr3.n_active)
 
-        # 4. Simulation Engine Warmup (1-step execution)
-        sim1 = Simulation(
-            backend;
-            dim = 1,
-            Nx = 2,
-            Nv = (1, 1, 1),
-            x_bounds = (0.0, 1.0),
-            v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0)),
-            FT = FT,
-            FTF = FT,
-            cfl = 0.3
-        )
-        step!(sim1; dt = 0.01)
+        # 4. Simulation Engine Warmup (1-step execution across steppers)
+        for stp in (:ssprk3, :lowstorage_rk2)
+            sim1 = Simulation(
+                backend;
+                dim = 1,
+                Nx = 2,
+                Nv = (1, 1, 1),
+                x_bounds = (0.0, 1.0),
+                v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0)),
+                FT = FT,
+                FTF = FT,
+                stepper = stp,
+                cfl = 0.3
+            )
+            step!(sim1; dt = 0.01)
+
+            sim2 = Simulation(
+                backend;
+                dim = 2,
+                Nx = 2,
+                Ny = 2,
+                Nv = (1, 1, 1),
+                x_bounds = (0.0, 1.0),
+                y_bounds = (0.0, 1.0),
+                v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0)),
+                FT = FT,
+                FTF = FT,
+                stepper = stp,
+                cfl = 0.3
+            )
+            step!(sim2; dt = 0.01)
+        end
     end
 end

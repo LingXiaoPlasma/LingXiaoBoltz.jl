@@ -7,7 +7,10 @@ using ..Grids: PhaseGrid1D3V, HybridFields1D, PhaseSpacePool1D3V, BlockManager
 using ..Grids: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V
 using ..Grids: PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V
 using ..KernelsVlasov: upwind_flux
-using ..TimeIntegration: ssp_rk2_lowstorage_hybrid_step_2d!, _strang_hybrid_step!, _hs_refresh_E!
+using ..KernelsVlasovCPU: _FORCE_KA_CPU
+using ..TimerUtils: _host_array, @_cpu_batch, @_fma
+using ..Workspace: StepWorkspace
+using ..TimeIntegration: ssp_rk2_lowstorage_hybrid_step_2d!, _strang_hybrid_step!, _hs_refresh_E!, _copy_active!
 import ..TimeIntegration: _hs_vlasov_flow!
 
 export VelocityShells, classify_velocity_shells,
@@ -40,7 +43,7 @@ end
 Classify active velocity blocks in 1D3V phase space into core (|v| <= r_core) and tail (|v| > r_core).
 """
 function classify_velocity_shells(grid::PhaseGrid1D3V{FT}, pool::PhaseSpacePool1D3V, mgr::BlockManager; r_core::Real = 1.5) where {FT}
-    coords_h = Array(pool.block_coords)
+    coords_h = _host_array(pool.block_coords)
     n_active = mgr.n_active
     core = Int32[]
     tail = Int32[]
@@ -64,6 +67,9 @@ function classify_velocity_shells(grid::PhaseGrid1D3V{FT}, pool::PhaseSpacePool1
     end
 
     backend = get_backend(pool.f)
+    if backend isa CPU
+        return VelocityShells(core, tail, length(core), length(tail), Float64(r_core))
+    end
     core_dev = KernelAbstractions.allocate(backend, Int32, length(core))
     tail_dev = KernelAbstractions.allocate(backend, Int32, length(tail))
     copyto!(core_dev, core)
@@ -78,7 +84,7 @@ end
 Classify active velocity blocks in 2D3V phase space into core (|v| <= r_core) and tail (|v| > r_core).
 """
 function classify_velocity_shells(grid::PhaseGrid2D3V{FT}, pool::PhaseSpacePool2D3V, mgr::BlockManager; r_core::Real = 1.5) where {FT}
-    coords_h = Array(pool.block_coords)
+    coords_h = _host_array(pool.block_coords)
     n_active = mgr.n_active
     core = Int32[]
     tail = Int32[]
@@ -102,6 +108,9 @@ function classify_velocity_shells(grid::PhaseGrid2D3V{FT}, pool::PhaseSpacePool2
     end
 
     backend = get_backend(pool.f)
+    if backend isa CPU
+        return VelocityShells(core, tail, length(core), length(tail), Float64(r_core))
+    end
     core_dev = KernelAbstractions.allocate(backend, Int32, length(core))
     tail_dev = KernelAbstractions.allocate(backend, Int32, length(tail))
     copyto!(core_dev, core)
@@ -111,6 +120,111 @@ function classify_velocity_shells(grid::PhaseGrid2D3V{FT}, pool::PhaseSpacePool2
 end
 
 # --- Subsection: 1D3V Multi-Rate Subset Stage Update Kernels ---
+
+@inline function _cpu_vlasov_subset_block_1d!(
+        b::Int,
+        dest::AbstractArray{FT, 5},
+        f_src::AbstractArray{FT, 5},
+        f_base::AbstractArray{FT, 5},
+        c_base::FT,
+        c_src::FT,
+        c_dt::FT,
+        Ex, Ey, Ez, By, Bz,
+        block_coords,
+        neighbors,
+        f_bc_left,
+        f_bc_right,
+        basis::GLLBasis{P, FT},
+        grid::PhaseGrid1D3V{FT}
+    ) where {P, FT}
+    @inbounds begin
+        ix = Int(block_coords[1, b])
+        ivx = Int(block_coords[2, b])
+        ivy = Int(block_coords[3, b])
+        ivz = Int(block_coords[4, b])
+
+        ξ = basis.ξ
+        Dw = basis.D_weak
+        winv = basis.w_inv
+        half = FT(0.5)
+        qm = grid.qm
+        bx = grid.Bx
+        nb_px = Int(neighbors[3, b]); nb_mx = Int(neighbors[4, b])
+        nb_py = Int(neighbors[5, b]); nb_my = Int(neighbors[6, b])
+        nb_pz = Int(neighbors[7, b]); nb_mz = Int(neighbors[8, b])
+        nb_xr = Int(neighbors[1, b]); nb_xl = Int(neighbors[2, b])
+
+        s2_x = FT(2) * grid.dx_inv
+        s2_vx = FT(2) * grid.dv_inv[1]
+        s2_vy = FT(2) * grid.dv_inv[2]
+        s2_vz = FT(2) * grid.dv_inv[3]
+
+        for α in 1:P
+            ex = FT(Ex[α, ix]); ey = FT(Ey[α, ix]); ez = FT(Ez[α, ix])
+            by = FT(By[α, ix]); bz = FT(Bz[α, ix])
+            for δ in 1:P
+                vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * half)
+                for γ in 1:P
+                    vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * half)
+                    ax = qm * @_fma(ex + vy * bz - vz * by)
+                    for β in 1:P
+                        vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * half)
+                        ay = qm * @_fma(ey + vz * bx - vx * bz)
+                        az = qm * @_fma(ez + vx * by - vy * bx)
+
+                        Lvx = zero(FT)
+                        Lvy = zero(FT)
+                        Lvz = zero(FT)
+                        Lx = zero(FT)
+                        @_fma for m in 1:P
+                            Lvx += Dw[β, m] * ax * f_src[m, γ, δ, α, b]
+                            Lvy += Dw[γ, m] * ay * f_src[β, m, δ, α, b]
+                            Lvz += Dw[δ, m] * az * f_src[β, γ, m, α, b]
+                            Lx += Dw[α, m] * vx * f_src[β, γ, δ, m, b]
+                        end
+
+                        f_cur = f_src[β, γ, δ, α, b]
+                        if β == P
+                            fp = nb_px == 0 ? zero(FT) : f_src[1, γ, δ, α, nb_px]
+                            Lvx = @_fma(Lvx + upwind_flux(ax, f_cur, fp) * winv[P])
+                        elseif β == 1
+                            fm = nb_mx == 0 ? zero(FT) : f_src[P, γ, δ, α, nb_mx]
+                            Lvx = @_fma(Lvx - upwind_flux(ax, fm, f_cur) * winv[1])
+                        end
+
+                        if γ == P
+                            fp = nb_py == 0 ? zero(FT) : f_src[β, 1, δ, α, nb_py]
+                            Lvy = @_fma(Lvy + upwind_flux(ay, f_cur, fp) * winv[P])
+                        elseif γ == 1
+                            fm = nb_my == 0 ? zero(FT) : f_src[β, P, δ, α, nb_my]
+                            Lvy = @_fma(Lvy - upwind_flux(ay, fm, f_cur) * winv[1])
+                        end
+
+                        if δ == P
+                            fp = nb_pz == 0 ? zero(FT) : f_src[β, γ, 1, α, nb_pz]
+                            Lvz = @_fma(Lvz + upwind_flux(az, f_cur, fp) * winv[P])
+                        elseif δ == 1
+                            fm = nb_mz == 0 ? zero(FT) : f_src[β, γ, P, α, nb_mz]
+                            Lvz = @_fma(Lvz - upwind_flux(az, fm, f_cur) * winv[1])
+                        end
+
+                        if α == P
+                            fp = nb_xr == 0 ? f_bc_right[β, γ, δ, b] : f_src[β, γ, δ, 1, nb_xr]
+                            Lx = @_fma(Lx + upwind_flux(vx, f_cur, fp) * winv[P])
+                        elseif α == 1
+                            fm = nb_xl == 0 ? f_bc_left[β, γ, δ, b] : f_src[β, γ, δ, P, nb_xl]
+                            Lx = @_fma(Lx - upwind_flux(vx, fm, f_cur) * winv[1])
+                        end
+
+                        val_rhs = -@_fma(s2_x * Lx + s2_vx * Lvx + s2_vy * Lvy + s2_vz * Lvz)
+                        dest[β, γ, δ, α, b] = @_fma(c_base * f_base[β, γ, δ, α, b] + c_src * f_cur + c_dt * val_rhs)
+                    end
+                end
+            end
+        end
+    end
+    return nothing
+end
 
 # Degree-specialized LTS subset-stage kernel.  The launch geometry is a compile-time
 # constant, so the degree has to be substituted at parse time.
@@ -256,6 +370,20 @@ function vlasov_dg_stage_update_subset!(
     dest === f_src && throw(ArgumentError("fused stage update cannot run in place: `dest` and `f_src` must be distinct arrays"))
     n_sub = length(subset_indices)
     n_sub == 0 && return nothing
+    if dest isa Array && !_FORCE_KA_CPU[]
+        c_b = FT(c_base); c_s = FT(c_src); c_d = FT(c_dt)
+        Ex_a = fields.Ex; Ey_a = fields.Ey; Ez_a = fields.Ez
+        By_a = fields.By; Bz_a = fields.Bz
+        bc_coords = pool.block_coords; nbrs = pool.neighbors
+        fbl = pool.f_bc_left; fbr = pool.f_bc_right
+        @_cpu_batch for idx in 1:n_sub
+            @inbounds _cpu_vlasov_subset_block_1d!(
+                Int(subset_indices[idx]), dest, f_src, f_base, c_b, c_s, c_d,
+                Ex_a, Ey_a, Ez_a, By_a, Bz_a, bc_coords, nbrs, fbl, fbr, basis, grid
+            )
+        end
+        return nothing
+    end
     backend = get_backend(pool.f)
     kernel! = $(kname)(backend, ($P, $P, $P, $P))
     kernel!(
@@ -275,6 +403,56 @@ end
 @_vlasov_subset_kernels 5
 
 const vlasov_dg_stage_subset_kernel! = vlasov_dg_stage_subset_kernel_4
+
+@noinline _throw_lts_rhs_missing() = throw(ArgumentError("LTS needs `pool.rhs` as a staging register; build the pool with `low_storage = false`"))
+
+function _copy_blocks!(dst::Array{FT, 5}, src::Array{FT, 5}, blocks::AbstractVector{<:Integer}) where {FT}
+    nb = length(blocks)
+    nb == 0 && return nothing
+    length(src) == 0 && _throw_lts_rhs_missing()
+    n1, n2, n3, n4, _ = size(dst)
+    @_cpu_batch for idx in 1:nb
+        @inbounds begin
+            blk = Int(blocks[idx])
+            for i4 in 1:n4, i3 in 1:n3, i2 in 1:n2, i1 in 1:n1
+                dst[i1, i2, i3, i4, blk] = src[i1, i2, i3, i4, blk]
+            end
+        end
+    end
+    return nothing
+end
+
+function _copy_blocks!(dst::Array{FT, 6}, src::Array{FT, 6}, blocks::AbstractVector{<:Integer}) where {FT}
+    nb = length(blocks)
+    nb == 0 && return nothing
+    length(src) == 0 && _throw_lts_rhs_missing()
+    n1, n2, n3, n4, n5, _ = size(dst)
+    @_cpu_batch for idx in 1:nb
+        @inbounds begin
+            blk = Int(blocks[idx])
+            for i5 in 1:n5, i4 in 1:n4, i3 in 1:n3, i2 in 1:n2, i1 in 1:n1
+                dst[i1, i2, i3, i4, i5, blk] = src[i1, i2, i3, i4, i5, blk]
+            end
+        end
+    end
+    return nothing
+end
+
+function _copy_blocks!(dst::Array{FT, 7}, src::Array{FT, 7}, blocks::AbstractVector{<:Integer}) where {FT}
+    nb = length(blocks)
+    nb == 0 && return nothing
+    length(src) == 0 && _throw_lts_rhs_missing()
+    n1, n2, n3, n4, n5, n6, _ = size(dst)
+    @_cpu_batch for idx in 1:nb
+        @inbounds begin
+            blk = Int(blocks[idx])
+            for i6 in 1:n6, i5 in 1:n5, i4 in 1:n4, i3 in 1:n3, i2 in 1:n2, i1 in 1:n1
+                dst[i1, i2, i3, i4, i5, i6, blk] = src[i1, i2, i3, i4, i5, i6, blk]
+            end
+        end
+    end
+    return nothing
+end
 
 @inline function _copy_blocks!(dst, src, blocks)
     isempty(blocks) && return nothing
@@ -304,34 +482,80 @@ end
 # before that used dt/2 then dt in the two tail stages, advancing the tail by (3/4) dt.
 _no_refresh(_) = nothing
 
-function _lts_step!(update!, pool, fields, basis, grid, shells, Δt::FT; refresh! = _no_refresh) where {FT}
+function _lts_step!(update!::U, pool, fields, basis, grid, shells, Δt::FT, refresh!::R = _no_refresh) where {U, FT, R}
     f, f0, r = pool.f, pool.f0, pool.rhs
     tail, core = shells.tail_blocks, shells.core_blocks
     h = Δt / 2
-    copyto!(f0, f)
-    up!(dest, src, base, cb, cs, cdt, blocks) =
-        update!(dest, src, base, FT(cb), FT(cs), cdt, blocks, pool, fields, basis, grid)
+    _copy_active!(f0, f, size(f, ndims(f)))
 
     # Core predictor at t + dt (E from fⁿ), and the core midpoint for the tail.
-    up!(r, f0, f0, 1, 0, Δt, core)                      # r[core] = fc
-    _mid_blocks!(f, f0, r, core)                         # f[core] = (fⁿ + fc)/2
+    update!(r, f0, f0, one(FT), zero(FT), Δt, core, pool, fields, basis, grid)            # r[core] = fc
+    _mid_blocks!(f, f0, r, core)                                                           # f[core] = (fⁿ + fc)/2
 
     # Tail, first Heun step: t -> t + h.
-    up!(f, f0, f0, 1, 0, h, tail)                        # f = (tail predictor, core midpoint)
+    update!(f, f0, f0, one(FT), zero(FT), h, tail, pool, fields, basis, grid)              # f = (tail predictor, core midpoint)
     refresh!(f)
-    up!(r, f, f0, 0.5, 0.5, 0.5 * h, tail)               # r[tail] = tail(t + h)
-    _copy_blocks!(f, r, tail)                            # f = (tail(t + h), core midpoint)
+    update!(r, f, f0, FT(0.5), FT(0.5), FT(0.5) * h, tail, pool, fields, basis, grid)      # r[tail] = tail(t + h)
+    _copy_blocks!(f, r, tail)                                                              # f = (tail(t + h), core midpoint)
 
     # Tail, second Heun step: t + h -> t + dt.
     refresh!(f)
-    up!(r, f, f, 0, 1, h, tail)                          # r = (tail predictor, fc)
+    update!(r, f, f, zero(FT), one(FT), h, tail, pool, fields, basis, grid)                # r = (tail predictor, fc)
     refresh!(r)
-    up!(f, r, f, 0.5, 0.5, 0.5 * h, tail)                # f[tail] = tail(t + dt)
+    update!(f, r, f, FT(0.5), FT(0.5), FT(0.5) * h, tail, pool, fields, basis, grid)       # f[tail] = tail(t + dt)
 
     # Core corrector, seeing the final tail.
-    _copy_blocks!(r, f, tail)                            # r = (tail(t + dt), fc)
+    _copy_blocks!(r, f, tail)                                                              # r = (tail(t + dt), fc)
     refresh!(r)
-    up!(f, r, f0, 0.5, 0.5, 0.5 * Δt, core)              # f[core] = core(t + dt)
+    update!(f, r, f0, FT(0.5), FT(0.5), FT(0.5) * Δt, core, pool, fields, basis, grid)     # f[core] = core(t + dt)
+    return nothing
+end
+
+function _mid_blocks!(dst::Array{FT, 5}, a::Array{FT, 5}, b_arr::Array{FT, 5}, blocks::AbstractVector{<:Integer}) where {FT}
+    nb = length(blocks)
+    nb == 0 && return nothing
+    n1, n2, n3, n4, _ = size(dst)
+    half = FT(0.5)
+    @_cpu_batch for idx in 1:nb
+        @inbounds begin
+            blk = Int(blocks[idx])
+            for i4 in 1:n4, i3 in 1:n3, i2 in 1:n2, i1 in 1:n1
+                dst[i1, i2, i3, i4, blk] = half * (a[i1, i2, i3, i4, blk] + b_arr[i1, i2, i3, i4, blk])
+            end
+        end
+    end
+    return nothing
+end
+
+function _mid_blocks!(dst::Array{FT, 6}, a::Array{FT, 6}, b_arr::Array{FT, 6}, blocks::AbstractVector{<:Integer}) where {FT}
+    nb = length(blocks)
+    nb == 0 && return nothing
+    n1, n2, n3, n4, n5, _ = size(dst)
+    half = FT(0.5)
+    @_cpu_batch for idx in 1:nb
+        @inbounds begin
+            blk = Int(blocks[idx])
+            for i5 in 1:n5, i4 in 1:n4, i3 in 1:n3, i2 in 1:n2, i1 in 1:n1
+                dst[i1, i2, i3, i4, i5, blk] = half * (a[i1, i2, i3, i4, i5, blk] + b_arr[i1, i2, i3, i4, i5, blk])
+            end
+        end
+    end
+    return nothing
+end
+
+function _mid_blocks!(dst::Array{FT, 7}, a::Array{FT, 7}, b_arr::Array{FT, 7}, blocks::AbstractVector{<:Integer}) where {FT}
+    nb = length(blocks)
+    nb == 0 && return nothing
+    n1, n2, n3, n4, n5, n6, _ = size(dst)
+    half = FT(0.5)
+    @_cpu_batch for idx in 1:nb
+        @inbounds begin
+            blk = Int(blocks[idx])
+            for i6 in 1:n6, i5 in 1:n5, i4 in 1:n4, i3 in 1:n3, i2 in 1:n2, i1 in 1:n1
+                dst[i1, i2, i3, i4, i5, i6, blk] = half * (a[i1, i2, i3, i4, i5, i6, blk] + b_arr[i1, i2, i3, i4, i5, i6, blk])
+            end
+        end
+    end
     return nothing
 end
 
@@ -370,11 +594,17 @@ subcycled field solver (field half step, LTS Vlasov step with E re-evaluated fro
 moments of every stage's state, field half step).  Second order in `dt`.
 """
 
+struct _LtsRefreshE{H, M}
+    h::H
+    moments!::M
+end
+@inline (r::_LtsRefreshE)(arr) = _hs_refresh_E!(r.h, r.moments!, arr)
+
 # The Vlasov flow of the LTS hybrid step (see `_strang_hybrid_step!`).
 function _hs_vlasov_flow!(::Val{:lts}, hs, moments!, Δt)
     h = only(hs)
     update! = h.pool isa PhaseSpacePool1D3V ? vlasov_dg_stage_update_subset! : vlasov_dg_stage_update_subset_2d!
-    _lts_step!(update!, h.pool, h.fields, h.basis, h.grid, h.o.shells, Δt; refresh! = arr -> _hs_refresh_E!(h, moments!, arr))
+    _lts_step!(update!, h.pool, h.fields, h.basis, h.grid, h.o.shells, Δt, _LtsRefreshE(h, moments!))
     return nothing
 end
 function lts_hybrid_step_1d!(
@@ -387,16 +617,135 @@ function lts_hybrid_step_1d!(
         dt::Real,
         n_sub::Int = 5,
         Te::Real = 0.0,
-        eta::Real = 0.0
+        eta::Real = 0.0,
+        work::Union{Nothing, StepWorkspace} = nothing
     ) where {FT}
     o = (;
         n_sub, Te, electron_model = :isothermal, electron_mass = 0.0, eta, n_floor = 1.0e-4,
-        use_limiter = false, periodic = true, bc = nothing, timer = nothing, work = nothing, shells,
+        use_limiter = false, periodic = true, bc = nothing, timer = nothing, work = work, shells,
     )
     return _strang_hybrid_step!(Val(:lts), pool, fields, basis, grid, mgr.n_active, dt, o)
 end
 
 # --- Subsection: 2D3V Multi-Rate Subset Stage Update Kernels ---
+
+@inline function _cpu_vlasov_subset_block_2d!(
+        b::Int,
+        dest::AbstractArray{FT, 6},
+        f_src::AbstractArray{FT, 6},
+        f_base::AbstractArray{FT, 6},
+        c_base::FT,
+        c_src::FT,
+        c_dt::FT,
+        Ex, Ey, Ez, Bx, By, Bz,
+        block_coords,
+        neighbors,
+        basis::GLLBasis{P, FT},
+        grid::PhaseGrid2D3V{FT}
+    ) where {P, FT}
+    @inbounds begin
+        ix = Int(block_coords[1, b])
+        iy = Int(block_coords[2, b])
+        ivx = Int(block_coords[3, b])
+        ivy = Int(block_coords[4, b])
+        ivz = Int(block_coords[5, b])
+
+        ξ = basis.ξ
+        Dw = basis.D_weak
+        winv = basis.w_inv
+        half = FT(0.5)
+        qm = grid.qm
+
+        nb_px = Int(neighbors[5, b]); nb_mx = Int(neighbors[6, b])
+        nb_py = Int(neighbors[7, b]); nb_my = Int(neighbors[8, b])
+        nb_pz = Int(neighbors[9, b]); nb_mz = Int(neighbors[10, b])
+        nb_xr = Int(neighbors[1, b]); nb_xl = Int(neighbors[2, b])
+        nb_yr = Int(neighbors[3, b]); nb_yl = Int(neighbors[4, b])
+
+        s2_x = FT(2) * grid.dx_inv
+        s2_y = FT(2) * grid.dy_inv
+        s2_vx = FT(2) * grid.dv_inv[1]
+        s2_vy = FT(2) * grid.dv_inv[2]
+        s2_vz = FT(2) * grid.dv_inv[3]
+
+        for ay in 1:P, ax in 1:P
+            ex = FT(Ex[ax, ay, ix, iy]); ey = FT(Ey[ax, ay, ix, iy]); ez = FT(Ez[ax, ay, ix, iy])
+            bx = FT(Bx[ax, ay, ix, iy]); by = FT(By[ax, ay, ix, iy]); bz = FT(Bz[ax, ay, ix, iy])
+            for δ in 1:P
+                vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * half)
+                for γ in 1:P
+                    vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * half)
+                    ax_acc = qm * @_fma(ex + vy * bz - vz * by)
+                    for β in 1:P
+                        vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * half)
+                        ay_acc = qm * @_fma(ey + vz * bx - vx * bz)
+                        az_acc = qm * @_fma(ez + vx * by - vy * bx)
+
+                        Lx = zero(FT); Ly = zero(FT)
+                        Lvx = zero(FT); Lvy = zero(FT); Lvz = zero(FT)
+                        @_fma for m in 1:P
+                            Lx += Dw[ax, m] * f_src[β, γ, δ, m, ay, b]
+                            Lvx += Dw[β, m] * f_src[m, γ, δ, ax, ay, b]
+                            Lvy += Dw[γ, m] * f_src[β, m, δ, ax, ay, b]
+                            Lvz += Dw[δ, m] * f_src[β, γ, m, ax, ay, b]
+                            Ly += Dw[ay, m] * f_src[β, γ, δ, ax, m, b]
+                        end
+                        Lx *= vx
+                        Lvx *= ax_acc
+                        Lvy *= ay_acc
+                        Lvz *= az_acc
+                        Ly *= vy
+
+                        f_cur = f_src[β, γ, δ, ax, ay, b]
+                        if β == P
+                            fp = nb_px == 0 ? zero(FT) : f_src[1, γ, δ, ax, ay, nb_px]
+                            Lvx = @_fma(Lvx + upwind_flux(ax_acc, f_cur, fp) * winv[P])
+                        elseif β == 1
+                            fm = nb_mx == 0 ? zero(FT) : f_src[P, γ, δ, ax, ay, nb_mx]
+                            Lvx = @_fma(Lvx - upwind_flux(ax_acc, fm, f_cur) * winv[1])
+                        end
+
+                        if γ == P
+                            fp = nb_py == 0 ? zero(FT) : f_src[β, 1, δ, ax, ay, nb_py]
+                            Lvy = @_fma(Lvy + upwind_flux(ay_acc, f_cur, fp) * winv[P])
+                        elseif γ == 1
+                            fm = nb_my == 0 ? zero(FT) : f_src[β, P, δ, ax, ay, nb_my]
+                            Lvy = @_fma(Lvy - upwind_flux(ay_acc, fm, f_cur) * winv[1])
+                        end
+
+                        if δ == P
+                            fp = nb_pz == 0 ? zero(FT) : f_src[β, γ, 1, ax, ay, nb_pz]
+                            Lvz = @_fma(Lvz + upwind_flux(az_acc, f_cur, fp) * winv[P])
+                        elseif δ == 1
+                            fm = nb_mz == 0 ? zero(FT) : f_src[β, γ, P, ax, ay, nb_mz]
+                            Lvz = @_fma(Lvz - upwind_flux(az_acc, fm, f_cur) * winv[1])
+                        end
+
+                        if ax == P
+                            fp = nb_xr == 0 ? zero(FT) : f_src[β, γ, δ, 1, ay, nb_xr]
+                            Lx = @_fma(Lx + upwind_flux(vx, f_cur, fp) * winv[P])
+                        elseif ax == 1
+                            fm = nb_xl == 0 ? zero(FT) : f_src[β, γ, δ, P, ay, nb_xl]
+                            Lx = @_fma(Lx - upwind_flux(vx, fm, f_cur) * winv[1])
+                        end
+
+                        if ay == P
+                            fp = nb_yr == 0 ? zero(FT) : f_src[β, γ, δ, ax, 1, nb_yr]
+                            Ly = @_fma(Ly + upwind_flux(vy, f_cur, fp) * winv[P])
+                        elseif ay == 1
+                            fm = nb_yl == 0 ? zero(FT) : f_src[β, γ, δ, ax, P, nb_yl]
+                            Ly = @_fma(Ly - upwind_flux(vy, fm, f_cur) * winv[1])
+                        end
+
+                        val_rhs = -@_fma(s2_x * Lx + s2_y * Ly + s2_vx * Lvx + s2_vy * Lvy + s2_vz * Lvz)
+                        dest[β, γ, δ, ax, ay, b] = @_fma(c_base * f_base[β, γ, δ, ax, ay, b] + c_src * f_cur + c_dt * val_rhs)
+                    end
+                end
+            end
+        end
+    end
+    return nothing
+end
 
 # Degree-specialized 2D LTS subset-stage kernel.  The launch geometry is a
 # compile-time constant, so the degree has to be substituted at parse time.
@@ -556,6 +905,19 @@ function vlasov_dg_stage_update_subset_2d!(
     dest === f_src && throw(ArgumentError("fused stage update cannot run in place: `dest` and `f_src` must be distinct arrays"))
     n_sub = length(subset_indices)
     n_sub == 0 && return nothing
+    if dest isa Array && !_FORCE_KA_CPU[]
+        c_b = FT(c_base); c_s = FT(c_src); c_d = FT(c_dt)
+        Ex_a = fields.Ex; Ey_a = fields.Ey; Ez_a = fields.Ez
+        Bx_a = fields.Bx; By_a = fields.By; Bz_a = fields.Bz
+        bc_coords = pool.block_coords; nbrs = pool.neighbors
+        @_cpu_batch for idx in 1:n_sub
+            @inbounds _cpu_vlasov_subset_block_2d!(
+                Int(subset_indices[idx]), dest, f_src, f_base, c_b, c_s, c_d,
+                Ex_a, Ey_a, Ez_a, Bx_a, By_a, Bz_a, bc_coords, nbrs, basis, grid
+            )
+        end
+        return nothing
+    end
     backend = get_backend(pool.f)
     kernel! = $(kname)(backend, ($P, $P, $P, $P))
     kernel!(
@@ -613,15 +975,98 @@ function lts_hybrid_step_2d!(
         n_sub::Int = 5,
         Te::Real = 0.0,
         eta::Real = 0.0,
-        periodic::Bool = true
+        periodic::Bool = true,
+        work::Union{Nothing, StepWorkspace} = nothing
     ) where {FT}
     o = (;
         n_sub, Te, electron_model = :isothermal, electron_mass = 0.0, eta, n_floor = 1.0e-4,
         use_limiter = false, periodic, B0x = nothing, B0y = nothing, B0z = nothing,
         obstacle = nothing, bcs = nothing, halo_begin = nothing, halo_wait = nothing,
-        timer = nothing, work = nothing, shells,
+        timer = nothing, work = work, shells,
     )
     return _strang_hybrid_step!(Val(:lts), pool, fields, basis, grid, mgr.n_active, dt, o)
+end
+
+@inline function _cpu_boris_block_1d!(
+        b::Int,
+        dest::AbstractArray{FT, 5},
+        src::AbstractArray{FT, 5},
+        By, Bz,
+        block_coords,
+        basis::GLLBasis{P, FT},
+        grid::PhaseGrid1D3V{FT},
+        dt::FT,
+        Nx::Int,
+        nvx::Int,
+        nvy::Int,
+        nvz::Int
+    ) where {P, FT}
+    @inbounds begin
+        ix = Int(block_coords[1, b])
+        ivx = Int(block_coords[2, b])
+        ivy = Int(block_coords[3, b])
+        ivz = Int(block_coords[4, b])
+        ξ = basis.ξ
+        half = FT(0.5)
+        bx = grid.Bx
+
+        for α in 1:P
+            by = FT(By[α, ix])
+            bz = FT(Bz[α, ix])
+            B_mag = sqrt(bx * bx + by * by + bz * bz)
+            if B_mag > eps(FT)
+                b_hat = SVector{3, FT}(bx / B_mag, by / B_mag, bz / B_mag)
+                θ = -grid.qm * B_mag * dt
+                for δ in 1:P
+                    vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * half)
+                    for γ in 1:P
+                        vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * half)
+                        for β in 1:P
+                            vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * half)
+                            v_orig = rodrigues_rotate(SVector{3, FT}(vx, vy, vz), b_hat, -θ)
+
+                            vx_orig = clamp(v_orig[1], grid.vmin[1], grid.vmin[1] + grid.dv[1] * nvx)
+                            vy_orig = clamp(v_orig[2], grid.vmin[2], grid.vmin[2] + grid.dv[2] * nvy)
+                            vz_orig = clamp(v_orig[3], grid.vmin[3], grid.vmin[3] + grid.dv[3] * nvz)
+
+                            ivx_p = clamp(floor(Int, (vx_orig - grid.vmin[1]) * grid.dv_inv[1]) + 1, 1, nvx)
+                            ivy_p = clamp(floor(Int, (vy_orig - grid.vmin[2]) * grid.dv_inv[2]) + 1, 1, nvy)
+                            ivz_p = clamp(floor(Int, (vz_orig - grid.vmin[3]) * grid.dv_inv[3]) + 1, 1, nvz)
+
+                            b_orig = _lookup_block_1d(block_coords, Nx, nvx, nvy, ix, ivx_p, ivy_p, ivz_p)
+
+                            xi_x = clamp(FT(2) * (vx_orig - (grid.vmin[1] + grid.dv[1] * FT(ivx_p - 1))) * grid.dv_inv[1] - one(FT), -one(FT), one(FT))
+                            xi_y = clamp(FT(2) * (vy_orig - (grid.vmin[2] + grid.dv[2] * FT(ivy_p - 1))) * grid.dv_inv[2] - one(FT), -one(FT), one(FT))
+                            xi_z = clamp(FT(2) * (vz_orig - (grid.vmin[3] + grid.dv[3] * FT(ivz_p - 1))) * grid.dv_inv[3] - one(FT), -one(FT), one(FT))
+
+                            Lx = lagrange4(ξ, xi_x)
+                            Ly = lagrange4(ξ, xi_y)
+                            Lz = lagrange4(ξ, xi_z)
+
+                            f_interp = zero(FT)
+                            if b_orig != 0
+                                for d in 1:P
+                                    w_z = Lz[d]
+                                    for g in 1:P
+                                        w_yz = Ly[g] * w_z
+                                        @_fma for b_idx in 1:P
+                                            f_interp += Lx[b_idx] * w_yz * src[b_idx, g, d, α, b_orig]
+                                        end
+                                    end
+                                end
+                            end
+                            dest[β, γ, δ, α, b] = f_interp
+                        end
+                    end
+                end
+            else
+                for δ in 1:P, γ in 1:P, β in 1:P
+                    dest[β, γ, δ, α, b] = src[β, γ, δ, α, b]
+                end
+            end
+        end
+    end
+    return nothing
 end
 
 # --- Subsection: Exact Boris Rotational Operator Splitting ---
@@ -858,17 +1303,31 @@ end
                 basis::GLLBasis{$P, FT}, grid::PhaseGrid1D3V{FT},
                 mgr::BlockManager, dt::Real
             ) where {FT}
-            backend = get_backend(dest)
+            n_act = mgr.n_active
+            n_act == 0 && return nothing
             Nx = size(fields.By, 2)
             nvx = round(Int, (abs(grid.vmin[1]) * 2) * grid.dv_inv[1])
             nvy = round(Int, (abs(grid.vmin[2]) * 2) * grid.dv_inv[2])
             nvz = round(Int, (abs(grid.vmin[3]) * 2) * grid.dv_inv[3])
 
+            if dest isa Array && !_FORCE_KA_CPU[]
+                dt_ft = FT(dt)
+                By_a = fields.By; Bz_a = fields.Bz
+                bc_coords = pool.block_coords
+                @_cpu_batch for b in 1:n_act
+                    @inbounds _cpu_boris_block_1d!(
+                        b, dest, src, By_a, Bz_a, bc_coords, basis, grid, dt_ft, Nx, nvx, nvy, nvz
+                    )
+                end
+                return nothing
+            end
+
+            backend = get_backend(dest)
             kernel! = $(kname)(backend, ($P, $P, $P, $P))
             kernel!(
                 dest, src, fields.By, fields.Bz, pool.block_coords,
                 basis, grid, FT(dt), Nx, nvx, nvy, nvz;
-                ndrange = ($P, $P, $P, $P * mgr.n_active)
+                ndrange = ($P, $P, $P, $P * n_act)
             )
             KernelAbstractions.synchronize(backend)
             return nothing
@@ -882,6 +1341,97 @@ end
 @_boris_1d_kernels 5
 
 const boris_rotation_kernel_1d! = boris_rotation_kernel_1d_4
+
+@inline function _cpu_vlasov_es_block_1d!(
+        b::Int,
+        dest::AbstractArray{FT, 5},
+        f_src::AbstractArray{FT, 5},
+        f_base::AbstractArray{FT, 5},
+        c_base::FT,
+        c_src::FT,
+        c_dt::FT,
+        Ex, Ey, Ez,
+        block_coords,
+        neighbors,
+        f_bc_left,
+        f_bc_right,
+        basis::GLLBasis{P, FT},
+        grid::PhaseGrid1D3V{FT}
+    ) where {P, FT}
+    @inbounds begin
+        ix = Int(block_coords[1, b])
+        ivx = Int(block_coords[2, b])
+        ξ = basis.ξ
+        Dw = basis.D_weak
+        winv = basis.w_inv
+        half = FT(0.5)
+        qm = grid.qm
+
+        nb_px = Int(neighbors[3, b]); nb_mx = Int(neighbors[4, b])
+        nb_py = Int(neighbors[5, b]); nb_my = Int(neighbors[6, b])
+        nb_pz = Int(neighbors[7, b]); nb_mz = Int(neighbors[8, b])
+        nb_xr = Int(neighbors[1, b]); nb_xl = Int(neighbors[2, b])
+
+        s2_x = FT(2) * grid.dx_inv
+        s2_vx = FT(2) * grid.dv_inv[1]
+        s2_vy = FT(2) * grid.dv_inv[2]
+        s2_vz = FT(2) * grid.dv_inv[3]
+
+        for α in 1:P
+            ax = qm * FT(Ex[α, ix])
+            ay = qm * FT(Ey[α, ix])
+            az = qm * FT(Ez[α, ix])
+            for δ in 1:P, γ in 1:P, β in 1:P
+                vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * half)
+
+                Lvx = zero(FT); Lvy = zero(FT); Lvz = zero(FT); Lx = zero(FT)
+                @_fma for m in 1:P
+                    Lvx += Dw[β, m] * ax * f_src[m, γ, δ, α, b]
+                    Lvy += Dw[γ, m] * ay * f_src[β, m, δ, α, b]
+                    Lvz += Dw[δ, m] * az * f_src[β, γ, m, α, b]
+                    Lx += Dw[α, m] * vx * f_src[β, γ, δ, m, b]
+                end
+
+                f_cur = f_src[β, γ, δ, α, b]
+                if β == P
+                    fp = nb_px == 0 ? zero(FT) : f_src[1, γ, δ, α, nb_px]
+                    Lvx = @_fma(Lvx + upwind_flux(ax, f_cur, fp) * winv[P])
+                elseif β == 1
+                    fm = nb_mx == 0 ? zero(FT) : f_src[P, γ, δ, α, nb_mx]
+                    Lvx = @_fma(Lvx - upwind_flux(ax, fm, f_cur) * winv[1])
+                end
+
+                if γ == P
+                    fp = nb_py == 0 ? zero(FT) : f_src[β, 1, δ, α, nb_py]
+                    Lvy = @_fma(Lvy + upwind_flux(ay, f_cur, fp) * winv[P])
+                elseif γ == 1
+                    fm = nb_my == 0 ? zero(FT) : f_src[β, P, δ, α, nb_my]
+                    Lvy = @_fma(Lvy - upwind_flux(ay, fm, f_cur) * winv[1])
+                end
+
+                if δ == P
+                    fp = nb_pz == 0 ? zero(FT) : f_src[β, γ, 1, α, nb_pz]
+                    Lvz = @_fma(Lvz + upwind_flux(az, f_cur, fp) * winv[P])
+                elseif δ == 1
+                    fm = nb_mz == 0 ? zero(FT) : f_src[β, γ, P, α, nb_mz]
+                    Lvz = @_fma(Lvz - upwind_flux(az, fm, f_cur) * winv[1])
+                end
+
+                if α == P
+                    fp = nb_xr == 0 ? f_bc_right[β, γ, δ, b] : f_src[β, γ, δ, 1, nb_xr]
+                    Lx = @_fma(Lx + upwind_flux(vx, f_cur, fp) * winv[P])
+                elseif α == 1
+                    fm = nb_xl == 0 ? f_bc_left[β, γ, δ, b] : f_src[β, γ, δ, P, nb_xl]
+                    Lx = @_fma(Lx - upwind_flux(vx, fm, f_cur) * winv[1])
+                end
+
+                val_rhs = -@_fma(s2_x * Lx + s2_vx * Lvx + s2_vy * Lvy + s2_vz * Lvz)
+                dest[β, γ, δ, α, b] = @_fma(c_base * f_base[β, γ, δ, α, b] + c_src * f_cur + c_dt * val_rhs)
+            end
+        end
+    end
+    return nothing
+end
 
 # Degree-specialized electrostatic-advection kernel.  The launch geometry is a
 # compile-time constant, so the degree has to be substituted at parse time.
@@ -1013,6 +1563,20 @@ function vlasov_dg_advection_es_stage_update!(
         pool::PhaseSpacePool1D3V, fields::HybridFields1D,
         basis::GLLBasis{$P, FT}, grid::PhaseGrid1D3V{FT}, n_active::Int
     ) where {FT}
+    n_active == 0 && return nothing
+    if dest isa Array && !_FORCE_KA_CPU[]
+        c_b = FT(c_base); c_s = FT(c_src); c_d = FT(c_dt)
+        Ex_a = fields.Ex; Ey_a = fields.Ey; Ez_a = fields.Ez
+        bc_coords = pool.block_coords; nbrs = pool.neighbors
+        fbl = pool.f_bc_left; fbr = pool.f_bc_right
+        @_cpu_batch for b in 1:n_active
+            @inbounds _cpu_vlasov_es_block_1d!(
+                b, dest, f_src, f_base, c_b, c_s, c_d,
+                Ex_a, Ey_a, Ez_a, bc_coords, nbrs, fbl, fbr, basis, grid
+            )
+        end
+        return nothing
+    end
     backend = get_backend(pool.f)
     kernel! = $(kname)(backend, ($P, $P, $P, $P))
     kernel!(
@@ -1047,29 +1611,114 @@ function boris_strang_step_1d!(
         basis::GLLBasis,
         grid::PhaseGrid1D3V{FT},
         mgr::BlockManager;
-        dt::Real
+        dt::Real,
+        work::Union{Nothing, StepWorkspace} = nothing
     ) where {FT}
     Δt = FT(dt)
     n_act = mgr.n_active
 
     # 1. Half-step Advection + ES
-    copyto!(pool.f0, pool.f)
+    _copy_active!(pool.f0, pool.f, n_act)
     vlasov_dg_advection_es_stage_update!(
         pool.f, pool.f0, pool.f0, one(FT), zero(FT), FT(0.5) * Δt,
         pool, fields, basis, grid, n_act
     )
 
     # 2. Full-step Exact Boris Velocity Rotation
-    copyto!(pool.f0, pool.f)
+    _copy_active!(pool.f0, pool.f, n_act)
     boris_rotation_step_1d!(pool.f, pool.f0, pool, fields, basis, grid, mgr, Δt)
 
     # 3. Half-step Advection + ES
-    copyto!(pool.f0, pool.f)
+    _copy_active!(pool.f0, pool.f, n_act)
     vlasov_dg_advection_es_stage_update!(
         pool.f, pool.f0, pool.f0, one(FT), zero(FT), FT(0.5) * Δt,
         pool, fields, basis, grid, n_act
     )
 
+    return nothing
+end
+
+@inline function _cpu_boris_block_2d!(
+        b::Int,
+        dest::AbstractArray{FT, 6},
+        src::AbstractArray{FT, 6},
+        Bx, By, Bz,
+        block_coords,
+        basis::GLLBasis{P, FT},
+        grid::PhaseGrid2D3V{FT},
+        dt::FT,
+        Nx::Int,
+        Ny::Int,
+        nvx::Int,
+        nvy::Int,
+        nvz::Int
+    ) where {P, FT}
+    @inbounds begin
+        ix = Int(block_coords[1, b])
+        iy = Int(block_coords[2, b])
+        ivx = Int(block_coords[3, b])
+        ivy = Int(block_coords[4, b])
+        ivz = Int(block_coords[5, b])
+        ξ = basis.ξ
+        half = FT(0.5)
+
+        for α_y in 1:P, α_x in 1:P
+            bx = FT(Bx[α_x, α_y, ix, iy])
+            by = FT(By[α_x, α_y, ix, iy])
+            bz = FT(Bz[α_x, α_y, ix, iy])
+            B_mag = sqrt(bx * bx + by * by + bz * bz)
+            if B_mag > eps(FT)
+                b_hat = SVector{3, FT}(bx / B_mag, by / B_mag, bz / B_mag)
+                θ = -grid.qm * B_mag * dt
+                for δ in 1:P
+                    vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * half)
+                    for γ in 1:P
+                        vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * half)
+                        for β in 1:P
+                            vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * half)
+                            v_orig = rodrigues_rotate(SVector{3, FT}(vx, vy, vz), b_hat, -θ)
+
+                            vx_orig = clamp(v_orig[1], grid.vmin[1], grid.vmin[1] + grid.dv[1] * nvx)
+                            vy_orig = clamp(v_orig[2], grid.vmin[2], grid.vmin[2] + grid.dv[2] * nvy)
+                            vz_orig = clamp(v_orig[3], grid.vmin[3], grid.vmin[3] + grid.dv[3] * nvz)
+
+                            ivx_p = clamp(floor(Int, (vx_orig - grid.vmin[1]) * grid.dv_inv[1]) + 1, 1, nvx)
+                            ivy_p = clamp(floor(Int, (vy_orig - grid.vmin[2]) * grid.dv_inv[2]) + 1, 1, nvy)
+                            ivz_p = clamp(floor(Int, (vz_orig - grid.vmin[3]) * grid.dv_inv[3]) + 1, 1, nvz)
+
+                            b_orig = _lookup_block_2d(block_coords, Nx, Ny, nvx, nvy, ix, iy, ivx_p, ivy_p, ivz_p)
+
+                            xi_x = clamp(FT(2) * (vx_orig - (grid.vmin[1] + grid.dv[1] * FT(ivx_p - 1))) * grid.dv_inv[1] - one(FT), -one(FT), one(FT))
+                            xi_y = clamp(FT(2) * (vy_orig - (grid.vmin[2] + grid.dv[2] * FT(ivy_p - 1))) * grid.dv_inv[2] - one(FT), -one(FT), one(FT))
+                            xi_z = clamp(FT(2) * (vz_orig - (grid.vmin[3] + grid.dv[3] * FT(ivz_p - 1))) * grid.dv_inv[3] - one(FT), -one(FT), one(FT))
+
+                            Lx = lagrange4(ξ, xi_x)
+                            Ly = lagrange4(ξ, xi_y)
+                            Lz = lagrange4(ξ, xi_z)
+
+                            f_interp = zero(FT)
+                            if b_orig != 0
+                                for d in 1:P
+                                    w_z = Lz[d]
+                                    for g in 1:P
+                                        w_yz = Ly[g] * w_z
+                                        @_fma for b_idx in 1:P
+                                            f_interp += Lx[b_idx] * w_yz * src[b_idx, g, d, α_x, α_y, b_orig]
+                                        end
+                                    end
+                                end
+                            end
+                            dest[β, γ, δ, α_x, α_y, b] = f_interp
+                        end
+                    end
+                end
+            else
+                for δ in 1:P, γ in 1:P, β in 1:P
+                    dest[β, γ, δ, α_x, α_y, b] = src[β, γ, δ, α_x, α_y, b]
+                end
+            end
+        end
+    end
     return nothing
 end
 
@@ -1174,18 +1823,32 @@ end
                 basis::GLLBasis{$P, FT}, grid::PhaseGrid2D3V{FT}, dt::Real;
                 n_active::Integer = size(pool.f, 6)
             ) where {FT}
-            backend = get_backend(dest)
+            n_act = Int(n_active)
+            n_act == 0 && return nothing
             Nx = size(fields.By, 3)
             Ny = size(fields.By, 4)
             nvx = round(Int, (abs(grid.vmin[1]) * 2) * grid.dv_inv[1])
             nvy = round(Int, (abs(grid.vmin[2]) * 2) * grid.dv_inv[2])
             nvz = round(Int, (abs(grid.vmin[3]) * 2) * grid.dv_inv[3])
 
+            if dest isa Array && !_FORCE_KA_CPU[]
+                dt_ft = FT(dt)
+                Bx_a = fields.Bx; By_a = fields.By; Bz_a = fields.Bz
+                bc_coords = pool.block_coords
+                @_cpu_batch for b in 1:n_act
+                    @inbounds _cpu_boris_block_2d!(
+                        b, dest, src, Bx_a, By_a, Bz_a, bc_coords, basis, grid, dt_ft, Nx, Ny, nvx, nvy, nvz
+                    )
+                end
+                return nothing
+            end
+
+            backend = get_backend(dest)
             kernel! = $(kname)(backend, ($P, $P, $P, $P))
             kernel!(
                 dest, src, fields.Bx, fields.By, fields.Bz, pool.block_coords,
                 basis, grid, FT(dt), Nx, Ny, nvx, nvy, nvz;
-                ndrange = ($P, $P, $P, $P * n_active)
+                ndrange = ($P, $P, $P, $P * n_act)
             )
             KernelAbstractions.synchronize(backend)
             return nothing
@@ -1218,7 +1881,8 @@ function boris_strang_step_2d!(
         N_sub_fields::Int = 4,
         gamma_e::Real = 5 / 3,
         T_e::Real = 0.5,
-        eta::Real = 0.0
+        eta::Real = 0.0,
+        work::Union{Nothing, StepWorkspace} = nothing
     ) where {FT}
     Δt = FT(dt)
     dt_half = Δt * FT(0.5)
@@ -1226,20 +1890,107 @@ function boris_strang_step_2d!(
 
     # 1. R(dt/2)
     boris_rotation_step_2d!(pool.f0, pool.f, pool, fields, basis, grid, dt_half; n_active = n_act)
-    copyto!(pool.f, pool.f0)
+    _copy_active!(pool.f, pool.f0, n_act)
 
     # 2. Advection + Field step: A(dt)
     ssp_rk2_lowstorage_hybrid_step_2d!(
         pool, fields, basis, grid, Δt;
         n_sub = N_sub_fields,
         Te = T_e,
-        eta = eta
+        eta = eta,
+        work = work
     )
 
     # 3. R(dt/2)
     boris_rotation_step_2d!(pool.f0, pool.f, pool, fields, basis, grid, dt_half; n_active = n_act)
-    copyto!(pool.f, pool.f0)
+    _copy_active!(pool.f, pool.f0, n_act)
 
+    return nothing
+end
+
+@inline function _cpu_boris_block_3d!(
+        b::Int,
+        dest::AbstractArray{FT, 7},
+        src::AbstractArray{FT, 7},
+        Bx, By, Bz,
+        block_coords,
+        basis::GLLBasis{P, FT},
+        grid::PhaseGrid3D3V{FT},
+        dt::FT,
+        Nx::Int,
+        Ny::Int,
+        Nz::Int,
+        nvx::Int,
+        nvy::Int,
+        nvz::Int
+    ) where {P, FT}
+    @inbounds begin
+        ix = Int(block_coords[1, b])
+        iy = Int(block_coords[2, b])
+        iz = Int(block_coords[3, b])
+        ivx = Int(block_coords[4, b])
+        ivy = Int(block_coords[5, b])
+        ivz = Int(block_coords[6, b])
+        ξ = basis.ξ
+        half = FT(0.5)
+
+        for α_z in 1:P, α_y in 1:P, α_x in 1:P
+            bx = FT(Bx[α_x, α_y, α_z, ix, iy, iz])
+            by = FT(By[α_x, α_y, α_z, ix, iy, iz])
+            bz = FT(Bz[α_x, α_y, α_z, ix, iy, iz])
+            B_mag = sqrt(bx * bx + by * by + bz * bz)
+            if B_mag > eps(FT)
+                b_hat = SVector{3, FT}(bx / B_mag, by / B_mag, bz / B_mag)
+                θ = -grid.qm * B_mag * dt
+                for δ in 1:P
+                    vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * half)
+                    for γ in 1:P
+                        vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * half)
+                        for β in 1:P
+                            vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * half)
+                            v_orig = rodrigues_rotate(SVector{3, FT}(vx, vy, vz), b_hat, -θ)
+
+                            vx_orig = clamp(v_orig[1], grid.vmin[1], grid.vmin[1] + grid.dv[1] * nvx)
+                            vy_orig = clamp(v_orig[2], grid.vmin[2], grid.vmin[2] + grid.dv[2] * nvy)
+                            vz_orig = clamp(v_orig[3], grid.vmin[3], grid.vmin[3] + grid.dv[3] * nvz)
+
+                            ivx_p = clamp(floor(Int, (vx_orig - grid.vmin[1]) * grid.dv_inv[1]) + 1, 1, nvx)
+                            ivy_p = clamp(floor(Int, (vy_orig - grid.vmin[2]) * grid.dv_inv[2]) + 1, 1, nvy)
+                            ivz_p = clamp(floor(Int, (vz_orig - grid.vmin[3]) * grid.dv_inv[3]) + 1, 1, nvz)
+
+                            b_orig = _lookup_block_3d(block_coords, Nx, Ny, Nz, nvx, nvy, ix, iy, iz, ivx_p, ivy_p, ivz_p)
+
+                            xi_x = clamp(FT(2) * (vx_orig - (grid.vmin[1] + grid.dv[1] * FT(ivx_p - 1))) * grid.dv_inv[1] - one(FT), -one(FT), one(FT))
+                            xi_y = clamp(FT(2) * (vy_orig - (grid.vmin[2] + grid.dv[2] * FT(ivy_p - 1))) * grid.dv_inv[2] - one(FT), -one(FT), one(FT))
+                            xi_z = clamp(FT(2) * (vz_orig - (grid.vmin[3] + grid.dv[3] * FT(ivz_p - 1))) * grid.dv_inv[3] - one(FT), -one(FT), one(FT))
+
+                            Lx = lagrange4(ξ, xi_x)
+                            Ly = lagrange4(ξ, xi_y)
+                            Lz = lagrange4(ξ, xi_z)
+
+                            f_interp = zero(FT)
+                            if b_orig != 0
+                                for d in 1:P
+                                    w_z = Lz[d]
+                                    for g in 1:P
+                                        w_yz = Ly[g] * w_z
+                                        @_fma for b_idx in 1:P
+                                            f_interp += Lx[b_idx] * w_yz * src[b_idx, g, d, α_x, α_y, α_z, b_orig]
+                                        end
+                                    end
+                                end
+                            end
+                            dest[β, γ, δ, α_x, α_y, α_z, b] = f_interp
+                        end
+                    end
+                end
+            else
+                for δ in 1:P, γ in 1:P, β in 1:P
+                    dest[β, γ, δ, α_x, α_y, α_z, b] = src[β, γ, δ, α_x, α_y, α_z, b]
+                end
+            end
+        end
+    end
     return nothing
 end
 
@@ -1345,7 +2096,8 @@ end
                 basis::GLLBasis{$P, FT}, grid::PhaseGrid3D3V{FT}, dt::Real;
                 n_active::Integer = size(pool.f, 7)
             ) where {FT}
-            backend = get_backend(dest)
+            n_act = Int(n_active)
+            n_act == 0 && return nothing
             Nx = size(fields.By, 4)
             Ny = size(fields.By, 5)
             Nz = size(fields.By, 6)
@@ -1353,11 +2105,24 @@ end
             nvy = round(Int, (abs(grid.vmin[2]) * 2) * grid.dv_inv[2])
             nvz = round(Int, (abs(grid.vmin[3]) * 2) * grid.dv_inv[3])
 
+            if dest isa Array && !_FORCE_KA_CPU[]
+                dt_ft = FT(dt)
+                Bx_a = fields.Bx; By_a = fields.By; Bz_a = fields.Bz
+                bc_coords = pool.block_coords
+                @_cpu_batch for b in 1:n_act
+                    @inbounds _cpu_boris_block_3d!(
+                        b, dest, src, Bx_a, By_a, Bz_a, bc_coords, basis, grid, dt_ft, Nx, Ny, Nz, nvx, nvy, nvz
+                    )
+                end
+                return nothing
+            end
+
+            backend = get_backend(dest)
             kernel! = $(kname)(backend, ($P, $P, $P, $P))
             kernel!(
                 dest, src, fields.Bx, fields.By, fields.Bz, pool.block_coords,
                 basis, grid, FT(dt), Nx, Ny, Nz, nvx, nvy, nvz;
-                ndrange = ($P, $P, $P, $P * n_active)
+                ndrange = ($P, $P, $P, $P * n_act)
             )
             KernelAbstractions.synchronize(backend)
             return nothing
