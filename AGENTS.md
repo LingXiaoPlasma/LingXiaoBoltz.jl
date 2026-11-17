@@ -38,7 +38,6 @@ Every module and feature belongs to one of three tiers:
   - `numerics/Curvilinear.jl` (2D/3D metric/GCL kernels and 2D spatial advection `curvilinear_vlasov_x_advection_2d!`; no 1D mapping, no 3D advection, unwired from `Simulation` and `FieldSolver`),
   - `parallel/BlockSparse.jl` dynamic halo activation, pruning, and compaction helpers.
 - **`(c)` Scheduled for deletion (do not extend, copy, or build upon)**:
-  - `curvilinear_spatial_advection_rhs_2d!` in `numerics/Curvilinear.jl` (volume divergence only, zero inter-element surface fluxes; superseded by `curvilinear_vlasov_x_advection_2d!`),
   - `numerics/AdaptiveTimeStepping.jl` (`PIDTimeStepController` / `step_adaptive!` regulates `dt / dt_cfl` with no truncation-error estimate, lagging `step!`'s direct `compute_vlasov_dt`).
 
 ---

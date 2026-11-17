@@ -71,11 +71,11 @@ err = verify_freestream_curvilinear_2d(metric, basis, 1.0, 0.5)   # v = (1.0, 0.
 
 ```julia
 rhs = zeros(Float64, P, P, Nx, Ny)
-curvilinear_spatial_advection_rhs_2d!(rhs, f_arr, vx, vy, metric, basis)
+curvilinear_vlasov_x_advection_2d!(rhs, f_arr, vx, vy, metric, basis; periodic = (true, true))
 ```
 
-The operator multiplies the reference-space derivative by the contravariant flux $J a^\xi v_\xi$ and
-divides by $J$, so no chain rule is applied to $f$ itself.
+The operator combines the conservative reference-space volume divergence of $J a^\xi v_\xi f$ with
+inter-element upwind SAT surface fluxes and divides by $J$, so no chain rule is applied to $f$ itself.
 
 > [!IMPORTANT]
 > **2D only.** `compute_curvilinear_metric_3d` and `verify_gcl_metric_invariants_3d` exist for the 3D

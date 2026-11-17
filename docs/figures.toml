@@ -36,12 +36,12 @@ sources_hash = "a67c2d48366015877f59209eb9bc79c4f0c89ff886bfd3a2cc36e14e5953f1e3
 params = "verify_gcl_metric_invariants_2d + verify_freestream_curvilinear_2d for P = 3, 4, 5"
 png_sha = "daf3bd8f827aa3b07b7dbd2230bf6431f33fb05dc8e4699d9ff8d0b81ca97c63"
 sources = ["src/numerics/Curvilinear.jl", "docs/plotting_capabilities.jl", "docs/generate_capability_figures.jl"]
-sources_hash = "8db8de40e691ec69867e591f25965d4cd42f5aa2c7c967503daafda600b392f3"
+sources_hash = "43570268a141091b210db416ddadd787b7dcabf5255d7984c29b32d2c7cd7c21"
 
     [figures.fig_curvilinear_gcl.source_shas]
     "docs/generate_capability_figures.jl" = "7528134a4205a9a7b9618c555726e29255ad432bd29053e741cffb12b246b6d1"
     "docs/plotting_capabilities.jl" = "1bda3301223d589c698966209b69d5072c83ea211140a87159086f90d4c52a13"
-    "src/numerics/Curvilinear.jl" = "7ca0a2759f946b7c36a7163ab13d75fdd2d50eafb6240cb3e03da83bad6a4fcd"
+    "src/numerics/Curvilinear.jl" = "7e51119b29855bbb402261949b0a376da3fe6de8037f73d583709f2a1be4fb5b"
 
 [figures.fig_degree_sweep]
 params = "measure_degree(P) for P in (3, 4, 5)"
@@ -198,5 +198,5 @@ sources_hash = "36cecf7d18391fdedd386f5a57df6be1260c05407fad2c4b9c9478815a1f9b73
     "examples/demo_multispecies_3d.jl" = "682a4e1076acaf657516be5210818d9ba53be69f7eca9ede989a3626222e7b12"
 [meta]
 fingerprints_sha = "0c40dd9bfb6a9ff4235d42022596d63e9e4d240832ccc2cd7432ab8a7a94ad71"
-generated_by = "docs/generate_figures.jl"
-julia = "1.13.3"
+generated_by = "docs/generate_capability_figures.jl"
+julia = "1.13.1"

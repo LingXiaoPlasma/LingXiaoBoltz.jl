@@ -229,7 +229,6 @@ export AbstractCurvilinearMapping2D,
     compute_curvilinear_metric_3d,
     verify_gcl_metric_invariants_2d,
     verify_gcl_metric_invariants_3d,
-    curvilinear_spatial_advection_rhs_2d!,
     curvilinear_vlasov_x_advection_2d!,
     verify_freestream_curvilinear_2d
 

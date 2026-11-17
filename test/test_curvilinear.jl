@@ -177,13 +177,6 @@ using VlasovDG
         Nx, Ny = 4, 4
         metric = compute_curvilinear_metric_2d(map_annular, Nx, Ny, basis64)
 
-        # 1. Test 2D spatial field advection with constant state f ≡ 3.7
-        f_2d = fill(3.7, 4, 4, Nx, Ny)
-        rhs_2d = zeros(4, 4, Nx, Ny)
-        curvilinear_spatial_advection_rhs_2d!(rhs_2d, f_2d, 1.8, -2.5, metric, basis64)
-        @test maximum(abs, rhs_2d) < 5.0e-12
-
-        # 2. Test phase-space pool advection with constant state f ≡ 2.0
         backend = CPU()
         grid, pool, fields, mgr = create_dense_grid_2d3v(
             backend;
@@ -197,18 +190,7 @@ using VlasovDG
             FTF = Float64
         )
 
-        pool.f .= 2.0
-        curvilinear_spatial_advection_rhs_2d!(pool, metric, basis64, grid, mgr)
-        @test maximum(abs, pool.rhs) < 5.0e-12
-
-        # 3. Non-constant profile produces non-zero physical advection
-        for iy in 1:Ny, ix in 1:Nx, ay in 1:4, ax in 1:4
-            f_2d[ax, ay, ix, iy] = sin(metric.x[ax, ay, ix, iy]) * cos(metric.y[ax, ay, ix, iy])
-        end
-        curvilinear_spatial_advection_rhs_2d!(rhs_2d, f_2d, 1.0, 1.0, metric, basis64)
-        @test maximum(abs, rhs_2d) > 0.05
-
-        # 4. Coupled curvilinear_vlasov_x_advection_2d! with inter-element upwind SAT fluxes
+        # 1. Coupled curvilinear_vlasov_x_advection_2d! with inter-element upwind SAT fluxes
         for P in (3, 4, 5)
             basis_p = gll_basis(Val(P), Float64)
             metric_p = compute_curvilinear_metric_2d(map_annular, Nx, Ny, basis_p)
@@ -233,7 +215,7 @@ using VlasovDG
             @test maximum(abs, rhs_pulse[:, :, 3, 2]) > 0.01
         end
 
-        # 5. Verify 6D PhaseSpacePool2D3V curvilinear_vlasov_x_advection_2d! matches 4D slice
+        # 2. Verify 6D PhaseSpacePool2D3V curvilinear_vlasov_x_advection_2d! matches 4D slice
         #    on non-constant f (verifies +x/-x/+y/-y neighbor convention)
         fill!(pool.f, 0.0)
         for b in 1:mgr.n_active

@@ -23,7 +23,6 @@ export AbstractCurvilinearMapping2D,
     compute_curvilinear_metric_3d,
     verify_gcl_metric_invariants_2d,
     verify_gcl_metric_invariants_3d,
-    curvilinear_spatial_advection_rhs_2d!,
     curvilinear_vlasov_x_advection_2d!,
     verify_freestream_curvilinear_2d
 
@@ -513,16 +512,6 @@ end
 # 5. Curvilinear Kinetic Streaming & Free-Stream Preservation
 # ==============================================================================
 
-"""
-    curvilinear_spatial_advection_rhs_2d!(rhs, f_arr, vx, vy, metrics, basis)
-
-Compute spatial streaming RHS on 2D spatial GLL elements for velocity `(vx, vy)`:
-`rhs[ax, ay, ix, iy] = - (1 / J) * [ ∂/∂ξ (J U^ξ f) + ∂/∂η (J U^η f) ]`
-where contravariant streaming fluxes are:
-`J U^ξ = (J a^ξ)_1 vx + (J a^ξ)_2 vy`
-`J U^η = (J a^η)_1 vx + (J a^η)_2 vy`.
-Exact SBP differentiation preserves discrete GCL and constant states f ≡ C to machine precision (< 1e-14).
-"""
 @inline function _curv_zero_tail_6d!(arr::AbstractArray{FT, 6}, n_act::Int) where {FT}
     cap = size(arr, 6)
     n_act >= cap && return nothing
@@ -542,180 +531,6 @@ Exact SBP differentiation preserves discrete GCL and constant states f ≡ C to 
     return nothing
 end
 
-@inline function _curv_spatial_cell_2d!(
-        c::Int,
-        rhs::AbstractArray{FT, 4},
-        f_arr::AbstractArray{FT, 4},
-        vx_ft::FT,
-        vy_ft::FT,
-        ja_xi1::AbstractArray{FT, 4},
-        ja_xi2::AbstractArray{FT, 4},
-        ja_eta1::AbstractArray{FT, 4},
-        ja_eta2::AbstractArray{FT, 4},
-        inv_J::AbstractArray{FT, 4},
-        basis::GLLBasis{P, FT},
-        Nx::Int
-    ) where {P, FT}
-    D = basis.D
-    ix = (c - 1) % Nx + 1
-    iy = (c - 1) ÷ Nx + 1
-    @inbounds for ay in 1:P, ax in 1:P
-        dF_xi = zero(FT)
-        dF_eta = zero(FT)
-        for m in 1:P
-            ju_xi_m = @_fma ja_xi1[m, ay, ix, iy] * vx_ft + ja_xi2[m, ay, ix, iy] * vy_ft
-            dF_xi = @_fma D[ax, m] * (ju_xi_m * f_arr[m, ay, ix, iy]) + dF_xi
-            ju_eta_m = @_fma ja_eta1[ax, m, ix, iy] * vx_ft + ja_eta2[ax, m, ix, iy] * vy_ft
-            dF_eta = @_fma D[ay, m] * (ju_eta_m * f_arr[ax, m, ix, iy]) + dF_eta
-        end
-        rhs[ax, ay, ix, iy] = -inv_J[ax, ay, ix, iy] * (dF_xi + dF_eta)
-    end
-    return nothing
-end
-
-function curvilinear_spatial_advection_rhs_2d!(
-        rhs::AbstractArray{FT, 4},
-        f_arr::AbstractArray{FT, 4},
-        vx::Real,
-        vy::Real,
-        metrics::CurvilinearMetric2D{FT},
-        basis::GLLBasis{P, FT}
-    ) where {P, FT}
-    Nx, Ny = metrics.Nx, metrics.Ny
-    ja_xi1 = metrics.Ja_xi_1
-    ja_xi2 = metrics.Ja_xi_2
-    ja_eta1 = metrics.Ja_eta_1
-    ja_eta2 = metrics.Ja_eta_2
-    inv_J = metrics.inv_J
-    vx_ft = FT(vx)
-    vy_ft = FT(vy)
-    n_cells = Nx * Ny
-    if rhs isa Array && f_arr isa Array
-        @_cpu_batch for c in 1:n_cells
-            _curv_spatial_cell_2d!(c, rhs, f_arr, vx_ft, vy_ft, ja_xi1, ja_xi2, ja_eta1, ja_eta2, inv_J, basis, Nx)
-        end
-    else
-        for c in 1:n_cells
-            _curv_spatial_cell_2d!(c, rhs, f_arr, vx_ft, vy_ft, ja_xi1, ja_xi2, ja_eta1, ja_eta2, inv_J, basis, Nx)
-        end
-    end
-    return rhs
-end
-
-"""
-    curvilinear_spatial_advection_rhs_2d!(rhs, f_arr, block_coords, metrics, basis, grid, n_active)
-
-Compute spatial streaming RHS on 5D/6D phase space arrays `rhs` and `f_arr` of shape `(4, 4, 4, 4, 4, max_blocks)`
-over active blocks `1:n_active`.
-"""
-@inline function _curv_spatial_block_2d!(
-        b::Int,
-        rhs::AbstractArray{FT, 6},
-        f_arr::AbstractArray{FT, 6},
-        block_coords::AbstractMatrix{<:Integer},
-        ja_xi1::AbstractArray{FT, 4},
-        ja_xi2::AbstractArray{FT, 4},
-        ja_eta1::AbstractArray{FT, 4},
-        ja_eta2::AbstractArray{FT, 4},
-        inv_J::AbstractArray{FT, 4},
-        basis::GLLBasis{P, FT},
-        grid::PhaseGrid2D3V{FT}
-    ) where {P, FT}
-    D = basis.D
-    ξ = basis.ξ
-    half = FT(0.5)
-    @inbounds begin
-        ix = Int(block_coords[1, b])
-        iy = Int(block_coords[2, b])
-        ivx = Int(block_coords[3, b])
-        ivy = Int(block_coords[4, b])
-
-        for δ in 1:P, γ in 1:P, β in 1:P
-            vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * half)
-            vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * half)
-
-            for ay in 1:P, ax in 1:P
-                dF_xi = zero(FT)
-                dF_eta = zero(FT)
-                for m in 1:P
-                    ju_xi_m = @_fma ja_xi1[m, ay, ix, iy] * vx + ja_xi2[m, ay, ix, iy] * vy
-                    dF_xi = @_fma D[ax, m] * (ju_xi_m * f_arr[β, γ, δ, m, ay, b]) + dF_xi
-                    ju_eta_m = @_fma ja_eta1[ax, m, ix, iy] * vx + ja_eta2[ax, m, ix, iy] * vy
-                    dF_eta = @_fma D[ay, m] * (ju_eta_m * f_arr[β, γ, δ, ax, m, b]) + dF_eta
-                end
-                rhs[β, γ, δ, ax, ay, b] = -inv_J[ax, ay, ix, iy] * (dF_xi + dF_eta)
-            end
-        end
-    end
-    return nothing
-end
-
-function curvilinear_spatial_advection_rhs_2d!(
-        rhs::AbstractArray{FT, 6},
-        f_arr::AbstractArray{FT, 6},
-        block_coords::AbstractMatrix{<:Integer},
-        metrics::CurvilinearMetric2D{FT},
-        basis::GLLBasis{P, FT},
-        grid::PhaseGrid2D3V{FT},
-        n_active::Integer
-    ) where {P, FT}
-    n_act = Int(n_active)
-    ja_xi1 = metrics.Ja_xi_1
-    ja_xi2 = metrics.Ja_xi_2
-    ja_eta1 = metrics.Ja_eta_1
-    ja_eta2 = metrics.Ja_eta_2
-    inv_J = metrics.inv_J
-    if rhs isa Array && f_arr isa Array
-        @_cpu_batch for b in 1:n_act
-            _curv_spatial_block_2d!(b, rhs, f_arr, block_coords, ja_xi1, ja_xi2, ja_eta1, ja_eta2, inv_J, basis, grid)
-        end
-    else
-        for b in 1:n_act
-            _curv_spatial_block_2d!(b, rhs, f_arr, block_coords, ja_xi1, ja_xi2, ja_eta1, ja_eta2, inv_J, basis, grid)
-        end
-    end
-    _curv_zero_tail_6d!(rhs, n_act)
-    return rhs
-end
-
-"""
-    curvilinear_spatial_advection_rhs_2d!(pool, metrics, basis, grid, n_active)
-    curvilinear_spatial_advection_rhs_2d!(pool, metrics, basis, grid, mgr)
-
-Compute spatial streaming RHS on `pool.rhs` from `pool.f` for active blocks.
-"""
-function curvilinear_spatial_advection_rhs_2d!(
-        pool::PhaseSpacePool2D3V{<:AbstractArray{FT, 6}},
-        metrics::CurvilinearMetric2D{FT},
-        basis::GLLBasis,
-        grid::PhaseGrid2D3V{FT},
-        n_active::Integer
-    ) where {FT}
-    return curvilinear_spatial_advection_rhs_2d!(pool.rhs, pool.f, pool.block_coords, metrics, basis, grid, n_active)
-end
-
-function curvilinear_spatial_advection_rhs_2d!(
-        pool::PhaseSpacePool2D3V{<:AbstractArray{FT, 6}},
-        metrics::CurvilinearMetric2D{FT},
-        basis::GLLBasis,
-        grid::PhaseGrid2D3V{FT},
-        mgr::BlockManager
-    ) where {FT}
-    return curvilinear_spatial_advection_rhs_2d!(pool, metrics, basis, grid, mgr.n_active)
-end
-
-"""
-    curvilinear_vlasov_x_advection_2d!(rhs::AbstractArray{FT, 4}, f_arr::AbstractArray{FT, 4},
-                                       vx::Real, vy::Real, metrics::CurvilinearMetric2D{FT},
-                                       basis::GLLBasis; periodic::NTuple{2, Bool} = (true, true)) where FT
-
-Evaluate the full 2D curvilinear spatial advection RHS (volume divergence + inter-element
-upwind SAT surface fluxes) for a 4D spatial slice `f_arr[ax, ay, ix, iy]` at velocity `(vx, vy)`:
-- Preserves uniform free-stream states `f ≡ C` to machine precision (`< 1e-14`) under the
-  discrete Geometric Conservation Law (GCL).
-- Conserves total Jacobian-weighted mass `∑ w_ax w_ay J f` to machine precision on periodic domains.
-- Propagates advected waves across curvilinear element interfaces via upwind numerical fluxes.
-"""
 @inline function _curv_vlasov_cell_2d!(
         c::Int,
         rhs::AbstractArray{FT, 4},
@@ -806,6 +621,18 @@ upwind SAT surface fluxes) for a 4D spatial slice `f_arr[ax, ay, ix, iy]` at vel
     return nothing
 end
 
+"""
+    curvilinear_vlasov_x_advection_2d!(rhs::AbstractArray{FT, 4}, f_arr::AbstractArray{FT, 4},
+                                       vx::Real, vy::Real, metrics::CurvilinearMetric2D{FT},
+                                       basis::GLLBasis; periodic::NTuple{2, Bool} = (true, true)) where FT
+
+Evaluate the full 2D curvilinear spatial advection RHS (volume divergence + inter-element
+upwind SAT surface fluxes) for a 4D spatial slice `f_arr[ax, ay, ix, iy]` at velocity `(vx, vy)`:
+- Preserves uniform free-stream states `f ≡ C` to machine precision (`< 1e-14`) under the
+  discrete Geometric Conservation Law (GCL).
+- Conserves total Jacobian-weighted mass `∑ w_ax w_ay J f` to machine precision on periodic domains.
+- Propagates advected waves across curvilinear element interfaces via upwind numerical fluxes.
+"""
 function curvilinear_vlasov_x_advection_2d!(
         rhs::AbstractArray{FT, 4},
         f_arr::AbstractArray{FT, 4},
@@ -838,18 +665,6 @@ function curvilinear_vlasov_x_advection_2d!(
     return rhs
 end
 
-"""
-    curvilinear_vlasov_x_advection_2d!(rhs::AbstractArray{FT, 6}, f_arr::AbstractArray{FT, 6},
-                                       block_coords::AbstractMatrix{<:Integer},
-                                       neighbors::AbstractMatrix{<:Integer},
-                                       metrics::CurvilinearMetric2D{FT},
-                                       basis::GLLBasis, grid::PhaseGrid2D3V{FT},
-                                       n_active::Integer) where FT
-
-Evaluate the coupled 2D3V curvilinear spatial advection RHS (volume divergence +
-inter-element upwind SAT surface fluxes using `neighbors[1:4, b]` for `+x, -x, +y, -y`)
-over active velocity blocks `1:n_active`.
-"""
 @inline function _curv_vlasov_block_2d!(
         b::Int,
         rhs::AbstractArray{FT, 6},
@@ -945,6 +760,18 @@ over active velocity blocks `1:n_active`.
     return nothing
 end
 
+"""
+    curvilinear_vlasov_x_advection_2d!(rhs::AbstractArray{FT, 6}, f_arr::AbstractArray{FT, 6},
+                                       block_coords::AbstractMatrix{<:Integer},
+                                       neighbors::AbstractMatrix{<:Integer},
+                                       metrics::CurvilinearMetric2D{FT},
+                                       basis::GLLBasis, grid::PhaseGrid2D3V{FT},
+                                       n_active::Integer) where FT
+
+Evaluate the coupled 2D3V curvilinear spatial advection RHS (volume divergence +
+inter-element upwind SAT surface fluxes using `neighbors[1:4, b]` for `+x, -x, +y, -y`)
+over active velocity blocks `1:n_active`.
+"""
 function curvilinear_vlasov_x_advection_2d!(
         rhs::AbstractArray{FT, 6},
         f_arr::AbstractArray{FT, 6},
