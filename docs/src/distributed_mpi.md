@@ -5,7 +5,7 @@ dependency**: loading `MPI` activates the extension `VlasovDGMPIExt`, and not lo
 every distributed code path a compile-time no-op. The serial result is bitwise unchanged either way.
 
 This page is the how-to. The design rationale and the measured numbers are in
-[Performance](performance.md) §5.2 and [Distributed Domain Scaling](spatial_amr_scaling.md) §2.
+[Performance](performance.md) §5.2.
 
 > [!NOTE]
 > Supported and verified: **1, 2 and 4 ranks** with a static Cartesian decomposition

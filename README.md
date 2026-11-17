@@ -172,7 +172,6 @@ See `examples/` for complete runnable benchmark scripts. Every script runs in "s
 | [Distributed MPI](https://henry2004y.github.io/VlasovDG.jl/dev/distributed_mpi/) | How do I decompose the domain and launch with `mpiexec`? |
 | [CFL Alleviation](https://henry2004y.github.io/VlasovDG.jl/dev/cfl_alleviation/) | Which time-integration trick removes which restriction? |
 | [Curvilinear & IMEX](https://henry2004y.github.io/VlasovDG.jl/dev/curvilinear_imex/) | Body-fitted geometry and implicit-explicit stepping |
-| [Distributed Domain Scaling](https://henry2004y.github.io/VlasovDG.jl/dev/spatial_amr_scaling/) | Domain partitioning and ghost-element halo exchange |
 | [Visualization & I/O](https://henry2004y.github.io/VlasovDG.jl/dev/visualization/) | Checkpoints, VTK export, CairoMakie plotting |
 | [Physical Validations](https://henry2004y.github.io/VlasovDG.jl/dev/physical_validations/) | Which physics benchmarks pass, with which tolerances? |
 | [Performance](https://henry2004y.github.io/VlasovDG.jl/dev/performance/) | Throughput, allocation floor, MPI scaling |

@@ -2,10 +2,9 @@ module VlasovDGMPIExt
 
 using MPI
 using VlasovDG
-using VlasovDG.DistributedDomain: HaloBuffer2D, DomainPartition2D, GhostExchange
+using VlasovDG.DistributedDomain: GhostExchange
 import VlasovDG.DistributedDomain: pack_ghost_elements!, unpack_ghost_elements!,
-    mpi_exchange_halos!, mpi_waitall!, mpi_ghost_exchange!,
-    mpi_ghost_exchange_begin!, mpi_ghost_exchange_end!, global_reduce
+    mpi_ghost_exchange!, mpi_ghost_exchange_begin!, mpi_ghost_exchange_end!, global_reduce
 
 """
     global_reduce(value, comm::MPI.Comm)
@@ -71,43 +70,5 @@ function mpi_ghost_exchange!(
     mpi_ghost_exchange_end!(ex, pool, comm, requests)
     return nothing
 end
-
-"""
-    mpi_exchange_halos!(halo, partition, comm; tag_base=100)
-
-Non-blocking exchange of the electromagnetic face values of a 2D3V subdomain.  Returns the
-vector of `MPI.Request` handles so the caller can overlap the transfer with interior work.
-"""
-function mpi_exchange_halos!(
-        halo::HaloBuffer2D, partition::DomainPartition2D, comm::MPI.Comm;
-        tag_base::Int = 100
-    )
-    requests = MPI.Request[]
-    left, right, bottom, top = partition.neighbors
-    if left >= 0
-        push!(requests, MPI.Irecv!(halo.recv_left, comm; source = left, tag = tag_base + 2))
-        push!(requests, MPI.Isend(halo.send_left, comm; dest = left, tag = tag_base + 1))
-    end
-    if right >= 0
-        push!(requests, MPI.Irecv!(halo.recv_right, comm; source = right, tag = tag_base + 1))
-        push!(requests, MPI.Isend(halo.send_right, comm; dest = right, tag = tag_base + 2))
-    end
-    if bottom >= 0
-        push!(requests, MPI.Irecv!(halo.recv_bottom, comm; source = bottom, tag = tag_base + 4))
-        push!(requests, MPI.Isend(halo.send_bottom, comm; dest = bottom, tag = tag_base + 3))
-    end
-    if top >= 0
-        push!(requests, MPI.Irecv!(halo.recv_top, comm; source = top, tag = tag_base + 3))
-        push!(requests, MPI.Isend(halo.send_top, comm; dest = top, tag = tag_base + 4))
-    end
-    return requests
-end
-
-"""
-    mpi_waitall!(requests)
-
-Wait for every pending non-blocking MPI request.
-"""
-mpi_waitall!(requests::Vector{MPI.Request}) = (MPI.Waitall!(requests); nothing)
 
 end # module VlasovDGMPIExt

@@ -57,7 +57,6 @@ makedocs(;
             "3D Mini-Magnetosphere" => "demos/mini_magnetosphere_3d.md",
         ],
         "CFL Alleviation & Steppers" => "cfl_alleviation.md",
-        "Distributed Domain Scaling" => "spatial_amr_scaling.md",
         "3D Space Physics & Obstacles" => "space_physics_obstacles.md",
         "Multi-Species Plasmas" => "multispecies.md",
         "Distributed MPI" => "distributed_mpi.md",

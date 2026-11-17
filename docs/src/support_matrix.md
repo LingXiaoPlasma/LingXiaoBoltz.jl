@@ -119,7 +119,6 @@ All six 3D faces accept all four conditions through `DomainBoundaries3D`. See
 | Feature | Status | Verified |
 | :--- | :--- | :--- |
 | `MPI.jl` weak dependency | Loaded only when the user does `using MPI`; serial path is otherwise a no-op and bitwise unchanged | `test_mpi_ghost.jl`, `CI.yml` |
-| `DomainPartition2D` + `HaloBuffer2D` | Supported; exchanges **field** faces only, legacy averaged-face path | `test_mpi_distributed.jl` |
 | `DomainPartition3D` + `GhostExchange` | Supported; exchanges the neighbour's **interior trace** into the ghost planes | `test_mpi_ghost.jl` |
 | Ranks exercised | 1, 2 and 4 | `mpi.yml` |
 | `halo_begin` / `halo_wait` token API | Implemented; a skipped wait does not compile | `test_mpi_ghost.jl` |

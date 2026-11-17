@@ -78,16 +78,8 @@ using VlasovDG
         include("test_cfl_alleviation.jl")
     end
 
-    @testset "Distributed Domain Scaling" begin
-        include("test_spatial_amr_scaling.jl")
-    end
-
     @testset "Parity & Multi-Species" begin
         include("test_parity_multispecies.jl")
-    end
-
-    @testset "Distributed MPI Halo Exchange Harness" begin
-        include("test_mpi_distributed.jl")
     end
 
     @testset "Magnetic Field Splitting (B0 + B1)" begin

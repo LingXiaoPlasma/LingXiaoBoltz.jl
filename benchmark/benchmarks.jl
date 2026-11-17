@@ -253,7 +253,7 @@ function run_benchmarks()
             line = "    $(rpad(bench_name, 18)): $(round(med_time, digits = 3)) ms | $(allocs) allocs ($(bytes) bytes)"
             if category == "3d3v"
                 med_s = median(trial).time * 1.0e-9
-                mdof = measure_phase_space_throughput(NDOF_3D, 1, med_s)
+                mdof = med_s > 0.0 ? Float64(NDOF_3D) / (med_s * 1.0e6) : 0.0
                 line *= " | $(round(mdof, digits = 2)) MDOF/s"
             end
             println(line)

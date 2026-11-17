@@ -53,10 +53,6 @@ jobs:
           julia --project -e 'using Pkg; Pkg.instantiate(); Pkg.add(["MPIPreferences", "MPI"]); using MPIPreferences; MPIPreferences.use_system_binary()'
           julia --project -e 'using MPI; MPI.versioninfo()'
 
-      - name: Run Multi-Process MPI Test Harness
-        run: |
-          mpirun --oversubscribe -n 2 julia --project test/test_mpi_distributed.jl
-
       - name: Run Single-Process Ghost-Element Exchange
         run: |
           julia --project test/test_mpi_ghost.jl

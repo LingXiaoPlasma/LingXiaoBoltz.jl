@@ -200,13 +200,7 @@ export DoughertyCollisionOperator,
 
 include("parallel/DistributedDomain.jl")
 using .DistributedDomain
-export DomainPartition2D, DomainPartition3D, HaloBuffer2D,
-    create_domain_partition_2d, create_domain_partition_3d, allocate_halo_buffer_2d,
-    pack_halo_buffers!, unpack_halo_buffers!, exchange_halos!,
-    measure_phase_space_throughput,
-    SimulatedMPIComm, SimulatedMPIRequest, simulated_waitall!,
-    nonblocking_exchange_halos!, overlap_halo_exchange!,
-    mpi_exchange_halos!, mpi_waitall!,
+export DomainPartition3D, create_domain_partition_3d,
     GhostExchange, create_ghost_exchange, pack_ghost_elements!, unpack_ghost_elements!,
     DistributedHaloExchange, halo_exchange!, global_reduce
 
