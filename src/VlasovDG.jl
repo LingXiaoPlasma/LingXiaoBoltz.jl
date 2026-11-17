@@ -156,19 +156,6 @@ using .IO
 export save_checkpoint, load_checkpoint, write_vtk_fields, write_vtk_vdf,
     load_vtk_fields, load_vtk_vdf, VTKFieldData, VTKVDFData
 
-include("numerics/SpatialAMR.jl")
-using .SpatialAMR
-export MortarProjection4, compute_mortar_projection,
-    project_coarse_to_fine, restrict_fine_to_coarse,
-    project_2d_coarse_to_fine, restrict_2d_fine_to_coarse,
-    compute_mortar_face_flux,
-    QuadtreeElement, QuadtreeGrid2D,
-    create_quadtree_2d, refine_element!, coarsen_element!,
-    evaluate_refinement_criteria, balance_quadtree!,
-    AMRFields2D, allocate_amr_fields_2d,
-    refine_amr_element!, coarsen_amr_element!,
-    adapt_grid!, step_amr_fields!
-
 include("simulation/Simulation.jl")
 using .SimulationModule
 export Simulation, step!, run_simulation!,

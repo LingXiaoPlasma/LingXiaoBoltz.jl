@@ -24,7 +24,7 @@ provided:
 | Mapping | Coordinates | Typical use |
 | :--- | :--- | :--- |
 | `AnnularSectorMapping2D(r_min, r_max, theta_min, theta_max)` | polar annulus sector $(r, \theta)$ | magnetosphere inner boundary, ring geometry |
-| `ConformalSheathMapping2D(R_obs, R_outer, alpha, theta_min, theta_max)` | sheared sheath around a body | resolving a boundary layer without AMR |
+| `ConformalSheathMapping2D(R_obs, R_outer, alpha, theta_min, theta_max)` | sheared sheath around a body | resolving a boundary layer on a structured mesh |
 | `DipolarFluxTubeMapping2D(L_min, L_max, chi_min, chi_max, Rp)` | dipole field-aligned $(\chi, L)$ | flux-tube refinement around a planet |
 | `WavyMapping3D(Lx, Ly, Lz, amp_x, amp_y, amp_z)` | sinusoidally distorted box | grid-turbulence-style perturbations |
 | `SphericalShellMapping3D(...)` | spherical shell | radial refinement |
@@ -187,8 +187,7 @@ bitwise unchanged. Not covered: 3D IMEX, and spatial order-of-accuracy measureme
 | Gyrofrequency limits `dt`; want operator splitting | Boris splitting (`boris_strang_step_*!`) — cheap, exact rotation | IMEX (heavier per step) |
 | Strong field, want one consistent integrator | IMEX ARK with `ars443()` | Boris + SSP-RK3 (two limiting mechanisms to reason about) |
 | High-velocity tails dominate the CFL | Velocity multi-rate LTS (`lts_*_step_*!`) | global `dt` reduction |
-| Body-fitted geometry, 2D | `AnnularSectorMapping2D` / `ConformalSheathMapping2D` + curvilinear advection | AMR (costs more for a smooth metric) |
-| Non-conforming refinement in a Cartesian box | Quadtree AMR ([Spatial AMR](spatial_amr_scaling.md)) | a curvilinear map |
+| Body-fitted geometry, 2D | `AnnularSectorMapping2D` / `ConformalSheathMapping2D` + curvilinear advection | a uniform Cartesian mesh (needs finer global resolution) |
 | 3D body-fitted geometry | **Not supported** — no 3D advection operator | — |
 | Default, no stiffness problem | `:lowstorage_rk2` | anything above |
 

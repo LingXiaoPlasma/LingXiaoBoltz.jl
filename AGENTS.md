@@ -38,7 +38,6 @@ Every module and feature belongs to one of three tiers:
   - `numerics/Curvilinear.jl` (2D/3D metric/GCL kernels and 2D spatial advection `curvilinear_vlasov_x_advection_2d!`; no 1D mapping, no 3D advection, unwired from `Simulation` and `FieldSolver`),
   - `parallel/BlockSparse.jl` dynamic halo activation, pruning, and compaction helpers.
 - **`(c)` Scheduled for deletion (do not extend, copy, or build upon)**:
-  - `numerics/SpatialAMR.jl` and the `amr = true` / `QuadtreeGrid2D` branch in `src/simulation/Simulation.jl` (`step!` advances fields with fixed `dt = 0.01`, forward-Euler `E -= dt * J`, `+x` `Ey -> dBz` mortars only, and never evolves `pool.f`),
   - Legacy 2D field-only halo path in `parallel/DistributedDomain.jl` (`HaloBuffer2D`, `SimulatedMPIComm`, `SimulatedMPIRequest`, `nonblocking_exchange_halos!`, `overlap_halo_exchange!`, `mpi_exchange_halos!`, `measure_phase_space_throughput`) and its `ext/VlasovDGMPIExt.jl` methods, superseded by `GhostExchange`,
   - `curvilinear_spatial_advection_rhs_2d!` in `numerics/Curvilinear.jl` (volume divergence only, zero inter-element surface fluxes; superseded by `curvilinear_vlasov_x_advection_2d!`),
   - `numerics/AdaptiveTimeStepping.jl` (`PIDTimeStepController` / `step_adaptive!` regulates `dt / dt_cfl` with no truncation-error estimate, lagging `step!`'s direct `compute_vlasov_dt`).
@@ -123,4 +122,4 @@ If a test still passes under any relevant fault above, rewrite the test so it ca
   - `docs/check_figures.jl`: hashes source files listed in `docs/figures.toml` (including `src/numerics/Curvilinear.jl` and `examples/*.jl`) and `test/reference_fingerprints.jl`. Editing a tracked source file requires regenerating the affected figure manifest entry (`docs/generate_figures.jl`, `docs/generate_capability_figures.jl`, or `docs/generate_deck_figures.jl`).
 - **CI workflows (`.github/workflows/`)**:
   - `CI.yml` enforces `Runic.jl` formatting on `.jl` files, runs `Pkg.test()`, and runs `test/test_docs.jl` + `docs/check_figures.jl`.
-  - `mpi.yml` invokes specific test and example filenames directly (`test_mpi_ghost.jl`, `test_mpi_distributed.jl`, `test_coupled_amr.jl`, `demo_mpi_partition_3d.jl`); update `mpi.yml` and `test/runtests.jl` together whenever removing obsolete test files.
+  - `mpi.yml` invokes specific test and example filenames directly (`test_mpi_ghost.jl`, `test_mpi_distributed.jl`, `demo_mpi_partition_3d.jl`); update `mpi.yml` and `test/runtests.jl` together whenever removing obsolete test files.

@@ -50,7 +50,7 @@ are literals emitted by parse-time macros (one instantiation per `P`), never a r
 
 | Backend | Status | Package-specific code | Verified |
 | :--- | :--- | :--- | :--- |
-| CPU (`KernelAbstractions.CPU`) | **Fully supported** — the default and the only backend exercised end-to-end | not needed | `CI.yml`: all 49 testsets |
+| CPU (`KernelAbstractions.CPU`) | **Fully supported** — the default and the only backend exercised end-to-end | not needed | `CI.yml`: full CPU test suite |
 | CUDA | **Coupled `step!`: yes, including domain boundaries and obstacles.** Both hybrid steppers run on `CuArray`s in 1D/2D/3D with the isothermal and `:pe` closures, inflow/outflow/wall faces, and sphere/cylinder/ellipsoid obstacles. They agree with the CPU to ≤ 3e-14 after several steps; at `P = 4` they are 11–15× faster than the native CPU path on one thread. `:cgl`/`:inertial`, LTS, Boris and Dougherty collisions also run on the device and agree with the CPU to round-off. IMEX runs with a device implicit solver (Gaussian elimination + Jacobi block sweeps, `P ≤ 4`) that converges to the same solution as the host's Gauss–Seidel-preconditioned GMRES for stage steps `c_dt · Ω ≲ 0.3`; at larger stage steps its Jacobi sweeps need many more than the default 30, and it warns when it stops early. The Coulomb operator accepts device pools: it runs on the host through persistent staging buffers and matches the host-array run to round-off. The kernels work with both KernelAbstractions 0.9 (CUDA.jl 6) and 0.10 | `ext/VlasovDGCUDAExt.jl`, `benchmark/gpu_kernels.jl` | **local-only**, RTX 5070, CUDA.jl 6.4.2, KA 0.9.45 — no GPU runner in CI; `test/test_gpu_backend.jl` skips when `CUDA.functional()` is false |
 | AMDGPU / Metal / oneAPI | **KernelAbstractions-generic only.** The vendor extensions and their weak dependencies were removed in M42; bring your own vendor package and pass its backend | none shipped | untested — no CI coverage |
 
@@ -77,7 +77,6 @@ Consequence: `docs/src/performance.md` publishes CPU numbers from CI and marks d
 | Immersed obstacles | — | ✓ | ✓ | `test_obstacles.jl`, `test_obstacle_shapes.jl` |
 | Block-sparse velocity grid | ✓ | ✓ | ✓ | `test_sparse.jl`, `test_3d3v_memory_phase17.jl` |
 | Decoupled velocity GLL degree `(Px, Pv)` | — | — | ✓ | `test_3d3v_memory_phase17.jl` |
-| Spatial AMR + 2:1 mortars | — | ✓ | — | `test_coupled_amr.jl` |
 | Curvilinear mapping | ✓ | ✓ | ✓ | `test_curvilinear.jl` |
 | IMEX ARK steppers | ✓ | ✓ | — | `test_imex.jl` |
 | CFL alleviation (LTS / Boris) | ✓ | ✓ | ✓ | `test_cfl_alleviation.jl`, `test_cfl_degree.jl` |

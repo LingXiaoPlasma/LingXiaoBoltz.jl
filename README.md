@@ -81,8 +81,6 @@ flowchart TB
 - **Advanced CFL Alleviation:**
   - **Velocity Multi-Rate LTS:** Advances the high-velocity tail shell at `dt/2` and the thermal core at `dt`, second order including the shell interface.
   - **Boris Rotational Splitting:** Decouples magnetic gyration via exact Rodrigues rotations across GLL nodes, remaining unconditionally stable at $5\times\text{--}10\times \Delta t_{\text{CFL}}$.
-- **Spatial AMR & Mortar Projections:**
-  Hierarchical 2D quadtree grids with 2:1 non-conforming mortar projection matrices ($P, R$) preserving numerical fluxes to machine precision ($< 10^{-14}$).
 - **Grid-Size-Independent Allocation Hot Path:**
   A `StepWorkspace` owned by `Simulation` carries every field-sized temporary, so one `step!` allocates a grid-independent residual (~10 kB on CPU, from the `KernelAbstractions` launch path) instead of the ~820 KiB it used to allocate per step.
 - **Modern Workflow & Visualization:**
@@ -174,7 +172,7 @@ See `examples/` for complete runnable benchmark scripts. Every script runs in "s
 | [Distributed MPI](https://henry2004y.github.io/VlasovDG.jl/dev/distributed_mpi/) | How do I decompose the domain and launch with `mpiexec`? |
 | [CFL Alleviation](https://henry2004y.github.io/VlasovDG.jl/dev/cfl_alleviation/) | Which time-integration trick removes which restriction? |
 | [Curvilinear & IMEX](https://henry2004y.github.io/VlasovDG.jl/dev/curvilinear_imex/) | Body-fitted geometry and implicit-explicit stepping |
-| [Spatial AMR & Scaling](https://henry2004y.github.io/VlasovDG.jl/dev/spatial_amr_scaling/) | Quadtree refinement, mortars, halo exchange |
+| [Distributed Domain Scaling](https://henry2004y.github.io/VlasovDG.jl/dev/spatial_amr_scaling/) | Domain partitioning and ghost-element halo exchange |
 | [Visualization & I/O](https://henry2004y.github.io/VlasovDG.jl/dev/visualization/) | Checkpoints, VTK export, CairoMakie plotting |
 | [Physical Validations](https://henry2004y.github.io/VlasovDG.jl/dev/physical_validations/) | Which physics benchmarks pass, with which tolerances? |
 | [Performance](https://henry2004y.github.io/VlasovDG.jl/dev/performance/) | Throughput, allocation floor, MPI scaling |
@@ -194,7 +192,6 @@ See `examples/` for complete runnable benchmark scripts. Every script runs in "s
 | **PlasmaBO.jl Parity** | Linear kinetic dispersion relation | $<3\%$ frequency & damping rate error | Passed | `test_plasmabo_dispersion.jl` |
 | **GEM Reconnection** | Ion diffusion region & Hall quadrupole | $E_R \approx 0.1$, $B_z$ quadrupolar symmetry | Passed | `test_gem_reconnection.jl` |
 | **2D Bow Shock** | Collisionless shock reflection & rippling | Gyro-phase bunched crescent VDFs | Passed | `test_bow_shock.jl` |
-| **2:1 Mortar Interfaces** | Non-conforming AMR flux projection | Machine-precision conservation ($< 10^{-14}$) | Passed | `test_coupled_amr.jl` |
 | **Degree-Parametric Basis** | SBP identity & monomial exactness | Residual $\le 10\,\epsilon_{\text{mach}}$ for $P = 2\ldots6$ | Passed | `test_basis_degree.jl` |
 | **h/p Convergence** | Observed order of accuracy | Advection & Poisson slopes $\ge p - 0.2$ | Passed | `test_convergence.jl` |
 | **Reference Fingerprints** | Refactor safety net | $P = 4$ sums reproduced at `rtol = 1e-14` | Passed | `reference_fingerprints.jl` |

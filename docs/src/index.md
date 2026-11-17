@@ -15,7 +15,6 @@ By solving the **Eulerian Vlasov equation** directly on a nodal grid in phase sp
 - **Adaptive Memory Management:** Dynamic block-sparse phase-space pooling reducing memory requirements by up to 500× for localized distribution functions.
 - **Advanced Time Integration:** Velocity-space multi-rate local time-stepping (LTS), exact Boris rotational splitting, and IMEX ARK schemes to alleviate strict gyrofrequency CFL constraints.
 - **Electron & Collision Physics:** Isothermal, double-adiabatic (CGL) and inertial electron closures, plus conservative Dougherty and cross-species Coulomb collision operators.
-- **Spatial AMR:** Quadtree-based non-conforming mesh refinement with machine-precision conservative 2:1 mortar interface projections.
 - **Distributed Execution:** Ghost-element halo exchange over `MPI.jl` with verified 1/2/4-rank runs and domain-total diagnostics.
 - **Accelerated Computing:** High-performance multi-threaded CPU execution and portable GPU kernels via `KernelAbstractions.jl`.
 

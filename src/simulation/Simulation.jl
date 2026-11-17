@@ -17,9 +17,7 @@ using ..TimeIntegration: ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, ssp_rk2_low
     ssp_rk3_hybrid_step_3d!, ssp_rk2_lowstorage_hybrid_step_3d!
 using ..PoissonSolvers: PoissonSolver2D, PoissonSolver3D,
     ssp_rk2_lowstorage_poisson_step_2d!, ssp_rk2_lowstorage_poisson_step_3d!
-using ..SpatialAMR: QuadtreeGrid2D, AMRFields2D, create_quadtree_2d, allocate_amr_fields_2d,
-    adapt_grid!, step_amr_fields!
-using ..Workspace: StepWorkspace, create_step_workspace, empty_step_workspace, validate_electron_model
+using ..Workspace: StepWorkspace, create_step_workspace, validate_electron_model
 using ..ElectronClosure: initialize_electron_pressure!
 import ..IO: save_checkpoint, load_checkpoint, write_vtk_fields, write_vtk_vdf
 
@@ -164,9 +162,6 @@ function Simulation(
         ch::Real = 1.0,
         cp::Real = 0.1,
         cfl::Real = 0.4,
-        amr::Bool = false,
-        max_amr_level::Integer = 3,
-        adapt_interval::Integer = 5,
         periodic_x::Bool = true,
         periodic_y::Bool = true,
         periodic_z::Bool = true,
@@ -272,37 +267,6 @@ function Simulation(
             )
         end
         grid, pool, fields, mgr = res.grid, res.pool, res.fields, res.mgr
-    elseif actual_dim == 2 && amr
-        actual_Ny = Ny === nothing ? Nx : Ny
-        actual_yb = y_bounds === nothing ? x_bounds : y_bounds
-        tree = create_quadtree_2d(Nx, actual_Ny; x_bounds = x_bounds, y_bounds = actual_yb, max_level = Int(max_amr_level))
-        amr_fields = allocate_amr_fields_2d(tree, FT)
-        res = create_dense_grid_2d3v(
-            backend;
-            Nx = Nx,
-            Ny = actual_Ny,
-            Nv = Nv,
-            x_bounds = x_bounds,
-            y_bounds = actual_yb,
-            v_bounds = v_bounds,
-            FT = FT,
-            FTF = FTF,
-            qm = qm,
-            ch = ch,
-            cp = cp,
-            periodic_x = periodic_x,
-            periodic_y = periodic_y,
-            periodic_v = periodic_v,
-            low_storage = low_storage,
-            P = P
-        )
-        grid, pool, fields, mgr = tree, res.pool, amr_fields, res.mgr
-        meta = Dict{String, Any}("amr" => true, "adapt_interval" => Int(adapt_interval))
-        work = empty_step_workspace(FTF)
-        return Simulation{FT, FTF, typeof(grid), typeof(basis), typeof(fields), typeof(pool), typeof(mgr), typeof(backend), typeof(work)}(
-            grid, basis, fields, pool, mgr, backend, work,
-            zero(FT), 0, zero(FT), FT(cfl), 1, stepper, meta
-        )
     elseif actual_dim == 2
         actual_Ny = Ny === nothing ? Nx : Ny
         actual_yb = y_bounds === nothing ? x_bounds : y_bounds
@@ -434,12 +398,6 @@ end
     v = get(d, k, def)
     v isa Symbol && return v
     throw(TypeError(:_meta_sym, k, Symbol, v))
-end
-@inline function _meta_int(d::Dict{String, Any}, k::String, def::Int)
-    v = get(d, k, def)
-    v isa Int && return v
-    v isa Int32 && return Int(v)
-    throw(TypeError(:_meta_int, k, Union{Int, Int32}, v))
 end
 @inline function _meta_bool(d::Dict{String, Any}, k::String, def::Bool)
     v = get(d, k, def)
@@ -667,19 +625,6 @@ function step!(
         electron_mass::Real = _meta_float(sim.metadata, "electron_mass", 0.0),
         kwargs...
     )
-    if sim.grid isa QuadtreeGrid2D
-        actual_dt = dt === nothing ? typeof(sim.t)(0.01) : typeof(sim.t)(dt)
-        sim.dt = actual_dt
-        adapt_interval = _meta_int(sim.metadata, "adapt_interval", 5)
-        if sim.step > 0 && sim.step % adapt_interval == 0
-            adapt_grid!(sim.grid, sim.fields; kwargs...)
-        end
-        step_amr_fields!(sim.grid, sim.fields, actual_dt; kwargs...)
-        sim.t += actual_dt
-        sim.step += 1
-        return actual_dt
-    end
-
     actual_dt = dt === nothing ? compute_vlasov_dt(sim.grid, sim.fields, sim.basis; c_cfl = cfl) : dt
     sim.dt = actual_dt
     n_sub_int = Int(n_sub)
@@ -797,7 +742,7 @@ function run_simulation!(
     end
 
     while sim.t < t_end - eps(typeof(sim.t)) * 10
-        dt_cand = dt === nothing ? (sim.grid isa QuadtreeGrid2D ? typeof(sim.t)(0.01) : compute_vlasov_dt(sim.grid, sim.fields, sim.basis; c_cfl = sim.cfl)) : dt
+        dt_cand = dt === nothing ? compute_vlasov_dt(sim.grid, sim.fields, sim.basis; c_cfl = sim.cfl) : dt
         dt_step = min(dt_cand, t_end - sim.t)
 
         step!(sim; dt = dt_step, kwargs...)

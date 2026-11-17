@@ -78,16 +78,12 @@ using VlasovDG
         include("test_cfl_alleviation.jl")
     end
 
-    @testset "Spatial AMR & Distributed Scaling" begin
+    @testset "Distributed Domain Scaling" begin
         include("test_spatial_amr_scaling.jl")
     end
 
     @testset "Parity & Multi-Species" begin
         include("test_parity_multispecies.jl")
-    end
-
-    @testset "Coupled Spatial AMR & Mortar Fluxes" begin
-        include("test_coupled_amr.jl")
     end
 
     @testset "Distributed MPI Halo Exchange Harness" begin

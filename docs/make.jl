@@ -20,7 +20,7 @@ end
 figures_dir = joinpath(@__DIR__, "src", "assets", "figures")
 if !isdir(figures_dir) || isempty(readdir(figures_dir))
     @warn "docs/src/assets/figures is empty; the pages that embed figures will render broken " *
-          "links. Regenerate them with docs/generate_figures.jl (see docs/check_figures.jl)."
+        "links. Regenerate them with docs/generate_figures.jl (see docs/check_figures.jl)."
 end
 
 makedocs(;
@@ -57,7 +57,7 @@ makedocs(;
             "3D Mini-Magnetosphere" => "demos/mini_magnetosphere_3d.md",
         ],
         "CFL Alleviation & Steppers" => "cfl_alleviation.md",
-        "Spatial AMR & Scaling" => "spatial_amr_scaling.md",
+        "Distributed Domain Scaling" => "spatial_amr_scaling.md",
         "3D Space Physics & Obstacles" => "space_physics_obstacles.md",
         "Multi-Species Plasmas" => "multispecies.md",
         "Distributed MPI" => "distributed_mpi.md",

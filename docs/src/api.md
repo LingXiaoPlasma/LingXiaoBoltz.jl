@@ -1,7 +1,7 @@
 # API Reference
 
-This page documents every type, struct and function across `VlasovDG.jl`. All 310 exported names
-carry a docstring; `docs/check_api_coverage.jl` enforces that, and `docs/check_pages.jl` enforces
+This page documents every type, struct and function across `VlasovDG.jl`. Every exported name
+carries a docstring; `docs/check_api_coverage.jl` enforces that, and `docs/check_pages.jl` enforces
 that every submodule is listed below.
 
 ## Entry points
@@ -120,7 +120,6 @@ Modules = [
     VlasovDG.IO,
     VlasovDG.SimulationModule,
     VlasovDG.AdaptiveTimeStepping,
-    VlasovDG.SpatialAMR,
     VlasovDG.DistributedDomain,
     VlasovDG.Collisions,
     VlasovDG.MultiSpecies

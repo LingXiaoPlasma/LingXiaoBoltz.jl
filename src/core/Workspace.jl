@@ -5,7 +5,7 @@ using ..Grids: HybridFields1D, PhaseSpacePool1D3V
 using ..Grids: HybridFields2D, PhaseSpacePool2D3V
 using ..Grids: HybridFields3D, PhaseSpacePool3D3V
 
-export StepWorkspace, create_step_workspace, create_field_workspace, empty_step_workspace,
+export StepWorkspace, create_step_workspace, create_field_workspace,
     collision_workspace!, collision_cell_map!, inertia_workspace!, cgl_workspace!,
     validate_electron_model, refresh_adiabatic_pressure!
 
@@ -131,21 +131,6 @@ function create_field_workspace(fields::Union{HybridFields1D, HybridFields2D, Hy
         ntuple(_ -> make(), 12),
         nothing, nothing,
         nothing, nothing, nothing,
-        nothing, nothing, nothing
-    )
-end
-
-"""
-    empty_step_workspace(FT) -> StepWorkspace
-
-Workspace with empty buffers, used by code paths (e.g. spatial AMR) that never touch the
-dense-grid scratch storage.
-"""
-function empty_step_workspace(FT::Type = Float64)
-    e = Vector{FT}()
-    return StepWorkspace{FT, Vector{FT}, Array{FT, 5}}(
-        (e, e, e), (e, e, e, e), (e, e, e, e), (e, e, e, e),
-        e, e, e, ntuple(_ -> e, 12), nothing, nothing, nothing, nothing, nothing,
         nothing, nothing, nothing
     )
 end
