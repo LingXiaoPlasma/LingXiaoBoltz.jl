@@ -100,18 +100,7 @@ function setup_magnetosphere_2d(;
         y_max = outflow
     )
 
-    # 4. Adaptive PID time-step controller
-    controller = PIDTimeStepController(
-        cfl = cfl,
-        safety = 0.85,
-        fac_min = 0.25,
-        fac_max = 1.35,
-        dt_min = 1.0e-5,
-        dt_max = 0.05,
-        FT = FT
-    )
-
-    # 5. Populate Physical 2D Planetary Magnetosphere State:
+    # 4. Populate Physical 2D Planetary Magnetosphere State:
     # - Fixed supersonic inflow on left (-x boundary)
     # - Detached parabolic bow shock at x_bs(y) with Rankine-Hugoniot oblique jump relations
     # - Bent magnetosheath field lines exiting cleanly through open +-y boundaries
@@ -341,7 +330,6 @@ function setup_magnetosphere_2d(;
     sim.metadata["B0y"] = B0y
     sim.metadata["B0z"] = B0z
     sim.metadata["dipole"] = dipole
-    sim.metadata["controller"] = controller
     sim.metadata["radius"] = radius
     sim.metadata["dipole_moment"] = dipole_moment
     sim.metadata["u_inflow"] = u_inflow
@@ -354,60 +342,41 @@ function setup_magnetosphere_2d(;
         B0x = B0x,
         B0y = B0y,
         B0z = B0z,
-        controller = controller,
     )
 end
 
 """
-    run_magnetosphere_2d(; n_steps=10, dt=nothing, use_adaptive_dt=true, kwargs...)
+    run_magnetosphere_2d(; n_steps=10, dt=nothing, eta=0.05, kwargs...)
 
 Execute the 2D planetary magnetosphere simulation and extract fields and diagnostics.
 """
 function run_magnetosphere_2d(;
         n_steps::Integer = example_steps(10),
         dt::Union{Nothing, Real} = nothing,
-        use_adaptive_dt::Bool = true,
         eta::Real = 0.05,
         kwargs...
     )
     setup = setup_magnetosphere_2d(; kwargs...)
-    (; sim, obstacle, bcs, B0x, B0y, B0z, controller) = setup
+    (; sim, obstacle, bcs, B0x, B0y, B0z) = setup
     (; grid, basis, pool, mgr, fields) = sim
 
     times = Float64[sim.t]
     dt_history = Float64[]
 
     for s in 1:n_steps
-        step_dt = if use_adaptive_dt && dt === nothing
-            step_adaptive!(
-                sim, controller;
-                n_sub = 8,
-                eta = eta,
-                n_floor = 0.08,
-                periodic = false,
-                B0x = B0x,
-                B0y = B0y,
-                B0z = B0z,
-                obstacle = obstacle,
-                boundary_cond = bcs
-            )
-        else
-            actual_dt = dt === nothing ? 0.008 : dt
-            step!(
-                sim;
-                dt = actual_dt,
-                n_sub = 8,
-                eta = eta,
-                n_floor = 0.08,
-                periodic = false,
-                B0x = B0x,
-                B0y = B0y,
-                B0z = B0z,
-                obstacle = obstacle,
-                boundary_cond = bcs
-            )
-            actual_dt
-        end
+        step_dt = step!(
+            sim;
+            dt = dt,
+            n_sub = 8,
+            eta = eta,
+            n_floor = 0.08,
+            periodic = false,
+            B0x = B0x,
+            B0y = B0y,
+            B0z = B0z,
+            obstacle = obstacle,
+            boundary_cond = bcs
+        )
         push!(times, sim.t)
         push!(dt_history, step_dt)
     end

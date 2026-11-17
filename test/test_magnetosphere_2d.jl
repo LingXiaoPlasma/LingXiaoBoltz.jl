@@ -3,9 +3,12 @@ using VlasovDG
 using KernelAbstractions
 using StaticArrays
 
-@testset "Milestones 30-32: 2D Magnetosphere & Adaptive PID Stepping" begin
+@testset "2D Magnetosphere & Conducting Obstacle" begin
     backend = CPU()
     FT = Float64
+
+    @test !isdefined(VlasovDG, :PIDTimeStepController)
+    @test !isdefined(VlasovDG, :step_adaptive!)
 
     @testset "LineDipole2D Solenoidal Exactness" begin
         # Test 2D in-plane line dipole analytical formulation
@@ -37,41 +40,6 @@ using StaticArrays
         @test all(isfinite, B_origin)
         @test B_origin[1] == 0.0
         @test B_origin[2] ≈ 0.0  # By at origin is (0 - 0)/rc^4 = 0
-    end
-
-    @testset "Adaptive PID Time-Step Controller" begin
-        controller = PIDTimeStepController(
-            cfl = 0.3,
-            safety = 0.9,
-            fac_min = 0.2,
-            fac_max = 1.5,
-            kP = 0.15,
-            kI = 0.35,
-            kD = 0.05,
-            dt_min = 1.0e-5,
-            dt_max = 0.1
-        )
-        @test controller.cfl == 0.3
-        @test controller.safety == 0.9
-        @test controller.e_prev == -1.0
-
-        dt_cfl = 0.01
-        dt_current = 0.01
-
-        # First step: e_n = 1.0 -> factor = safety * 1.0^kI = 0.9 -> dt_next = 0.009
-        dt_next1 = compute_pid_dt(controller, dt_cfl, dt_current)
-        @test dt_next1 ≈ 0.009 atol = 1.0e-5
-        @test controller.e_prev ≈ 1.0
-
-        # If CFL drops (e.g. shock forms and dt_cfl drops to 0.005)
-        # e_n = 0.009 / 0.005 = 1.8 -> controller throttles dt down
-        dt_next2 = compute_pid_dt(controller, 0.005, dt_next1)
-        @test dt_next2 < dt_next1
-
-        # Reset controller
-        reset_controller!(controller)
-        @test controller.e_prev == -1.0
-        @test controller.e_prev2 == -1.0
     end
 
     @testset "2D Magnetosphere Setup & Boundary Conditions" begin
@@ -106,17 +74,28 @@ using StaticArrays
         @test maximum(abs, setup.B0y) > 0.0
     end
 
-    @testset "2D Magnetosphere Simulation Run & Adaptive Stepping" begin
-        # Execute 3 steps with adaptive time stepping
+    @testset "2D Magnetosphere Simulation Run & CFL Stepping" begin
+        # Execute 3 CFL-constrained steps including background dipole B0
         res = run_magnetosphere_2d(
             Nx = 4,
             Ny = 4,
             Nv = (1, 1, 1),
             n_steps = 3,
             dipole_moment = 2.0,
-            radius = 1.0,
-            use_adaptive_dt = true
+            radius = 1.0
         )
+
+        setup = setup_magnetosphere_2d(
+            Nx = 4,
+            Ny = 4,
+            Nv = (1, 1, 1),
+            dipole_moment = 2.0,
+            radius = 1.0
+        )
+        dt_no_b0 = compute_vlasov_dt(
+            setup.sim.grid, setup.sim.fields, setup.sim.basis; c_cfl = setup.sim.cfl
+        )
+        @test res.dt_history[1] < dt_no_b0
 
         @test length(res.times) == 4
         @test length(res.dt_history) == 3

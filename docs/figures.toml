@@ -166,14 +166,14 @@ sources_hash = "4930028e3656b230b57c6b7f6645b32afee077aea955d0259642a233960716d6
 
 [figures.fig_magnetosphere_2d]
 params = "run_magnetosphere_2d(n_steps = 30, Nx = 16, Ny = 12, Nv = (2, 2, 2), radius = 0.65, dipole_moment = 2.2, u_inflow = 1.4, B_imf = -0.4)"
-png_sha = "6f65525629d0eccc30a0e5072bc54b5c2b30b7d07e15266bdad4af31f159fa83"
+png_sha = "eaa2f7ec8c022bf9c09871a5065328ed073a702436d2bb038d02fb828849197c"
 sources = ["examples/magnetosphere_2d.jl", "docs/plotting.jl", "docs/generate_figures.jl"]
-sources_hash = "ee012a662384bf854367d28bc473ca033e0cb73f2fbdf60085ed1d89594ec58a"
+sources_hash = "62a646f6ecf5e8cf47c7f9058146847a1fa74646e2da8551a9f866472879fac6"
 
     [figures.fig_magnetosphere_2d.source_shas]
     "docs/generate_figures.jl" = "d85b01d334f7911dfa63d435f71631f19a689186b1914852ba5a97b32bbf61cb"
     "docs/plotting.jl" = "9625df41f652c8b67775ff8f64387d21749ba03a15c67420513c5b27b3bc53b9"
-    "examples/magnetosphere_2d.jl" = "32cf2bbcdc0b64074758e95af1f89f5a6d36411081e97733790b74578d8d5df6"
+    "examples/magnetosphere_2d.jl" = "597d1b40c14c4bf1ff5e1dc8945f3325b00b4be2a7935a3faf5aa65aeccb33a0"
 
 [figures.fig_mini_magnetosphere_3d]
 params = "run_mini_magnetosphere_3d(n_steps = 10, vtk_interval = 10)"
@@ -198,5 +198,5 @@ sources_hash = "36cecf7d18391fdedd386f5a57df6be1260c05407fad2c4b9c9478815a1f9b73
     "examples/demo_multispecies_3d.jl" = "682a4e1076acaf657516be5210818d9ba53be69f7eca9ede989a3626222e7b12"
 [meta]
 fingerprints_sha = "0c40dd9bfb6a9ff4235d42022596d63e9e4d240832ccc2cd7432ab8a7a94ad71"
-generated_by = "docs/generate_capability_figures.jl"
+generated_by = "docs/generate_figures.jl"
 julia = "1.13.1"

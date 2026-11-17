@@ -37,8 +37,7 @@ Every module and feature belongs to one of three tiers:
   - `physics/MultiSpecies.jl` (separate `MultiSpeciesState` and `step_multispecies_*!` API outside `Simulation`),
   - `numerics/Curvilinear.jl` (2D/3D metric/GCL kernels and 2D spatial advection `curvilinear_vlasov_x_advection_2d!`; no 1D mapping, no 3D advection, unwired from `Simulation` and `FieldSolver`),
   - `parallel/BlockSparse.jl` dynamic halo activation, pruning, and compaction helpers.
-- **`(c)` Scheduled for deletion (do not extend, copy, or build upon)**:
-  - `numerics/AdaptiveTimeStepping.jl` (`PIDTimeStepController` / `step_adaptive!` regulates `dt / dt_cfl` with no truncation-error estimate, lagging `step!`'s direct `compute_vlasov_dt`).
+- **`(c)` Toy, facade, or superseded modules**: All baseline `(c)` modules (`SpatialAMR`, legacy 2D `HaloBuffer2D`/`SimulatedMPIComm`, volume-only `curvilinear_spatial_advection_rhs_2d!`, and `AdaptiveTimeStepping`) have been removed.
 
 ---
 

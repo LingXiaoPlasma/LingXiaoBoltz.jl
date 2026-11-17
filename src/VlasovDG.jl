@@ -162,10 +162,6 @@ export Simulation, step!, run_simulation!,
     AbstractCallback, VTKCallback, SummaryCallback,
     reset_timer!, print_timer
 
-include("numerics/AdaptiveTimeStepping.jl")
-using .AdaptiveTimeStepping
-export PIDTimeStepController, compute_pid_dt, reset_controller!, step_adaptive!
-
 include("simulation/Diagnostics.jl")
 using .Diagnostics
 export compute_total_mass, compute_total_momentum,

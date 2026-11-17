@@ -14,7 +14,6 @@ Simulation
 step!
 run_simulation!
 compute_vlasov_dt
-step_adaptive!
 ```
 
 ### Basis and degree
@@ -119,7 +118,6 @@ Modules = [
     VlasovDG.BlockSparse,
     VlasovDG.IO,
     VlasovDG.SimulationModule,
-    VlasovDG.AdaptiveTimeStepping,
     VlasovDG.DistributedDomain,
     VlasovDG.Collisions,
     VlasovDG.MultiSpecies

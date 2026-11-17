@@ -130,7 +130,7 @@ using VlasovDG
         include("test_precompile.jl")
     end
 
-    @testset "2D Planetary Magnetosphere & Adaptive Stepping" begin
+    @testset "2D Planetary Magnetosphere" begin
         include("test_magnetosphere_2d.jl")
     end
 

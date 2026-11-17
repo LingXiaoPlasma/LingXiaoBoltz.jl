@@ -90,7 +90,7 @@ println("Active phase-space blocks: ", sim.pool.n_active)
 ```
 
 ### 3. Step Forward in Time
-Advance the coupled system using automatic CFL calculation, adaptive PID control, or manual time stepping:
+Advance the coupled system using automatic CFL calculation or a manual time step:
 
 ```julia
 # Option A: Automatic CFL-constrained time stepping
@@ -101,16 +101,7 @@ for step in 1:100
     end
 end
 
-# Option B: Adaptive PID time-step controller across shocks and reconnection transients
-controller = PIDTimeStepController(cfl = 0.35, safety = 0.9)
-for step in 1:100
-    dt = step_adaptive!(sim, controller)
-    if step % 20 == 0
-        println("Step $step: t = $(round(sim.t, digits=3)), dt = $(round(dt, digits=4))")
-    end
-end
-
-# Option C: Fixed manual time step
+# Option B: Fixed manual time step
 step!(sim; dt = 0.05)
 ```
 

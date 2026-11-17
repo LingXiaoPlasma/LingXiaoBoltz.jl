@@ -73,14 +73,8 @@ The planetary interior is represented as an immersed spherical obstacle of radiu
   providing $>99.8\%$ magnetic shielding while maintaining a completely smooth, patch-free Hall magnetic field $B_z$.
   For insulating bodies (`field_bc = :dielectric`), magnetic fields permeate freely into the core without artificial attenuation.
 
-### Adaptive Time Stepping (PID CFL Controller)
-Steep gradients at the bow shock and rapid particle acceleration at the reconnection X-line require dynamic time-step regulation. `VlasovDG.jl` incorporates an adaptive PID time-step controller:
-
-```math
-\Delta t_{n+1} = \Delta t_n \cdot \min\left( \text{fac}_{\max}, \max\left( \text{fac}_{\min}, \text{safety} \cdot \left(\frac{1}{e_n}\right)^{k_I} \left(\frac{e_{n-1}}{e_n}\right)^{k_P} \left(\frac{e_{n-1}^2}{e_n e_{n-2}}\right)^{k_D} \right) \right)
-```
-
-where $e_n = \Delta t_n / \Delta t_{\text{CFL}, n}$ is the CFL error ratio, continuously monitoring fast magnetosonic wave speeds and gyrofrequencies.
+### CFL Time Stepping with Background Dipole Field
+Steep gradients at the bow shock and strong planetary dipole fields near $r \gtrsim R_B$ constrain the explicit Vlasov–Maxwell CFL step. Passing `B0x`, `B0y`, and `B0z` to `step!(sim; ...)` evaluates `compute_vlasov_dt` using the total magnetic field bound $\|\mathbf{B}_1\|_{\infty} + \|\mathbf{B}_0\|_{\infty}$ at each step.
 
 ---
 
@@ -113,8 +107,7 @@ res = run_magnetosphere_2d(
     dipole_moment = 3.0,
     u_inflow = 1.5,
     B_imf = -0.4,
-    n_steps = 30,
-    use_adaptive_dt = true
+    n_steps = 30
 )
 
 # 2. Extract scientific diagnostics

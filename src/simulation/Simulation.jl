@@ -604,6 +604,20 @@ function _step_1d!(
     end
 end
 
+function _cfl_dt(sim::Simulation, cfl, kwargs)
+    return if sim.grid isa PhaseGrid2D3V || sim.grid isa PhaseGrid3D3V
+        compute_vlasov_dt(
+            sim.grid, sim.fields, sim.basis;
+            c_cfl = cfl,
+            B0x = get(kwargs, :B0x, nothing),
+            B0y = get(kwargs, :B0y, nothing),
+            B0z = get(kwargs, :B0z, nothing)
+        )
+    else
+        compute_vlasov_dt(sim.grid, sim.fields, sim.basis; c_cfl = cfl)
+    end
+end
+
 """
     step!(sim::Simulation; dt=nothing, cfl=sim.cfl, apply_limiter=true, boundary_cond=nothing, kwargs...)
 
@@ -625,7 +639,7 @@ function step!(
         electron_mass::Real = _meta_float(sim.metadata, "electron_mass", 0.0),
         kwargs...
     )
-    actual_dt = dt === nothing ? compute_vlasov_dt(sim.grid, sim.fields, sim.basis; c_cfl = cfl) : dt
+    actual_dt = dt === nothing ? _cfl_dt(sim, cfl, kwargs) : dt
     sim.dt = actual_dt
     n_sub_int = Int(n_sub)
 
@@ -742,7 +756,7 @@ function run_simulation!(
     end
 
     while sim.t < t_end - eps(typeof(sim.t)) * 10
-        dt_cand = dt === nothing ? compute_vlasov_dt(sim.grid, sim.fields, sim.basis; c_cfl = sim.cfl) : dt
+        dt_cand = dt === nothing ? _cfl_dt(sim, sim.cfl, kwargs) : dt
         dt_step = min(dt_cand, t_end - sim.t)
 
         step!(sim; dt = dt_step, kwargs...)
