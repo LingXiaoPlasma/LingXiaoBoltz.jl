@@ -160,3 +160,36 @@ measured to be false:
 
 The audit is executed by `docs/check_claims.jl` on every documentation build and as part of
 `test/test_docs.jl`.
+
+---
+
+## 6. Current Limitations
+
+This section consolidates the architectural, physical, numerical, and backend boundaries of `LingXiaoDG.jl`.
+
+### 6.1 Physical model & closure scope
+
+- **No kinetic electrons or electromagnetic displacement current:** Electromagnetic runs use the non-relativistic hybrid approximation (kinetic Vlasov ions coupled to fluid electrons via Generalized Ohm's law and Faraday's law, omitting $\partial_t \mathbf{E}$ and light waves). Kinetic electrons are supported only in single-species electrostatic setups (`:poisson_rk2` or frozen-field `:vlasov_rk3` with appropriate `qm`).
+- **Quasineutral E-region solver (`:quasineutral`) constraints:** Requires periodic boundaries on all active spatial axes (`periodic_x = true`, etc.), collisional magnetized electrons (`nu_en > 0` and `electron_mass > 0`), scalar electron pressure closures (`:isothermal`, `:adiabatic`, or `:pe`), 3-register storage (`low_storage = false`), and single-process CPU execution (`partition === nothing`, host `Array`s).
+- **Prescribed neutral background:** `BGKCollisionOperator` relaxes ions against a fixed neutral Maxwellian with constant $(n_n, \mathbf{u}_n, T_n)$ and requires 3-register hybrid or `:quasineutral` stepping (`low_storage = false`, not compatible with `:poisson_rk2`). Self-consistent neutral fluid evolution, charge exchange, ionization/recombination, and inelastic chemistry are not modeled.
+- **External background electric field (`E0`):** Nonzero `E0` is supported only with `stepper = :quasineutral` or 1D `stepper = :vlasov_rk3`.
+
+### 6.2 Discretization, geometry & phase-space memory
+
+- **Uniform Cartesian meshes on `Simulation` / `step!`:** Main-driver simulations use uniform Cartesian elements; complex internal boundaries are represented via immersed volume-penalized obstacles (`SphericalObstacle`, infinite-length `CylindricalObstacle`, `EllipsoidalObstacle`) rather than body-fitted meshes. `LingXiaoDG.Curvilinear` provides standalone 2D/3D metric/GCL kernels and 2D spatial advection only (no 1D mapping, no 3D advection, unwired from `Simulation` and `FieldSolver`), and spatial adaptive mesh refinement (AMR) is not implemented.
+- **Compile-time degree range (`P ∈ {2,3,4,5}`) and 3D-only `Pv`:** Vlasov, moment, and limiter kernels are macro-instantiated only for `P ∈ {2,3,4,5}` (`P = 6` is not instantiated). Decoupled velocity node counts (`Pv < P`, `Pv ∈ {2,3,4}`) are implemented for 3D3V only; 1D3V and 2D3V pools require `Pv = P`.
+- **Static active-block layout inside `step!`:** Constructing `Simulation(...; sparse = true)` allocates a block-sparse velocity pool, but `step!` does not automatically call `LingXiaoDG.BlockSparse.activate_halo_blocks!` or `prune_empty_blocks!`. Dynamic block adaptation must be invoked manually between steps (`exp`), and dropping blocks below $f_{\text{prune}}$ truncates tenuous suprathermal tails unless thresholds are tuned below the beam density.
+- **6D Eulerian scaling:** Full 3D3V simulations discretize six dimensions directly; even with `Float32` distributions, `:lowstorage_rk2`, block sparsity, and `Pv = 2`, memory capacity limits spatial and velocity grid counts relative to particle-in-cell methods (see [Performance](performance.md) §3).
+
+### 6.3 Standalone experimental submodules (`exp`)
+
+The following capabilities live in standalone submodules, are not re-exported from top-level `LingXiaoDG`, and cannot yet be driven through `Simulation` / `step!`:
+
+- **Multi-species ions (`LingXiaoDG.MultiSpecies`):** Uses dedicated `MultiSpeciesState{1D,2D,3D}` containers and `step_multispecies_{1d,2d,3d}!` drivers outside `Simulation`.
+- **Fokker–Planck & Coulomb collisions (`LingXiaoDG.Collisions`):** Standalone Dougherty and multi-species Landau/Coulomb operators, stepped manually or via standalone Strang helpers.
+- **IMEX, LTS & Boris integrators (`LingXiaoDG.IMEX`, `LingXiaoDG.CFLAlleviation`):** `imex_ark2_*` supports 1D3V and 2D3V only (`P ∈ {3,4,5}`, no 3D3V IMEX); `lts_*` velocity-shell stepping supports 1D3V and 2D3V without positivity limiters; Boris rotation is a standalone velocity-space operator.
+
+### 6.4 Compute backends, MPI & I/O
+
+- **GPU execution caveats:** `CUDA.jl` support is verified locally (no GPU runner in CI), and `CUDA.jl` 6 pins `KernelAbstractions` to `0.9.x`. On device arrays, the IMEX implicit velocity stage is restricted to `P ≤ 4` and Jacobi block sweeps (accurate for `c_dt · Ω ≲ 0.3`, vs. Gauss–Seidel-preconditioned GMRES on the host), `NeutralBGK` and `Collisions` Coulomb operators stage distributions to the host per evaluation, and `:quasineutral` is host-only. AMDGPU, Metal, and oneAPI have no vendor extensions or CI coverage.
+- **Distributed MPI (`DomainPartition3D` + `GhostExchange`):** Supported in 3D3V only; requires even element divisibility along every partitioned axis (`Nx % Px == 0`, `Ny % Py == 0`, `Nz % Pz == 0`); packs and unpacks non-contiguous face traces on the host (~70 % of halo exchange cost, so deferred `halo_wait` provides no net overlap speedup); does not support CUDA-aware MPI; and writes one VTK file per rank without `.pvtr` parallel collection files (see [Distributed MPI](distributed_mpi.md)).
