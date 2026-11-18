@@ -100,6 +100,7 @@ Modules = [
     VlasovDG.SimulationModule,
     VlasovDG.DistributedDomain,
     VlasovDG.Collisions,
+    VlasovDG.NeutralBGK,
     VlasovDG.MultiSpecies
 ]
 ```

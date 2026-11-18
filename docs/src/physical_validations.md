@@ -145,6 +145,8 @@ regression suite:
 | `iaw` adiabatic | Adiabatic closure $P_e = T_e n^{\gamma_e}$ ($\gamma_e = 5/3$) sound-speed upshift | $\omega_{\text{ad}}/\omega_{\text{iso}} = \sqrt{5/3} = 1.2910$ | $1.2581$ ($2.5\%$) | `test/physics/deck_iaw.jl` |
 | `resistive` | Magnetic diffusion $\partial_t\mathbf B = \eta\nabla^2\mathbf B$ | $\gamma = -\eta k^2 = -0.01974$, $\omega = 0$ | $\gamma = -0.01970$ ($0.2\%$) | `test/physics/deck_resistive.jl` |
 | `bipolar` / `zerocurrent` | Ambipolar field $E_x = -(T_e/n)\partial_x n$ and quiescent neutral control | Analytic profile; $\|\mathbf B,\mathbf E,\mathbf u\|_\infty \le 10^{-11}$ | $1.6\%$ $L^2$ error; $<10^{-12}$ | `test/physics/deck_resistive.jl` |
+| `farley_buneman` (1D sub/super) | Collisional E-region Farley–Buneman instability (`:quasineutral` + BGK + Pedersen/Hall electron drag; $V_d/c_s = 1.05, 2.0$) | Kinetic dispersion root ($\gamma = -0.1299, +0.5972$; $\omega = 6.0912, 11.4959$) vs fluid growth ($+0.7096$) | $\gamma = -0.1294, +0.5953$; $\omega = 6.0899, 11.4986$ ($<0.4\%$); kinetic stabilization observed | `test/test_farley_buneman.jl` |
+| `farley_buneman` (2D flow-angle cone) | 2D $\mathbf E\times\mathbf B$ propagation cone ($\mathbf k \parallel \mathbf u_e$ unstable vs $\mathbf k \perp \mathbf u_e$ damped) | Unstable parallel ($\gamma > 0$), damped perpendicular ($\gamma < 0$) | $\gamma_\parallel = +0.5947$, $\gamma_\perp = -0.4112$ | `test/test_farley_buneman.jl` |
 | harness | SI↔hybrid unit translation used by every deck | FLEKS $\gamma/\Omega_{ci} = 0.162$ | $0.1621$ | `test/physics/reference.jl` |
 
 Two things the decks established that the qualitative demos could not:

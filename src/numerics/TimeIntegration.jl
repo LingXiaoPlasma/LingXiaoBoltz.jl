@@ -13,6 +13,9 @@ using ..KernelsVlasov3D
 using ..Obstacles
 using ..Workspace: StepWorkspace, validate_electron_model
 using ..ElectronClosure: advance_electron_pressure_cgl!
+using ..NeutralBGK: BGKCollisionOperator, bgk_etd2rk_stage1!, bgk_etd2rk_stage2!
+using ..PoissonSolvers: QuasineutralSolver2D, QuasineutralSolver3D,
+    solve_quasineutral_2d!, solve_quasineutral_3d!
 
 using TimerOutputs: TimerOutputs, TimerOutput
 using ..TimerUtils: @optional_timeit
@@ -21,7 +24,8 @@ export ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, compute_vlasov_dt,
     ssp_rk2_lowstorage_vlasov_step!, ssp_rk2_lowstorage_hybrid_step!,
     ssp_rk2_lowstorage_poisson_step!,
     ssp_rk3_hybrid_step_2d!, ssp_rk2_lowstorage_hybrid_step_2d!,
-    ssp_rk3_hybrid_step_3d!, ssp_rk2_lowstorage_hybrid_step_3d!
+    ssp_rk3_hybrid_step_3d!, ssp_rk2_lowstorage_hybrid_step_3d!,
+    quasineutral_step!, quasineutral_step_2d!, quasineutral_step_3d!
 
 # ---------------------------------------------------------------------------
 # Allocation-free helpers replacing the per-step closures of the hybrid steppers
@@ -65,6 +69,17 @@ end
 @inline function _require_rhs(pool)
     length(pool.rhs) == 0 && throw(ArgumentError("SSP-RK3 needs `pool.rhs` as a third register; this pool was built with `low_storage = true` (use the low-storage RK2 stepper instead)"))
     return nothing
+end
+
+@inline function _validate_en_params(nu_en::Real, electron_mass::Real, un::NTuple{3, Real})
+    nu_en_f = Float64(nu_en)
+    un_f = (Float64(un[1]), Float64(un[2]), Float64(un[3]))
+    (isfinite(nu_en_f) && nu_en_f >= 0.0) ||
+        throw(ArgumentError("nu_en must be non-negative (got $nu_en)"))
+    nu_en_f > 0.0 && !(electron_mass > 0.0) &&
+        throw(ArgumentError("nu_en > 0 requires electron_mass > 0 (m_e / m_i)"))
+    all(isfinite, un_f) || throw(ArgumentError("un must be finite (got $un)"))
+    return nu_en_f, un_f
 end
 
 # Inter-rank ghost exchange hook.  `nothing` compiles to a no-op, so the serial path is
@@ -150,14 +165,24 @@ function (p::PostStage3D)(fields)
 end
 
 """
-    compute_vlasov_dt(grid, fields, basis; c_cfl=0.3, p=3)
+    compute_vlasov_dt(grid, fields, basis; c_cfl=0.3, p=length(basis.ξ) - 1, E0=(0,0,0))
 
 Compute the stable explicit time step for the 4D unsplit Vlasov solver.
 Δt_V = [C_cfl / (2p + 1)] * [ v_max / Δx + ∑ (a_max,d / Δv_d) ]⁻¹
 """
-function compute_vlasov_dt(grid::PhaseGrid1D3V{FT}, fields::HybridFields1D, basis::GLLBasis; c_cfl::Real = 0.3, p::Int = length(basis.ξ) - 1) where {FT}
+function compute_vlasov_dt(
+        grid::PhaseGrid1D3V{FT},
+        fields::HybridFields1D,
+        basis::GLLBasis;
+        c_cfl::Real = 0.3,
+        p::Int = length(basis.ξ) - 1,
+        E0::NTuple{3, Real} = (0.0, 0.0, 0.0)
+    ) where {FT}
     v_abs_max = max(abs(grid.vmin[1]), abs(grid.vmin[2]), abs(grid.vmin[3]))
-    emax = max(maximum(abs, fields.Ex), maximum(abs, fields.Ey), maximum(abs, fields.Ez))
+    emax = max(
+        maximum(abs, fields.Ex), maximum(abs, fields.Ey), maximum(abs, fields.Ez),
+        FT(abs(E0[1])), FT(abs(E0[2])), FT(abs(E0[3]))
+    )
     bmax = max(abs(grid.Bx), maximum(abs, fields.By), maximum(abs, fields.Bz))
     a_max = grid.qm * (emax + v_abs_max * bmax)
 
@@ -166,7 +191,7 @@ function compute_vlasov_dt(grid::PhaseGrid1D3V{FT}, fields::HybridFields1D, basi
 
     denom = rate_x + rate_v
     if denom <= zero(FT)
-        denom = rate_x + 1.0e-4
+        denom = rate_x + FT(1.0e-4)
     end
 
     cfl_factor = FT(c_cfl / (2 * p + 1))
@@ -174,7 +199,7 @@ function compute_vlasov_dt(grid::PhaseGrid1D3V{FT}, fields::HybridFields1D, basi
 end
 
 """
-    compute_vlasov_dt(grid::PhaseGrid2D3V, fields::HybridFields2D, basis::GLLBasis; c_cfl=0.3, p=length(basis.ξ) - 1, B0x=nothing, B0y=nothing, B0z=nothing)
+    compute_vlasov_dt(grid::PhaseGrid2D3V, fields::HybridFields2D, basis::GLLBasis; c_cfl=0.3, p=length(basis.ξ) - 1, B0x=nothing, B0y=nothing, B0z=nothing, E0=(0,0,0))
 
 Compute the stable explicit time step for the 5D (2D3V) unsplit Vlasov solver:
 Δt_V = [C_cfl / (2p + 1)] * [ v_max (1/Δx + 1/Δy) + ∑ (a_max,d / Δv_d) ]⁻¹
@@ -187,10 +212,14 @@ function compute_vlasov_dt(
         p::Int = length(basis.ξ) - 1,
         B0x::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
         B0y::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
-        B0z::Union{Nothing, AbstractArray{<:Real, 4}} = nothing
+        B0z::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+        E0::NTuple{3, Real} = (0.0, 0.0, 0.0)
     ) where {FT}
     v_abs_max = max(abs(grid.vmin[1]), abs(grid.vmin[2]), abs(grid.vmin[3]))
-    emax = max(maximum(abs, fields.Ex), maximum(abs, fields.Ey), maximum(abs, fields.Ez))
+    emax = max(
+        maximum(abs, fields.Ex), maximum(abs, fields.Ey), maximum(abs, fields.Ez),
+        FT(abs(E0[1])), FT(abs(E0[2])), FT(abs(E0[3]))
+    )
     b1max = max(maximum(abs, fields.Bx), maximum(abs, fields.By), maximum(abs, fields.Bz))
     b0max = zero(FT)
     if B0x !== nothing
@@ -210,7 +239,7 @@ function compute_vlasov_dt(
 
     denom = rate_x + rate_v
     if denom <= zero(FT)
-        denom = rate_x + 1.0e-4
+        denom = rate_x + FT(1.0e-4)
     end
 
     cfl_factor = FT(c_cfl / (2 * p + 1))
@@ -218,7 +247,7 @@ function compute_vlasov_dt(
 end
 
 """
-    compute_vlasov_dt(grid::PhaseGrid3D3V, fields::HybridFields3D, basis::GLLBasis; c_cfl=0.3, p=length(basis.ξ) - 1, B0x=nothing, B0y=nothing, B0z=nothing)
+    compute_vlasov_dt(grid::PhaseGrid3D3V, fields::HybridFields3D, basis::GLLBasis; c_cfl=0.3, p=length(basis.ξ) - 1, B0x=nothing, B0y=nothing, B0z=nothing, E0=(0,0,0))
 
 Compute the stable explicit time step for the 6D (3D3V) unsplit Vlasov solver:
 Δt_V = [C_cfl / (2p + 1)] * [ v_max (1/Δx + 1/Δy + 1/Δz) + ∑ (a_max,d / Δv_d) ]⁻¹
@@ -231,10 +260,14 @@ function compute_vlasov_dt(
         p::Int = length(basis.ξ) - 1,
         B0x::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
         B0y::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
-        B0z::Union{Nothing, AbstractArray{<:Real, 6}} = nothing
+        B0z::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
+        E0::NTuple{3, Real} = (0.0, 0.0, 0.0)
     ) where {FT}
     v_abs_max = max(abs(grid.vmin[1]), abs(grid.vmin[2]), abs(grid.vmin[3]))
-    emax = max(maximum(abs, fields.Ex), maximum(abs, fields.Ey), maximum(abs, fields.Ez))
+    emax = max(
+        maximum(abs, fields.Ex), maximum(abs, fields.Ey), maximum(abs, fields.Ez),
+        FT(abs(E0[1])), FT(abs(E0[2])), FT(abs(E0[3]))
+    )
     b1max = max(maximum(abs, fields.Bx), maximum(abs, fields.By), maximum(abs, fields.Bz))
     b0max = zero(FT)
     if B0x !== nothing
@@ -254,7 +287,7 @@ function compute_vlasov_dt(
 
     denom = rate_x + rate_v
     if denom <= zero(FT)
-        denom = rate_x + 1.0e-4
+        denom = rate_x + FT(1.0e-4)
     end
 
     cfl_factor = FT(c_cfl / (2 * p + 1))
@@ -281,12 +314,49 @@ function ssp_rk3_vlasov_step!(
         electron_model::Symbol = :isothermal,
         electron_mass::Real = 0.0,
         work::Union{Nothing, StepWorkspace} = nothing,
+        collisions::Union{Nothing, BGKCollisionOperator} = nothing,
         kwargs...
     ) where {A5, FT}
     backend = get_backend(pool.f)
     n_active = mgr.n_active
     Δt = FT(dt)
     lim! = limiter_mode === :subcell ? subcell_limiter! : zhang_shu_limiter!
+
+    if collisions !== nothing && collisions.nu > 0.0
+        _require_rhs(pool)
+        op = collisions::BGKCollisionOperator
+        z = op.nu * Float64(dt)
+
+        copyto!(pool.f0, pool.f)
+        if bc !== nothing
+            @optional_timeit timer "Boundary Conditions" apply_boundary_conditions!(fields, pool, basis, grid, bc)
+        end
+        @optional_timeit timer "Vlasov DG RHS" vlasov_dg_stage_update!(
+            pool.rhs, pool.f, pool.f0, one(FT), zero(FT), Δt, pool, fields, basis, grid, n_active
+        )
+        @optional_timeit timer "BGK Collisions" bgk_etd2rk_stage1!(
+            pool.f, pool.f0, pool.rhs, pool, basis, grid, n_active, z, op, work
+        )
+
+        if bc !== nothing
+            @optional_timeit timer "Boundary Conditions" apply_boundary_conditions!(fields, pool, basis, grid, bc)
+        end
+        @optional_timeit timer "Vlasov DG RHS" vlasov_dg_stage_update!(
+            pool.rhs, pool.f, pool.f, one(FT), zero(FT), Δt, pool, fields, basis, grid, n_active
+        )
+        @optional_timeit timer "BGK Collisions" bgk_etd2rk_stage2!(
+            pool.f, pool.f0, pool.rhs, pool, basis, grid, n_active, z, op, work
+        )
+        if use_limiter && limiter_mode !== :none
+            @optional_timeit timer "Positivity Limiter" lim!(pool, basis, n_active)
+        end
+
+        if bc !== nothing
+            @optional_timeit timer "Boundary Conditions" apply_boundary_conditions!(fields, pool, basis, grid, bc)
+        end
+        KernelAbstractions.synchronize(backend)
+        return nothing
+    end
 
     copyto!(pool.f0, pool.f)
 
@@ -347,6 +417,9 @@ function ssp_rk3_hybrid_step!(
         electron_model::Symbol = :isothermal,
         gamma_e::Real = 5 / 3,
         electron_mass::Real = 0.0,
+        nu_en::Real = 0.0,
+        un::NTuple{3, Real} = (0.0, 0.0, 0.0),
+        collisions::Union{Nothing, BGKCollisionOperator} = nothing,
         eta::Real = 0.0,
         n_floor::Real = 1.0e-4,
         use_limiter::Bool = true,
@@ -356,8 +429,15 @@ function ssp_rk3_hybrid_step!(
         timer::Union{Nothing, TimerOutput} = nothing,
         work::Union{Nothing, StepWorkspace} = nothing
     ) where {FTF, FT}
-    o = (; n_sub, Te, electron_model, gamma_e, electron_mass, eta, n_floor, use_limiter, limiter_mode, periodic, bc, timer, work)
-    return _strang_hybrid_step!(Val(:ssprk3), pool, fields, basis, grid, mgr.n_active, dt, o)
+    nu_en_f, un_f = _validate_en_params(nu_en, electron_mass, un)
+    if collisions === nothing
+        o = (; n_sub, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = nothing, eta, n_floor, use_limiter, limiter_mode, periodic, bc, timer, work)
+        return _strang_hybrid_step!(Val(:ssprk3), pool, fields, basis, grid, mgr.n_active, dt, o)
+    else
+        op = collisions::BGKCollisionOperator
+        o = (; n_sub, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = op, eta, n_floor, use_limiter, limiter_mode, periodic, bc, timer, work)
+        return _strang_hybrid_step!(Val(:ssprk3), pool, fields, basis, grid, mgr.n_active, dt, o)
+    end
 end
 
 """
@@ -438,6 +518,9 @@ function ssp_rk2_lowstorage_hybrid_step!(
         electron_model::Symbol = :isothermal,
         gamma_e::Real = 5 / 3,
         electron_mass::Real = 0.0,
+        nu_en::Real = 0.0,
+        un::NTuple{3, Real} = (0.0, 0.0, 0.0),
+        collisions::Union{Nothing, BGKCollisionOperator} = nothing,
         eta::Real = 0.0,
         n_floor::Real = 1.0e-4,
         use_limiter::Bool = true,
@@ -447,8 +530,15 @@ function ssp_rk2_lowstorage_hybrid_step!(
         timer::Union{Nothing, TimerOutput} = nothing,
         work::Union{Nothing, StepWorkspace} = nothing
     ) where {FTF, FT}
-    o = (; n_sub, Te, electron_model, gamma_e, electron_mass, eta, n_floor, use_limiter, limiter_mode, periodic, bc, timer, work)
-    return _strang_hybrid_step!(Val(:lowstorage_rk2), pool, fields, basis, grid, mgr.n_active, dt, o)
+    nu_en_f, un_f = _validate_en_params(nu_en, electron_mass, un)
+    if collisions === nothing
+        o = (; n_sub, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = nothing, eta, n_floor, use_limiter, limiter_mode, periodic, bc, timer, work)
+        return _strang_hybrid_step!(Val(:lowstorage_rk2), pool, fields, basis, grid, mgr.n_active, dt, o)
+    else
+        op = collisions::BGKCollisionOperator
+        o = (; n_sub, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = op, eta, n_floor, use_limiter, limiter_mode, periodic, bc, timer, work)
+        return _strang_hybrid_step!(Val(:lowstorage_rk2), pool, fields, basis, grid, mgr.n_active, dt, o)
+    end
 end
 
 """
@@ -473,8 +563,11 @@ function ssp_rk2_lowstorage_poisson_step!(
         electron_model::Symbol = :isothermal,
         electron_mass::Real = 0.0,
         work::Union{Nothing, StepWorkspace} = nothing,
+        collisions = nothing,
         kwargs...
     ) where {FTF, FT}
+    collisions === nothing ||
+        throw(ArgumentError("ssp_rk2_lowstorage_poisson_step! uses 2 registers and does not support BGK collisions"))
     backend = get_backend(pool.f)
     n_active = mgr.n_active
     Δt = FT(dt)
@@ -516,18 +609,22 @@ end
 Low-storage 2-register SSP-RK2 hybrid kinetic-fluid step in 2D3V phase space, with the
 second-order Strang field/particle coupling of [`ssp_rk3_hybrid_step!`](@ref).
 """
-function ssp_rk2_lowstorage_hybrid_step_2d!(
+function _hybrid_step_2d_n!(
+        scheme::Val,
         pool::PhaseSpacePool2D3V,
         fields::HybridFields2D{FTF},
         basis::GLLBasis,
         grid::PhaseGrid2D3V{FT},
-        mgr::BlockManager;
+        n_active::Int;
         dt::Real,
         n_sub::Int = 5,
         Te::Real = 0.0,
         electron_model::Symbol = :isothermal,
         gamma_e::Real = 5 / 3,
         electron_mass::Real = 0.0,
+        nu_en::Real = 0.0,
+        un::NTuple{3, Real} = (0.0, 0.0, 0.0),
+        collisions::Union{Nothing, BGKCollisionOperator} = nothing,
         eta::Real = 0.0,
         n_floor::Real = 1.0e-4,
         periodic::Bool = true,
@@ -543,12 +640,35 @@ function ssp_rk2_lowstorage_hybrid_step_2d!(
         timer::Union{Nothing, TimerOutput} = nothing,
         work::Union{Nothing, StepWorkspace} = nothing
     ) where {FTF, FT}
-    o = (;
-        n_sub, Te, electron_model, gamma_e, electron_mass, eta, n_floor, use_limiter, limiter_mode, periodic,
-        B0x, B0y, B0z, obstacle, bcs, halo_begin, halo_wait, timer, work,
-    )
-    return _strang_hybrid_step!(Val(:lowstorage_rk2), pool, fields, basis, grid, mgr.n_active, dt, o)
+    nu_en_f, un_f = _validate_en_params(nu_en, electron_mass, un)
+    if collisions === nothing
+        o = (;
+            n_sub, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = nothing,
+            eta, n_floor, use_limiter, limiter_mode, periodic,
+            B0x, B0y, B0z, obstacle, bcs, halo_begin, halo_wait, timer, work,
+        )
+        return _strang_hybrid_step!(scheme, pool, fields, basis, grid, n_active, dt, o)
+    else
+        op = collisions::BGKCollisionOperator
+        o = (;
+            n_sub, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = op,
+            eta, n_floor, use_limiter, limiter_mode, periodic,
+            B0x, B0y, B0z, obstacle, bcs, halo_begin, halo_wait, timer, work,
+        )
+        return _strang_hybrid_step!(scheme, pool, fields, basis, grid, n_active, dt, o)
+    end
 end
+
+"""
+    ssp_rk2_lowstorage_hybrid_step_2d!(pool, fields, basis, grid, mgr; dt, n_sub=5, Te=0.0, eta=0.0, n_floor=1e-4, periodic=true)
+
+Low-storage 2-register SSP-RK2 hybrid kinetic-fluid step in 2D3V phase space, with the
+second-order Strang field/particle coupling of [`ssp_rk3_hybrid_step!`](@ref).
+"""
+@inline ssp_rk2_lowstorage_hybrid_step_2d!(
+    pool::PhaseSpacePool2D3V, fields::HybridFields2D, basis::GLLBasis, grid::PhaseGrid2D3V,
+    mgr::BlockManager; kwargs...
+) = _hybrid_step_2d_n!(Val(:lowstorage_rk2), pool, fields, basis, grid, mgr.n_active; kwargs...)
 
 """
     ssp_rk3_hybrid_step_2d!(pool, fields, basis, grid, mgr; dt, n_sub=5, Te=0.0, eta=0.0, n_floor=1e-4, periodic=true, B0x=nothing, B0y=nothing, B0z=nothing, obstacle=nothing, bcs=nothing, use_limiter=true, timer=nothing)
@@ -557,26 +677,55 @@ Strang-coupled hybrid kinetic-fluid step in 2D3V phase space (SSP-RK3 Vlasov flo
 subcycled field half steps, second order in `dt`) with support for
 background magnetic field splitting, outer domain boundary conditions, and immersed obstacle electrodynamics.
 """
-function ssp_rk3_hybrid_step_2d!(
-        pool::PhaseSpacePool2D3V,
-        fields::HybridFields2D{FTF},
+@inline ssp_rk3_hybrid_step_2d!(
+    pool::PhaseSpacePool2D3V, fields::HybridFields2D, basis::GLLBasis, grid::PhaseGrid2D3V,
+    mgr::BlockManager; kwargs...
+) = _hybrid_step_2d_n!(Val(:ssprk3), pool, fields, basis, grid, mgr.n_active; kwargs...)
+
+"""
+    ssp_rk2_lowstorage_hybrid_step_2d!(pool, fields, basis, grid, dt; kwargs...)
+
+Convenience overload automatically wrapping active elements into a BlockManager.
+"""
+@inline ssp_rk2_lowstorage_hybrid_step_2d!(
+    pool::PhaseSpacePool2D3V, fields::HybridFields2D, basis::GLLBasis, grid::PhaseGrid2D3V, dt::Real;
+    kwargs...
+) = _hybrid_step_2d_n!(Val(:lowstorage_rk2), pool, fields, basis, grid, size(pool.f, 6); dt = dt, kwargs...)
+
+"""
+    ssp_rk3_hybrid_step_2d!(pool, fields, basis, grid, dt; kwargs...)
+
+Convenience overload automatically wrapping active elements into a BlockManager.
+"""
+@inline ssp_rk3_hybrid_step_2d!(
+    pool::PhaseSpacePool2D3V, fields::HybridFields2D, basis::GLLBasis, grid::PhaseGrid2D3V, dt::Real;
+    kwargs...
+) = _hybrid_step_2d_n!(Val(:ssprk3), pool, fields, basis, grid, size(pool.f, 6); dt = dt, kwargs...)
+
+function _hybrid_step_3d_n!(
+        scheme::Val,
+        pool::PhaseSpacePool3D3V,
+        fields::HybridFields3D{FTF},
         basis::GLLBasis,
-        grid::PhaseGrid2D3V{FT},
-        mgr::BlockManager;
+        grid::PhaseGrid3D3V{FT},
+        n_active::Int;
         dt::Real,
         n_sub::Int = 5,
         Te::Real = 0.0,
         electron_model::Symbol = :isothermal,
         gamma_e::Real = 5 / 3,
         electron_mass::Real = 0.0,
+        nu_en::Real = 0.0,
+        un::NTuple{3, Real} = (0.0, 0.0, 0.0),
+        collisions::Union{Nothing, BGKCollisionOperator} = nothing,
         eta::Real = 0.0,
         n_floor::Real = 1.0e-4,
         periodic::Bool = true,
-        B0x::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
-        B0y::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
-        B0z::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+        B0x::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
+        B0y::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
+        B0z::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
         obstacle::Union{Nothing, AbstractObstacle} = nothing,
-        bcs::Union{Nothing, DomainBoundaries2D} = nothing,
+        bcs::Union{Nothing, DomainBoundaries3D} = nothing,
         halo_begin = nothing,
         halo_wait = nothing,
         use_limiter::Bool = true,
@@ -584,28 +733,24 @@ function ssp_rk3_hybrid_step_2d!(
         timer::Union{Nothing, TimerOutput} = nothing,
         work::Union{Nothing, StepWorkspace} = nothing
     ) where {FTF, FT}
-    o = (;
-        n_sub, Te, electron_model, gamma_e, electron_mass, eta, n_floor, use_limiter, limiter_mode, periodic,
-        B0x, B0y, B0z, obstacle, bcs, halo_begin, halo_wait, timer, work,
-    )
-    return _strang_hybrid_step!(Val(:ssprk3), pool, fields, basis, grid, mgr.n_active, dt, o)
+    nu_en_f, un_f = _validate_en_params(nu_en, electron_mass, un)
+    if collisions === nothing
+        o = (;
+            n_sub, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = nothing,
+            eta, n_floor, use_limiter, limiter_mode, periodic,
+            B0x, B0y, B0z, obstacle, bcs, halo_begin, halo_wait, timer, work,
+        )
+        return _strang_hybrid_step!(scheme, pool, fields, basis, grid, n_active, dt, o)
+    else
+        op = collisions::BGKCollisionOperator
+        o = (;
+            n_sub, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = op,
+            eta, n_floor, use_limiter, limiter_mode, periodic,
+            B0x, B0y, B0z, obstacle, bcs, halo_begin, halo_wait, timer, work,
+        )
+        return _strang_hybrid_step!(scheme, pool, fields, basis, grid, n_active, dt, o)
+    end
 end
-
-"""
-    ssp_rk2_lowstorage_hybrid_step_2d!(pool, fields, basis, grid, dt; kwargs...)
-
-Convenience overload automatically wrapping active elements into a BlockManager.
-"""
-ssp_rk2_lowstorage_hybrid_step_2d!(pool::PhaseSpacePool2D3V, fields::HybridFields2D, basis::GLLBasis, grid::PhaseGrid2D3V, dt::Real; kwargs...) =
-    ssp_rk2_lowstorage_hybrid_step_2d!(pool, fields, basis, grid, BlockManager(size(pool.f, 6), size(pool.f, 6), Int32[]); dt = dt, kwargs...)
-
-"""
-    ssp_rk3_hybrid_step_2d!(pool, fields, basis, grid, dt; kwargs...)
-
-Convenience overload automatically wrapping active elements into a BlockManager.
-"""
-ssp_rk3_hybrid_step_2d!(pool::PhaseSpacePool2D3V, fields::HybridFields2D, basis::GLLBasis, grid::PhaseGrid2D3V, dt::Real; kwargs...) =
-    ssp_rk3_hybrid_step_2d!(pool, fields, basis, grid, BlockManager(size(pool.f, 6), size(pool.f, 6), Int32[]); dt = dt, kwargs...)
 
 """
     ssp_rk3_hybrid_step_3d!(pool, fields, basis, grid, mgr; dt, n_sub=5, Te=0.0, eta=0.0, n_floor=1e-4, periodic=true, B0x=nothing, B0y=nothing, B0z=nothing, obstacle=nothing, bcs=nothing, use_limiter=true)
@@ -615,39 +760,10 @@ subcycled field half steps, second order in `dt`).
 Couples 6D kinetic ions, 3D SBP-SAT Dedner GLM Maxwell-Faraday field solver, generalized Ohm's law,
 background magnetic field splitting, outer domain boundary conditions, and immersed obstacle electrodynamics.
 """
-function ssp_rk3_hybrid_step_3d!(
-        pool::PhaseSpacePool3D3V,
-        fields::HybridFields3D{FTF},
-        basis::GLLBasis,
-        grid::PhaseGrid3D3V{FT},
-        mgr::BlockManager;
-        dt::Real,
-        n_sub::Int = 5,
-        Te::Real = 0.0,
-        electron_model::Symbol = :isothermal,
-        gamma_e::Real = 5 / 3,
-        electron_mass::Real = 0.0,
-        eta::Real = 0.0,
-        n_floor::Real = 1.0e-4,
-        periodic::Bool = true,
-        B0x::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
-        B0y::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
-        B0z::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
-        obstacle::Union{Nothing, AbstractObstacle} = nothing,
-        bcs::Union{Nothing, DomainBoundaries3D} = nothing,
-        halo_begin = nothing,
-        halo_wait = nothing,
-        use_limiter::Bool = true,
-        limiter_mode::Symbol = :zhang_shu,
-        timer::Union{Nothing, TimerOutput} = nothing,
-        work::Union{Nothing, StepWorkspace} = nothing
-    ) where {FTF, FT}
-    o = (;
-        n_sub, Te, electron_model, gamma_e, electron_mass, eta, n_floor, use_limiter, limiter_mode, periodic,
-        B0x, B0y, B0z, obstacle, bcs, halo_begin, halo_wait, timer, work,
-    )
-    return _strang_hybrid_step!(Val(:ssprk3), pool, fields, basis, grid, mgr.n_active, dt, o)
-end
+@inline ssp_rk3_hybrid_step_3d!(
+    pool::PhaseSpacePool3D3V, fields::HybridFields3D, basis::GLLBasis, grid::PhaseGrid3D3V,
+    mgr::BlockManager; kwargs...
+) = _hybrid_step_3d_n!(Val(:ssprk3), pool, fields, basis, grid, mgr.n_active; kwargs...)
 
 """
     ssp_rk2_lowstorage_hybrid_step_3d!(pool, fields, basis, grid, mgr; dt, n_sub=5, Te=0.0, eta=0.0, n_floor=1e-4, periodic=true, B0x=nothing, B0y=nothing, B0z=nothing, obstacle=nothing, bcs=nothing, use_limiter=true, timer=nothing)
@@ -656,55 +772,30 @@ Low-storage 2-register SSP-RK2 hybrid kinetic-fluid step in 3D3V phase space, St
 to the field solver as in [`ssp_rk3_hybrid_step_3d!`](@ref).
 Operates with strictly 2 memory registers (`pool.f` and `pool.f0`), saving 33% phase-space device memory.
 """
-function ssp_rk2_lowstorage_hybrid_step_3d!(
-        pool::PhaseSpacePool3D3V,
-        fields::HybridFields3D{FTF},
-        basis::GLLBasis,
-        grid::PhaseGrid3D3V{FT},
-        mgr::BlockManager;
-        dt::Real,
-        n_sub::Int = 5,
-        Te::Real = 0.0,
-        electron_model::Symbol = :isothermal,
-        gamma_e::Real = 5 / 3,
-        electron_mass::Real = 0.0,
-        eta::Real = 0.0,
-        n_floor::Real = 1.0e-4,
-        periodic::Bool = true,
-        B0x::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
-        B0y::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
-        B0z::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
-        obstacle::Union{Nothing, AbstractObstacle} = nothing,
-        bcs::Union{Nothing, DomainBoundaries3D} = nothing,
-        halo_begin = nothing,
-        halo_wait = nothing,
-        use_limiter::Bool = true,
-        limiter_mode::Symbol = :zhang_shu,
-        timer::Union{Nothing, TimerOutput} = nothing,
-        work::Union{Nothing, StepWorkspace} = nothing
-    ) where {FTF, FT}
-    o = (;
-        n_sub, Te, electron_model, gamma_e, electron_mass, eta, n_floor, use_limiter, limiter_mode, periodic,
-        B0x, B0y, B0z, obstacle, bcs, halo_begin, halo_wait, timer, work,
-    )
-    return _strang_hybrid_step!(Val(:lowstorage_rk2), pool, fields, basis, grid, mgr.n_active, dt, o)
-end
+@inline ssp_rk2_lowstorage_hybrid_step_3d!(
+    pool::PhaseSpacePool3D3V, fields::HybridFields3D, basis::GLLBasis, grid::PhaseGrid3D3V,
+    mgr::BlockManager; kwargs...
+) = _hybrid_step_3d_n!(Val(:lowstorage_rk2), pool, fields, basis, grid, mgr.n_active; kwargs...)
 
 """
     ssp_rk2_lowstorage_hybrid_step_3d!(pool, fields, basis, grid, dt; kwargs...)
 
 Convenience overload automatically wrapping active elements into a BlockManager.
 """
-ssp_rk2_lowstorage_hybrid_step_3d!(pool::PhaseSpacePool3D3V, fields::HybridFields3D, basis::GLLBasis, grid::PhaseGrid3D3V, dt::Real; kwargs...) =
-    ssp_rk2_lowstorage_hybrid_step_3d!(pool, fields, basis, grid, BlockManager(size(pool.f, 7), size(pool.f, 7), Int32[]); dt = dt, kwargs...)
+@inline ssp_rk2_lowstorage_hybrid_step_3d!(
+    pool::PhaseSpacePool3D3V, fields::HybridFields3D, basis::GLLBasis, grid::PhaseGrid3D3V, dt::Real;
+    kwargs...
+) = _hybrid_step_3d_n!(Val(:lowstorage_rk2), pool, fields, basis, grid, size(pool.f, 7); dt = dt, kwargs...)
 
 """
     ssp_rk3_hybrid_step_3d!(pool, fields, basis, grid, dt; kwargs...)
 
 Convenience overload automatically wrapping active elements into a BlockManager.
 """
-ssp_rk3_hybrid_step_3d!(pool::PhaseSpacePool3D3V, fields::HybridFields3D, basis::GLLBasis, grid::PhaseGrid3D3V, dt::Real; kwargs...) =
-    ssp_rk3_hybrid_step_3d!(pool, fields, basis, grid, BlockManager(size(pool.f, 7), size(pool.f, 7), Int32[]); dt = dt, kwargs...)
+@inline ssp_rk3_hybrid_step_3d!(
+    pool::PhaseSpacePool3D3V, fields::HybridFields3D, basis::GLLBasis, grid::PhaseGrid3D3V, dt::Real;
+    kwargs...
+) = _hybrid_step_3d_n!(Val(:ssprk3), pool, fields, basis, grid, size(pool.f, 7); dt = dt, kwargs...)
 
 # ==============================================================================
 # Strang-coupled hybrid step (Phase 14, M67)
@@ -746,6 +837,14 @@ const _HS23 = Union{_HS2, _HS3}
 @inline _u_bulk(o) = haskey(o, :u_bulk) ? o.u_bulk : nothing
 @inline _gamma_e(o) = haskey(o, :gamma_e) ? o.gamma_e : (5 / 3)
 @inline _limiter_mode(o) = haskey(o, :limiter_mode) ? o.limiter_mode : :zhang_shu
+@inline _nu_en(o) = haskey(o, :nu_en) ? o.nu_en : 0.0
+@inline _un(o) = haskey(o, :un) ? o.un : (0.0, 0.0, 0.0)
+@inline _E0(o) = haskey(o, :E0) ? o.E0 : (0.0, 0.0, 0.0)
+@inline _bgk_op(o) = haskey(o, :collisions) ? o.collisions : nothing
+@inline _is_quasineutral(o) = haskey(o, :quasineutral) && o.quasineutral
+@inline _qn_solver(o) = haskey(o, :qn_solver) ? o.qn_solver : nothing
+@inline _qn_itmax(o) = haskey(o, :qn_itmax) ? o.qn_itmax : 0
+@inline _B0_arr_1d(o) = haskey(o, :B0_arr) ? o.B0_arr : nothing
 
 # Field used by the Vlasov force term: the evolved field itself, or B0 + B1 in a
 # scratch triple when a background field is split off.
@@ -800,11 +899,22 @@ _hs_moments!(h::_HS3) = compute_moments_3d!(h.fields, h.pool, h.basis, h.grid, h
 
 function _hs_ohm!(h::_HS1)
     o = h.o
+    if _is_quasineutral(o)
+        return solve_quasineutral_1d!(
+            h.fields, h.basis, h.grid;
+            Te = o.Te, gamma_e = _gamma_e(o), electron_model = o.electron_model,
+            electron_mass = o.electron_mass, nu_en = _nu_en(o), E0 = _E0(o), un = _un(o),
+            n_floor = o.n_floor, periodic = o.periodic, B0_arr = _B0_arr_1d(o),
+            work = o.work, u_bulk = _u_bulk(o)
+        )
+    end
     if o.electron_model === :inertial && o.electron_mass > 0.0
         compute_ohm_electric_field!(
             h.fields, h.basis, h.grid.dx_inv;
             Te = o.Te, eta = o.eta, n_floor = o.n_floor, periodic = o.periodic, work = o.work,
-            electron_model = :isothermal, gamma_e = _gamma_e(o), u_bulk = _u_bulk(o)
+            electron_model = :isothermal, gamma_e = _gamma_e(o),
+            electron_mass = o.electron_mass, nu_en = _nu_en(o), un = _un(o),
+            u_bulk = _u_bulk(o)
         )
         dBy = o.work === nothing ? similar(h.fields.By) : o.work.dRHS[2]
         dBz = o.work === nothing ? similar(h.fields.Bz) : o.work.dRHS[3]
@@ -817,25 +927,46 @@ function _hs_ohm!(h::_HS1)
     return compute_ohm_electric_field!(
         h.fields, h.basis, h.grid.dx_inv;
         Te = o.Te, eta = o.eta, n_floor = o.n_floor, periodic = o.periodic, work = o.work,
-        electron_model = o.electron_model, gamma_e = _gamma_e(o), electron_mass = o.electron_mass, u_bulk = _u_bulk(o)
+        electron_model = o.electron_model, gamma_e = _gamma_e(o), electron_mass = o.electron_mass,
+        nu_en = _nu_en(o), un = _un(o), u_bulk = _u_bulk(o)
     )
 end
 function _hs_ohm!(h::_HS2)
     o = h.o
+    if _is_quasineutral(o)
+        return solve_quasineutral_2d!(
+            h.fields, _qn_solver(o), h.basis, h.grid;
+            Te = o.Te, gamma_e = _gamma_e(o), electron_model = o.electron_model,
+            electron_mass = o.electron_mass, nu_en = _nu_en(o), E0 = _E0(o), un = _un(o),
+            n_floor = o.n_floor, B0x = o.B0x, B0y = o.B0y, B0z = o.B0z,
+            u_bulk = _u_bulk(o), itmax = _qn_itmax(o)
+        )
+    end
     return compute_ohm_electric_field_2d!(
         h.fields, h.basis, h.grid.dx_inv, h.grid.dy_inv;
         Te = o.Te, eta = o.eta, n_floor = o.n_floor, periodic = o.periodic,
         B0x = o.B0x, B0y = o.B0y, B0z = o.B0z, work = o.work,
-        electron_model = o.electron_model, gamma_e = _gamma_e(o), electron_mass = o.electron_mass, u_bulk = _u_bulk(o)
+        electron_model = o.electron_model, gamma_e = _gamma_e(o), electron_mass = o.electron_mass,
+        nu_en = _nu_en(o), un = _un(o), u_bulk = _u_bulk(o)
     )
 end
 function _hs_ohm!(h::_HS3)
     o = h.o
+    if _is_quasineutral(o)
+        return solve_quasineutral_3d!(
+            h.fields, _qn_solver(o), h.basis, h.grid;
+            Te = o.Te, gamma_e = _gamma_e(o), electron_model = o.electron_model,
+            electron_mass = o.electron_mass, nu_en = _nu_en(o), E0 = _E0(o), un = _un(o),
+            n_floor = o.n_floor, B0x = o.B0x, B0y = o.B0y, B0z = o.B0z,
+            u_bulk = _u_bulk(o), itmax = _qn_itmax(o)
+        )
+    end
     return compute_ohm_electric_field_3d!(
         h.fields, h.basis, h.grid.dx_inv, h.grid.dy_inv, h.grid.dz_inv;
         Te = o.Te, eta = o.eta, n_floor = o.n_floor, periodic = o.periodic,
         B0x = o.B0x, B0y = o.B0y, B0z = o.B0z, work = o.work,
-        electron_model = o.electron_model, gamma_e = _gamma_e(o), electron_mass = o.electron_mass, u_bulk = _u_bulk(o)
+        electron_model = o.electron_model, gamma_e = _gamma_e(o), electron_mass = o.electron_mass,
+        nu_en = _nu_en(o), un = _un(o), u_bulk = _u_bulk(o)
     )
 end
 
@@ -844,7 +975,8 @@ function _hs_faraday!(h::_HS1, τ, m)
     return solve_fields_subcycled!(
         h.fields, h.basis, h.grid.dx_inv, τ;
         n_sub = m, Te = o.Te, eta = o.eta, n_floor = o.n_floor, periodic = o.periodic,
-        work = o.work, electron_model = o.electron_model, gamma_e = _gamma_e(o), electron_mass = o.electron_mass, u_bulk = _u_bulk(o)
+        work = o.work, electron_model = o.electron_model, gamma_e = _gamma_e(o),
+        electron_mass = o.electron_mass, nu_en = _nu_en(o), un = _un(o), u_bulk = _u_bulk(o)
     )
 end
 function _hs_faraday!(h::_HS2, τ, m)
@@ -853,7 +985,8 @@ function _hs_faraday!(h::_HS2, τ, m)
         h.fields, h.basis, h.grid, τ;
         n_sub = m, Te = o.Te, eta = o.eta, n_floor = o.n_floor, periodic = o.periodic,
         B0x = o.B0x, B0y = o.B0y, B0z = o.B0z, post_stage_callback! = h.post, work = o.work,
-        electron_model = o.electron_model, gamma_e = _gamma_e(o), electron_mass = o.electron_mass, u_bulk = _u_bulk(o)
+        electron_model = o.electron_model, gamma_e = _gamma_e(o),
+        electron_mass = o.electron_mass, nu_en = _nu_en(o), un = _un(o), u_bulk = _u_bulk(o)
     )
 end
 function _hs_faraday!(h::_HS3, τ, m)
@@ -862,7 +995,8 @@ function _hs_faraday!(h::_HS3, τ, m)
         h.fields, h.basis, h.grid, τ;
         n_sub = m, Te = o.Te, eta = o.eta, n_floor = o.n_floor, periodic = o.periodic,
         B0x = o.B0x, B0y = o.B0y, B0z = o.B0z, post_stage_callback! = h.post, work = o.work,
-        electron_model = o.electron_model, gamma_e = _gamma_e(o), electron_mass = o.electron_mass, u_bulk = _u_bulk(o)
+        electron_model = o.electron_model, gamma_e = _gamma_e(o),
+        electron_mass = o.electron_mass, nu_en = _nu_en(o), un = _un(o), u_bulk = _u_bulk(o)
     )
 end
 
@@ -975,6 +1109,28 @@ function _hs_vlasov_flow!(::Val{:lowstorage_rk2}, hs, moments!, Δt::FT) where {
     return nothing
 end
 
+# 2nd-order projection-exponential ETD2RK Vlasov-BGK flow:
+# explicit DG-Vlasov with self-consistent E at each stage, exact exponential BGK projection.
+function _hs_vlasov_bgk_flow!(hs, moments!, dt::Real, op::BGKCollisionOperator)
+    h1 = first(hs)
+    FT = eltype(h1.pool.f)
+    Δt = FT(dt)
+    z = op.nu * Float64(dt)
+
+    _hs_copy_all!(hs, Val(:f0), Val(:f))
+    _hs_vlasov_stage!(hs, moments!, Val(:rhs), Val(:f), Val(:f0), one(FT), zero(FT), Δt)
+    @optional_timeit h1.o.timer "BGK Collisions" for h in hs
+        bgk_etd2rk_stage1!(h.pool.f, h.pool.f0, h.pool.rhs, h.pool, h.basis, h.grid, h.n_active, z, op, h.o.work)
+    end
+
+    _hs_vlasov_stage!(hs, moments!, Val(:rhs), Val(:f), Val(:f), one(FT), zero(FT), Δt)
+    @optional_timeit h1.o.timer "BGK Collisions" for h in hs
+        bgk_etd2rk_stage2!(h.pool.f, h.pool.f0, h.pool.rhs, h.pool, h.basis, h.grid, h.n_active, z, op, h.o.work)
+    end
+    _hs_limit_all!(hs, Val(:f))
+    return nothing
+end
+
 # Φ_P(τ): moments of the current f (the electron velocity uses n and u_i), then the CGL
 # invariant advance.  Without the moment update, the half step at the start of a step
 # would use the moments left over from the previous step's last field half step.
@@ -1014,8 +1170,9 @@ function _strang_hybrid_step!(scheme::Val, pool, fields, basis, grid, n_active::
 end
 
 function _strang_hybrid_step!(scheme::Val, hs, moments!, dt::Real)
-    scheme isa Val{:ssprk3} && foreach(h -> _require_rhs(h.pool), hs)
     h1 = first(hs)
+    bgk = _bgk_op(h1.o)
+    (scheme isa Val{:ssprk3} || bgk !== nothing) && foreach(h -> _require_rhs(h.pool), hs)
     n_half = max(1, cld(h1.o.n_sub, 2))
     τ = dt / 2
 
@@ -1026,11 +1183,305 @@ function _strang_hybrid_step!(scheme::Val, hs, moments!, dt::Real)
     cgl = h1.o.electron_model === :cgl
     cgl && _hs_pressure_half_step!(hs, moments!, τ)
     _hs_field_half_step!(hs, moments!, τ, n_half)
-    _hs_vlasov_flow!(scheme, hs, moments!, eltype(h1.pool.f)(dt))
+    if bgk === nothing || bgk.nu == 0.0
+        _hs_vlasov_flow!(scheme, hs, moments!, eltype(h1.pool.f)(dt))
+    else
+        _hs_vlasov_bgk_flow!(hs, moments!, dt, bgk)
+    end
     _hs_field_half_step!(hs, moments!, τ, n_half)
     cgl && _hs_pressure_half_step!(hs, moments!, τ)
     KernelAbstractions.synchronize(get_backend(h1.pool.f))
     return nothing
 end
+
+# ==============================================================================
+# Quasineutral Electrostatic Vlasov(-BGK) Steppers (1D / 2D / 3D)
+# ==============================================================================
+
+@inline function _validate_quasineutral_params(
+        electron_model::Symbol,
+        electron_mass::Real,
+        nu_en::Real,
+        E0::NTuple{3, Real},
+        un::NTuple{3, Real}
+    )
+    electron_model in (:isothermal, :adiabatic, :pe) || throw(
+        ArgumentError(
+            "quasineutral stepper supports electron_model in (:isothermal, :adiabatic, :pe); got :$electron_model"
+        )
+    )
+    nu_en_f, un_f = _validate_en_params(nu_en, electron_mass, un)
+    nu_en_f > 0.0 || throw(ArgumentError("quasineutral stepper requires nu_en > 0 (got $nu_en)"))
+    e0_f = (Float64(E0[1]), Float64(E0[2]), Float64(E0[3]))
+    all(isfinite, e0_f) || throw(ArgumentError("E0 must be finite (got $E0)"))
+    return nu_en_f, e0_f, un_f
+end
+
+function _quasineutral_step_impl!(pool, fields, basis, grid, n_active::Int, dt::Real, o)
+    _require_rhs(pool)
+    hs = (_hybrid_step(pool, fields, basis, grid, n_active, o),)
+    moments! = _OwnMoments()
+    h1 = first(hs)
+    bgk = _bgk_op(o)
+    if bgk === nothing || bgk.nu == 0.0
+        _hs_vlasov_flow!(Val(:ssprk3), hs, moments!, eltype(pool.f)(dt))
+    else
+        _hs_vlasov_bgk_flow!(hs, moments!, dt, bgk)
+    end
+    tok = _hs_halo_begin(h1)
+    foreach(_hs_boundaries!, hs)
+    @optional_timeit h1.o.timer "Moment Reductions" moments!(hs)
+    @optional_timeit h1.o.timer "Field Solver (Ohm's Law)" _hs_ohm!(h1)
+    _hs_halo_wait(h1, tok)
+    _hs_post!(h1)
+    KernelAbstractions.synchronize(get_backend(pool.f))
+    return nothing
+end
+
+function _quasineutral_step_1d_n!(
+        pool::PhaseSpacePool1D3V,
+        fields::HybridFields1D{FTF},
+        basis::GLLBasis,
+        grid::PhaseGrid1D3V{FT},
+        n_active::Int;
+        dt::Real,
+        Te::Real = 0.0,
+        gamma_e::Real = 5 / 3,
+        electron_model::Symbol = :isothermal,
+        electron_mass::Real = 0.0,
+        nu_en::Real = 0.0,
+        E0::NTuple{3, Real} = (0.0, 0.0, 0.0),
+        un::NTuple{3, Real} = (0.0, 0.0, 0.0),
+        collisions::Union{Nothing, BGKCollisionOperator} = nothing,
+        n_floor::Real = 1.0e-4,
+        use_limiter::Bool = true,
+        limiter_mode::Symbol = :zhang_shu,
+        periodic::Bool = true,
+        bc::Union{Nothing, BoundaryCondition1D} = nothing,
+        qn_itmax::Int = 0,
+        timer::Union{Nothing, TimerOutput} = nothing,
+        work::Union{Nothing, StepWorkspace} = nothing
+    ) where {FTF, FT}
+    nu_en_f, e0_f, un_f = _validate_quasineutral_params(electron_model, electron_mass, nu_en, E0, un)
+    periodic || throw(ArgumentError("quasineutral_step! requires periodic = true"))
+    bc === nothing || throw(ArgumentError("quasineutral_step! requires periodic boundaries with bc = nothing"))
+    qn_itmax >= 0 || throw(ArgumentError("qn_itmax must be >= 0 (got $qn_itmax)"))
+    if collisions === nothing
+        o = (;
+            quasineutral = true, Te, gamma_e, electron_model, electron_mass,
+            nu_en = nu_en_f, E0 = e0_f, un = un_f, collisions = nothing,
+            n_floor, use_limiter, limiter_mode, periodic, bc, timer, work,
+        )
+        return _quasineutral_step_impl!(pool, fields, basis, grid, n_active, dt, o)
+    else
+        op = collisions::BGKCollisionOperator
+        o = (;
+            quasineutral = true, Te, gamma_e, electron_model, electron_mass,
+            nu_en = nu_en_f, E0 = e0_f, un = un_f, collisions = op,
+            n_floor, use_limiter, limiter_mode, periodic, bc, timer, work,
+        )
+        return _quasineutral_step_impl!(pool, fields, basis, grid, n_active, dt, o)
+    end
+end
+
+"""
+    quasineutral_step!(pool, fields, basis, grid, mgr; dt, Te=0.0, gamma_e=5/3,
+                       electron_model=:isothermal, electron_mass, nu_en,
+                       E0=(0,0,0), un=(0,0,0), collisions=nothing, n_floor=1e-4,
+                       use_limiter=true, limiter_mode=:zhang_shu, periodic=true,
+                       bc=nothing, qn_itmax=0, timer=nothing, work=nothing)
+
+Advance 1D3V ions and the electrostatic quasineutral potential field by one step `dt`
+with frozen magnetic field and collisional electron Pedersen/Hall mobility
+([`solve_quasineutral_1d!`](@ref)). When `collisions::BGKCollisionOperator` is supplied,
+advances the stiff ion–neutral BGK operator with the second-order ETD2RK exponential scheme.
+"""
+@inline quasineutral_step!(
+    pool::PhaseSpacePool1D3V, fields::HybridFields1D, basis::GLLBasis, grid::PhaseGrid1D3V,
+    mgr::BlockManager; kwargs...
+) = _quasineutral_step_1d_n!(pool, fields, basis, grid, mgr.n_active; kwargs...)
+
+@inline quasineutral_step!(
+    pool::PhaseSpacePool1D3V, fields::HybridFields1D, basis::GLLBasis, grid::PhaseGrid1D3V, dt::Real;
+    kwargs...
+) = _quasineutral_step_1d_n!(pool, fields, basis, grid, size(pool.f, 5); dt = dt, kwargs...)
+
+function _quasineutral_step_2d_n!(
+        pool::PhaseSpacePool2D3V,
+        fields::HybridFields2D{FTF},
+        basis::GLLBasis,
+        grid::PhaseGrid2D3V{FT},
+        n_active::Int,
+        solver::QuasineutralSolver2D;
+        dt::Real,
+        Te::Real = 0.0,
+        gamma_e::Real = 5 / 3,
+        electron_model::Symbol = :isothermal,
+        electron_mass::Real = 0.0,
+        nu_en::Real = 0.0,
+        E0::NTuple{3, Real} = (0.0, 0.0, 0.0),
+        un::NTuple{3, Real} = (0.0, 0.0, 0.0),
+        collisions::Union{Nothing, BGKCollisionOperator} = nothing,
+        n_floor::Real = 1.0e-4,
+        periodic::Bool = true,
+        B0x::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+        B0y::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+        B0z::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+        obstacle::Union{Nothing, AbstractObstacle} = nothing,
+        bcs::Union{Nothing, DomainBoundaries2D} = nothing,
+        halo_begin = nothing,
+        halo_wait = nothing,
+        use_limiter::Bool = true,
+        limiter_mode::Symbol = :zhang_shu,
+        qn_itmax::Int = 0,
+        timer::Union{Nothing, TimerOutput} = nothing,
+        work::Union{Nothing, StepWorkspace} = nothing
+    ) where {FTF, FT}
+    nu_en_f, e0_f, un_f = _validate_quasineutral_params(electron_model, electron_mass, nu_en, E0, un)
+    periodic || throw(ArgumentError("quasineutral_step_2d! requires periodic = true"))
+    bcs === nothing || throw(ArgumentError("quasineutral_step_2d! requires periodic boundaries with bcs = nothing"))
+    obstacle === nothing || throw(ArgumentError("quasineutral_step_2d! does not support immersed obstacles"))
+    qn_itmax >= 0 || throw(ArgumentError("qn_itmax must be >= 0 (got $qn_itmax)"))
+    if collisions === nothing
+        o = (;
+            quasineutral = true, qn_solver = solver, Te, gamma_e, electron_model, electron_mass,
+            nu_en = nu_en_f, E0 = e0_f, un = un_f, collisions = nothing,
+            n_floor, use_limiter, limiter_mode, periodic, qn_itmax,
+            B0x, B0y, B0z, obstacle, bcs, halo_begin, halo_wait, timer, work,
+        )
+        return _quasineutral_step_impl!(pool, fields, basis, grid, n_active, dt, o)
+    else
+        op = collisions::BGKCollisionOperator
+        o = (;
+            quasineutral = true, qn_solver = solver, Te, gamma_e, electron_model, electron_mass,
+            nu_en = nu_en_f, E0 = e0_f, un = un_f, collisions = op,
+            n_floor, use_limiter, limiter_mode, periodic, qn_itmax,
+            B0x, B0y, B0z, obstacle, bcs, halo_begin, halo_wait, timer, work,
+        )
+        return _quasineutral_step_impl!(pool, fields, basis, grid, n_active, dt, o)
+    end
+end
+
+"""
+    quasineutral_step_2d!(pool, fields, basis, grid, mgr, solver::QuasineutralSolver2D;
+                          dt, qn_itmax=0, ...)
+
+Advance 2D3V ions and the electrostatic quasineutral potential field by one step `dt`
+using [`solve_quasineutral_2d!`](@ref). Uses SSP-RK3 when `collisions === nothing` or
+`collisions.nu == 0.0`, and second-order ETD2RK exponential integration when
+`collisions::BGKCollisionOperator` has `nu > 0.0`. `qn_itmax = 0` uses the solver default
+GMRES iteration limit (`>= 0` required).
+"""
+@inline quasineutral_step_2d!(
+    pool::PhaseSpacePool2D3V, fields::HybridFields2D, basis::GLLBasis, grid::PhaseGrid2D3V,
+    mgr::BlockManager, solver::QuasineutralSolver2D; kwargs...
+) = _quasineutral_step_2d_n!(pool, fields, basis, grid, mgr.n_active, solver; kwargs...)
+
+@inline quasineutral_step_2d!(
+    pool::PhaseSpacePool2D3V, fields::HybridFields2D, basis::GLLBasis, grid::PhaseGrid2D3V,
+    mgr::BlockManager; periodic::Bool = true, kwargs...
+) = _quasineutral_step_2d_n!(
+    pool, fields, basis, grid, mgr.n_active,
+    QuasineutralSolver2D(fields, grid, basis; periodic = (periodic, periodic));
+    periodic = periodic, kwargs...
+)
+
+@inline quasineutral_step_2d!(
+    pool::PhaseSpacePool2D3V, fields::HybridFields2D, basis::GLLBasis, grid::PhaseGrid2D3V, dt::Real;
+    periodic::Bool = true, kwargs...
+) = _quasineutral_step_2d_n!(
+    pool, fields, basis, grid, size(pool.f, 6),
+    QuasineutralSolver2D(fields, grid, basis; periodic = (periodic, periodic));
+    dt = dt, periodic = periodic, kwargs...
+)
+
+function _quasineutral_step_3d_n!(
+        pool::PhaseSpacePool3D3V,
+        fields::HybridFields3D{FTF},
+        basis::GLLBasis,
+        grid::PhaseGrid3D3V{FT},
+        n_active::Int,
+        solver::QuasineutralSolver3D;
+        dt::Real,
+        Te::Real = 0.0,
+        gamma_e::Real = 5 / 3,
+        electron_model::Symbol = :isothermal,
+        electron_mass::Real = 0.0,
+        nu_en::Real = 0.0,
+        E0::NTuple{3, Real} = (0.0, 0.0, 0.0),
+        un::NTuple{3, Real} = (0.0, 0.0, 0.0),
+        collisions::Union{Nothing, BGKCollisionOperator} = nothing,
+        n_floor::Real = 1.0e-4,
+        periodic::Bool = true,
+        B0x::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
+        B0y::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
+        B0z::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
+        obstacle::Union{Nothing, AbstractObstacle} = nothing,
+        bcs::Union{Nothing, DomainBoundaries3D} = nothing,
+        halo_begin = nothing,
+        halo_wait = nothing,
+        use_limiter::Bool = true,
+        limiter_mode::Symbol = :zhang_shu,
+        qn_itmax::Int = 0,
+        timer::Union{Nothing, TimerOutput} = nothing,
+        work::Union{Nothing, StepWorkspace} = nothing
+    ) where {FTF, FT}
+    nu_en_f, e0_f, un_f = _validate_quasineutral_params(electron_model, electron_mass, nu_en, E0, un)
+    periodic || throw(ArgumentError("quasineutral_step_3d! requires periodic = true"))
+    bcs === nothing || throw(ArgumentError("quasineutral_step_3d! requires periodic boundaries with bcs = nothing"))
+    obstacle === nothing || throw(ArgumentError("quasineutral_step_3d! does not support immersed obstacles"))
+    qn_itmax >= 0 || throw(ArgumentError("qn_itmax must be >= 0 (got $qn_itmax)"))
+    if collisions === nothing
+        o = (;
+            quasineutral = true, qn_solver = solver, Te, gamma_e, electron_model, electron_mass,
+            nu_en = nu_en_f, E0 = e0_f, un = un_f, collisions = nothing,
+            n_floor, use_limiter, limiter_mode, periodic, qn_itmax,
+            B0x, B0y, B0z, obstacle, bcs, halo_begin, halo_wait, timer, work,
+        )
+        return _quasineutral_step_impl!(pool, fields, basis, grid, n_active, dt, o)
+    else
+        op = collisions::BGKCollisionOperator
+        o = (;
+            quasineutral = true, qn_solver = solver, Te, gamma_e, electron_model, electron_mass,
+            nu_en = nu_en_f, E0 = e0_f, un = un_f, collisions = op,
+            n_floor, use_limiter, limiter_mode, periodic, qn_itmax,
+            B0x, B0y, B0z, obstacle, bcs, halo_begin, halo_wait, timer, work,
+        )
+        return _quasineutral_step_impl!(pool, fields, basis, grid, n_active, dt, o)
+    end
+end
+
+"""
+    quasineutral_step_3d!(pool, fields, basis, grid, mgr, solver::QuasineutralSolver3D;
+                          dt, qn_itmax=0, ...)
+
+Advance 3D3V ions and the electrostatic quasineutral potential field by one step `dt`
+using [`solve_quasineutral_3d!`](@ref). Uses SSP-RK3 when `collisions === nothing` or
+`collisions.nu == 0.0`, and second-order ETD2RK exponential integration when
+`collisions::BGKCollisionOperator` has `nu > 0.0`. `qn_itmax = 0` uses the solver default
+GMRES iteration limit (`>= 0` required).
+"""
+@inline quasineutral_step_3d!(
+    pool::PhaseSpacePool3D3V, fields::HybridFields3D, basis::GLLBasis, grid::PhaseGrid3D3V,
+    mgr::BlockManager, solver::QuasineutralSolver3D; kwargs...
+) = _quasineutral_step_3d_n!(pool, fields, basis, grid, mgr.n_active, solver; kwargs...)
+
+@inline quasineutral_step_3d!(
+    pool::PhaseSpacePool3D3V, fields::HybridFields3D, basis::GLLBasis, grid::PhaseGrid3D3V,
+    mgr::BlockManager; periodic::Bool = true, kwargs...
+) = _quasineutral_step_3d_n!(
+    pool, fields, basis, grid, mgr.n_active,
+    QuasineutralSolver3D(fields, grid, basis; periodic = (periodic, periodic, periodic));
+    periodic = periodic, kwargs...
+)
+
+@inline quasineutral_step_3d!(
+    pool::PhaseSpacePool3D3V, fields::HybridFields3D, basis::GLLBasis, grid::PhaseGrid3D3V, dt::Real;
+    periodic::Bool = true, kwargs...
+) = _quasineutral_step_3d_n!(
+    pool, fields, basis, grid, size(pool.f, 7),
+    QuasineutralSolver3D(fields, grid, basis; periodic = (periodic, periodic, periodic));
+    dt = dt, periodic = periodic, kwargs...
+)
 
 end # module TimeIntegration

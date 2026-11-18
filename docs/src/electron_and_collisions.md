@@ -4,8 +4,8 @@ Two optional physics layers sit on top of the hybrid Vlasov–Darwin core: the *
 (how $\mathbf{P}_e$ enters Ohm's law) and the **collision operators** (how $f$ is relaxed in velocity
 space). Both are off by default and both are conservative when enabled.
 
-The derivations are in [Mathematical Formulation](mathematical_formulation.md) §3.1–§3.2 (closures)
-and §7 (Coulomb operator). This page is the user guide: what to select, what it costs, and how to
+The derivations are in [Mathematical Formulation](mathematical_formulation.md) §3.1–§3.2 (closures),
+§7 (Coulomb operator), and §8 (collisional E-region model). This page is the user guide: what to select, what it costs, and how to
 tell that it worked.
 
 ## 1. Electron models
@@ -15,10 +15,11 @@ tell that it worked.
 
 | `electron_model` | Ohm's law term | Extra state | Cost |
 | :--- | :--- | :--- | :--- |
-| `:isothermal` (default) | $-\nabla(n T_e)/(q n)$ with scalar $T_e$ | scalar `Pe` array | none |
+| `:isothermal` (default) | $-\nabla(n T_e)/(q n)$ with scalar $T_e$ | none (`Te` scalar) | none |
+| `:adiabatic` | $-\nabla(T_e n^{\gamma_e})/(q n)$ with scalar `Pe` | scalar `Pe` | one gradient per substep |
 | `:pe` | $-\nabla P_e/(q n)$, differentiating the stored `Pe` array | scalar `Pe` | one gradient per substep |
 | `:cgl` | $-\nabla\cdot\mathbf{P}_e/(q n)$ with the double-adiabatic tensor | `Pe_par`, `Pe_perp` | tensor divergence + two advections |
-| `:inertial` | `:cgl` plus $-\frac{m_e}{q}\left(\partial_t\mathbf u_e + \mathbf u_e\cdot\nabla\mathbf u_e\right)$ | `J_prev` in the workspace | one backward difference per Faraday substep |
+| `:inertial` | `:isothermal` plus $+\frac{m_e}{n}\partial_t\mathbf J$ (1D Helmholtz / stage difference) | `J_prev` in the workspace | one backward difference per Faraday substep |
 
 `electron_model = :inertial` requires `electron_mass > 0`; otherwise the constructor throws
 `ArgumentError`. A negative mass throws for any model.
@@ -79,11 +80,79 @@ density, which is what `Simulation` does for you when `Te` is given.
 > the inertia term is verified only in its zero and backward-difference limits
 > (`test/test_electron_closure.jl`). Treat `:inertial` as available-but-unbenchmarked.
 
+### Electron–neutral collisions and quasineutral E-region mobility
+
+Passing `nu_en > 0` ($\nu_{en}$ in $\Omega_{ci}$ units) with `electron_mass > 0` ($m_e / m_i$) adds
+collisional electron–neutral drag $-\alpha_e (\mathbf u_e - \mathbf u_n)$ with
+$\alpha_e = (m_e / m_i)\,\nu_{en}$ to Generalized Ohm's law:
+
+```math
+\mathbf E = -\mathbf u_e \times \mathbf B - \frac{1}{n}\nabla\cdot\mathbf P_e
+- \alpha_e(\mathbf u_e - \mathbf u_n),
+\qquad \mathbf u_e = \mathbf u_i - \frac{\mathbf J}{n}.
+```
+
+In the quasineutral electrostatic E-region regime (`stepper = :quasineutral`, which enforces periodic
+spatial boundaries across all active dimensions via `ArgumentError`), inverting
+$\alpha_e \mathbf I + (\cdot)\times\mathbf B$ via `electron_mobility_tensor(Bx, By, Bz, alpha_e)`
+yields the 3D Pedersen, Hall, and parallel mobility relation
+$\mathbf u_e = \mathbf u_n - \boldsymbol\mu_e(\mathbf B, \alpha_e)\mathbf F$, where
+$\mathbf F = \mathbf E_0 - \nabla\phi + \mathbf u_n \times \mathbf B + \nabla P_e / n$, and
+solves $\nabla\cdot\mathbf J = \nabla\cdot[n(\mathbf u_i - \mathbf u_e)] = 0$ for $\phi$
+(with `apply_limiter = false` recommended for linear dispersion/convergence studies; `qn_itmax` may
+be overridden through `step!`). In electromagnetic hybrid mode (`:ssprk3` / `:lowstorage_rk2`), 2D/3D
+`compute_ohm_electric_field_2d!` / `_3d!` applies the smooth vacuum regularization
+`w_hall = n / (n^2 + n_floor)` consistently across the Hall, pressure-gradient, and electron–neutral
+drag terms so $\mathbf u_{e,\mathrm{reg}} = \mathbf u_i - w_{\mathrm{hall}}\mathbf J$ remains bounded
+as $n \to 0$. When `nu_en == 0`, the Generalized Ohm's law fast path is unchanged.
+
 ## 2. Collision operators
 
-Two operators, different purposes. Both are discretised in weak DG form with a BR2/SIPG face flux
-across velocity blocks and a no-flux condition at the velocity boundary, and both apply a
-conservative projection afterwards.
+Three collision operators serve distinct physical regimes. The experimental `VlasovDG.Collisions`
+module provides Dougherty and Coulomb operators in velocity-space weak DG form with BR2/SIPG jump
+penalties; by contrast, `VlasovDG.NeutralBGK` (`BGKCollisionOperator`) relaxes ions toward a fixed
+neutral Maxwellian and is wired directly into `Simulation` and `step!`.
+
+### Fixed-neutral BGK collisions (`step!`-integrated, unconditionally stable)
+
+`BGKCollisionOperator(; nu, Tn, un)` defines the ion–neutral BGK operator
+
+```math
+\left(\frac{\partial f_i}{\partial t}\right)_{\mathrm{BGK}}
+= -\nu_{in}\bigl(f_i - n_i M_n(\mathbf v; T_n, \mathbf u_n)\bigr),
+```
+
+where $M_n$ is normalized per spatial element by discrete GLL quadrature so local ion mass is
+conserved to round-off while ion momentum and temperature relax toward $(\mathbf u_n, T_n)$.
+Coupled with `Simulation` (`stepper = :ssprk3`, `:quasineutral`, or 1D-only `:vlasov_rk3`), `step!` advances
+Vlasov–BGK using a second-order exponential time differencing Runge–Kutta scheme (`ETD2RK`) on the
+idempotent BGK projection $\mathcal C_{\mathrm{BGK}} = -\nu_{in}(I - P)$ ($P^2 = P$). Evaluating
+$\exp(-\nu_{in}\Delta t)$, $\varphi_1(-\nu_{in}\Delta t)$, and $\varphi_2(-\nu_{in}\Delta t)$
+analytically in $[0, 1]$ per node avoids stiffness amplification at arbitrarily large
+$\nu_{in}\Delta t$ and eliminates any $\Delta t\,\nu_{in} \lesssim 10^{-3}$ sub-CFL constraint.
+When `nu = 0.0`, `:vlasov_rk3` and `:quasineutral` fall back to third-order `SSP-RK3`, while `:ssprk3`
+uses `SSP-RK3` Vlasov stages inside its second-order Strang field–particle composition; at stiff
+$\nu_{in}\Delta t \gtrsim 10$ on advection-dominated tail blocks, pass `apply_limiter = false` to
+avoid negative tail block-mean clipping under the positivity limiter.
+
+```julia
+using KernelAbstractions: CPU
+using VlasovDG
+
+bgk = BGKCollisionOperator(nu = 20.0, Tn = 1.0, un = (0.0, 0.0, 0.0))
+sim = Simulation(
+    CPU();
+    dim = 1, Nx = 16, Nv = (8, 8, 8),
+    x_bounds = (0.0, 2π), v_bounds = ((-5.0, 5.0), (-5.0, 5.0), (-5.0, 5.0)),
+    Bx = 0.0, Te = 1.0, electron_mass = 5.446e-4, nu_en = 400.0,
+    E0 = (0.0, 2.0, 0.0), collisions = bgk, stepper = :quasineutral,
+)
+sim.fields.Bz .= 1.0
+# Seed initial ion VDF into sim.pool.f (e.g. shifted Maxwellian in velocity space), then advance:
+sim.pool.f .= 1.0e-3
+dt = compute_vlasov_dt(sim)
+step!(sim; dt = dt, apply_limiter = false)
+```
 
 > [!IMPORTANT]
 > **Experimental (`exp`):** `VlasovDG.Collisions` (and `VlasovDG.MultiSpecies` for multi-species
@@ -91,13 +160,13 @@ conservative projection afterwards.
 > symbols are not exported from top-level `VlasovDG`. Import them explicitly with
 > `using VlasovDG.Collisions` (and `using VlasovDG.MultiSpecies`).
 
-| | `DoughertyCollisionOperator` | `CoulombCollisionOperator` |
-| :--- | :--- | :--- |
-| Physics | Relaxation-time (Lenard–Bernstein) operator toward **the species' own** moments | Test-particle friction–diffusion against **every other species** |
-| Rate | $\nu_{\text{coll}}$ = constant | $\nu_{\alpha\beta}(v) \propto n_\beta Z_\alpha^2 Z_\beta^2 \ln\Lambda / \bigl(m_\alpha^2(\lvert\mathbf v - \mathbf u_\beta\rvert^2 + v_{\text{cut}}^2 + v_{th,\beta}^2)^{3/2}\bigr)$ |
-| Species | single | multi-species state (`MultiSpeciesState{1,2,3}D`) |
-| Conserves | mass, momentum, energy | mass **per species**, total momentum, total energy |
-| Typical use | thermalising a single ion population, numerical smoothing | ion temperature equilibration, $H$-theorem checks |
+| | `BGKCollisionOperator` (`NeutralBGK`) | `DoughertyCollisionOperator` | `CoulombCollisionOperator` |
+| :--- | :--- | :--- | :--- |
+| Physics | Relaxation toward a **fixed neutral** Maxwellian $M_n(\mathbf v; T_n, \mathbf u_n)$ | Relaxation-time (Lenard–Bernstein) operator toward **the species' own** moments | Test-particle friction–diffusion against **every other species** |
+| Rate | $\nu_{in}$ = constant (ETD2RK / exact exponential, stiffly stable) | $\nu_{\text{coll}}$ = constant | $\nu_{\alpha\beta}(v) \propto n_\beta Z_\alpha^2 Z_\beta^2 \ln\Lambda / \bigl(m_\alpha^2(\lvert\mathbf v - \mathbf u_\beta\rvert^2 + v_{\text{cut}}^2 + v_{th,\beta}^2)^{3/2}\bigr)$ |
+| Species | single (`Simulation(..., collisions = op)`) | single (standalone) | multi-species state (`MultiSpeciesState{1,2,3}D`) |
+| Conserves | local ion **mass** ($n_i$) | mass, momentum, energy | mass **per species**, total momentum, total energy |
+| Typical use | E-region ion–neutral collisions, Farley–Buneman instability | thermalising a single ion population, numerical smoothing | ion temperature equilibration, $H$-theorem checks |
 
 ```julia
 using VlasovDG.Collisions
@@ -178,6 +247,7 @@ monotone.
 | Electron pressure gradients matter, $T_e$ spatially varying | `:pe` with a `Te` profile | none |
 | Strong field-line compression, mirror geometry, anisotropic electrons | `:cgl` | none |
 | Whistler-scale dynamics, $k d_e \sim 0.1$–$0.5$ | `:inertial` (check the stability limit first) | none |
+| E-region Farley–Buneman / collisional ionosphere (`nu_en > 0`, `stepper = :quasineutral`) | `:isothermal` (or `:adiabatic` / `:pe`) | `BGKCollisionOperator` (ETD2RK via `step!`, unconditionally stable in $\nu_{in}\Delta t$) |
 | Single ion population needs numerical thermalisation | `:isothermal` | `DoughertyCollisionOperator`, `nu ≲ 0.1/dt` |
 | Two or more ion species with different temperatures | `:isothermal` | `CoulombCollisionOperator` + `MultiSpeciesState` |
 | Long-run entropy or conservation audit | any | either, with `ws` supplied so the step allocates nothing |

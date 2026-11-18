@@ -80,6 +80,7 @@ and is carried through every stepper as a keyword argument.
 | `electron_model` | Pressure term in Ohm's law | Storage |
 | :--- | :--- | :--- |
 | `:isothermal` (default) | $-\dfrac{T_e}{n}\nabla n$ | scalar `Te`, no extra arrays |
+| `:adiabatic` | $-\dfrac{1}{n}\nabla(T_e n^{\gamma_e})$ | `fields.Pe` array |
 | `:pe` | $-\dfrac{1}{n}\nabla P_e$ | `fields.Pe` array |
 | `:cgl` | $-\dfrac{1}{n}\nabla\cdot\mathbf{P}_e$ | `fields.Pe_par`, `fields.Pe_perp` |
 | `:inertial` | $-\dfrac{T_e}{n}\nabla n + \dfrac{m_e}{n}\partial_t\mathbf{J}$ | scalar `Te`, `StepWorkspace.J_prev` |
@@ -284,3 +285,71 @@ The step is explicit and stiff: the SIPG penalty and the velocity-block
 structure limit $\Delta t$ to roughly $\Delta t\,\nu_{\alpha\beta} \lesssim 10^{-3}$
 for $\sigma = 2$.  Use `n_sub` (or a smaller Strang sub-step) when the local
 collision frequency is larger.
+
+## 8. Collisional E-Region Hybrid Model (BGK Ions and Quasineutral Electrons)
+
+In the collisional E-region ionosphere (e.g., Farley–Buneman waves, following Rojas & Hysell, 2021),
+ions collide frequently with a cold, dense neutral background $(\mathbf u_n, T_n)$ via the fixed-neutral
+BGK operator
+
+$$\left(\frac{\partial f_i}{\partial t}\right)_{\mathrm{BGK}}
+= -\nu_{in}\Bigl(f_i(\mathbf x, \mathbf v, t) - n_i(\mathbf x, t)\,M_n(\mathbf v; T_n, \mathbf u_n)\Bigr),$$
+
+where the normalized neutral Maxwellian $M_n$ is scaled per spatial element by discrete GLL
+velocity quadrature ($\sum w_v M_n = 1$) so that local ion density $n_i$ is conserved to machine
+precision while ion momentum and temperature relax toward $(\mathbf u_n, T_n)$.
+
+### Projection-Exponential ETD2RK Integrator
+
+Because $\nu_{in}$ can exceed $\Omega_{ci}$ and explicit relaxation restricts
+$\Delta t\,\nu_{in} \lesssim 10^{-3}$, the BGK linear operator $\mathcal C_{\mathrm{BGK}}[f] = -\nu_{in}(I - P)f$
+uses the idempotent projection $P f = n[f] M_n$ ($P^2 = P$). Since $(I - P)^k = I - P$ for all $k \ge 1$,
+every exponential integrator function evaluates analytically per cell without linear solves or extra
+phase-space memory registers for arbitrary $z = \nu_{in}\Delta t \ge 0$:
+
+$$e^{-\Delta t \mathcal L} y = e^{-z} y + (1 - e^{-z}) P y, \qquad
+\varphi_k(-z(I - P)) y = \varphi_k(-z) y + \Bigl(\frac{1}{k!} - \varphi_k(-z)\Bigr) P y,$$
+
+with bounded positive coefficients $e^{-z}$, $\varphi_1(-z) = (1 - e^{-z})/z$, and
+$\varphi_2(-z) = (1 - \varphi_1(-z))/z \in (0, 1/2]$:
+
+$$f^{(1)} = e^{-z} f^n + \varphi_1(-z) d_1 + \Bigl[(1 - e^{-z}) n[f^n] + (1 - \varphi_1(-z)) n[d_1]\Bigr] M_n, \quad d_1 = \Delta t\,\mathcal N(f^n),$$
+$$f^{n+1} = f^{(1)} - \varphi_2(-z(I-P)) d_1 + \varphi_2(-z(I-P)) d_2, \quad d_2 = \Delta t\,\mathcal N(f^{(1)}).$$
+
+Because every scalar weight is strictly bounded in $[0, 1]$ with zero $\mathcal O(z)$ amplification,
+local density is conserved to near round-off across $z \in [0, 10^{12}]$ in `Float64` ($z \in [0, 10^4]$ in
+`Float32`) with `apply_limiter = false`, positivity holds on pure relaxation ($\mathcal N = 0$, $e^{-z} > 0$),
+and steady-state drift at $\nu_{in}\Delta t = 0.2$ (over $\nu_{in} t = 10$) through stiff regimes reproduces the
+analytic collisional ion Pedersen/Hall velocity. At stiff
+$\nu_{in}\Delta t \gtrsim 10$ near the advection CFL, outgoing DG Vlasov fluxes on sparsely populated
+tail blocks ($M_n \approx 0$) can yield small negative block cell means that `apply_limiter = true`
+clamps at a small mass-conservation cost; pass `apply_limiter = false` for exact mass conservation
+and full second-order temporal convergence.
+
+### Collisional Electron Mobility and Quasineutral Potential
+
+Inertialess electrons satisfy steady collisional force balance against the neutral wind,
+
+$$-\alpha_e(\mathbf u_e - \mathbf u_n) - (\mathbf u_e - \mathbf u_n)\times\mathbf B
+= \mathbf E + \mathbf u_n\times\mathbf B + \frac{\nabla P_e}{n},
+\qquad \alpha_e = \frac{m_e}{m_i}\,\nu_{en} > 0,$$
+
+giving $\mathbf E = -\mathbf u_e\times\mathbf B - \nabla P_e/n - \alpha_e(\mathbf u_e - \mathbf u_n)$
+in Generalized Ohm's law, and equivalently the $3\times 3$ mobility tensor inverse
+$\mathbf u_e = \mathbf u_n - \boldsymbol\mu_e(\mathbf B,\alpha_e)\mathbf F$ capturing parallel
+($1/\alpha_e$), Pedersen ($\alpha_e/(\alpha_e^2 + B^2)$), and Hall ($B/(\alpha_e^2 + B^2)$)
+transport.
+
+Under the electrostatic quasineutral closure $\mathbf E = \mathbf E_0 - \nabla\phi$, imposing
+$\nabla\cdot\mathbf J = \nabla\cdot[n(\mathbf u_i - \mathbf u_e)] = 0$ produces the variable-coefficient
+anisotropic elliptic equation
+
+$$-\nabla\cdot\bigl(n\,\boldsymbol\mu_e(\mathbf B,\alpha_e)\,\nabla\phi\bigr)
+= -\nabla\cdot\Bigl[n\bigl(\mathbf u_i - \mathbf u_n
++ \boldsymbol\mu_e(\mathbf B,\alpha_e)\,\mathbf F_0\bigr)\Bigr],
+\qquad \mathbf F_0 = \mathbf E_0 + \mathbf u_n\times\mathbf B + \frac{\nabla P_e}{n},$$
+
+which is discretized in $C^0$ periodic GLL weak form (nonsymmetric when $\mathbf B \ne 0$ and $n$ or
+$\mathbf B$ varies) and solved on CPU with `Krylov.gmres!`
+left-preconditioned by a constant-coefficient periodic spectral Poisson operator in 2D/3D (and
+closed-form periodic GLL quadrature with DG SBP-SAT pressure gradient in 1D).

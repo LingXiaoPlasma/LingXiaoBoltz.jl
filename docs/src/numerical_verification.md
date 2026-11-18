@@ -133,6 +133,7 @@ find a number's source in this table, treat it as unverified.
 | Native CPU vs KernelAbstractions kernel timings | `performance.md` §6 | `benchmark/cpu_kernels.jl`, `test/test_cpu_kernels.jl` |
 | CUDA device vs CPU agreement and stage timings | `performance.md` §7 | `benchmark/gpu_kernels.jl` |
 | LTS shell consistency, mixed-shell order, mass difference | `cfl_alleviation.md` §1 | `test/test_stepper_integrity.jl` |
+| Fixed-neutral BGK ETD2RK, quasineutral MMS & FB dispersion | `electron_and_collisions.md` §1–§2 | `test/test_farley_buneman.jl` |
 
 `docs/check_tables.jl` enforces that every path in the `Source` column exists and that every script
 under `benchmark/` is listed here, so a new measurement cannot be published without a source.
@@ -206,6 +207,12 @@ order at $\ge 1.8$ for both `f` and `By`.
 | 2D `:ssprk3`, CGL closure | 2.02, 2.07 | 2.02, 2.07 (`Pe_par`, `Pe_perp`: 2.02, 2.07) |
 | 2D `:lowstorage_rk2`, CGL closure | 2.01, 2.06 | 2.02, 2.07 (`Pe_par`, `Pe_perp`: 2.01–2.02, 2.07) |
 | 3D `:ssprk3`, CGL closure | 2.05, 2.00 | 2.02, 2.07 (`Pe_par`, `Pe_perp`: 2.02, 2.07) |
+| 1D `:quasineutral`, BGK ETD2RK | 2.09 | 2.13 (`Ex`; `test/test_farley_buneman.jl`, `dt ∈ {0.01,0.005,0.0025}`) |
+| 2D `:quasineutral`, BGK ETD2RK | 2.10 | 2.12 (`Ex`; `test/test_farley_buneman.jl`) |
+| 3D `:quasineutral`, BGK ETD2RK | 2.09 | 2.12 (`Ex`; `test/test_farley_buneman.jl`) |
+| 1D `:ssprk3`, BGK ETD2RK + `nu_en` | 2.07 | 2.07 (`Ex`; `test/test_farley_buneman.jl`) |
+| 2D `:ssprk3`, BGK ETD2RK + `nu_en` | 2.07 | 2.07 (`Ex`; `test/test_farley_buneman.jl`) |
+| 3D `:ssprk3`, BGK ETD2RK + `nu_en` | 2.07 | 2.07 (`Ex`; `test/test_farley_buneman.jl`) |
 
 The multi-species and IMEX rows run with `use_limiter = false`, like the single-species ones (the LTS steps have no limiter). The IMEX and LTS rows use `Nv = 3`, so that `r_core = 1.5` gives both shells. On this
 deliberately coarse velocity grid, the Zhang–Shu limiter clips slightly negative tail values,

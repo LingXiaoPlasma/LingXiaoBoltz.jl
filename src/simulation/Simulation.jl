@@ -12,11 +12,15 @@ using ..Grids: PhaseGrid1D3V, HybridFields1D, PhaseSpacePool1D3V, BlockManager,
     PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V, create_dense_grid_3d3v
 using ..BlockSparse: create_sparse_grid_1d3v, create_sparse_grid_2d3v, create_sparse_grid_3d3v
 using ..TimeIntegration: ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, ssp_rk2_lowstorage_hybrid_step!,
-    ssp_rk2_lowstorage_poisson_step!, compute_vlasov_dt,
+    ssp_rk2_lowstorage_poisson_step!,
     ssp_rk3_hybrid_step_2d!, ssp_rk2_lowstorage_hybrid_step_2d!,
-    ssp_rk3_hybrid_step_3d!, ssp_rk2_lowstorage_hybrid_step_3d!
+    ssp_rk3_hybrid_step_3d!, ssp_rk2_lowstorage_hybrid_step_3d!,
+    quasineutral_step!, quasineutral_step_2d!, quasineutral_step_3d!
+import ..TimeIntegration: compute_vlasov_dt
 using ..PoissonSolvers: PoissonSolver2D, PoissonSolver3D,
+    QuasineutralSolver2D, QuasineutralSolver3D,
     ssp_rk2_lowstorage_poisson_step_2d!, ssp_rk2_lowstorage_poisson_step_3d!
+using ..NeutralBGK: BGKCollisionOperator
 using ..Workspace: StepWorkspace, create_step_workspace, validate_electron_model
 using ..ElectronClosure: initialize_electron_pressure!
 import ..IO: save_checkpoint, load_checkpoint, write_vtk_fields, write_vtk_vdf
@@ -124,19 +128,29 @@ function Base.iterate(sim::Simulation, state = 1)
 end
 
 """
-    Simulation(backend; dim=1, Nx, Ny=nothing, Nv, x_bounds, y_bounds=nothing, v_bounds, FT=Float64, FTF=Float64,
-               sparse=false, stepper=:ssprk3, low_storage=false, max_blocks_factor=4,
-               Bx=1.0, qm=1.0, ch=1.0, cp=0.1, cfl=0.4,
-               electron_model=:isothermal, electron_mass=0.0, kwargs...)
+    Simulation(backend; dim=nothing, Nx=16, Ny=nothing, Nz=nothing, Nv=(8, 8, 8),
+               x_bounds=(0.0, 10.0), y_bounds=nothing, z_bounds=nothing,
+               v_bounds=((-4.0, 4.0), (-4.0, 4.0), (-4.0, 4.0)),
+               FT=Float64, FTF=Float64, sparse=false, stepper=:ssprk3,
+               low_storage=(stepper == :lowstorage_rk2 || stepper == :poisson_rk2),
+               max_blocks=nothing, max_blocks_factor=4, initial_blocks=nothing,
+               Bx=nothing, qm=1.0, ch=1.0, cp=0.1, cfl=0.4,
+               periodic_x=true, periodic_y=true, periodic_z=true, periodic_v=false,
+               P=4, Pv=P, Te=0.0, gamma_e=5/3, electron_model=:isothermal,
+               electron_mass=0.0, nu_en=0.0, E0=(0.0, 0.0, 0.0), un=nothing,
+               collisions=nothing, limiter_mode=:zhang_shu, partition=nothing)
 
-Construct a high-level `Simulation` object for either 1D3V, 2D3V or 3D3V dense or dynamically
-block-sparse grids.
-`stepper` can be `:ssprk3` (3-register Shu-Osher SSP-RK3) or `:lowstorage_rk2` (2-register SSP-RK2, saving 33% memory).
+Construct a high-level `Simulation` object for 1D3V, 2D3V, or 3D3V dense or block-sparse grids.
+`stepper` selects `:ssprk3` (3-register SSP-RK3), `:lowstorage_rk2` (2-register SSP-RK2),
+`:poisson_rk2` (2-register electrostatic Vlasov–Poisson in 1D/2D/3D), `:quasineutral`
+(periodic 1D/2D/3D electrostatic quasineutrality), or `:vlasov_rk3` (1D frozen-field Vlasov).
+`Bx` defaults to `1.0` in 1D and `0.0` in 2D/3D unless passed explicitly.
 
-`electron_model` selects the electron pressure closure (`:isothermal`, `:pe`, `:cgl`) and,
-together with a positive `electron_mass`, the `:inertial` model that adds
-`(m_e / n) ∂_t J` to the Ohm law.  Both are stored in `sim.metadata` and forwarded by
-`step!`, so a single `Simulation` call fully determines the field model.
+`electron_model` selects the electron pressure closure (`:isothermal`, `:adiabatic`, `:pe`,
+`:cgl`, `:inertial`), where `:inertial` requires `electron_mass > 0`. `nu_en` adds
+electron-neutral collisional drag `-m_e ν_en (u_e - u_n)`, `E0` supplies an external/background
+electric field, and `collisions` accepts a `BGKCollisionOperator`. All model options are stored
+in `sim.metadata` and forwarded by `step!`, so a single `Simulation` call determines the configuration.
 """
 function Simulation(
         backend;
@@ -157,7 +171,7 @@ function Simulation(
         max_blocks::Union{Nothing, Integer} = nothing,
         max_blocks_factor::Integer = 4,
         initial_blocks = nothing,
-        Bx::Real = 1.0,
+        Bx::Union{Nothing, Real} = nothing,
         qm::Real = 1.0,
         ch::Real = 1.0,
         cp::Real = 0.1,
@@ -172,18 +186,63 @@ function Simulation(
         gamma_e::Real = 5 / 3,
         electron_model::Symbol = :isothermal,
         electron_mass::Real = 0.0,
+        nu_en::Real = 0.0,
+        E0::NTuple{3, Real} = (0.0, 0.0, 0.0),
+        un::Union{Nothing, NTuple{3, Real}} = nothing,
+        collisions = nothing,
         limiter_mode::Symbol = :zhang_shu,
         partition = nothing
     )
     validate_electron_model(electron_model)
+    stepper in (:ssprk3, :lowstorage_rk2, :poisson_rk2, :vlasov_rk3, :quasineutral) ||
+        throw(ArgumentError("unknown stepper = $(repr(stepper)); expected :ssprk3, :lowstorage_rk2, :poisson_rk2, :vlasov_rk3, or :quasineutral"))
+    (collisions === nothing || collisions isa BGKCollisionOperator) ||
+        throw(ArgumentError("collisions must be nothing or a BGKCollisionOperator (got $(typeof(collisions)))"))
     limiter_mode in (:zhang_shu, :subcell, :none) ||
         throw(ArgumentError("unknown limiter_mode = $(repr(limiter_mode)); expected :zhang_shu, :subcell, or :none"))
     gamma_e >= 1 || throw(ArgumentError("gamma_e must be >= 1 (got $gamma_e)"))
     electron_mass >= 0 || throw(ArgumentError("electron_mass must be non-negative (got $electron_mass)"))
     electron_model === :inertial && electron_mass <= 0 &&
         throw(ArgumentError("electron_model = :inertial requires electron_mass > 0"))
+
+    nu_en_f = Float64(nu_en)
+    e0_f = (Float64(E0[1]), Float64(E0[2]), Float64(E0[3]))
+    actual_un = un === nothing ? (collisions === nothing ? (0.0, 0.0, 0.0) : collisions.un) :
+        (Float64(un[1]), Float64(un[2]), Float64(un[3]))
+    (isfinite(nu_en_f) && nu_en_f >= 0.0) || throw(ArgumentError("nu_en must be non-negative (got $nu_en)"))
+    all(isfinite, e0_f) || throw(ArgumentError("E0 must be finite (got $E0)"))
+    all(isfinite, actual_un) || throw(ArgumentError("un must be finite (got $actual_un)"))
+    nu_en_f > 0.0 && !(electron_mass > 0.0) &&
+        throw(ArgumentError("nu_en > 0 requires electron_mass > 0 (m_e / m_i)"))
+    collisions !== nothing && low_storage &&
+        throw(ArgumentError("collisions requires 3-register storage (low_storage = false)"))
+    collisions !== nothing && stepper === :poisson_rk2 &&
+        throw(ArgumentError("stepper = :poisson_rk2 does not support BGK collisions"))
+    nu_en_f > 0.0 && stepper === :poisson_rk2 &&
+        throw(ArgumentError("stepper = :poisson_rk2 does not support electron-neutral collisions (nu_en > 0)"))
+    nu_en_f > 0.0 && stepper === :vlasov_rk3 &&
+        throw(ArgumentError("stepper = :vlasov_rk3 has frozen fields and does not support electron-neutral collisions (nu_en > 0)"))
+
     basis = gll_basis(Val(P), FT)
     actual_dim = dim === nothing ? ((Nz !== nothing || z_bounds !== nothing) ? 3 : ((Ny !== nothing || y_bounds !== nothing) ? 2 : 1)) : dim
+    stepper === :vlasov_rk3 && actual_dim != 1 &&
+        throw(ArgumentError("stepper = :vlasov_rk3 is currently supported only in dim = 1 (got dim = $actual_dim)"))
+    if stepper === :quasineutral
+        low_storage && throw(ArgumentError("stepper = :quasineutral requires low_storage = false"))
+        (nu_en_f > 0.0 && electron_mass > 0.0) ||
+            throw(ArgumentError("stepper = :quasineutral requires nu_en > 0 and electron_mass > 0"))
+        electron_model in (:isothermal, :adiabatic, :pe) ||
+            throw(ArgumentError("stepper = :quasineutral supports electron_model in (:isothermal, :adiabatic, :pe); got :$electron_model"))
+        periodic_x || throw(ArgumentError("stepper = :quasineutral requires periodic_x = true"))
+        (actual_dim >= 2 && !periodic_y) &&
+            throw(ArgumentError("stepper = :quasineutral requires periodic_y = true"))
+        (actual_dim == 3 && !periodic_z) &&
+            throw(ArgumentError("stepper = :quasineutral requires periodic_z = true"))
+        partition === nothing ||
+            throw(ArgumentError("stepper = :quasineutral does not support distributed partition"))
+    end
+    any(!iszero, e0_f) && !(stepper in (:quasineutral, :vlasov_rk3)) &&
+        throw(ArgumentError("nonzero background E0 is only supported with stepper = :quasineutral or :vlasov_rk3 (got :$stepper)"))
 
     if actual_dim == 3
         actual_Ny = Ny === nothing ? Nx : Ny
@@ -267,6 +326,7 @@ function Simulation(
             )
         end
         grid, pool, fields, mgr = res.grid, res.pool, res.fields, res.mgr
+        Bx !== nothing && fill!(fields.Bx, FTF(Bx))
     elseif actual_dim == 2
         actual_Ny = Ny === nothing ? Nx : Ny
         actual_yb = y_bounds === nothing ? x_bounds : y_bounds
@@ -321,7 +381,9 @@ function Simulation(
             )
         end
         grid, pool, fields, mgr = res.grid, res.pool, res.fields, res.mgr
+        Bx !== nothing && fill!(fields.Bx, FTF(Bx))
     elseif sparse
+        P == 4 || throw(ArgumentError("1D sparse grids currently require P = 4 (got P = $P)"))
         nvx, nvy, nvz = Nv isa Integer ? (Nv, Nv, Nv) : Nv
         total_dense = Nx * nvx * nvy * nvz
         m_blocks = max_blocks === nothing ? min(total_dense, max(Nx * max_blocks_factor, 32)) : Int(max_blocks)
@@ -338,7 +400,7 @@ function Simulation(
             initial_blocks = init_blocks,
             FT = FT,
             FTF = FTF,
-            Bx = Bx,
+            Bx = Bx === nothing ? 1.0 : Bx,
             qm = qm,
             periodic_x = periodic_x,
             low_storage = low_storage
@@ -352,7 +414,7 @@ function Simulation(
             v_bounds = v_bounds,
             FT = FT,
             FTF = FTF,
-            Bx = Bx,
+            Bx = Bx === nothing ? 1.0 : Bx,
             qm = qm,
             periodic_x = periodic_x,
             periodic_v = periodic_v,
@@ -363,10 +425,19 @@ function Simulation(
     end
 
     initialize_electron_pressure!(fields, Te; gamma_e = gamma_e, electron_model = electron_model)
+    if any(!iszero, e0_f)
+        fill!(fields.Ex, FTF(e0_f[1]))
+        fill!(fields.Ey, FTF(e0_f[2]))
+        fill!(fields.Ez, FTF(e0_f[3]))
+    end
     meta = Dict{String, Any}(
         "Te" => Float64(Te), "gamma_e" => Float64(gamma_e),
         "electron_model" => electron_model,
         "electron_mass" => Float64(electron_mass),
+        "nu_en" => nu_en_f,
+        "E0" => e0_f,
+        "un" => actual_un,
+        "collisions" => collisions,
         "limiter_mode" => limiter_mode,
         "periodic_x" => Bool(periodic_x),
         "periodic_y" => Bool(periodic_y),
@@ -382,6 +453,12 @@ function Simulation(
             sim.work.poisson_solver = PoissonSolver2D(fields, grid, basis; periodic = (periodic_x, periodic_y))
         elseif actual_dim == 3
             sim.work.poisson_solver = PoissonSolver3D(fields, grid, basis; periodic = (periodic_x, periodic_y, periodic_z))
+        end
+    elseif stepper === :quasineutral
+        if actual_dim == 2
+            sim.work.quasineutral_solver = QuasineutralSolver2D(fields, grid, basis; periodic = (periodic_x, periodic_y))
+        elseif actual_dim == 3
+            sim.work.quasineutral_solver = QuasineutralSolver3D(fields, grid, basis; periodic = (periodic_x, periodic_y, periodic_z))
         end
     end
     return sim
@@ -403,6 +480,17 @@ end
     v = get(d, k, def)
     v isa Bool && return v
     throw(TypeError(:_meta_bool, k, Bool, v))
+end
+@inline function _meta_ntuple3(d::Dict{String, Any}, k::String, def::NTuple{3, Float64})
+    v = get(d, k, def)
+    v isa NTuple{3, Float64} && return v
+    throw(TypeError(:_meta_ntuple3, k, NTuple{3, Float64}, v))
+end
+@inline function _meta_bgk(d::Dict{String, Any}, k::String = "collisions")
+    v = get(d, k, nothing)
+    v === nothing && return nothing
+    v isa BGKCollisionOperator && return v
+    throw(TypeError(:_meta_bgk, k, Union{Nothing, BGKCollisionOperator}, v))
 end
 
 @inline function _get_poisson_solver_2d!(sim::Simulation)
@@ -428,19 +516,71 @@ end
     return s::PoissonSolver3D
 end
 
+@inline function _get_quasineutral_solver_2d!(sim::Simulation)
+    s = sim.work.quasineutral_solver
+    if s === nothing
+        px = _meta_bool(sim.metadata, "periodic_x", true)
+        py = _meta_bool(sim.metadata, "periodic_y", true)
+        s = QuasineutralSolver2D(sim.fields, sim.grid, sim.basis; periodic = (px, py))
+        sim.work.quasineutral_solver = s
+    end
+    return s::QuasineutralSolver2D
+end
+
+@inline function _get_quasineutral_solver_3d!(sim::Simulation)
+    s = sim.work.quasineutral_solver
+    if s === nothing
+        px = _meta_bool(sim.metadata, "periodic_x", true)
+        py = _meta_bool(sim.metadata, "periodic_y", true)
+        pz = _meta_bool(sim.metadata, "periodic_z", true)
+        s = QuasineutralSolver3D(sim.fields, sim.grid, sim.basis; periodic = (px, py, pz))
+        sim.work.quasineutral_solver = s
+    end
+    return s::QuasineutralSolver3D
+end
+
 function _step_3d!(
         sim::Simulation, actual_dt, n_sub, apply_limiter, limiter_mode,
-        boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass;
+        boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass,
+        nu_en, E0, un, collisions;
         kwargs...
     )
     stepper = sim.stepper
     return if stepper === :poisson_rk2
+        collisions === nothing ||
+            throw(ArgumentError("stepper = :poisson_rk2 does not support BGK collisions"))
         solver = _get_poisson_solver_3d!(sim)
         ssp_rk2_lowstorage_poisson_step_3d!(
             sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr, solver;
             dt = actual_dt,
             use_limiter = apply_limiter,
             timer = sim.timer,
+            kwargs...
+        )
+    elseif stepper === :quasineutral
+        solver = _get_quasineutral_solver_3d!(sim)
+        per = _meta_bool(sim.metadata, "periodic_x", true) &&
+            _meta_bool(sim.metadata, "periodic_y", true) &&
+            _meta_bool(sim.metadata, "periodic_z", true)
+        quasineutral_step_3d!(
+            sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr, solver;
+            dt = actual_dt,
+            use_limiter = apply_limiter,
+            limiter_mode = limiter_mode,
+            periodic = per,
+            bcs = boundary_cond,
+            halo_begin = halo_begin,
+            halo_wait = halo_wait,
+            timer = sim.timer,
+            Te = Te,
+            gamma_e = gamma_e,
+            electron_model = electron_model,
+            electron_mass = electron_mass,
+            nu_en = nu_en,
+            E0 = E0,
+            un = un,
+            collisions = collisions,
+            work = sim.work,
             kwargs...
         )
     elseif stepper === :lowstorage_rk2
@@ -458,10 +598,13 @@ function _step_3d!(
             gamma_e = gamma_e,
             electron_model = electron_model,
             electron_mass = electron_mass,
+            nu_en = nu_en,
+            un = un,
+            collisions = collisions,
             work = sim.work,
             kwargs...
         )
-    else
+    elseif stepper === :ssprk3
         ssp_rk3_hybrid_step_3d!(
             sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
             dt = actual_dt,
@@ -476,25 +619,57 @@ function _step_3d!(
             gamma_e = gamma_e,
             electron_model = electron_model,
             electron_mass = electron_mass,
+            nu_en = nu_en,
+            un = un,
+            collisions = collisions,
             work = sim.work,
             kwargs...
         )
+    else
+        throw(ArgumentError("stepper = $(repr(stepper)) is not supported in 3D3V"))
     end
 end
 
 function _step_2d!(
         sim::Simulation, actual_dt, n_sub, apply_limiter, limiter_mode,
-        boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass;
+        boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass,
+        nu_en, E0, un, collisions;
         kwargs...
     )
     stepper = sim.stepper
     return if stepper === :poisson_rk2
+        collisions === nothing ||
+            throw(ArgumentError("stepper = :poisson_rk2 does not support BGK collisions"))
         solver = _get_poisson_solver_2d!(sim)
         ssp_rk2_lowstorage_poisson_step_2d!(
             sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr, solver;
             dt = actual_dt,
             use_limiter = apply_limiter,
             timer = sim.timer,
+            kwargs...
+        )
+    elseif stepper === :quasineutral
+        solver = _get_quasineutral_solver_2d!(sim)
+        per = _meta_bool(sim.metadata, "periodic_x", true) && _meta_bool(sim.metadata, "periodic_y", true)
+        quasineutral_step_2d!(
+            sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr, solver;
+            dt = actual_dt,
+            use_limiter = apply_limiter,
+            limiter_mode = limiter_mode,
+            periodic = per,
+            bcs = boundary_cond,
+            halo_begin = halo_begin,
+            halo_wait = halo_wait,
+            timer = sim.timer,
+            Te = Te,
+            gamma_e = gamma_e,
+            electron_model = electron_model,
+            electron_mass = electron_mass,
+            nu_en = nu_en,
+            E0 = E0,
+            un = un,
+            collisions = collisions,
+            work = sim.work,
             kwargs...
         )
     elseif stepper === :lowstorage_rk2
@@ -512,10 +687,13 @@ function _step_2d!(
             gamma_e = gamma_e,
             electron_model = electron_model,
             electron_mass = electron_mass,
+            nu_en = nu_en,
+            un = un,
+            collisions = collisions,
             work = sim.work,
             kwargs...
         )
-    else
+    elseif stepper === :ssprk3
         ssp_rk3_hybrid_step_2d!(
             sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
             dt = actual_dt,
@@ -530,15 +708,21 @@ function _step_2d!(
             gamma_e = gamma_e,
             electron_model = electron_model,
             electron_mass = electron_mass,
+            nu_en = nu_en,
+            un = un,
+            collisions = collisions,
             work = sim.work,
             kwargs...
         )
+    else
+        throw(ArgumentError("stepper = $(repr(stepper)) is not supported in 2D3V"))
     end
 end
 
 function _step_1d!(
         sim::Simulation, actual_dt, n_sub, apply_limiter, limiter_mode,
-        boundary_cond, Te, gamma_e, electron_model, electron_mass;
+        boundary_cond, Te, gamma_e, electron_model, electron_mass,
+        nu_en, E0, e0_explicit::Bool, un, collisions;
         kwargs...
     )
     stepper = sim.stepper
@@ -552,10 +736,38 @@ function _step_1d!(
             Te = Te,
             electron_model = electron_model,
             electron_mass = electron_mass,
+            collisions = collisions,
+            work = sim.work,
+            kwargs...
+        )
+    elseif stepper === :quasineutral
+        per = _meta_bool(sim.metadata, "periodic_x", true)
+        quasineutral_step!(
+            sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
+            dt = actual_dt,
+            use_limiter = apply_limiter,
+            limiter_mode = limiter_mode,
+            periodic = per,
+            bc = boundary_cond,
+            timer = sim.timer,
+            Te = Te,
+            gamma_e = gamma_e,
+            electron_model = electron_model,
+            electron_mass = electron_mass,
+            nu_en = nu_en,
+            E0 = E0,
+            un = un,
+            collisions = collisions,
             work = sim.work,
             kwargs...
         )
     elseif stepper === :vlasov_rk3
+        if e0_explicit
+            FTF_t = eltype(sim.fields.Ex)
+            fill!(sim.fields.Ex, FTF_t(E0[1]))
+            fill!(sim.fields.Ey, FTF_t(E0[2]))
+            fill!(sim.fields.Ez, FTF_t(E0[3]))
+        end
         ssp_rk3_vlasov_step!(
             sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
             dt = actual_dt,
@@ -566,6 +778,7 @@ function _step_1d!(
             Te = Te,
             electron_model = electron_model,
             electron_mass = electron_mass,
+            collisions = collisions,
             work = sim.work,
             kwargs...
         )
@@ -582,10 +795,13 @@ function _step_1d!(
             gamma_e = gamma_e,
             electron_model = electron_model,
             electron_mass = electron_mass,
+            nu_en = nu_en,
+            un = un,
+            collisions = collisions,
             work = sim.work,
             kwargs...
         )
-    else
+    elseif stepper === :ssprk3
         ssp_rk3_hybrid_step!(
             sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
             dt = actual_dt,
@@ -598,30 +814,58 @@ function _step_1d!(
             gamma_e = gamma_e,
             electron_model = electron_model,
             electron_mass = electron_mass,
+            nu_en = nu_en,
+            un = un,
+            collisions = collisions,
             work = sim.work,
             kwargs...
         )
+    else
+        throw(ArgumentError("unknown stepper = $(repr(stepper))"))
     end
 end
 
-function _cfl_dt(sim::Simulation, cfl, kwargs)
+function _cfl_dt(sim::Simulation, cfl, E0, kwargs)
     return if sim.grid isa PhaseGrid2D3V || sim.grid isa PhaseGrid3D3V
         compute_vlasov_dt(
             sim.grid, sim.fields, sim.basis;
             c_cfl = cfl,
             B0x = get(kwargs, :B0x, nothing),
             B0y = get(kwargs, :B0y, nothing),
-            B0z = get(kwargs, :B0z, nothing)
+            B0z = get(kwargs, :B0z, nothing),
+            E0 = E0
         )
     else
-        compute_vlasov_dt(sim.grid, sim.fields, sim.basis; c_cfl = cfl)
+        compute_vlasov_dt(sim.grid, sim.fields, sim.basis; c_cfl = cfl, E0 = E0)
     end
 end
 
 """
-    step!(sim::Simulation; dt=nothing, cfl=sim.cfl, apply_limiter=true, boundary_cond=nothing, kwargs...)
+    compute_vlasov_dt(sim::Simulation; c_cfl = sim.cfl, E0 = sim.metadata["E0"], kwargs...)
 
-Advance the simulation by one coupled hybrid time step.
+Compute the CFL-stable time step for `sim` using its current fields, grid, basis, and
+background electric field `E0`.
+"""
+function compute_vlasov_dt(
+        sim::Simulation;
+        c_cfl::Real = sim.cfl,
+        E0::NTuple{3, Real} = _meta_ntuple3(sim.metadata, "E0", (0.0, 0.0, 0.0)),
+        kwargs...
+    )
+    return _cfl_dt(sim, c_cfl, E0, kwargs)
+end
+
+"""
+    step!(sim::Simulation; dt=nothing, cfl=sim.cfl, n_sub=5, apply_limiter=true,
+          limiter_mode=sim.metadata["limiter_mode"], boundary_cond=nothing,
+          Te=sim.metadata["Te"], gamma_e=sim.metadata["gamma_e"],
+          electron_model=sim.metadata["electron_model"],
+          electron_mass=sim.metadata["electron_mass"],
+          nu_en=sim.metadata["nu_en"], E0=nothing, un=sim.metadata["un"],
+          collisions=sim.metadata["collisions"], kwargs...)
+
+Advance the simulation by one time step. Keyword overrides apply to this step without mutating
+`sim.metadata`; for `:quasineutral`, `qn_itmax` may also be passed in `kwargs...`.
 """
 function step!(
         sim::Simulation;
@@ -637,28 +881,77 @@ function step!(
         gamma_e::Real = _meta_float(sim.metadata, "gamma_e", 5 / 3),
         electron_model::Symbol = _meta_sym(sim.metadata, "electron_model", :isothermal),
         electron_mass::Real = _meta_float(sim.metadata, "electron_mass", 0.0),
+        nu_en::Real = _meta_float(sim.metadata, "nu_en", 0.0),
+        E0 = nothing,
+        un::Tuple{Real, Real, Real} = _meta_ntuple3(sim.metadata, "un", (0.0, 0.0, 0.0)),
+        collisions = _meta_bgk(sim.metadata, "collisions"),
         kwargs...
     )
-    actual_dt = dt === nothing ? _cfl_dt(sim, cfl, kwargs) : dt
+    validate_electron_model(electron_model)
+    limiter_mode in (:zhang_shu, :subcell, :none) || throw(
+        ArgumentError("unknown limiter_mode = $(repr(limiter_mode)); expected :zhang_shu, :subcell, or :none")
+    )
+    isfinite(Te) || throw(ArgumentError("Te must be finite (got $Te)"))
+    (isfinite(gamma_e) && gamma_e >= 1.0) || throw(ArgumentError("gamma_e must be finite and >= 1 (got $gamma_e)"))
+    (isfinite(electron_mass) && electron_mass >= 0.0) ||
+        throw(ArgumentError("electron_mass must be finite and >= 0 (got $electron_mass)"))
+    electron_model === :inertial && !(electron_mass > 0.0) &&
+        throw(ArgumentError("electron_model = :inertial requires electron_mass > 0"))
+    (isfinite(nu_en) && nu_en >= 0.0) || throw(ArgumentError("nu_en must be finite and >= 0 (got $nu_en)"))
+    all(isfinite, un) || throw(ArgumentError("un must be finite (got $un)"))
+    (collisions === nothing || collisions isa BGKCollisionOperator) || throw(
+        ArgumentError("collisions must be nothing or a BGKCollisionOperator (got $(typeof(collisions)))")
+    )
+    collisions !== nothing && sim.stepper in (:lowstorage_rk2, :poisson_rk2) && throw(
+        ArgumentError("stepper = :$(sim.stepper) does not support BGK collisions")
+    )
+
+    e0_explicit = E0 !== nothing
+    if e0_explicit
+        E0 isa Tuple{Real, Real, Real} || throw(ArgumentError("E0 must be a 3-tuple of Real (got $(repr(E0)))"))
+        e0_val = (Float64(E0[1]), Float64(E0[2]), Float64(E0[3]))
+    else
+        e0_val = _meta_ntuple3(sim.metadata, "E0", (0.0, 0.0, 0.0))
+    end
+    all(isfinite, e0_val) || throw(ArgumentError("E0 must be finite (got $e0_val)"))
+    any(!iszero, e0_val) && !(sim.stepper in (:quasineutral, :vlasov_rk3)) && throw(
+        ArgumentError("nonzero background E0 is only supported with stepper = :quasineutral or :vlasov_rk3 (got :$(sim.stepper))")
+    )
+    nu_en > 0.0 && sim.stepper in (:poisson_rk2, :vlasov_rk3) && throw(
+        ArgumentError("stepper = :$(sim.stepper) does not support electron-neutral collisions (nu_en > 0)")
+    )
+    nu_en > 0.0 && !(electron_mass > 0.0) && throw(
+        ArgumentError("nu_en > 0 requires electron_mass > 0 (m_e / m_i)")
+    )
+    if dt === nothing
+        (isfinite(cfl) && cfl > 0.0) || throw(ArgumentError("cfl must be finite and > 0 (got $cfl)"))
+        actual_dt = _cfl_dt(sim, cfl, e0_val, kwargs)
+    else
+        (isfinite(dt) && dt >= 0.0) || throw(ArgumentError("dt must be finite and >= 0 (got $dt)"))
+        actual_dt = dt
+    end
     sim.dt = actual_dt
     n_sub_int = Int(n_sub)
 
     if sim.grid isa PhaseGrid3D3V
         _step_3d!(
             sim, actual_dt, n_sub_int, apply_limiter, limiter_mode,
-            boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass;
+            boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass,
+            nu_en, e0_val, un, collisions;
             kwargs...
         )
     elseif sim.grid isa PhaseGrid2D3V
         _step_2d!(
             sim, actual_dt, n_sub_int, apply_limiter, limiter_mode,
-            boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass;
+            boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass,
+            nu_en, e0_val, un, collisions;
             kwargs...
         )
     else
         _step_1d!(
             sim, actual_dt, n_sub_int, apply_limiter, limiter_mode,
-            boundary_cond, Te, gamma_e, electron_model, electron_mass;
+            boundary_cond, Te, gamma_e, electron_model, electron_mass,
+            nu_en, e0_val, e0_explicit, un, collisions;
             kwargs...
         )
     end
@@ -728,7 +1021,7 @@ function (cb::SummaryCallback)(sim::Simulation, t::Real, step::Int; force::Bool 
 end
 
 """
-    run_simulation!(sim::Simulation; tspan=(0.0, 1.0), dt=nothing, callbacks=nothing, show_timer=true, verbose=true, kwargs...)
+    run_simulation!(sim::Simulation; tspan=(0.0, 1.0), dt=nothing, cfl=sim.cfl, callbacks=nothing, show_timer=true, verbose=true, kwargs...)
 
 Trixi-style simulation driver advancing `sim` from `tspan[1]` to `tspan[2]`.
 Profiles all sub-stages with `sim.timer`, invokes callbacks, and prints a formatted `TimerOutputs` table.
@@ -737,14 +1030,28 @@ function run_simulation!(
         sim::Simulation;
         tspan::Tuple{Real, Real} = (0.0, 1.0),
         dt = nothing,
+        cfl::Real = sim.cfl,
         callbacks = nothing,
         show_timer::Bool = true,
         verbose::Bool = true,
         kwargs...
     )
+    all(isfinite, tspan) || throw(ArgumentError("run_simulation! requires finite tspan (got $tspan)"))
     t_start, t_end = typeof(sim.t)(tspan[1]), typeof(sim.t)(tspan[2])
     sim.t = t_start
     cblist = callbacks === nothing ? AbstractCallback[] : (callbacks isa AbstractVector ? callbacks : [callbacks])
+
+    e0_dt = haskey(kwargs, :E0) ? kwargs[:E0] : _meta_ntuple3(sim.metadata, "E0", (0.0, 0.0, 0.0))
+    (e0_dt isa Tuple{Real, Real, Real} && all(isfinite, e0_dt)) ||
+        throw(ArgumentError("E0 must be a finite 3-tuple of Real (got $(repr(e0_dt)))"))
+    if t_start < t_end
+        if dt === nothing
+            (isfinite(cfl) && cfl > 0.0) || throw(ArgumentError("cfl must be finite and > 0 (got $cfl)"))
+        else
+            (isfinite(dt) && dt > 0.0) ||
+                throw(ArgumentError("run_simulation! requires finite dt > 0 when tspan[1] < tspan[2] (got $dt)"))
+        end
+    end
 
     # Initial callback call at t = t_start
     for cb in cblist
@@ -756,7 +1063,7 @@ function run_simulation!(
     end
 
     while sim.t < t_end - eps(typeof(sim.t)) * 10
-        dt_cand = dt === nothing ? _cfl_dt(sim, sim.cfl, kwargs) : dt
+        dt_cand = dt === nothing ? _cfl_dt(sim, cfl, e0_dt, kwargs) : dt
         dt_step = min(dt_cand, t_end - sim.t)
 
         step!(sim; dt = dt_step, kwargs...)

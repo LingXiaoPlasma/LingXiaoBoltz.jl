@@ -34,6 +34,8 @@ the extra compile time and register pressure buy nothing the current physics nee
 | Zhang–Shu limiter (1D/2D/3D) | ✓ | ✓ | ✓ | ✓ | — | `test/test_limiter.jl` |
 | Subcell positivity limiter (1D/2D/3D) | ✓ | ✓ | ✓ | ✓ | — | `test/test_limiter.jl` |
 | Grids, pools, Ohm's law, Faraday–GLM, Poisson | ✓ | ✓ | ✓ | ✓ | — | `test/test_degree_simulation.jl`, `test/test_poisson_multidim.jl` |
+| Fixed-neutral BGK collisions (`NeutralBGK`) | ✓ | ✓ | ✓ | ✓ | — | `test/test_farley_buneman.jl` (`P ∈ {2,3,4,5}` conservation; `P = 4` temporal/FB) |
+| Quasineutral E-region solver (`:quasineutral`, CPU periodic) | ✓ | ✓ | ✓ | ✓ | — | `test/test_farley_buneman.jl` (`P ∈ {2,3,4,5}` `step!` conservation in 1D/2D/3D; `P = 4` MMS/temporal/FB) |
 | Boundary conditions (1D/2D/3D) | ✓ | ✓ | ✓ | ✓ | — | `test/test_3d_boundaries.jl` |
 | Immersed obstacles | ✓ | ✓ | ✓ | ✓ | — | `test/test_obstacles.jl` |
 | Diagnostics, IO, VTK writers | ✓ | ✓ | ✓ | ✓ | — | `test/test_diagnostics.jl`, `test/test_io_simulation.jl` |
@@ -57,7 +59,7 @@ are literals emitted by parse-time macros (one instantiation per `P`), never a r
 | Backend | Status | Package-specific code | Verified |
 | :--- | :--- | :--- | :--- |
 | CPU (`KernelAbstractions.CPU`) | **Fully supported** — the default and the only backend exercised end-to-end | not needed | `CI.yml`: full CPU test suite |
-| CUDA | **Coupled `step!`: yes, including domain boundaries and obstacles.** Both hybrid steppers run on `CuArray`s in 1D/2D/3D with the isothermal and `:pe` closures, inflow/outflow/wall faces, and sphere/cylinder/ellipsoid obstacles. They agree with the CPU to ≤ 3e-14 after several steps; at `P = 4` they are 11–15× faster than the native CPU path on one thread. `:cgl`/`:inertial`, LTS, Boris and Dougherty collisions also run on the device and agree with the CPU to round-off. IMEX runs with a device implicit solver (Gaussian elimination + Jacobi block sweeps, `P ≤ 4`) that converges to the same solution as the host's Gauss–Seidel-preconditioned GMRES for stage steps `c_dt · Ω ≲ 0.3`; at larger stage steps its Jacobi sweeps need many more than the default 30, and it warns when it stops early. The Coulomb operator accepts device pools: it runs on the host through persistent staging buffers and matches the host-array run to round-off. The kernels work with both KernelAbstractions 0.9 (CUDA.jl 6) and 0.10 | `ext/VlasovDGCUDAExt.jl`, `benchmark/gpu_kernels.jl` | **local-only**, RTX 5070, CUDA.jl 6.4.2, KA 0.9.45 — no GPU runner in CI; `test/test_gpu_backend.jl` skips when `CUDA.functional()` is false |
+| CUDA | **Coupled `step!`: yes, including domain boundaries and obstacles.** Both hybrid steppers run on `CuArray`s in 1D/2D/3D with the isothermal and `:pe` closures, inflow/outflow/wall faces, and sphere/cylinder/ellipsoid obstacles. They agree with the CPU to ≤ 3e-14 after several steps; at `P = 4` they are 11–15× faster than the native CPU path on one thread. `:cgl`/`:inertial`, LTS, Boris and Dougherty collisions also run on the device and agree with the CPU to round-off. IMEX runs with a device implicit solver (Gaussian elimination + Jacobi block sweeps, `P ≤ 4`) that converges to the same solution as the host's Gauss–Seidel-preconditioned GMRES for stage steps `c_dt · Ω ≲ 0.3`; at larger stage steps its Jacobi sweeps need many more than the default 30, and it warns when it stops early. The Coulomb operator accepts device pools: it runs on the host through persistent staging buffers and matches the host-array run to round-off (likewise `NeutralBGK` stages device pools on host; `:quasineutral` requires host arrays). The kernels work with both KernelAbstractions 0.9 (CUDA.jl 6) and 0.10 | `ext/VlasovDGCUDAExt.jl`, `benchmark/gpu_kernels.jl` | **local-only**, RTX 5070, CUDA.jl 6.4.2, KA 0.9.45 — no GPU runner in CI; `test/test_gpu_backend.jl` skips when `CUDA.functional()` is false |
 | AMDGPU / Metal / oneAPI | **KernelAbstractions-generic only.** The vendor extensions and their weak dependencies were removed in M42; bring your own vendor package and pass its backend | none shipped | untested — no CI coverage |
 
 Consequence: `docs/src/performance.md` publishes CPU numbers from CI and marks device numbers
@@ -75,6 +77,9 @@ Consequence: `docs/src/performance.md` publishes CPU numbers from CI and marks d
 | Generalized Ohm's law + Dedner GLM | ✓ | ✓ | ✓ | `test_fields.jl`, `test_2d3v.jl`, `test_3d3v.jl` |
 | Background field splitting $\mathbf B_0+\mathbf B_1$ | ✓ | ✓ | ✓ | `test_field_splitting.jl` |
 | Poisson solver | ✓ | ✓ | ✓ | `test_poisson_multidim.jl` |
+| Fixed-neutral BGK collisions (`BGKCollisionOperator`, ETD2RK) | ✓ | ✓ | ✓ | `test_farley_buneman.jl` (stiff 1D/2D/3D `step!` & temporal convergence) |
+| Collisional electron Pedersen/Hall Ohm (`nu_en`, `un`) | ✓ | ✓ | ✓ | `test_farley_buneman.jl` (1D/2D/3D non-uniform Ohm + 1D/2D/3D `step!`) |
+| Quasineutral electrostatic stepper (`:quasineutral`) | ✓ | ✓ | ✓ | `test_farley_buneman.jl` (1D/2D/3D `step!` temporal & MMS; 1D/2D FB dispersion) |
 | Zhang–Shu positivity limiter | ✓ | ✓ | ✓ | `test_limiter.jl` |
 | Subcell positivity limiter (`:subcell`) | ✓ | ✓ | ✓ | `test_limiter.jl` |
 | Dougherty collisions (`VlasovDG.Collisions`) | exp | exp | exp | `test_collisions.jl` |

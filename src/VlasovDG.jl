@@ -65,13 +65,17 @@ const KernelsMoments2D = KernelsMoments
 const KernelsMoments3D = KernelsMoments
 export compute_moments!, compute_moments_2d!, compute_moments_3d!
 
+include("physics/NeutralBGK.jl")
+using .NeutralBGK
+export BGKCollisionOperator, bgk_collision_step!, electron_mobility_tensor
+
 include("fields/FieldSolver.jl")
 using .FieldSolver
 const FieldSolver2D = FieldSolver
 const FieldSolver3D = FieldSolver
 export solve_fields_subcycled!, compute_ohm_electric_field!, cgl_pressure_divergence_1d!,
     spatial_derivative_gll!, faraday_rhs!,
-    solve_poisson_1d!,
+    solve_poisson_1d!, solve_quasineutral_1d!,
     spatial_derivative_gll_2d_x!, spatial_derivative_gll_2d_y!,
     fill_current_density_2d!,
     compute_ohm_electric_field_2d!, cgl_pressure_divergence_2d!,
@@ -92,6 +96,10 @@ export PoissonSolver2D,
     PoissonSolver3D,
     solve_poisson_2d!,
     solve_poisson_3d!,
+    QuasineutralSolver2D,
+    QuasineutralSolver3D,
+    solve_quasineutral_2d!,
+    solve_quasineutral_3d!,
     ssp_rk2_lowstorage_poisson_step_2d!,
     ssp_rk2_lowstorage_poisson_step_3d!
 
@@ -123,7 +131,8 @@ export ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, compute_vlasov_dt,
     ssp_rk2_lowstorage_vlasov_step!, ssp_rk2_lowstorage_hybrid_step!,
     ssp_rk2_lowstorage_poisson_step!,
     ssp_rk3_hybrid_step_2d!, ssp_rk2_lowstorage_hybrid_step_2d!,
-    ssp_rk3_hybrid_step_3d!, ssp_rk2_lowstorage_hybrid_step_3d!
+    ssp_rk3_hybrid_step_3d!, ssp_rk2_lowstorage_hybrid_step_3d!,
+    quasineutral_step!, quasineutral_step_2d!, quasineutral_step_3d!
 
 include("numerics/CFLAlleviation.jl")
 using .CFLAlleviation

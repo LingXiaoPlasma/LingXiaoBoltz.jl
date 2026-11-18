@@ -214,6 +214,10 @@ using VlasovDG
         include("test_physics.jl")
     end
 
+    @testset "Farley-Buneman & Fixed-Neutral BGK" begin
+        include("test_farley_buneman.jl")
+    end
+
     @testset "Phase 17: 3D3V Memory Architecture & Block Sparsity" begin
         include("test_3d3v_memory_phase17.jl")
     end

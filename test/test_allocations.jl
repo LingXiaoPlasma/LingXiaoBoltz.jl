@@ -205,3 +205,54 @@ end
     @test warm_and_measure(curvilinear_vlasov_x_advection_2d!, rhs4, f4, 1.0, -0.5, metrics, basis) == 0
     @test warm_and_measure(curvilinear_vlasov_x_advection_2d!, p2.rhs, p2.f, p2.block_coords, p2.neighbors, metrics, basis, g2, m2.n_active) == 0
 end
+
+@testset "Allocation-free NeutralBGK & Quasineutral (Farley-Buneman)" begin
+    backend = CPU()
+    FT = Float64
+    basis = gll_basis4(FT)
+    op = BGKCollisionOperator(nu = 20.0, Tn = 0.25, un = (0.0, 0.0, 0.0))
+    me = 1.0 / 1836.0
+    nu_en = 18.36
+
+    function _seed_nonuniform!(sim)
+        coords = sim.pool.block_coords
+        colons = ntuple(_ -> Colon(), ndims(sim.pool.f) - 1)
+        for b in 1:sim.mgr.n_active
+            ix = coords[1, b]
+            sim.pool.f[colons..., b] .= 0.05 * (1.0 + 0.15 * sin(ix))
+        end
+        return nothing
+    end
+
+    # bgk_collision_step! across 1D/2D/3D and decoupled (P=4, Pv=3)
+    s1_bgk = Simulation(backend; dim = 1, Nx = 4, Nv = (2, 2, 2), x_bounds = (0.0, 1.0), v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0)), FT = FT, FTF = FT)
+    s2_bgk = Simulation(backend; dim = 2, Nx = 2, Ny = 2, Nv = (2, 2, 2), x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0)), FT = FT, FTF = FT)
+    s3_bgk = Simulation(backend; dim = 3, Nx = 2, Ny = 2, Nz = 2, Nv = (2, 2, 2), x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), z_bounds = (0.0, 1.0), v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0)), P = 4, Pv = 3, FT = FT, FTF = FT)
+    for s in (s1_bgk, s2_bgk, s3_bgk)
+        _seed_nonuniform!(s)
+        @test warm_and_measure(bgk_collision_step!, s.pool, s.basis, s.grid, s.mgr, 1.0e-3; op = op, work = s.work) == 0
+    end
+
+    # Coupled step! with :ssprk3 + BGK + nu_en > 0 across 1D/2D/3D
+    for dim in (1, 2, 3)
+        kw = dim == 1 ? (; Nx = 4, Nv = (2, 2, 2), x_bounds = (0.0, 1.0)) :
+            dim == 2 ? (; Nx = 2, Ny = 2, Nv = (2, 2, 2), x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0)) :
+            (; Nx = 2, Ny = 2, Nz = 2, Nv = (2, 2, 2), x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), z_bounds = (0.0, 1.0))
+        sim_em = Simulation(
+            backend; dim = dim, v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0)),
+            Te = 0.25, electron_mass = me, nu_en = nu_en,
+            collisions = op, stepper = :ssprk3, FT = FT, FTF = FT, kw...
+        )
+        _seed_nonuniform!(sim_em)
+        @test warm_and_measure(step!, sim_em; dt = 1.0e-5) == 0
+
+        sim_qn = Simulation(
+            backend; dim = dim, v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0)),
+            Te = 0.25, electron_mass = me, nu_en = nu_en, E0 = (0.0, 0.5, 0.0),
+            collisions = op, stepper = :quasineutral, FT = FT, FTF = FT, kw...
+        )
+        sim_qn.fields.Bz .= 1.0
+        _seed_nonuniform!(sim_qn)
+        @test warm_and_measure(step!, sim_qn; dt = 1.0e-5) == 0
+    end
+end

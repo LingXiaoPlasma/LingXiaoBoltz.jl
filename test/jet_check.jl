@@ -19,20 +19,26 @@ using JET
 # wrapper with concrete argument types so JET analyses the user-facing path
 # rather than an abstract signature.
 function _check_simulation_construction(dim::Int, stepper::Symbol)
+    extra = stepper === :quasineutral ?
+        (;
+            Te = 0.25, electron_mass = 1.0 / 1836.0, nu_en = 18.36,
+            E0 = (0.0, 0.5, 0.0), collisions = BGKCollisionOperator(nu = 20.0, Tn = 0.25),
+            v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0)),
+        ) : NamedTuple()
     if dim == 1
         return Simulation(
             KernelAbstractions.CPU();
-            dim = 1, Nx = 4, Nv = 2, FT = Float64, FTF = Float64, P = 4, stepper = stepper
+            dim = 1, Nx = 4, Nv = 2, FT = Float64, FTF = Float64, P = 4, stepper = stepper, extra...
         )
     elseif dim == 2
         return Simulation(
             KernelAbstractions.CPU();
-            dim = 2, Nx = 2, Ny = 2, Nv = 2, FT = Float64, FTF = Float64, P = 4, stepper = stepper
+            dim = 2, Nx = 2, Ny = 2, Nv = 2, FT = Float64, FTF = Float64, P = 4, stepper = stepper, extra...
         )
     else
         return Simulation(
             KernelAbstractions.CPU();
-            dim = 3, Nx = 2, Ny = 2, Nz = 2, Nv = 2, FT = Float64, FTF = Float64, P = 4, stepper = stepper
+            dim = 3, Nx = 2, Ny = 2, Nz = 2, Nv = 2, FT = Float64, FTF = Float64, P = 4, stepper = stepper, extra...
         )
     end
 end
@@ -47,8 +53,15 @@ function main()
     println("JET reports for VlasovDG: ", n_reports)
 
     # 1. Core Simulation step! across 1D/2D/3D and steppers
-    for dim in (1, 2, 3), stepper in (:ssprk3, :lowstorage_rk2, :poisson_rk2)
+    for dim in (1, 2, 3), stepper in (:ssprk3, :lowstorage_rk2, :poisson_rk2, :quasineutral)
         sim = _check_simulation_construction(dim, stepper)
+        if stepper === :quasineutral
+            sim.fields.Bz .= 1.0
+            colons = ntuple(_ -> Colon(), ndims(sim.pool.f) - 1)
+            for b in 1:sim.mgr.n_active
+                sim.pool.f[colons..., b] .= 0.05 * (1.0 + 0.1 * sin(sim.pool.block_coords[1, b]))
+            end
+        end
         JET.@test_opt target_modules = (VlasovDG,) _check_step(sim)
     end
 
@@ -74,6 +87,10 @@ function main()
 
     dop = DoughertyCollisionOperator(nu = 0.5, conservative = true)
     JET.@test_opt target_modules = (VlasovDG,) dougherty_collision_step!(sim1.pool, sim1.basis, sim1.grid, sim1.mgr, 1.0e-4; op = dop, work = sim1.work)
+    bop = BGKCollisionOperator(nu = 20.0, Tn = 0.25)
+    JET.@test_opt target_modules = (VlasovDG,) bgk_collision_step!(sim1.pool, sim1.basis, sim1.grid, sim1.mgr, 1.0e-4; op = bop, work = sim1.work)
+    JET.@test_opt target_modules = (VlasovDG,) bgk_collision_step!(sim2.pool, sim2.basis, sim2.grid, sim2.mgr, 1.0e-4; op = bop, work = sim2.work)
+    JET.@test_opt target_modules = (VlasovDG,) bgk_collision_step!(sim3.pool, sim3.basis, sim3.grid, sim3.mgr, 1.0e-4; op = bop, work = sim3.work)
     JET.@test_opt target_modules = (VlasovDG,) boris_strang_step_1d!(sim1.pool, sim1.fields, sim1.basis, sim1.grid, sim1.mgr; dt = 1.0e-4, work = sim1.work)
 
     ws_imex1 = create_imex_workspace(sim1.pool, sim1.fields, sim1.basis)
