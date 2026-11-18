@@ -169,7 +169,7 @@ end
     end
 
     @testset "Exported names are documented" begin
-        problems = check_api_coverage()
+        problems = @test_logs (:info, "docstring coverage") check_api_coverage()
         isempty(problems) || foreach(p -> @error("docstring coverage", p), problems)
         @test isempty(problems)
         @test length(exported_names()) ≥ 150   # guards against a silently broken lookup

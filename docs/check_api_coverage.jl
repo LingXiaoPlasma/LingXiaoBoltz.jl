@@ -37,8 +37,10 @@ function undocumented()
     return [n for n in exported_names() if !has_docstring(n)]
 end
 
-has_docstring(name::Symbol) = !occursin("No documentation found",
-    lowercase(string(Base.Docs.doc(Base.Docs.Binding(VlasovDG, name)))))
+has_docstring(name::Symbol) = !occursin(
+    "No documentation found",
+    lowercase(string(Base.Docs.doc(Base.Docs.Binding(VlasovDG, name))))
+)
 
 """
     read_allowlist(path) -> Vector{Symbol}
@@ -92,8 +94,10 @@ function check_api_coverage()
     missing = undocumented()
     allow = read_allowlist()
 
-    length(allow) > ALLOWLIST_CEILING && push!(problems,
-        "api_allowlist.txt has $(length(allow)) entries, ceiling is $ALLOWLIST_CEILING")
+    length(allow) > ALLOWLIST_CEILING && push!(
+        problems,
+        "api_allowlist.txt has $(length(allow)) entries, ceiling is $ALLOWLIST_CEILING"
+    )
 
     unaccounted = setdiff(missing, allow)
     for n in unaccounted
@@ -117,22 +121,23 @@ function check_api_coverage()
     return problems
 end
 
-const _problems = check_api_coverage()
-
 if abspath(PROGRAM_FILE) == @__FILE__
+    problems = check_api_coverage()
     if "--list" in ARGS
         println("undocumented exported names ($(length(undocumented()))):")
         foreach(n -> println("  ", n), undocumented())
         println("\nexported: $(length(exported_names()))")
         exit(0)
-    elseif isempty(_problems)
-        println("check_api_coverage: OK — $(length(exported_names()) - length(undocumented()))" *
+    elseif isempty(problems)
+        println(
+            "check_api_coverage: OK — $(length(exported_names()) - length(undocumented()))" *
                 " of $(length(exported_names())) exported names documented," *
-                " $(length(read_allowlist())) allowlisted")
+                " $(length(read_allowlist())) allowlisted"
+        )
         exit(0)
     else
-        println("check_api_coverage: $(length(_problems)) problem(s):")
-        foreach(p -> println("  • ", p), _problems)
+        println("check_api_coverage: $(length(problems)) problem(s):")
+        foreach(p -> println("  • ", p), problems)
         exit(1)
     end
 end

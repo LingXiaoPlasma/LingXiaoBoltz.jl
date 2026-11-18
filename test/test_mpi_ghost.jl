@@ -247,7 +247,7 @@ end
         # so the low-x blocks receive the high-x blocks' trace.  Interior blocks are never
         # written and are not part of the contract.
         for (k, b) in enumerate(ex.blocks[1]),
-            β in 1:4, γ in 1:4, δ in 1:4, ay in 1:4, az in 1:4
+                β in 1:4, γ in 1:4, δ in 1:4, ay in 1:4, az in 1:4
             @test pool.f_bc_x_left[β, γ, δ, ay, az, k] ==
                 pool.f[β, γ, δ, 4, ay, az, ex.blocks[2][k]]
         end
@@ -269,7 +269,7 @@ end
         planes = (
             pool.f_bc_x_left, pool.f_bc_x_right,
             pool.f_bc_y_left, pool.f_bc_y_right,
-            pool.f_bc_z_left, pool.f_bc_z_right
+            pool.f_bc_z_left, pool.f_bc_z_right,
         )
         for i in 1:6
             nb = part.neighbors[i]
@@ -340,10 +340,6 @@ end
         end
         E1 = global_reduce(compute_energy_partition(sim).E_tot, GHOST_COMM)
         @test abs(E1 - E0) / abs(E0) < 1.0e-6
-    elseif GHOST_HAS_MPI
-        @info "MPI ghost exchange skipped" GHOST_RANK GHOST_NRANKS
-    else
-        @info "MPI.jl not available: ghost-element exchange exercised on the host copy path"
     end
 end
 

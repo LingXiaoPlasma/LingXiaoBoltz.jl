@@ -62,7 +62,7 @@ end
             push!(errs, sqrt(err2))
         end
         slope = fit_order(hs, errs)
-        @info "1D derivative" P p = P - 1 errors = errs slope
+        @test issorted(errs; rev = true)
         # The DG first-derivative operator converges at order p at the GLL nodes
         @test slope >= (P - 1) - 0.2
     end
@@ -91,7 +91,7 @@ end
             push!(errs, sqrt(err2))
         end
         slope = fit_order(hs, errs)
-        @info "2D derivative" P p = P - 1 errors = errs slope
+        @test issorted(errs; rev = true)
         @test slope >= (P - 1) - 0.2
     end
 
@@ -118,7 +118,7 @@ end
             push!(errs, sqrt(err2))
         end
         slope = fit_order(hs, errs)
-        @info "3D derivative" P p = P - 1 errors = errs slope
+        @test issorted(errs; rev = true)
         @test slope >= (P - 1) - 0.2
     end
 
@@ -172,7 +172,7 @@ end
             push!(errs, sqrt(num / den))
         end
         slope = fit_order(hs, errs)
-        @info "3D Vlasov RHS" P p = P - 1 errors = errs slope
+        @test issorted(errs; rev = true)
         @test slope >= (P - 1) - 0.2
     end
 
@@ -208,7 +208,7 @@ end
             push!(errs, sqrt(num / den))
         end
         slope = fit_order(hs, errs)
-        @info "3D Poisson" P p = P - 1 errors = errs slope
+        @test issorted(errs; rev = true)
         @test slope >= (P - 1) - 0.2
     end
 
@@ -231,7 +231,7 @@ end
             push!(errs, sqrt(err2))
         end
         slope = fit_order(hs, errs)
-        @info "1D Poisson" P p = P - 1 errors = errs slope
+        @test issorted(errs; rev = true)
         # Exact nodal antiderivative integration superconverges at order p + 2
         @test slope >= (P - 1) + 1.5
     end
@@ -264,7 +264,7 @@ end
             push!(errs, sqrt(err2))
         end
         slope = fit_order(hs, errs)
-        @info "2D Poisson" P p = P - 1 errors = errs slope
+        @test issorted(errs; rev = true)
         # E is the gradient of the degree-p potential, hence order p
         @test slope >= (P - 1) - 0.2
     end

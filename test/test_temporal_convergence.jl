@@ -1,5 +1,4 @@
 using Test
-using Printf
 using KernelAbstractions
 using VlasovDG
 using VlasovDG.CFLAlleviation, VlasovDG.IMEX, VlasovDG.MultiSpecies
@@ -108,13 +107,10 @@ end
 @testset "Temporal order of the coupled hybrid steppers" begin
     for (dim, stepper, step!) in _TC_STEPPERS
         ef, of, oB = temporal_orders(dim, stepper, step!)
-        @info @sprintf(
-            "%dD %-15s  err_f = %.2e %.2e %.2e   order f = %.2f %.2f   order B = %.2f %.2f",
-            dim, stepper, ef..., of..., oB...
-        )
         @testset "$(dim)D $(stepper)" begin
             # Second order in time (M67 Strang coupling; the per-stage interleaving it
             # replaced measured 1.0-1.25).
+            @test issorted(ef; rev = true)
             @test minimum(of) >= 1.8
             @test minimum(oB) >= 1.8
         end
@@ -176,10 +172,6 @@ end
             e = [maximum(abs, r[k] .- ref[k]) for r in runs]
             log2.(e[1:2] ./ e[2:3])
         end
-        @info @sprintf(
-            "%dD multi-species  order f_p = %.2f %.2f   f_α = %.2f %.2f   By = %.2f %.2f",
-            dim, orders[1]..., orders[2]..., orders[3]...
-        )
         @test minimum(minimum.(orders)) >= 1.8
     end
 end
@@ -223,7 +215,6 @@ end
             e = [maximum(abs, r[k] .- ref[k]) for r in rs]
             log2.(e[1:2] ./ e[2:3])
         end
-        @info @sprintf("%dD %-4s hybrid  order f = %.2f %.2f   By = %.2f %.2f", dim, name, orders[1]..., orders[2]...)
         @test minimum(minimum.(orders)) >= 1.8
     end
 end
@@ -262,10 +253,6 @@ end
             e = [maximum(abs, r[k] .- ref[k]) for r in rs]
             log2.(e[1:2] ./ e[2:3])
         end
-        @info @sprintf(
-            "%dD %-15s CGL  order f = %.2f %.2f  By = %.2f %.2f  Pe_par = %.2f %.2f  Pe_perp = %.2f %.2f",
-            dim, stepper, orders[1]..., orders[2]..., orders[3]..., orders[4]...
-        )
         @test minimum(minimum.(orders)) >= 1.8
     end
 end

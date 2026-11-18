@@ -139,8 +139,8 @@ end
     @testset ":adiabatic closure (Pe = Te n^γ, M84)" begin
         for dim in (1, 2, 3)
             kw = dim == 1 ? (; Nx = 6, x_bounds = (0.0, 1.0)) :
-                 dim == 2 ? (; Nx = 4, Ny = 4, x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0)) :
-                 (; Nx = 3, Ny = 3, Nz = 3, x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), z_bounds = (0.0, 1.0))
+                dim == 2 ? (; Nx = 4, Ny = 4, x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0)) :
+                (; Nx = 3, Ny = 3, Nz = 3, x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), z_bounds = (0.0, 1.0))
             sim = Simulation(
                 CPU(); dim = dim, Nv = (2, 2, 2), Te = 0.5, gamma_e = 5 / 3,
                 electron_model = :adiabatic, kw...
@@ -183,9 +183,8 @@ end
     @testset "mirror-force identity" begin
         err32 = mirror_force_relative_error(32)
         err16 = mirror_force_relative_error(16)
-        @info "CGL mirror force" err16 err32
         @test err32 <= 0.02
-        @test err32 <= err16
+        @test 0.0 < err32 < err16
     end
 
     @testset "CGL positivity and energy partition" begin

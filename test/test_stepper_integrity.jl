@@ -159,12 +159,13 @@ end
     orders = log2.(errs[1:2] ./ errs[2:3])
     # Shell-interface fluxes are not matched, so mass differs from the single-rate
     # step (which also loses mass through the open velocity boundary) by the interface
-    # coupling error.  Recorded, not gated, for docs/src/cfl_alleviation.md.
+    # coupling error.
     m0 = sum(_randomise!(_lts_sim(1)).pool.f)
     m_lts = sum(_lts!(_randomise!(_lts_sim(1)), 1.0, 0.01; nsteps = 4).pool.f)
     m_rk2 = sum(_rk2!(_randomise!(_lts_sim(1)), 0.01; nsteps = 4).pool.f)
     mass_drift = abs(m_lts - m_rk2) / m0
-    @info "LTS mixed-shell temporal convergence" errs orders mass_drift
+    @test issorted(errs; rev = true)
+    @test isfinite(mass_drift) && mass_drift < 1.0e-3
     @test minimum(orders) >= 1.8
 end
 
