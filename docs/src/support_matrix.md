@@ -71,8 +71,8 @@ Consequence: `docs/src/performance.md` publishes CPU numbers from CI and marks d
 
 | Capability | 1D3V | 2D3V | 3D3V | Verified |
 | :--- | :---: | :---: | :---: | :--- |
-| Nodal GLL DG advection | ✓ | ✓ | ✓ | `test_freestream.jl`, `test_3d3v.jl` |
-| Generalized Ohm's law + Dedner GLM | ✓ | ✓ | ✓ | `test_fields.jl`, `test_3d3v.jl` |
+| Nodal GLL DG advection | ✓ | ✓ | ✓ | `test_freestream.jl`, `test_convergence.jl`, `test_3d3v.jl` |
+| Generalized Ohm's law + Dedner GLM | ✓ | ✓ | ✓ | `test_fields.jl`, `test_2d3v.jl`, `test_3d3v.jl` |
 | Background field splitting $\mathbf B_0+\mathbf B_1$ | ✓ | ✓ | ✓ | `test_field_splitting.jl` |
 | Poisson solver | ✓ | ✓ | ✓ | `test_poisson_multidim.jl` |
 | Zhang–Shu positivity limiter | ✓ | ✓ | ✓ | `test_limiter.jl` |

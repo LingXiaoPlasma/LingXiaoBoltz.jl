@@ -9,8 +9,8 @@ grid plus an explicit step handles badly:
   explicitly, removing the gyrofrequency restriction on `dt`.
 
 Both are degree-parameterised and neither is a default code path ([Support Matrix](support_matrix.md)
-§1). The IMEX *hybrid* steps have a temporal-order gate (§2.2); the curvilinear operators have no
-order-of-accuracy gate.
+§1). The IMEX *hybrid* steps have a temporal-order gate (§2.2), and 2D curvilinear advection has
+a spatial order-of-accuracy gate on a periodic wavy mesh (`test/test_curvilinear.jl`).
 
 > [!IMPORTANT]
 > **Experimental (`exp`):** `VlasovDG.Curvilinear` and `VlasovDG.IMEX` are standalone submodules not wired into `Simulation` / `step!`, and their symbols are not exported from top-level `VlasovDG`. Import them explicitly with `using VlasovDG.Curvilinear` and `using VlasovDG.IMEX`.

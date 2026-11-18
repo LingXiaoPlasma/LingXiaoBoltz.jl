@@ -18,7 +18,7 @@ using VlasovDG
         include("test_limiter.jl")
     end
 
-    @testset "Free-Stream Preservation" begin
+    @testset "Nodal GLL DG Vlasov RHS & Free-Stream" begin
         include("test_freestream.jl")
     end
 

@@ -53,9 +53,9 @@ using VlasovDG
             x = (ix - 1) * dx + (ξ[ax] + 1) * 0.5 * dx
             y = (iy - 1) * dy + (ξ[ay] + 1) * 0.5 * dy
 
-            u[ax, ay, ix, iy] = sin(x) * cos(y)
-            exact_du_dx[ax, ay, ix, iy] = cos(x) * cos(y)
-            exact_du_dy[ax, ay, ix, iy] = -sin(x) * sin(y)
+            u[ax, ay, ix, iy] = sin(x + 0.3) * cos(y - 0.4)
+            exact_du_dx[ax, ay, ix, iy] = cos(x + 0.3) * cos(y - 0.4)
+            exact_du_dy[ax, ay, ix, iy] = -sin(x + 0.3) * sin(y - 0.4)
         end
 
         num_du_dx = similar(u)
@@ -143,36 +143,5 @@ using VlasovDG
         @test all(isapprox.(fields.ux, 0.0; atol = 1.0e-12))
         @test all(isapprox.(fields.uy, 0.0; atol = 1.0e-12))
         @test all(isapprox.(fields.uz, 0.0; atol = 1.0e-12))
-    end
-
-    @testset "2D3V Free-Stream Preservation (f = const)" begin
-        Nx, Ny = 2, 2
-        nvx, nvy, nvz = 2, 2, 2
-        res = create_dense_grid_2d3v(
-            backend;
-            Nx = Nx, Ny = Ny, Nv = (nvx, nvy, nvz),
-            x_bounds = (0.0, 1.0),
-            y_bounds = (0.0, 1.0),
-            v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0)),
-            periodic_x = true,
-            periodic_y = true,
-            periodic_v = true
-        )
-        grid, pool, fields, mgr = res.grid, res.pool, res.fields, res.mgr
-
-        # Inhomogeneous electromagnetic fields
-        fields.Bx .= 1.0
-        fields.By .= 0.5
-        fields.Bz .= -0.3
-        fields.Ex .= 0.2
-        fields.Ey .= -0.1
-        fields.Ez .= 0.4
-
-        pool.f .= 2.5
-        vlasov_dg_rhs_2d!(pool, fields, basis, grid, mgr.n_active)
-
-        # Exact free-stream preservation requires RHS = 0 to machine precision
-        max_rhs = maximum(abs.(pool.rhs))
-        @test max_rhs < 1.0e-12
     end
 end

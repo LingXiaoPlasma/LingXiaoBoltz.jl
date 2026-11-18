@@ -5,6 +5,13 @@ using KernelAbstractions
 using VlasovDG
 using VlasovDG.Curvilinear
 
+struct _PeriodicWavyMapping2D <: AbstractCurvilinearMapping2D end
+function (::_PeriodicWavyMapping2D)(xi::Real, eta::Real)
+    px = π * (xi + 1.0)
+    py = π * (eta + 1.0)
+    return (px + 0.12 * sin(px) * sin(py), py + 0.1 * sin(px) * cos(py))
+end
+
 @testset "Milestone 27: Curvilinear Coordinate Systems & Discrete GCL" begin
     basis64 = gll_basis4(Float64)
     basis32 = gll_basis4(Float32)
@@ -241,6 +248,84 @@ using VlasovDG.Curvilinear
                 curvilinear_vlasov_x_advection_2d!(rhs_slice, f_slice, vx_b1, vy_g1, metric, basis64)
                 @test isapprox(pool.rhs[1, 1, 1, :, :, b], rhs_slice[:, :, ix, iy]; atol = 1.0e-13)
             end
+        end
+
+        # 3. Spatial convergence of 4D & 6D curvilinear advection on periodic wavy mesh
+        map_wavy = _PeriodicWavyMapping2D()
+        vx_w, vy_w = 1.1, -0.65
+        h_wave(x, y) = 1.0 + 0.35 * sin(x + 0.3) * cos(y - 0.5) + 0.2 * cos(2x - y + 0.2)
+        dhdx_wave(x, y) = 0.35 * cos(x + 0.3) * cos(y - 0.5) - 0.4 * sin(2x - y + 0.2)
+        dhdy_wave(x, y) = -0.35 * sin(x + 0.3) * sin(y - 0.5) + 0.2 * sin(2x - y + 0.2)
+
+        errs_wavy = Float64[]
+        hs_wavy = Float64[]
+        w64 = basis64.w
+        for N in (4, 8, 16)
+            m_w = compute_curvilinear_metric_2d(map_wavy, N, N, basis64)
+            f_w = zeros(Float64, 4, 4, N, N)
+            rhs_w = similar(f_w)
+            rhs_ex = similar(f_w)
+            for iy in 1:N, ix in 1:N, ay in 1:4, ax in 1:4
+                xv, yv = m_w.x[ax, ay, ix, iy], m_w.y[ax, ay, ix, iy]
+                f_w[ax, ay, ix, iy] = h_wave(xv, yv)
+                rhs_ex[ax, ay, ix, iy] = -(vx_w * dhdx_wave(xv, yv) + vy_w * dhdy_wave(xv, yv))
+            end
+            curvilinear_vlasov_x_advection_2d!(rhs_w, f_w, vx_w, vy_w, m_w, basis64; periodic = (true, true))
+            num2 = 0.0; den2 = 0.0
+            for iy in 1:N, ix in 1:N, ay in 1:4, ax in 1:4
+                wt = w64[ax] * w64[ay] * m_w.J[ax, ay, ix, iy]
+                num2 += wt * (rhs_w[ax, ay, ix, iy] - rhs_ex[ax, ay, ix, iy])^2
+                den2 += wt * rhs_ex[ax, ay, ix, iy]^2
+            end
+            push!(hs_wavy, 2π / N)
+            push!(errs_wavy, sqrt(num2 / den2))
+        end
+        slopes_wavy = log2.(errs_wavy[1:2] ./ errs_wavy[2:3])
+        @test minimum(slopes_wavy) >= 2.7
+        @test errs_wavy[end] < 2.0e-3
+
+        N6 = 8
+        m6 = compute_curvilinear_metric_2d(map_wavy, N6, N6, basis64)
+        grid6, p6, _, mgr6 = create_dense_grid_2d3v(
+            backend;
+            Nx = N6, Ny = N6, Nv = (2, 2, 2),
+            x_bounds = (0.0, 2π), y_bounds = (0.0, 2π),
+            v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0)),
+            periodic_x = true, periodic_y = true,
+            FT = Float64, FTF = Float64
+        )
+        coords6 = Array(p6.block_coords)
+        f4_w = zeros(Float64, 4, 4, N6, N6)
+        for iy in 1:N6, ix in 1:N6, ay in 1:4, ax in 1:4
+            f4_w[ax, ay, ix, iy] = h_wave(m6.x[ax, ay, ix, iy], m6.y[ax, ay, ix, iy])
+        end
+        for b in 1:mgr6.n_active
+            ix, iy = coords6[1, b], coords6[2, b]
+            for ay in 1:4, ax in 1:4, δ in 1:4, γ in 1:4, β in 1:4
+                p6.f[β, γ, δ, ax, ay, b] = f4_w[ax, ay, ix, iy] * (1.0 + 0.1 * β - 0.07 * γ + 0.05 * δ)
+            end
+        end
+        curvilinear_vlasov_x_advection_2d!(p6, m6, basis64, grid6, mgr6)
+
+        for (vx_idx, vy_idx, vz_idx) in ((1, 2, 3), (4, 1, 2))
+            rhs4_ref = zeros(Float64, 4, 4, N6, N6)
+            vel_scale = 1.0 + 0.1 * vx_idx - 0.07 * vy_idx + 0.05 * vz_idx
+            num6 = 0.0; den6 = 0.0
+            for b in 1:mgr6.n_active
+                ix, iy, ivx, ivy, ivz = coords6[1, b], coords6[2, b], coords6[3, b], coords6[4, b], coords6[5, b]
+                vx_n = grid6.vmin[1] + grid6.dv[1] * (ivx - 1 + 0.5 * (basis64.ξ[vx_idx] + 1.0))
+                vy_n = grid6.vmin[2] + grid6.dv[2] * (ivy - 1 + 0.5 * (basis64.ξ[vy_idx] + 1.0))
+                curvilinear_vlasov_x_advection_2d!(rhs4_ref, f4_w .* vel_scale, vx_n, vy_n, m6, basis64; periodic = (true, true))
+                @test isapprox(p6.rhs[vx_idx, vy_idx, vz_idx, :, :, b], rhs4_ref[:, :, ix, iy]; atol = 1.0e-13)
+                for ay in 1:4, ax in 1:4
+                    xv, yv = m6.x[ax, ay, ix, iy], m6.y[ax, ay, ix, iy]
+                    ex_val = -(vx_n * dhdx_wave(xv, yv) + vy_n * dhdy_wave(xv, yv)) * vel_scale
+                    wt = w64[ax] * w64[ay] * m6.J[ax, ay, ix, iy]
+                    num6 += wt * (p6.rhs[vx_idx, vy_idx, vz_idx, ax, ay, b] - ex_val)^2
+                    den6 += wt * ex_val^2
+                end
+            end
+            @test sqrt(num6 / den6) < 0.02
         end
     end
 end

@@ -167,3 +167,134 @@ end
     @info "LTS mixed-shell temporal convergence" errs orders mass_drift
     @test minimum(orders) >= 1.8
 end
+
+function _smooth_coupled_sim(dim::Int, stepper::Symbol)
+    vb = ((-3.5, 3.5), (-3.5, 3.5), (-3.5, 3.5))
+    sim = dim == 1 ?
+        Simulation(
+            CPU();
+            dim = 1, Nx = 4, Nv = 3, x_bounds = (0.0, 2π), v_bounds = vb,
+            periodic_v = true, Bx = 1.2, stepper = stepper
+        ) :
+        dim == 2 ?
+        Simulation(
+            CPU();
+            dim = 2, Nx = 3, Ny = 3, Nv = 2, x_bounds = (0.0, 2π), y_bounds = (0.0, 2π), v_bounds = vb,
+            periodic_v = true, Bx = 1.2, stepper = stepper
+        ) :
+        Simulation(
+            CPU();
+            dim = 3, Nx = 2, Ny = 2, Nz = 2, Nv = 2, x_bounds = (0.0, 2π), y_bounds = (0.0, 2π),
+            z_bounds = (0.0, 2π), v_bounds = vb, periodic_v = true, Bx = 1.2, stepper = stepper
+        )
+    coords = Array(sim.pool.block_coords)
+    ξ = sim.basis.ξ
+    grid = sim.grid
+    vth2 = 2 * 0.65^2
+    norm_c = 1.0 / (π * vth2)^1.5
+    if dim == 1
+        Nx = size(sim.fields.By, 2)
+        for ix in 1:Nx, α in 1:4
+            x = (ix - 1) * grid.dx + 0.5 * (ξ[α] + 1) * grid.dx
+            sim.fields.By[α, ix] = 0.4 * sin(x + 0.2)
+            sim.fields.Bz[α, ix] = 0.35 * cos(x - 0.3)
+        end
+        for b in 1:sim.mgr.n_active
+            ix = coords[1, b]
+            ivx, ivy, ivz = coords[2, b], coords[3, b], coords[4, b]
+            for α in 1:4
+                x = (ix - 1) * grid.dx + 0.5 * (ξ[α] + 1) * grid.dx
+                n_loc = 1.0 + 0.35 * sin(x + 0.2)
+                ux_loc = 0.4 * cos(x - 0.1)
+                uy_loc = -0.3 * sin(x + 0.2)
+                uz_loc = 0.25 * cos(x - 0.3)
+                for δ in 1:4, γ in 1:4, β in 1:4
+                    vx = grid.vmin[1] + grid.dv[1] * (ivx - 1 + 0.5 * (ξ[β] + 1))
+                    vy = grid.vmin[2] + grid.dv[2] * (ivy - 1 + 0.5 * (ξ[γ] + 1))
+                    vz = grid.vmin[3] + grid.dv[3] * (ivz - 1 + 0.5 * (ξ[δ] + 1))
+                    sim.pool.f[β, γ, δ, α, b] = n_loc * norm_c *
+                        exp(-((vx - ux_loc)^2 + (vy - uy_loc)^2 + (vz - uz_loc)^2) / vth2)
+                end
+            end
+        end
+    elseif dim == 2
+        Nx, Ny = size(sim.fields.Bx, 3), size(sim.fields.Bx, 4)
+        for iy in 1:Ny, ix in 1:Nx, ay in 1:4, ax in 1:4
+            x = (ix - 1) * grid.dx + 0.5 * (ξ[ax] + 1) * grid.dx
+            y = (iy - 1) * grid.dy + 0.5 * (ξ[ay] + 1) * grid.dy
+            sim.fields.Bx[ax, ay, ix, iy] = 1.2 + 0.15 * sin(y + 0.1)
+            sim.fields.By[ax, ay, ix, iy] = 0.4 * cos(x + 0.1)
+            sim.fields.Bz[ax, ay, ix, iy] = 0.35 * sin(x - y + 0.2)
+        end
+        for b in 1:sim.mgr.n_active
+            ix, iy = coords[1, b], coords[2, b]
+            ivx, ivy, ivz = coords[3, b], coords[4, b], coords[5, b]
+            for ay in 1:4, ax in 1:4
+                x = (ix - 1) * grid.dx + 0.5 * (ξ[ax] + 1) * grid.dx
+                y = (iy - 1) * grid.dy + 0.5 * (ξ[ay] + 1) * grid.dy
+                n_loc = 1.0 + 0.35 * sin(x + 0.2) * cos(y - 0.1)
+                ux_loc = 0.4 * cos(x - 0.1)
+                uy_loc = -0.3 * sin(y + 0.2)
+                uz_loc = 0.25 * cos(x - y + 0.1)
+                for δ in 1:4, γ in 1:4, β in 1:4
+                    vx = grid.vmin[1] + grid.dv[1] * (ivx - 1 + 0.5 * (ξ[β] + 1))
+                    vy = grid.vmin[2] + grid.dv[2] * (ivy - 1 + 0.5 * (ξ[γ] + 1))
+                    vz = grid.vmin[3] + grid.dv[3] * (ivz - 1 + 0.5 * (ξ[δ] + 1))
+                    sim.pool.f[β, γ, δ, ax, ay, b] = n_loc * norm_c *
+                        exp(-((vx - ux_loc)^2 + (vy - uy_loc)^2 + (vz - uz_loc)^2) / vth2)
+                end
+            end
+        end
+    else
+        Nx, Ny, Nz = size(sim.fields.Bx, 4), size(sim.fields.Bx, 5), size(sim.fields.Bx, 6)
+        for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx, az in 1:4, ay in 1:4, ax in 1:4
+            x = (ix - 1) * grid.dx + 0.5 * (ξ[ax] + 1) * grid.dx
+            y = (iy - 1) * grid.dy + 0.5 * (ξ[ay] + 1) * grid.dy
+            z = (iz - 1) * grid.dz + 0.5 * (ξ[az] + 1) * grid.dz
+            sim.fields.Bx[ax, ay, az, ix, iy, iz] = 1.2 + 0.15 * sin(y - z)
+            sim.fields.By[ax, ay, az, ix, iy, iz] = 0.4 * sin(x + 0.1)
+            sim.fields.Bz[ax, ay, az, ix, iy, iz] = 0.35 * cos(z - 0.2)
+        end
+        for b in 1:sim.mgr.n_active
+            ix, iy, iz = coords[1, b], coords[2, b], coords[3, b]
+            ivx, ivy, ivz = coords[4, b], coords[5, b], coords[6, b]
+            for az in 1:4, ay in 1:4, ax in 1:4
+                x = (ix - 1) * grid.dx + 0.5 * (ξ[ax] + 1) * grid.dx
+                y = (iy - 1) * grid.dy + 0.5 * (ξ[ay] + 1) * grid.dy
+                z = (iz - 1) * grid.dz + 0.5 * (ξ[az] + 1) * grid.dz
+                n_loc = 1.0 + 0.35 * sin(x + 0.2) + 0.15 * cos(y - z)
+                ux_loc = 0.4 * cos(x - 0.1)
+                uy_loc = -0.3 * sin(y + 0.2)
+                uz_loc = 0.25 * cos(z - 0.3)
+                for δ in 1:4, γ in 1:4, β in 1:4
+                    vx = grid.vmin[1] + grid.dv[1] * (ivx - 1 + 0.5 * (ξ[β] + 1))
+                    vy = grid.vmin[2] + grid.dv[2] * (ivy - 1 + 0.5 * (ξ[γ] + 1))
+                    vz = grid.vmin[3] + grid.dv[3] * (ivz - 1 + 0.5 * (ξ[δ] + 1))
+                    sim.pool.f[β, γ, δ, ax, ay, az, b] = n_loc * norm_c *
+                        exp(-((vx - ux_loc)^2 + (vy - uy_loc)^2 + (vz - uz_loc)^2) / vth2)
+                end
+            end
+        end
+    end
+    return sim
+end
+
+@testset "Stepper integrity: RK stage E/moment coupling" begin
+    T = 0.08
+    for dim in (1, 2, 3), stepper in (:ssprk3, :lowstorage_rk2, :poisson_rk2)
+        run_coupled(dt) = begin
+            s = _smooth_coupled_sim(dim, stepper)
+            for _ in 1:round(Int, T / dt)
+                step!(s; dt = dt, Te = 0.5, n_sub = 2, apply_limiter = false)
+            end
+            copy(s.pool.f)
+        end
+        f_ref = run_coupled(0.0025)
+        e1 = maximum(abs, run_coupled(0.02) .- f_ref)
+        e2 = maximum(abs, run_coupled(0.01) .- f_ref)
+        order = log2(e1 / e2)
+        @testset "$(dim)D $(stepper)" begin
+            @test order >= 1.8
+        end
+    end
+end

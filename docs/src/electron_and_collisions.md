@@ -163,7 +163,7 @@ step_multispecies_3d!(state, fields, basis, grid, dt; coulomb = coulomb_op, coul
 | Mass (per species), momentum, energy | `test_coulomb_collisions.jl` | drift ≤ $10^{-13}$ relative |
 | $H$-theorem | `test_coulomb_collisions.jl` | entropy non-decreasing over 200 steps |
 | Equipartition rate | `test_coulomb_collisions.jl` | 4.4 % against the analytic quadrature (gate 5 %) |
-| Dougherty invariants (16 assertions) | `test_collisions.jl` | unchanged since Phase 8 |
+| Dougherty invariants & SIPG jump penalties (1D/2D/3D) | `test_collisions.jl` | mass, momentum, energy ≤ $10^{-12}$ on anisotropic states |
 | Strang coupling | `test_multispecies_3d.jl` | mass conserved to $10^{-10}$ over a stiff step |
 
 `measure_species_moments(state, basis, grid)` returns `n`, `ux`, `uy`, `uz` and `vth2` per species;
