@@ -85,6 +85,12 @@ Two operators, different purposes. Both are discretised in weak DG form with a B
 across velocity blocks and a no-flux condition at the velocity boundary, and both apply a
 conservative projection afterwards.
 
+> [!IMPORTANT]
+> **Experimental (`exp`):** `VlasovDG.Collisions` (and `VlasovDG.MultiSpecies` for multi-species
+> Strang wrappers) is a standalone submodule not wired into `Simulation` / `step!`, and its
+> symbols are not exported from top-level `VlasovDG`. Import them explicitly with
+> `using VlasovDG.Collisions` (and `using VlasovDG.MultiSpecies`).
+
 | | `DoughertyCollisionOperator` | `CoulombCollisionOperator` |
 | :--- | :--- | :--- |
 | Physics | Relaxation-time (Lenard–Bernstein) operator toward **the species' own** moments | Test-particle friction–diffusion against **every other species** |
@@ -94,6 +100,8 @@ conservative projection afterwards.
 | Typical use | thermalising a single ion population, numerical smoothing | ion temperature equilibration, $H$-theorem checks |
 
 ```julia
+using VlasovDG.Collisions
+
 # Dougherty: single pool, constant rate
 op = DoughertyCollisionOperator(nu = 0.01, sigma = 8.0)
 dougherty_collision_step!(sim.pool, sim.basis, sim.grid, sim.mgr, dt; op = op, n_sub = 2)
@@ -132,6 +140,8 @@ the temperature gap closing, and asserts monotone entropy and mass conservation.
 Strang splitting gives second-order accuracy in `dt` and keeps both halves independent:
 
 ```julia
+using VlasovDG.Collisions, VlasovDG.MultiSpecies
+
 # single-species
 strang_collision_step_1d!(pool, fields, basis, grid, mgr, dt; op = dougherty_op, work = sim.work)
 

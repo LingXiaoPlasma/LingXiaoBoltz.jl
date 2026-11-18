@@ -1,6 +1,7 @@
 using BenchmarkTools
 using KernelAbstractions
 using VlasovDG
+using VlasovDG.BlockSparse: activate_halo_blocks!, prune_empty_blocks!
 
 # Create top-level benchmark suite for AirspeedVelocity.jl and BenchmarkTools.jl
 const SUITE = BenchmarkGroup()

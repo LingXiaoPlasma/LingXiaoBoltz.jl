@@ -29,8 +29,7 @@ export PhaseGrid, HybridFields, PhaseSpacePool,
 
 include("core/Workspace.jl")
 using .Workspace
-export StepWorkspace, create_step_workspace, create_field_workspace, collision_workspace!,
-    collision_cell_map!, cgl_workspace!
+export StepWorkspace, create_step_workspace, cgl_workspace!
 
 include("core/BackendServices.jl")
 using .BackendServices
@@ -45,23 +44,19 @@ include("fields/FieldKernels.jl")
 
 include("kernels/KernelsVlasov.jl")
 using .KernelsVlasov
-export vlasov_dg_rhs!, vlasov_dg_rhs_kernel!, vlasov_dg_stage_update!
+export vlasov_dg_rhs!, vlasov_dg_stage_update!
 
 include("kernels/KernelsVlasov2D.jl")
 using .KernelsVlasov2D
-export vlasov_dg_rhs_2d!, vlasov_dg_rhs_2d_kernel!,
-    vlasov_dg_stage_update_2d!, vlasov_dg_stage_update_2d_kernel!
+export vlasov_dg_rhs_2d!, vlasov_dg_stage_update_2d!
 
 include("kernels/KernelsVlasov3D.jl")
 using .KernelsVlasov3D
-export vlasov_dg_rhs_3d!, vlasov_dg_rhs_3d_kernel!,
-    vlasov_dg_stage_update_3d!, vlasov_dg_stage_update_3d_kernel!
+export vlasov_dg_rhs_3d!, vlasov_dg_stage_update_3d!
 
 include("kernels/KernelsLimiter.jl")
 using .KernelsLimiter
-export zhang_shu_limiter!, zhang_shu_limiter_kernel!,
-    zhang_shu_limiter_2d!, zhang_shu_limiter_2d_kernel!,
-    zhang_shu_limiter_3d!, zhang_shu_limiter_3d_kernel!,
+export zhang_shu_limiter!, zhang_shu_limiter_2d!, zhang_shu_limiter_3d!,
     subcell_limiter!, subcell_limiter_2d!, subcell_limiter_3d!
 
 include("kernels/KernelsMoments.jl")
@@ -132,21 +127,12 @@ export ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, compute_vlasov_dt,
 
 include("numerics/CFLAlleviation.jl")
 using .CFLAlleviation
-export VelocityShells, classify_velocity_shells,
-    lts_vlasov_step_1d!, lts_hybrid_step_1d!,
-    lts_vlasov_step_2d!, lts_hybrid_step_2d!,
-    boris_rotation_step_1d!, boris_strang_step_1d!,
-    boris_rotation_step_2d!, boris_strang_step_2d!,
-    boris_rotation_step_3d!
 
 include("parallel/BlockSparse.jl")
 using .BlockSparse
 export create_sparse_grid_1d3v,
     create_sparse_grid_2d3v,
     create_sparse_grid_3d3v,
-    activate_halo_blocks!,
-    prune_empty_blocks!,
-    reorder_and_compact_blocks!,
     get_active_block_ratio,
     seed_maxwellian_blocks_2d!,
     seed_maxwellian_blocks_3d!
@@ -179,20 +165,6 @@ export compute_total_mass, compute_total_momentum,
 
 include("physics/Collisions.jl")
 using .Collisions
-export DoughertyCollisionOperator,
-    compute_dougherty_collisions!,
-    dougherty_collision_step!,
-    strang_collision_step_1d!,
-    strang_collision_step_2d!,
-    strang_collision_step_3d!,
-    CoulombCollisionOperator,
-    CoulombWorkspace,
-    create_coulomb_workspace,
-    compute_coulomb_collisions!,
-    coulomb_collision_step!,
-    measure_species_moments,
-    verify_h_theorem,
-    measure_temperature_relaxation
 
 include("parallel/DistributedDomain.jl")
 using .DistributedDomain
@@ -202,51 +174,12 @@ export DomainPartition3D, create_domain_partition_3d,
 
 include("physics/MultiSpecies.jl")
 using .MultiSpecies
-export IonSpecies, Proton, Alpha, Oxygen,
-    MultiSpeciesState, MultiSpeciesState1D, MultiSpeciesState2D, MultiSpeciesState3D,
-    MultiSpeciesWorkspace, create_multispecies_workspace,
-    compute_multispecies_moments_1d!, compute_multispecies_moments_2d!,
-    compute_multispecies_moments_3d!,
-    step_multispecies_1d!, step_multispecies_2d!, step_multispecies_3d!,
-    strang_coulomb_step_1d!, strang_coulomb_step_2d!, strang_coulomb_step_3d!
 
 include("numerics/Curvilinear.jl")
 using .Curvilinear
-export AbstractCurvilinearMapping2D,
-    AbstractCurvilinearMapping3D,
-    AnnularSectorMapping2D,
-    ConformalSheathMapping2D,
-    DipolarFluxTubeMapping2D,
-    WavyMapping3D,
-    SphericalShellMapping3D,
-    CurvilinearMetric2D,
-    CurvilinearMetric3D,
-    compute_curvilinear_metric_2d,
-    compute_curvilinear_metric_3d,
-    verify_gcl_metric_invariants_2d,
-    verify_gcl_metric_invariants_3d,
-    curvilinear_vlasov_x_advection_2d!,
-    verify_freestream_curvilinear_2d
 
 include("numerics/IMEX.jl")
 using .IMEX
-export ARKTableau,
-    ars222,
-    ars443,
-    IMEXWorkspace,
-    create_imex_workspace,
-    imex_spatial_advection_rhs_1d!,
-    imex_velocity_acceleration_rhs_1d!,
-    imex_spatial_advection_rhs_2d!,
-    imex_velocity_acceleration_rhs_2d!,
-    solve_implicit_velocity_stage_1d!,
-    solve_implicit_velocity_stage_2d!,
-    imex_ark2_vlasov_step_1d!,
-    imex_ark2_hybrid_step_1d!,
-    imex_ark3_vlasov_step_1d!,
-    imex_ark2_vlasov_step_2d!,
-    imex_ark2_hybrid_step_2d!,
-    verify_imex_super_cfl_stability_1d
 
 include("simulation/PrecompileWorkload.jl")
 

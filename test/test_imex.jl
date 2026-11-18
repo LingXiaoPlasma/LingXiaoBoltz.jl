@@ -3,6 +3,7 @@ using LinearAlgebra
 using StaticArrays
 using KernelAbstractions
 using VlasovDG
+using VlasovDG.IMEX
 
 @testset "Milestone 28: Implicit-Explicit (IMEX) Time Steppers" begin
 

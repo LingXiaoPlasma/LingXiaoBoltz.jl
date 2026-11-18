@@ -4,7 +4,10 @@ In magnetized kinetic plasma simulations, explicit time steps are severely const
 
 $$\Delta t \le \frac{C_{\text{CFL}}}{2p+1} \frac{\Delta v}{\Omega_{ci} v_{\max}}$$
 
-When resolving diffuse shock foreshocks or magnetic reconnection outflows where $v_{\max} \sim 6\text{--}8\,v_A$, this condition forces an extremely small time step on the entire phase-space grid. `VlasovDG.jl` provides two specialized algorithmic strategies to lift this bottleneck.
+When resolving diffuse shock foreshocks or magnetic reconnection outflows where $v_{\max} \sim 6\text{--}8\,v_A$, this condition forces an extremely small time step on the entire phase-space grid. `VlasovDG.jl` provides two experimental standalone algorithmic strategies in `VlasovDG.CFLAlleviation` (`exp` in the [Support Matrix](support_matrix.md)) to study lifting this bottleneck.
+
+> [!IMPORTANT]
+> **Experimental (`exp`):** `VlasovDG.CFLAlleviation` is a standalone submodule not wired into `Simulation` / `step!`, and its symbols are not exported from top-level `VlasovDG`. Import them explicitly with `using VlasovDG.CFLAlleviation`.
 
 ---
 
@@ -21,6 +24,7 @@ centre: **core** ($|v| \le r_\text{core}$) and **tail** ($|v| > r_\text{core}$).
 
 ```julia
 using VlasovDG
+using VlasovDG.CFLAlleviation
 
 shells = classify_velocity_shells(grid, pool, mgr; r_core = 1.5)
 println("core blocks: ", shells.n_core, ", tail blocks: ", shells.n_tail)
@@ -73,10 +77,10 @@ where:
 - $\mathcal{L}_{\text{rot}}(f) = -\frac{q_i}{m_i} (\mathbf{v} \times \mathbf{B}) \cdot \nabla_{\mathbf{v}} f$ (Pure cyclotron rotation).
 
 We integrate the system using second-order Strang splitting:
-$$\mathcal{S}_{\Delta t} = \mathcal{R}_{\Delta t / 2} \circ \mathcal{A}_{\Delta t} \circ \mathcal{R}_{\Delta t / 2}$$
+$$\mathcal{S}_{\Delta t} = \mathcal{A}_{\Delta t / 2} \circ \mathcal{R}_{\Delta t} \circ \mathcal{A}_{\Delta t / 2}$$
 
 ### Analytical Rodrigues Velocity Map
-The rotation operator $\mathcal{R}_{\Delta t / 2}$ maps the velocity coordinate of each GLL node analytically:
+The rotation operator $\mathcal{R}_{\Delta t}$ maps the velocity coordinate of each GLL node analytically:
 
 $$\mathbf{v}(t + \Delta t) = \mathbf{v} \cos\theta + (\hat{\mathbf{b}} \times \mathbf{v}) \sin\theta + \hat{\mathbf{b}} (\hat{\mathbf{b}} \cdot \mathbf{v})(1 - \cos\theta)$$
 
@@ -86,14 +90,10 @@ $$\theta = \Omega_{ci}(\mathbf{x}) \Delta t, \qquad \hat{\mathbf{b}} = \frac{\ma
 The rotated distribution is projected back onto the GLL velocity nodes by Lagrange interpolation of the current basis degree (exact for quadratics at the default $P = 4$; the lookup follows `basis.ξ`, so it is correct at every supported degree):
 
 ```julia
+using VlasovDG.CFLAlleviation
+
 # Execute second-order Boris Strang split step
-boris_strang_step_1d!(
-    pool, fields, basis, grid, dt;
-    cfl = 0.4,
-    gamma_e = 5/3,
-    T_e = 0.5,
-    eta = 0.0
-)
+boris_strang_step_1d!(pool, fields, basis, grid, mgr; dt = dt, work = sim.work)
 ```
 
 ### Super-CFL Stability

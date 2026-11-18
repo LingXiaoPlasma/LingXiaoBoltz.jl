@@ -33,8 +33,6 @@ create_dense_grid_2d3v
 create_dense_grid_3d3v
 StepWorkspace
 create_step_workspace
-IMEXWorkspace
-create_imex_workspace
 ```
 
 ### Boundaries, obstacles and background fields
@@ -53,29 +51,6 @@ CylindricalObstacle
 EllipsoidalObstacle
 ```
 
-### Collisions
-
-```@docs
-DoughertyCollisionOperator
-CoulombCollisionOperator
-CoulombWorkspace
-create_coulomb_workspace
-compute_coulomb_collisions!
-strang_coulomb_step_1d!
-```
-
-### Multi-species
-
-```@docs
-IonSpecies
-Proton
-Alpha
-Oxygen
-MultiSpeciesState3D
-compute_multispecies_moments_3d!
-step_multispecies_3d!
-```
-
 ### Distributed execution
 
 ```@docs
@@ -88,6 +63,11 @@ unpack_ghost_elements!
 DistributedHaloExchange
 global_reduce
 ```
+
+Experimental standalone submodules (`VlasovDG.Collisions`, `VlasovDG.MultiSpecies`, `VlasovDG.IMEX`,
+`VlasovDG.CFLAlleviation`, `VlasovDG.Curvilinear`, and dynamic adaptation helpers in
+`VlasovDG.BlockSparse`) are not exported at top level and are documented in
+[Submodule reference](#submodule-reference) below.
 
 ## Submodule reference
 

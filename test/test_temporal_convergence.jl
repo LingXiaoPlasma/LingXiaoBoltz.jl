@@ -2,6 +2,7 @@ using Test
 using Printf
 using KernelAbstractions
 using VlasovDG
+using VlasovDG.CFLAlleviation, VlasovDG.IMEX, VlasovDG.MultiSpecies
 
 # ==============================================================================
 # Temporal order of accuracy of the coupled hybrid steppers (Phase 14, M66)
@@ -193,9 +194,11 @@ end
 
 _alt_sim(dim) = dim == 1 ?
     _tc_init!(Simulation(CPU(); dim = 1, Nx = 3, Nv = 3, x_bounds = (0.0, _TC_L), v_bounds = _TC_V)) :
-    _tc_init!(Simulation(
-        CPU(); dim = 2, Nx = 3, Ny = 2, Nv = 3, x_bounds = (0.0, _TC_L), y_bounds = (0.0, _TC_L), v_bounds = _TC_V
-    ))
+    _tc_init!(
+        Simulation(
+            CPU(); dim = 2, Nx = 3, Ny = 2, Nv = 3, x_bounds = (0.0, _TC_L), y_bounds = (0.0, _TC_L), v_bounds = _TC_V
+        )
+    )
 
 _imex_step!(s, dt) = (ndims(s.pool.f) == 5 ? imex_ark2_hybrid_step_1d! : imex_ark2_hybrid_step_2d!)(
     s.pool, s.fields, s.basis, s.grid, s.mgr; dt = dt, n_sub = 4, use_limiter = false
@@ -209,7 +212,11 @@ end
 
 @testset "Temporal order of the IMEX and LTS hybrid steps" begin
     for (name, step!) in (("IMEX", _imex_step!), ("LTS", _lts_hybrid!)), dim in (1, 2)
-        run(dt) = (s = _alt_sim(dim); for _ in 1:round(Int, 0.2 / dt); step!(s, dt); end; (copy(s.pool.f), copy(s.fields.By)))
+        run(dt) = (
+            s = _alt_sim(dim); for _ in 1:round(Int, 0.2 / dt)
+                step!(s, dt)
+            end; (copy(s.pool.f), copy(s.fields.By))
+        )
         ref = run(0.00125)
         rs = map(run, (0.02, 0.01, 0.005))
         orders = map(1:2) do k
@@ -255,8 +262,10 @@ end
             e = [maximum(abs, r[k] .- ref[k]) for r in rs]
             log2.(e[1:2] ./ e[2:3])
         end
-        @info @sprintf("%dD %-15s CGL  order f = %.2f %.2f  By = %.2f %.2f  Pe_par = %.2f %.2f  Pe_perp = %.2f %.2f",
-            dim, stepper, orders[1]..., orders[2]..., orders[3]..., orders[4]...)
+        @info @sprintf(
+            "%dD %-15s CGL  order f = %.2f %.2f  By = %.2f %.2f  Pe_par = %.2f %.2f  Pe_perp = %.2f %.2f",
+            dim, stepper, orders[1]..., orders[2]..., orders[3]..., orders[4]...
+        )
         @test minimum(minimum.(orders)) >= 1.8
     end
 end

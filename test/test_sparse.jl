@@ -1,6 +1,7 @@
 using Test
 using KernelAbstractions
 using VlasovDG
+using VlasovDG.BlockSparse: activate_halo_blocks!, prune_empty_blocks!
 
 @testset "Dynamic Block-Sparse Velocity Grid" begin
     backend = CPU()

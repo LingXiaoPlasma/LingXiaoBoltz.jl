@@ -6,9 +6,12 @@ velocities** appear in the equations, and using one where the other belongs is a
 discretisation detail. The derivation is in
 [Mathematical Formulation](mathematical_formulation.md) §3.0.
 
-> [!NOTE]
-> Multi-species entry points accept any `GLLBasis{P}` (tested at `P = 2, 3, 4, 5` in
-> `test/test_multispecies_3d.jl`). See the [Support Matrix](support_matrix.md) §1.
+> [!IMPORTANT]
+> **Experimental (`exp`):** `VlasovDG.MultiSpecies` is a standalone submodule outside
+> `Simulation` / `step!`, and its symbols are not exported from top-level `VlasovDG`. Import them
+> explicitly with `using VlasovDG.MultiSpecies`. Multi-species entry points accept any `GLLBasis{P}`
+> (tested across `P ∈ {2,3,4,5}` in `test/test_multispecies_3d.jl`; see the
+> [Support Matrix](support_matrix.md) §1).
 
 ## 1. Species
 
@@ -40,6 +43,8 @@ Each species owns a phase-space pool, a block manager, and its own moment arrays
 `HybridFields` hold the composite fields.
 
 ```julia
+using VlasovDG, VlasovDG.MultiSpecies
+
 grid, pool_h, fields, mgr_h = create_dense_grid_3d3v(
     CPU(); Nx = 2, Ny = 2, Nz = 2, Nv = (2, 2, 2),
     x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), z_bounds = (0.0, 1.0),
@@ -136,6 +141,8 @@ instead of the composite ones. Results from those versions overstate the field e
 Strang splitting is also available directly:
 
 ```julia
+using VlasovDG.Collisions, VlasovDG.MultiSpecies
+
 strang_coulomb_step_1d!(state, fields, basis, grid, dt; op = coulomb_op, ws = coulomb_ws)
 ```
 
@@ -152,7 +159,6 @@ strang_coulomb_step_1d!(state, fields, basis, grid, dt; op = coulomb_op, ws = co
 
 Not covered:
 
-- **Degree.** `P = 4` only (§1 warning).
 - **Momentum conservation.** The multi-species step conserves mass; there is no cross-species
   momentum or energy gate. Collisions are the only channel that moves momentum/energy between
   species, and that channel is gated in `test_coulomb_collisions.jl`.

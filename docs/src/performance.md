@@ -90,10 +90,11 @@ For sparse kinetic distributions (such as solar wind foreshocks, electron beams,
    - `pool.neighbors` uses a signed convention: `nb > 0` for active interior block `nb`, `nb == 0` for an inactive/vacuum neighbor (`zero(FT)`), and `nb < 0` for boundary/MPI ghost slot `k = -nb`.
 2. **Mixed-Precision Phase Space (`FT = Float32, FTF = Float64`):**
    - Stores distribution registers (`pool.f`, `pool.f0`, `pool.f_bc_*`) in `Float32` while keeping electromagnetic fields (`Bx, By, Bz, Ex, Ey, Ez, psi`) and moment reductions (`n, ux, uy, uz`) in `Float64`.
-3. **1D3V / 2D3V / 3D3V Dynamic Block-Sparse Velocity Grids (`sparse = true`, `M89`):**
-   - Supported via `create_sparse_grid_1d3v`, `create_sparse_grid_2d3v`, `create_sparse_grid_3d3v`, or `Simulation(...; sparse = true)`.
-   - `activate_halo_blocks!`: Dynamically spawns adjacent blocks across both velocity faces (`±vx, ±vy, ±vz`) and spatial faces (`±x, ±y, ±z`, 10 faces in 2D3V and 12 faces in 3D3V) when face traces exceed $f_{\text{spawn}}$.
-   - `prune_empty_blocks!`: Reclaims blocks whose peak falls below $f_{\text{prune}}$ and compacts active blocks in lexicographic `(ix, iy, iz, ivx, ivy, ivz)` order.
+3. **1D3V / 2D3V / 3D3V Block-Sparse Velocity Grids (`sparse = true`, `M89`):**
+   - Supported via `create_sparse_grid_1d3v`, `create_sparse_grid_2d3v`, `create_sparse_grid_3d3v`, or `Simulation(...; sparse = true)` (static seeded active-block layout on `step!`).
+   - Experimental (`exp`) standalone helpers in `VlasovDG.BlockSparse` (not called automatically by `step!`):
+     - `VlasovDG.BlockSparse.activate_halo_blocks!`: spawns adjacent blocks across both velocity faces (`±vx, ±vy, ±vz`) and spatial faces (`±x, ±y, ±z`, 10 faces in 2D3V and 12 faces in 3D3V) when face traces exceed $f_{\text{spawn}}$.
+     - `VlasovDG.BlockSparse.prune_empty_blocks!`: reclaims blocks whose peak falls below $f_{\text{prune}}$ and compacts active blocks in lexicographic `(ix, iy, iz, ivx, ivy, ivz)` order.
 4. **Decoupled 3D3V Nodal GLL Velocity Degree (`Pv`, `M93`):**
    - In 3D3V, `Simulation(...; P = 4, Pv = 3, sparse = true)` decouples the velocity GLL node count $P_v \in \{2, 3, 4\}$ from the spatial GLL node count $P_x = P$, storing `pool.f` with shape `(Pv, Pv, Pv, Px, Px, Px, max_blocks)`.
    - Reduces per-block storage by $(4/3)^3 \approx 2.37\times$ at $P_v = 3$ ($1{,}728$ DOFs/block) and $(4/2)^3 = 8.0\times$ at $P_v = 2$ ($512$ DOFs/block, matching Gkeyll's $p_v = 1$ velocity order).

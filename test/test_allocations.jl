@@ -1,5 +1,6 @@
 using Test
 using VlasovDG
+using VlasovDG.CFLAlleviation, VlasovDG.Collisions, VlasovDG.Curvilinear, VlasovDG.IMEX, VlasovDG.MultiSpecies
 using KernelAbstractions
 
 # ---------------------------------------------------------------------------

@@ -2,6 +2,7 @@ using Test
 using StaticArrays
 using KernelAbstractions
 using VlasovDG
+using VlasovDG.CFLAlleviation: boris_rotation_step_3d!
 
 @testset "Full 3D3V Phase-Space Architecture (6D Kinetic DG)" begin
     backend = CPU()

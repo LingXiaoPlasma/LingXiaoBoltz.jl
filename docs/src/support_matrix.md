@@ -9,6 +9,12 @@ it rather than restating it, and `docs/check_claims.jl` verifies three things on
 
 If you are about to add a capability claim to any page, add the row here first.
 
+Cell markers:
+
+- **`✓`**: validated on the `Simulation` / `step!` path against dispersion relations, convergence slopes, or discrete conservation laws on non-uniform states.
+- **`exp`**: experimental standalone submodule API (`VlasovDG.<Submodule>`, not exported from top-level `VlasovDG` and not wired into `Simulation` / `step!`), or verified by self-consistency tests only.
+- **`—`**: not implemented or not instantiated.
+
 <!-- DEGREE_CONTRACT: 2,3,4,5 -->
 
 ---
@@ -18,7 +24,7 @@ If you are about to add a capability claim to any page, add the row here first.
 `P` is the number of GLL nodes per dimension; the polynomial degree is `p = P - 1`. The default is
 `P = 4`. **The supported range is `P ∈ {2,3,4,5}`.** `P = 6` is not a goal and is not instantiated:
 the extra compile time and register pressure buy nothing the current physics needs. Only
-`P ∈ {3,4}` is precompiled; `P = 5` is instantiated on demand.
+`P = 4` runs in the `PrecompileTools` workload; other degrees are instantiated on demand.
 
 | Layer | `P=2` | `P=3` | `P=4` | `P=5` | `P=6` | Verified |
 | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
@@ -31,12 +37,12 @@ the extra compile time and register pressure buy nothing the current physics nee
 | Boundary conditions (1D/2D/3D) | ✓ | ✓ | ✓ | ✓ | — | `test/test_3d_boundaries.jl` |
 | Immersed obstacles | ✓ | ✓ | ✓ | ✓ | — | `test/test_obstacles.jl` |
 | Diagnostics, IO, VTK writers | ✓ | ✓ | ✓ | ✓ | — | `test/test_diagnostics.jl`, `test/test_io_simulation.jl` |
-| Collisions (Dougherty + Coulomb) | ✓ | ✓ | ✓ | ✓ | — | `test/test_collisions.jl`, `test/test_coulomb_collisions.jl` |
-| IMEX ARK steppers | — | ✓ | ✓ | ✓ | — | `test/test_imex_degree.jl` |
-| CFL alleviation (LTS shells, Boris) | ✓ | ✓ | ✓ | ✓ | — | `test/test_cfl_degree.jl` |
-| Curvilinear metrics and GCL invariants | — | ✓ | ✓ | ✓ | — | `test/test_curvilinear_degree.jl` |
-| **Multi-species entry points** | ✓ | ✓ | ✓ | ✓ | — | `test/test_multispecies_3d.jl`, `test/test_parity_multispecies.jl` |
-| Precompiled (no first-call latency) | — | ✓ | ✓ | — | — | `test/test_precompile.jl` |
+| Collisions (`VlasovDG.Collisions`) | exp | exp | exp | exp | — | `test/test_collisions.jl`, `test/test_coulomb_collisions.jl` |
+| IMEX ARK steppers (`VlasovDG.IMEX`) | — | exp | exp | exp | — | `test/test_imex_degree.jl` |
+| CFL alleviation (`VlasovDG.CFLAlleviation`) | exp | exp | exp | exp | — | `test/test_cfl_degree.jl` |
+| Curvilinear metrics and GCL (`VlasovDG.Curvilinear`) | — | exp | exp | exp | — | `test/test_curvilinear_degree.jl` |
+| Multi-species entry points (`VlasovDG.MultiSpecies`) | exp | exp | exp | exp | — | `test/test_multispecies_3d.jl`, `test/test_parity_multispecies.jl` |
+| Precompile workload (`PrecompileWorkload.jl`) | — | — | exp | — | — | `test/test_precompile.jl` |
 
 Every entry in the table above is parametric in the polynomial node count `P` (via `GLLBasis{P}`).
 
@@ -71,16 +77,17 @@ Consequence: `docs/src/performance.md` publishes CPU numbers from CI and marks d
 | Poisson solver | ✓ | ✓ | ✓ | `test_poisson_multidim.jl` |
 | Zhang–Shu positivity limiter | ✓ | ✓ | ✓ | `test_limiter.jl` |
 | Subcell positivity limiter (`:subcell`) | ✓ | ✓ | ✓ | `test_limiter.jl` |
-| Dougherty collisions | ✓ | ✓ | ✓ | `test_collisions.jl` |
-| Coulomb collisions | ✓ | ✓ | ✓ | `test_coulomb_collisions.jl` |
+| Dougherty collisions (`VlasovDG.Collisions`) | exp | exp | exp | `test_collisions.jl` |
+| Coulomb collisions (`VlasovDG.Collisions`) | exp | exp | exp | `test_coulomb_collisions.jl` |
 | Electron closure `:cgl` / `:inertial` | ✓ | ✓ | ✓ | `test_electron_closure.jl` |
 | Immersed obstacles | — | ✓ | ✓ | `test_obstacles.jl`, `test_obstacle_shapes.jl` |
-| Block-sparse velocity grid | ✓ | ✓ | ✓ | `test_sparse.jl`, `test_3d3v_memory_phase17.jl` |
+| Block-sparse velocity pool (`sparse = true`) | ✓ | ✓ | ✓ | `test_sparse.jl`, `test_lowstorage_rk.jl`, `test_io_simulation.jl` |
+| Dynamic velocity halo activation / pruning (`VlasovDG.BlockSparse`) | exp | exp | exp | `test_sparse.jl`, `test_3d3v_memory_phase17.jl` |
 | Decoupled velocity GLL degree `(Px, Pv)` | — | — | ✓ | `test_3d3v_memory_phase17.jl` |
-| Curvilinear mapping | ✓ | ✓ | ✓ | `test_curvilinear.jl` |
-| IMEX ARK steppers | ✓ | ✓ | — | `test_imex.jl` |
-| CFL alleviation (LTS / Boris) | ✓ | ✓ | ✓ | `test_cfl_alleviation.jl`, `test_cfl_degree.jl` |
-| Multi-species | ✓ | ✓ | ✓ | `test_multispecies_3d.jl` |
+| Curvilinear mapping (`VlasovDG.Curvilinear`; 2D metric + x-advection, 3D metric only) | — | exp | exp | `test_curvilinear.jl` |
+| IMEX ARK steppers (`VlasovDG.IMEX`) | exp | exp | — | `test_imex.jl` |
+| CFL alleviation (LTS / Boris, `VlasovDG.CFLAlleviation`) | exp | exp | exp | `test_cfl_alleviation.jl`, `test_cfl_degree.jl` |
+| Multi-species (`VlasovDG.MultiSpecies`) | exp | exp | exp | `test_multispecies_3d.jl`, `test_parity_multispecies.jl` |
 
 ### 3.2 Electron models
 

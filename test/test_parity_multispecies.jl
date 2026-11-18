@@ -2,6 +2,7 @@ using Test
 using KernelAbstractions
 using StaticArrays
 using VlasovDG
+using VlasovDG.CFLAlleviation, VlasovDG.MultiSpecies
 
 @testset "Parity & Multi-Species (Milestone 12)" begin
     backend = CPU()

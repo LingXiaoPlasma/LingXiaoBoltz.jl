@@ -1,5 +1,7 @@
 using Test
 using VlasovDG
+using VlasovDG.BlockSparse: activate_halo_blocks!, prune_empty_blocks!
+using VlasovDG.CFLAlleviation: boris_rotation_step_3d!
 using KernelAbstractions
 using LinearAlgebra
 
@@ -55,7 +57,7 @@ using LinearAlgebra
         )
         n_seeded2 = seed_maxwellian_blocks_2d!(
             sim2.pool, sim2.mgr, sim2.basis, sim2.grid, Nx2, Ny2, Nv2;
-            n0 = 1.0, u0 = (0.0, 0.0, 0.0), vth = 0.4, f_thresh = 1e-4
+            n0 = 1.0, u0 = (0.0, 0.0, 0.0), vth = 0.4, f_thresh = 1.0e-4
         )
         @test n_seeded2 == sim2.mgr.n_active
         ratio2 = get_active_block_ratio(sim2.mgr, Nx2, Ny2, Nv2)
@@ -64,9 +66,9 @@ using LinearAlgebra
         # Force a high value on a velocity face to trigger 10-face halo activation
         sim2.pool.f[:, :, :, :, :, 1] .= 1.0f-2
         n_act_before2 = sim2.mgr.n_active
-        n_spawn2 = activate_halo_blocks!(sim2.pool, sim2.basis, sim2.grid, sim2.mgr, Nv2; Nx = Nx2, Ny = Ny2, f_spawn = 1e-5)
+        n_spawn2 = activate_halo_blocks!(sim2.pool, sim2.basis, sim2.grid, sim2.mgr, Nv2; Nx = Nx2, Ny = Ny2, f_spawn = 1.0e-5)
         @test sim2.mgr.n_active == n_act_before2 + n_spawn2
-        res_prune2 = prune_empty_blocks!(sim2.pool, sim2.basis, sim2.grid, sim2.mgr, Nv2; Nx = Nx2, Ny = Ny2, f_prune = 1e-6)
+        res_prune2 = prune_empty_blocks!(sim2.pool, sim2.basis, sim2.grid, sim2.mgr, Nv2; Nx = Nx2, Ny = Ny2, f_prune = 1.0e-6)
         @test res_prune2.n_pruned >= 0
 
         # 2. 3D3V Block-Sparse Lifecycle + Specular Wall + Boris Rotation
@@ -81,7 +83,7 @@ using LinearAlgebra
         )
         n_seeded3 = seed_maxwellian_blocks_3d!(
             sim3.pool, sim3.mgr, sim3.basis, sim3.grid, Nx3, Ny3, Nz3, Nv3;
-            n0 = 1.0, u0 = (0.1, 0.0, 0.0), vth = 0.4, f_thresh = 1e-4,
+            n0 = 1.0, u0 = (0.1, 0.0, 0.0), vth = 0.4, f_thresh = 1.0e-4,
             periodic_x = false, periodic_y = true, periodic_z = true
         )
         @test n_seeded3 == sim3.mgr.n_active
@@ -120,7 +122,7 @@ using LinearAlgebra
         )
         seed_maxwellian_blocks_3d!(
             sim44.pool, sim44.mgr, sim44.basis, sim44.grid, Nx, Ny, Nz, Nv;
-            n0 = 1.0, u0 = (0.3, -0.1, 0.05), vth = 0.45, f_thresh = 1e-4,
+            n0 = 1.0, u0 = (0.3, -0.1, 0.05), vth = 0.45, f_thresh = 1.0e-4,
             periodic_x = false, periodic_y = false, periodic_z = false
         )
         compute_moments_3d!(sim44.fields, sim44.pool, sim44.basis, sim44.grid, sim44.mgr.n_active)
@@ -141,14 +143,14 @@ using LinearAlgebra
 
             seed_maxwellian_blocks_3d!(
                 sim.pool, sim.mgr, sim.basis, sim.grid, Nx, Ny, Nz, Nv;
-                n0 = 1.0, u0 = (0.3, -0.1, 0.05), vth = 0.45, f_thresh = 1e-4,
+                n0 = 1.0, u0 = (0.3, -0.1, 0.05), vth = 0.45, f_thresh = 1.0e-4,
                 periodic_x = false, periodic_y = false, periodic_z = false
             )
             @test sim.mgr.n_active > 0
 
             # Moment accuracy vs (4,4)
             compute_moments_3d!(sim.fields, sim.pool, sim.basis, sim.grid, sim.mgr.n_active)
-            @test norm(sim.fields.n .- sim44.fields.n) / norm(sim44.fields.n) < (Pv == 3 ? 2e-2 : 5e-2)
+            @test norm(sim.fields.n .- sim44.fields.n) / norm(sim44.fields.n) < (Pv == 3 ? 2.0e-2 : 5.0e-2)
 
             # CPU vs KernelAbstractions device path parity for moments, boundaries, stage update, and limiter
             bcs = DomainBoundaries3D(
@@ -182,8 +184,8 @@ using LinearAlgebra
                 fill!(sim.pool.f_bc_y_left, 0.0f0)
                 apply_domain_boundaries_3d!(sim.fields, sim.pool, sim.basis, sim.grid, bcs, sim.mgr.n_active)
                 KernelAbstractions.synchronize(CPU())
-                @test sim.pool.f_bc_x_left ≈ fxl_cpu rtol = 1e-6 atol = 1e-7
-                @test sim.pool.f_bc_y_left ≈ fyl_cpu rtol = 1e-6 atol = 1e-7
+                @test sim.pool.f_bc_x_left ≈ fxl_cpu rtol = 1.0e-6 atol = 1.0e-7
+                @test sim.pool.f_bc_y_left ≈ fyl_cpu rtol = 1.0e-6 atol = 1.0e-7
 
                 dest_ka = similar(sim.pool.f)
                 vlasov_dg_stage_update_3d!(
@@ -197,10 +199,10 @@ using LinearAlgebra
                 KernelAbstractions.synchronize(CPU())
 
                 n_act = sim.mgr.n_active
-                @test view(dest_ka, :, :, :, :, :, :, 1:n_act) ≈ view(dest_cpu, :, :, :, :, :, :, 1:n_act) rtol = 1e-5 atol = 1e-6
+                @test view(dest_ka, :, :, :, :, :, :, 1:n_act) ≈ view(dest_cpu, :, :, :, :, :, :, 1:n_act) rtol = 1.0e-5 atol = 1.0e-6
 
                 compute_moments_3d!(sim.fields, sim.pool, sim.basis, sim.grid, n_act)
-                @test sim.fields.n ≈ n_cpu rtol = 1e-5 atol = 1e-6
+                @test sim.fields.n ≈ n_cpu rtol = 1.0e-5 atol = 1.0e-6
             finally
                 VlasovDG.KernelsVlasovCPU._FORCE_KA_CPU[] = false
             end

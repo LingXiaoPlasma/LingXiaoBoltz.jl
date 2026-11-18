@@ -1,6 +1,7 @@
 using Test
 using KernelAbstractions
 using VlasovDG
+using VlasovDG.IMEX
 
 # ==============================================================================
 # Degree-parametrized IMEX operator partitioning (Phase 12, M48)

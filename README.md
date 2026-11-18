@@ -18,7 +18,7 @@ flowchart TB
     subgraph SETUP["1 · Set up a problem"]
         GRID["Phase-space grid<br/>1D3V · 2D3V · 3D3V"]
         BASIS["Nodal DG basis<br/>degree P = 2…5"]
-        SPEC["Ion species<br/>single or multi"]
+        SPEC["Ion species<br/>single (core) · multi (exp)"]
         BC["Boundaries & bodies<br/>inflow · outflow · obstacles"]
         GRID ~~~ BASIS ~~~ SPEC ~~~ BC
     end
@@ -32,9 +32,9 @@ flowchart TB
     end
 
     subgraph OPTIONS["Physics options"]
-        STEPPERS["Time steppers<br/>RK · IMEX · LTS · Boris"]
+        STEPPERS["Time steppers<br/>RK (core) · IMEX / LTS / Boris (exp)"]
         CLOSURE["Electron closures<br/>isothermal · CGL · inertial"]
-        COLL["Collisions<br/>Dougherty · Coulomb"]
+        COLL["Collisions (exp)<br/>Dougherty · Coulomb"]
         STEPPERS ~~~ CLOSURE ~~~ COLL
     end
 
@@ -68,19 +68,18 @@ flowchart TB
   Collocated quadrature with $P \in \{2,3,4,5\}$ nodes per dimension (default $P = 4$, degree $p = 3$) gives an exact diagonal mass matrix satisfying the Summation-By-Parts (SBP) property, ensuring strict energy stability and free-stream preservation to $< 10^{-14}$. $P$ is a compile-time parameter: kernels, limiters, diagnostics and I/O all follow the basis.
 - **Kinetic Hybrid Model:**
   Vlasov ions coupled to a fluid electron response with Hall drift, electron pressure gradient $\nabla P_e$, and anomalous resistivity $\eta \mathbf{J}$.
-- **Electron Closures & Collisions:**
-  Scalar isothermal $P_e$, double-adiabatic (CGL) tensor $\mathbf{P}_e$ with $P_{e\parallel}/P_{e\perp}$, optional electron inertia, plus conservative Dougherty and cross-species Coulomb collision operators with a Strang-split coupling.
-- **Complete 3D Boundaries & Multi-Species:**
-  All six 3D faces accept periodic / inflow / outflow / conducting-wall conditions with ghost distributions, and multi-species states run in 1D3V, 2D3V and 3D3V with the mass-weighted bulk velocity kept distinct from the charge-weighted current velocity.
+- **Electron Closures & Experimental Multi-Species / Collisions (`exp`):**
+  Scalar isothermal/adiabatic/$P_e$, double-adiabatic (CGL) tensor $\mathbf{P}_e$, and optional electron inertia in `Simulation` / `step!`; plus standalone experimental submodule APIs for conservative Dougherty & cross-species Coulomb collisions (`VlasovDG.Collisions`) and multi-species 1D3V/2D3V/3D3V steppers (`VlasovDG.MultiSpecies`).
+- **Complete 3D Boundaries:**
+  All six 3D faces accept periodic / inflow / outflow / conducting-wall conditions with ghost distributions through `DomainBoundaries3D`.
 - **Distributed MPI Execution:**
   Ghost-element halo exchange (the neighbour's interior trace, not an averaged face) with `DomainPartition3D`, verified at 1, 2 and 4 ranks; the serial path is bitwise unchanged.
 - **Dedner Hyperbolic GLM Divergence Cleaning:**
   Augmented Maxwell system dynamically damps and propagates numerical magnetic monopoles ($\nabla \cdot \mathbf{B} = 0$) out of the computational domain.
-- **Dynamic Block-Sparse Velocity Space:**
-  Dynamically activates and prunes 3D velocity blocks, reducing global phase-space memory by $>500\times$ for beam and ring distributions.
-- **Advanced CFL Alleviation:**
-  - **Velocity Multi-Rate LTS:** Advances the high-velocity tail shell at `dt/2` and the thermal core at `dt`, second order including the shell interface.
-  - **Boris Rotational Splitting:** Decouples magnetic gyration via exact Rodrigues rotations across GLL nodes, remaining unconditionally stable at $5\times\text{--}10\times \Delta t_{\text{CFL}}$.
+- **Block-Sparse Velocity Space:**
+  Seeded active-block layouts via `Simulation(...; sparse = true)`, plus standalone (`exp`) dynamic halo activation and pruning helpers in `VlasovDG.BlockSparse`.
+- **Experimental CFL Alleviation (`exp`, `VlasovDG.CFLAlleviation` / `VlasovDG.IMEX`):**
+  Standalone submodule steppers outside `Simulation` / `step!`: velocity multi-rate LTS (`lts_*_step_*!`), Boris rotational splitting (`boris_strang_step_*!`), and IMEX ARK steppers (`imex_ark*_step_*!`). See the [Support Matrix](https://henry2004y.github.io/VlasovDG.jl/dev/support_matrix/) for what is validated (`✓`) vs experimental (`exp`).
 - **Grid-Size-Independent Allocation Hot Path:**
   A `StepWorkspace` owned by `Simulation` carries every field-sized temporary, so one `step!` allocates a grid-independent residual (~10 kB on CPU, from the `KernelAbstractions` launch path) instead of the ~820 KiB it used to allocate per step.
 - **Modern Workflow & Visualization:**

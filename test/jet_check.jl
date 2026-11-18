@@ -11,6 +11,7 @@
 # ==============================================================================
 
 using VlasovDG
+using VlasovDG.CFLAlleviation, VlasovDG.Collisions, VlasovDG.Curvilinear, VlasovDG.IMEX
 using KernelAbstractions
 using JET
 

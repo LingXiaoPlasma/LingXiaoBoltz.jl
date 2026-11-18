@@ -3,6 +3,7 @@ using LinearAlgebra
 using StaticArrays
 using KernelAbstractions
 using VlasovDG
+using VlasovDG.Curvilinear
 
 @testset "Milestone 27: Curvilinear Coordinate Systems & Discrete GCL" begin
     basis64 = gll_basis4(Float64)

@@ -1,6 +1,7 @@
 using Test
 using KernelAbstractions
 using VlasovDG
+using VlasovDG.CFLAlleviation
 
 # ==============================================================================
 # Degree-parametrized CFL alleviation (Phase 12, M48) — criterion only
@@ -178,7 +179,7 @@ end
         basis = gll_basis(Val(Pn), Float64)
         coords = Array(pool.block_coords)
         for b in 1:mgr.n_active, az in 1:Pn, ay in 1:Pn, ax in 1:Pn,
-            δ in 1:Pn, γ in 1:Pn, β in 1:Pn
+                δ in 1:Pn, γ in 1:Pn, β in 1:Pn
             vx = grid.vmin[1] + grid.dv[1] * ((coords[4, b] - 1) + 0.5 * (basis.ξ[β] + 1))
             vy = grid.vmin[2] + grid.dv[2] * ((coords[5, b] - 1) + 0.5 * (basis.ξ[γ] + 1))
             vz = grid.vmin[3] + grid.dv[3] * ((coords[6, b] - 1) + 0.5 * (basis.ξ[δ] + 1))
@@ -362,8 +363,10 @@ end
         )
         @test all(isfinite, dest)
 
-        interior = [b for b in 1:mgr.n_active
-                    if coords[1, b] == 2 && coords[2, b] == 2]
+        interior = [
+            b for b in 1:mgr.n_active
+                if coords[1, b] == 2 && coords[2, b] == 2
+        ]
         @test !isempty(interior)
         for b in interior
             @test all(dest[:, :, :, :, :, b] .≈ 2.5)

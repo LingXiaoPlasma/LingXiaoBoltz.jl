@@ -3,6 +3,7 @@ using KernelAbstractions
 using StaticArrays
 using LinearAlgebra
 using VlasovDG
+using VlasovDG.Collisions, VlasovDG.MultiSpecies
 
 # ==============================================================================
 # Milestone 45 — cross-species Coulomb collisions
@@ -113,9 +114,9 @@ function make_state_1d(specs, θ, n0; Nx = 1, Nv = (6, 6, 6), vmax = 5.0, drift 
     end
     fl = [allocate_fields_1d(CPU(), Nx; FTF = FT) for _ in specs]
     return grid, MultiSpeciesState1D(
-        specs, pools, mgrs,
-        [f.n for f in fl], [f.ux for f in fl], [f.uy for f in fl], [f.uz for f in fl]
-    )
+            specs, pools, mgrs,
+            [f.n for f in fl], [f.ux for f in fl], [f.uy for f in fl], [f.uz for f in fl]
+        )
 end
 
 # ------------------------------------------------------------------------------
@@ -208,8 +209,10 @@ function coulomb_rate_integral(ν0, θα, θβ; nq = 200_000)
 end
 
 @testset "Coulomb: equipartition rate" begin
-    specs = [IonSpecies(:a, FT(1.0), FT(1.0), FT(1.0)),
-        IonSpecies(:b, FT(1.0), FT(1.0), FT(1.0))]
+    specs = [
+        IonSpecies(:a, FT(1.0), FT(1.0), FT(1.0)),
+        IonSpecies(:b, FT(1.0), FT(1.0), FT(1.0)),
+    ]
     grid, state = make_state_1d(specs, [0.55, 0.45], [1.0, 1.0]; Nv = (6, 6, 6))
     op = CoulombCollisionOperator(lnΛ = 10.0, nu_scale = 1.0)
     ws = create_coulomb_workspace(state)
@@ -237,8 +240,12 @@ end
 
     # Total energy is conserved while the two species equilibrate.
     E0 = sum(specs[s].mass * m.n[s] * m.vth2[s] for s in 1:2)
-    E1 = sum(rhs_moments(rhs[s], state.pools[s], grid, COUL_BASIS,
-        specs[s].mass).de for s in 1:2)
+    E1 = sum(
+        rhs_moments(
+            rhs[s], state.pools[s], grid, COUL_BASIS,
+            specs[s].mass
+        ).de for s in 1:2
+    )
     @test abs(E1) <= 1.0e-10 * abs(dθ[1])
 
     for _ in 1:40

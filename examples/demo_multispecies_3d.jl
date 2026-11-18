@@ -20,6 +20,7 @@
 # Smoke: VLASOVDG_EXAMPLE_STEPS=2 julia --project examples/demo_multispecies_3d.jl
 
 using VlasovDG
+using VlasovDG.MultiSpecies
 using KernelAbstractions
 
 include(joinpath(@__DIR__, "example_utils.jl"))
@@ -84,14 +85,18 @@ Return `(grid, fields, state)` for H+ (drifting at `u_H = (1, 0, 0)`) and O+ (at
 with densities `n_h`, `n_o` and `θ = 0.5`.
 """
 function build_mixture(; Nx = 2, Ny = 2, Nz = 2, P_nodes = 2, n_h::Real = 1.0, n_o::Real = 1.0)
-    opts = (; Nx, Ny, Nz, Nv = (P_nodes, P_nodes, P_nodes),
-            x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), z_bounds = (0.0, 1.0),
-            v_bounds = ((-4.0, 4.0), (-4.0, 4.0), (-4.0, 4.0)),
-            FT = MS_FT, FTF = MS_FT)
+    opts = (;
+        Nx, Ny, Nz, Nv = (P_nodes, P_nodes, P_nodes),
+        x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), z_bounds = (0.0, 1.0),
+        v_bounds = ((-4.0, 4.0), (-4.0, 4.0), (-4.0, 4.0)),
+        FT = MS_FT, FTF = MS_FT,
+    )
 
     grid, pool_h, fields, mgr_h = create_dense_grid_3d3v(CPU(); opts...)
-    _, pool_o, _, mgr_o = create_dense_grid_3d3v(CPU(); opts...,
-        qm = Oxygen(MS_FT).charge / Oxygen(MS_FT).mass)
+    _, pool_o, _, mgr_o = create_dense_grid_3d3v(
+        CPU(); opts...,
+        qm = Oxygen(MS_FT).charge / Oxygen(MS_FT).mass
+    )
 
     fill_maxwellian_3d!(pool_h, grid, MS_BASIS, n_h, (1.0, 0.0, 0.0), 0.5)
     fill_maxwellian_3d!(pool_o, grid, MS_BASIS, n_o, (0.0, 0.0, 0.0), 0.5)
@@ -218,7 +223,7 @@ function main()
     @assert all(isfinite, fields.n) "non-finite fields after the 3D multi-species step"
 
     println()
-    println("See docs/src/multispecies.md and docs/src/mathematical_formulation.md §3.0.")
+    return println("See docs/src/multispecies.md and docs/src/mathematical_formulation.md §3.0.")
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__

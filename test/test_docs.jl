@@ -50,8 +50,10 @@ function julia_code_blocks(dir = DOCS_SRC_DIR)
                 if startswith(lstrip(line), "```")
                     if in_block
                         in_block = false
-                        is_julia && push!(blocks,
-                            (; file = rel, line = start_line, code = join(buf, '\n')))
+                        is_julia && push!(
+                            blocks,
+                            (; file = rel, line = start_line, code = join(buf, '\n'))
+                        )
                         buf = String[]
                     else
                         in_block = true
@@ -85,8 +87,10 @@ function unparsable_blocks()
         try
             Meta.parseall(code)
         catch err
-            push!(problems, "$(block.file):$(block.line): snippet does not parse — " *
-                            sprint(showerror, err))
+            push!(
+                problems, "$(block.file):$(block.line): snippet does not parse — " *
+                    sprint(showerror, err)
+            )
         end
     end
     return problems
@@ -116,8 +120,10 @@ function unreferenced_examples()
         endswith(script, ".jl") || continue
         script == "example_utils.jl" && continue
         any(text -> occursin(script, text), sources) ||
-            push!(problems, "examples/$script is not referenced by any page under docs/src/ " *
-                            "or by plans/")
+            push!(
+            problems, "examples/$script is not referenced by any page under docs/src/ " *
+                "or by plans/"
+        )
     end
     return problems
 end
@@ -166,7 +172,28 @@ end
         problems = check_api_coverage()
         isempty(problems) || foreach(p -> @error("docstring coverage", p), problems)
         @test isempty(problems)
-        @test length(exported_names()) ≥ 250   # guards against a silently broken lookup
+        @test length(exported_names()) ≥ 150   # guards against a silently broken lookup
+    end
+
+    @testset "Experimental (b) and internal symbols are not exported" begin
+        top_exports = Set(exported_names())
+        for submod in (
+                VlasovDG.CFLAlleviation,
+                VlasovDG.Collisions,
+                VlasovDG.MultiSpecies,
+                VlasovDG.Curvilinear,
+                VlasovDG.IMEX,
+            )
+            sub_exports = [n for n in names(submod) if Base.isexported(submod, n) && n !== nameof(submod)]
+            @test isempty(intersect(top_exports, sub_exports))
+        end
+        for internal_sym in (
+                :activate_halo_blocks!, :prune_empty_blocks!, :reorder_and_compact_blocks!,
+                :create_field_workspace, :collision_workspace!, :collision_cell_map!,
+            )
+            @test !(internal_sym in top_exports)
+        end
+        @test all(s -> !endswith(String(s), "_kernel!"), top_exports)
     end
 
     @testset "Documentation snippets parse" begin

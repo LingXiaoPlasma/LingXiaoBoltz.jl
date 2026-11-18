@@ -127,7 +127,7 @@ runnable example.
 | :--- | :--- | :--- |
 | Polynomial degree | `P = 4` (default; supported `2…5`) | [Degree and Basis](degree_and_basis.md) |
 | Electron closure | `electron_model = :isothermal` (`:pe`, `:cgl`, `:inertial`) | [Electron Closures & Collisions](electron_and_collisions.md) |
-| Collisions | `CoulombCollisionOperator` + `step_multispecies_*!` | [Electron Closures & Collisions](electron_and_collisions.md) |
+| Time stepper | `stepper = :ssprk3` (`:lowstorage_rk2`, `:poisson_rk2`) | [Support Matrix](support_matrix.md) |
 | Multiple ranks | `partition = create_domain_partition_3d(...)` | [Distributed MPI](distributed_mpi.md) |
 
 ```julia
@@ -143,7 +143,9 @@ sim = Simulation(
 )
 ```
 
-Everything the package supports — and everything it does not — is listed in the
+Experimental standalone capabilities (collisions, multi-species, IMEX, LTS/Boris, and curvilinear
+metrics) live in submodules (`VlasovDG.Collisions`, `VlasovDG.MultiSpecies`, `VlasovDG.IMEX`,
+`VlasovDG.CFLAlleviation`, `VlasovDG.Curvilinear`) and are marked `exp` in the
 [Support Matrix](support_matrix.md).
 
 ---

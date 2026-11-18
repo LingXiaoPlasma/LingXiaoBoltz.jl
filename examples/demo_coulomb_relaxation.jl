@@ -20,6 +20,7 @@
 # Smoke: VLASOVDG_EXAMPLE_STEPS=3 julia --project examples/demo_coulomb_relaxation.jl
 
 using VlasovDG
+using VlasovDG.Collisions, VlasovDG.MultiSpecies
 using KernelAbstractions
 
 include(joinpath(@__DIR__, "example_utils.jl"))
@@ -82,8 +83,10 @@ function build_two_species(; Nv = (4, 4, 4), vmax = 4.0, n0 = (0.6, 0.4), θ = (
         fill_maxwellian!(pools[s], grid, BASIS, n0[s], θ[s])
     end
     fl = [allocate_fields_1d(CPU(), 1; FTF = FT) for _ in specs]
-    state = MultiSpeciesState1D(specs, pools, mgrs,
-        [f.n for f in fl], [f.ux for f in fl], [f.uy for f in fl], [f.uz for f in fl])
+    state = MultiSpeciesState1D(
+        specs, pools, mgrs,
+        [f.n for f in fl], [f.ux for f in fl], [f.uy for f in fl], [f.uz for f in fl]
+    )
     return grid, state
 end
 
@@ -246,24 +249,30 @@ function main()
     (; steps, T, gap, entropy, entropy_ok, mass_drift) = trace
 
     println()
-    println("initial:  T_H+ = ", round(T[1][1]; digits = 4),
-            "   T_O++ = ", round(T[1][2]; digits = 4),
-            "   gap = ", round(100 * gap[1]; digits = 2), " %")
+    println(
+        "initial:  T_H+ = ", round(T[1][1]; digits = 4),
+        "   T_O++ = ", round(T[1][2]; digits = 4),
+        "   gap = ", round(100 * gap[1]; digits = 2), " %"
+    )
     println()
     println(rpad("step", 8), rpad("T_H+", 10), rpad("T_O++", 10), rpad("gap [%]", 10), "ΔS")
 
     stride = max(1, nsteps ÷ 5)
     for (i, step) in enumerate(steps)
         (step == 0 || step % stride == 0 || step == nsteps) || continue
-        println(rpad(step, 8), rpad(round(T[i][1]; digits = 4), 10),
-                rpad(round(T[i][2]; digits = 4), 10),
-                rpad(round(100 * gap[i]; digits = 2), 10),
-                round(entropy[i]; sigdigits = 3))
+        println(
+            rpad(step, 8), rpad(round(T[i][1]; digits = 4), 10),
+            rpad(round(T[i][2]; digits = 4), 10),
+            rpad(round(100 * gap[i]; digits = 2), 10),
+            round(entropy[i]; sigdigits = 3)
+        )
     end
 
     println()
-    println("temperature gap: ", round(100 * gap[1]; digits = 2), " % → ",
-            round(100 * gap[end]; digits = 2), " %")
+    println(
+        "temperature gap: ", round(100 * gap[1]; digits = 2), " % → ",
+        round(100 * gap[end]; digits = 2), " %"
+    )
     println("entropy non-decreasing: ", entropy_ok)
     println("max per-species density drift: ", round(mass_drift; sigdigits = 3))
 
@@ -275,7 +284,7 @@ function main()
     println("Interpretation: the operator moves energy between species while the")
     println("projection keeps mass (per species), momentum and total energy fixed.")
     println("See docs/src/electron_and_collisions.md §2 and the mathematical")
-    println("derivation in docs/src/mathematical_formulation.md §7.")
+    return println("derivation in docs/src/mathematical_formulation.md §7.")
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__

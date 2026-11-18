@@ -14,10 +14,10 @@ sources_hash = "b01d16b6cec9eb41402d7e40d34bdeba46ce299a367adffc2f1b354cd54fb10d
 params = "mirror_force_profile(N) for N in (8, 16, 32, 64)"
 png_sha = "e0b59fd56fb3821226d8af174f969c72abb07dee426aa2704810466879478d3f"
 sources = ["examples/demo_electron_cgl.jl", "docs/plotting_capabilities.jl", "docs/generate_capability_figures.jl"]
-sources_hash = "46087fb3d54f970112f0ee9acf6915f9214b8cfd29040a4647d0bc891f26d571"
+sources_hash = "40ab34f9748317e9cd5aeef8fd5e06f0330687a71bb73983b2bc2694913103aa"
 
     [figures.fig_cgl_mirror_force.source_shas]
-    "docs/generate_capability_figures.jl" = "7528134a4205a9a7b9618c555726e29255ad432bd29053e741cffb12b246b6d1"
+    "docs/generate_capability_figures.jl" = "520d6b71a2ca5fd0f061876b6352d1b60e748a1173eeecd2f2290b4b94b669ae"
     "docs/plotting_capabilities.jl" = "1bda3301223d589c698966209b69d5072c83ea211140a87159086f90d4c52a13"
     "examples/demo_electron_cgl.jl" = "4cb065b4bdaabb573d9ff063969da12c5435d0a23f3297b1f99f8c014c7d282f"
 
@@ -25,32 +25,32 @@ sources_hash = "46087fb3d54f970112f0ee9acf6915f9214b8cfd29040a4647d0bc891f26d571
 params = "relaxation_trace(nsteps = 200)"
 png_sha = "eb53e29c43eb4949326b30abef54a111825e9b763a97fe347d391869cc991151"
 sources = ["examples/demo_coulomb_relaxation.jl", "docs/plotting_capabilities.jl", "docs/generate_capability_figures.jl"]
-sources_hash = "a67c2d48366015877f59209eb9bc79c4f0c89ff886bfd3a2cc36e14e5953f1e3"
+sources_hash = "07a8d7432e0c924f5a92b493a8eb7da9cc6169e38094b84bd53883d37971ea57"
 
     [figures.fig_coulomb_relaxation.source_shas]
-    "docs/generate_capability_figures.jl" = "7528134a4205a9a7b9618c555726e29255ad432bd29053e741cffb12b246b6d1"
+    "docs/generate_capability_figures.jl" = "520d6b71a2ca5fd0f061876b6352d1b60e748a1173eeecd2f2290b4b94b669ae"
     "docs/plotting_capabilities.jl" = "1bda3301223d589c698966209b69d5072c83ea211140a87159086f90d4c52a13"
-    "examples/demo_coulomb_relaxation.jl" = "5ec7b2c6a2850f4d1f104b76fc5422912e53e32fadc6be828b822d39f3f88a9c"
+    "examples/demo_coulomb_relaxation.jl" = "ee70f1940dfacee184445a966be2d8d7ee94bbe8654b8f3f23380126b0c5a20d"
 
 [figures.fig_curvilinear_gcl]
 params = "verify_gcl_metric_invariants_2d + verify_freestream_curvilinear_2d for P = 3, 4, 5"
 png_sha = "daf3bd8f827aa3b07b7dbd2230bf6431f33fb05dc8e4699d9ff8d0b81ca97c63"
 sources = ["src/numerics/Curvilinear.jl", "docs/plotting_capabilities.jl", "docs/generate_capability_figures.jl"]
-sources_hash = "43570268a141091b210db416ddadd787b7dcabf5255d7984c29b32d2c7cd7c21"
+sources_hash = "92020b48586d742bf0ed297c82a9bc7a2817a4693847b647313e29f0c4dbad40"
 
     [figures.fig_curvilinear_gcl.source_shas]
-    "docs/generate_capability_figures.jl" = "7528134a4205a9a7b9618c555726e29255ad432bd29053e741cffb12b246b6d1"
+    "docs/generate_capability_figures.jl" = "520d6b71a2ca5fd0f061876b6352d1b60e748a1173eeecd2f2290b4b94b669ae"
     "docs/plotting_capabilities.jl" = "1bda3301223d589c698966209b69d5072c83ea211140a87159086f90d4c52a13"
     "src/numerics/Curvilinear.jl" = "7e51119b29855bbb402261949b0a376da3fe6de8037f73d583709f2a1be4fb5b"
 
 [figures.fig_degree_sweep]
 params = "measure_degree(P) for P in (3, 4, 5)"
-png_sha = "4d03dacf71a4351d0a0b74c17dfb48663d8abd167043b7290e48364d779acb87"
+png_sha = "0304b25e68d6f53f5b0a240b5080960d09cd0553eaa7e5b427cbaac6ade97013"
 sources = ["examples/demo_degree.jl", "docs/plotting_capabilities.jl", "docs/generate_capability_figures.jl"]
-sources_hash = "7ceaca26721ba6f15319d9c47c8b8ae34a319c6367bd027a4bbfbf11148726fe"
+sources_hash = "6ce453cb3371f338d8f1dca38b54737f0ec00d972387776f45482e2ff5f008cc"
 
     [figures.fig_degree_sweep.source_shas]
-    "docs/generate_capability_figures.jl" = "7528134a4205a9a7b9618c555726e29255ad432bd29053e741cffb12b246b6d1"
+    "docs/generate_capability_figures.jl" = "520d6b71a2ca5fd0f061876b6352d1b60e748a1173eeecd2f2290b4b94b669ae"
     "docs/plotting_capabilities.jl" = "1bda3301223d589c698966209b69d5072c83ea211140a87159086f90d4c52a13"
     "examples/demo_degree.jl" = "b178d3d8a0162de72397adbf3e01b26cb47dfd36b828cd97b3aee2aa9317e459"
 
@@ -190,13 +190,13 @@ sources_hash = "ad1716541e5abf46a2934b2de5017b08fa6f56797cfcef74436028d85f22c02b
 params = "multispecies_velocity_study()"
 png_sha = "3b66dd3b2497697cc43c4913b0d4510e42349bac7d0dd22c2d9eb24d575ba0d2"
 sources = ["examples/demo_multispecies_3d.jl", "docs/plotting_capabilities.jl", "docs/generate_capability_figures.jl"]
-sources_hash = "36cecf7d18391fdedd386f5a57df6be1260c05407fad2c4b9c9478815a1f9b73"
+sources_hash = "02e2c747819c9df37b20a6e7ac458ccbce1f6a85f0010906e4091a39ac30ef51"
 
     [figures.fig_multispecies_velocities.source_shas]
-    "docs/generate_capability_figures.jl" = "7528134a4205a9a7b9618c555726e29255ad432bd29053e741cffb12b246b6d1"
+    "docs/generate_capability_figures.jl" = "520d6b71a2ca5fd0f061876b6352d1b60e748a1173eeecd2f2290b4b94b669ae"
     "docs/plotting_capabilities.jl" = "1bda3301223d589c698966209b69d5072c83ea211140a87159086f90d4c52a13"
-    "examples/demo_multispecies_3d.jl" = "682a4e1076acaf657516be5210818d9ba53be69f7eca9ede989a3626222e7b12"
+    "examples/demo_multispecies_3d.jl" = "48a6b3f8dcc00a15955cb9e70d566a06e6bc9dc3e4cbbfc2780904adbb289872"
 [meta]
 fingerprints_sha = "0c40dd9bfb6a9ff4235d42022596d63e9e4d240832ccc2cd7432ab8a7a94ad71"
-generated_by = "docs/generate_figures.jl"
+generated_by = "docs/generate_capability_figures.jl"
 julia = "1.13.1"
