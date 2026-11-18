@@ -1,4 +1,4 @@
-# VlasovDG.jl Demonstration: Ion Acoustic Wave in an Unmagnetised Hybrid Plasma
+# LingXiaoDG.jl Demonstration: Ion Acoustic Wave in an Unmagnetised Hybrid Plasma
 #
 # Physics: a single-wavelength ion density perturbation in a uniform, unmagnetised
 # (B = 0) Maxwellian proton plasma. With no magnetic field the motional and Hall
@@ -28,7 +28,7 @@
 
 include(joinpath(@__DIR__, "example_utils.jl"))
 
-using VlasovDG
+using LingXiaoDG
 using KernelAbstractions
 
 """

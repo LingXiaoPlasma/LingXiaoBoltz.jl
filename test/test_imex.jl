@@ -2,8 +2,8 @@ using Test
 using LinearAlgebra
 using StaticArrays
 using KernelAbstractions
-using VlasovDG
-using VlasovDG.IMEX
+using LingXiaoDG
+using LingXiaoDG.IMEX
 
 @testset "Milestone 28: Implicit-Explicit (IMEX) Time Steppers" begin
 

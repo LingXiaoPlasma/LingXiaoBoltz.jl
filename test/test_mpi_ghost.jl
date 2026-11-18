@@ -1,7 +1,7 @@
 using Test
 using KernelAbstractions
 using StaticArrays
-using VlasovDG
+using LingXiaoDG
 
 # ==============================================================================
 # Milestone 47 — ghost-element halos for distributed runs
@@ -241,7 +241,7 @@ end
         part = create_domain_partition_3d(0, 1, 1, 1, 2, 2, 2)
         @test all(n -> n == 0, part.neighbors)
         ex = create_ghost_exchange(pool; nbr = part.neighbors)
-        VlasovDG.mpi_ghost_exchange!(ex, pool, part, GHOST_COMM)
+        LingXiaoDG.mpi_ghost_exchange!(ex, pool, part, GHOST_COMM)
         # Slot k of the buffer carries the sender's k-th boundary block and is written into
         # this rank's k-th boundary block.  With a 1x1x1 partition the sender *is* this rank,
         # so the low-x blocks receive the high-x blocks' trace.  Interior blocks are never
@@ -264,7 +264,7 @@ end
         part = create_domain_partition_3d(GHOST_RANK, Px, Py, Pz, Px, Py, Pz)
         @test part.n_ranks == GHOST_NRANKS
         ex = create_ghost_exchange(pool; nbr = part.neighbors)
-        VlasovDG.mpi_ghost_exchange!(ex, pool, part, GHOST_COMM)
+        LingXiaoDG.mpi_ghost_exchange!(ex, pool, part, GHOST_COMM)
 
         planes = (
             pool.f_bc_x_left, pool.f_bc_x_right,
@@ -289,8 +289,8 @@ end
         @test size(sim.pool.f, 4) == 4          # one element per rank along x
         sim.pool.f .= 0.1 * (GHOST_RANK + 1)
         ex2 = create_ghost_exchange(sim.pool; nbr = part.neighbors)
-        begin_fn = () -> VlasovDG.mpi_ghost_exchange_begin!(ex2, sim.pool, part, GHOST_COMM)
-        wait_fn = tok -> VlasovDG.mpi_ghost_exchange_end!(ex2, sim.pool, GHOST_COMM, tok)
+        begin_fn = () -> LingXiaoDG.mpi_ghost_exchange_begin!(ex2, sim.pool, part, GHOST_COMM)
+        wait_fn = tok -> LingXiaoDG.mpi_ghost_exchange_end!(ex2, sim.pool, GHOST_COMM, tok)
 
         m0 = global_reduce(sum(sim.pool.f), GHOST_COMM)
         for _ in 1:3

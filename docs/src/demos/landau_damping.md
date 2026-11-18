@@ -1,6 +1,6 @@
 # Demo 5: Collisionless Kinetic Landau Damping
 
-This tutorial demonstrates collisionless kinetic Landau damping of Langmuir waves in `VlasovDG.jl`, benchmarked against the standard electrostatic Vlasov-Poisson problem formulation in [`JuliaVlasov/VlasovSolvers.jl`](https://github.com/JuliaVlasov/VlasovSolvers.jl).
+This tutorial demonstrates collisionless kinetic Landau damping of Langmuir waves in `LingXiaoDG.jl`, benchmarked against the standard electrostatic Vlasov-Poisson problem formulation in [`JuliaVlasov/VlasovSolvers.jl`](https://github.com/JuliaVlasov/VlasovSolvers.jl).
 
 Discovered theoretically by Lev Landau in 1946, Landau damping is a cornerstone of kinetic plasma physics: electrostatic waves in a collisionless plasma damp exponentially without particle collisions due to resonant energy exchange with particles whose velocity matches the wave phase velocity ($v \approx v_{\text{phase}}$).
 
@@ -32,7 +32,7 @@ For a thermal Maxwellian background with electron thermal speed $v_{\text{th}} =
 We configure the kinetic Vlasov-Poisson simulation with `setup_landau_damping`:
 
 ```julia
-using VlasovDG
+using LingXiaoDG
 using KernelAbstractions
 
 # Physical parameters: k = 0.5 (L = 4π), v ∈ [-6, 6], vth = 1.0, α = 0.05

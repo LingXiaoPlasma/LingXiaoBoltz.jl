@@ -1,4 +1,4 @@
-# VlasovDG.jl Demonstration 2: Circularly Polarized Alfvén Wave Propagation
+# LingXiaoDG.jl Demonstration 2: Circularly Polarized Alfvén Wave Propagation
 # Physics: Finite-amplitude circularly polarized transverse Alfvén wave propagating along
 # a uniform guide field Bx = B0 in 1D3V phase space.
 #
@@ -9,7 +9,7 @@
 
 include(joinpath(@__DIR__, "example_utils.jl"))
 
-using VlasovDG
+using LingXiaoDG
 using KernelAbstractions
 
 """

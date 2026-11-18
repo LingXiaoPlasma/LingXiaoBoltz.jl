@@ -1,4 +1,4 @@
-name = "VlasovDG"
+name = "LingXiaoDG"
 uuid = "ad36db83-4690-44aa-b366-887931071af7"
 version = "0.1.0-DEV"
 authors = ["Hongyang Zhou <hyzhou@umich.edu> and contributors"]
@@ -27,8 +27,8 @@ CUDA = "052768ef-5323-5732-b1bb-66c8b64840ba"
 MPI = "da04e1cc-30fd-572f-bb4f-1f8673147195"
 
 [extensions]
-VlasovDGCUDAExt = "CUDA"
-VlasovDGMPIExt = "MPI"
+LingXiaoDGCUDAExt = "CUDA"
+LingXiaoDGMPIExt = "MPI"
 
 [compat]
 Adapt = "4"

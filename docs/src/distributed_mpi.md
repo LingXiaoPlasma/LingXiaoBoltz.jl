@@ -1,7 +1,7 @@
 # Distributed MPI
 
-`VlasovDG.jl` decomposes a 3D spatial domain over MPI ranks through `MPI.jl`, which is a **weak
-dependency**: loading `MPI` activates the extension `VlasovDGMPIExt`, and not loading it leaves
+`LingXiaoDG.jl` decomposes a 3D spatial domain over MPI ranks through `MPI.jl`, which is a **weak
+dependency**: loading `MPI` activates the extension `LingXiaoDGMPIExt`, and not loading it leaves
 every distributed code path a compile-time no-op. The serial result is bitwise unchanged either way.
 
 This page is the how-to. The design rationale and the measured numbers are in
@@ -16,7 +16,7 @@ This page is the how-to. The design rationale and the measured numbers are in
 
 ```julia
 using MPI
-using VlasovDG
+using LingXiaoDG
 
 MPI.Initialized() || MPI.Init()
 comm   = MPI.COMM_WORLD
@@ -87,8 +87,8 @@ need to drive them by hand.
 `step!` accepts **two explicit keywords**, never a stateful callable:
 
 ```julia
-halo_begin = ()  -> VlasovDG.mpi_ghost_exchange_begin!(ex, sim.pool, part, comm)
-halo_wait  = tok -> VlasovDG.mpi_ghost_exchange_end!(ex, sim.pool, comm, tok)
+halo_begin = ()  -> LingXiaoDG.mpi_ghost_exchange_begin!(ex, sim.pool, part, comm)
+halo_wait  = tok -> LingXiaoDG.mpi_ghost_exchange_end!(ex, sim.pool, comm, tok)
 
 step!(sim; dt = 1.0e-4, halo_begin = halo_begin, halo_wait = halo_wait)
 ```

@@ -31,11 +31,11 @@ export cpu_stage_update_1d!, cpu_moments_1d!, cpu_limiter_1d!,
 
 # Host arrays use these element loops (same arithmetic as the KernelAbstractions kernels,
 # several times faster on the CPU); device arrays use the KernelAbstractions kernels.
-# `VLASOVDG_KA_CPU=1` at load time, or `_FORCE_KA_CPU[] = true`, forces the KA kernels on
+# `LINGXIAODG_KA_CPU=1` at load time, or `_FORCE_KA_CPU[] = true`, forces the KA kernels on
 # the host, e.g. to compare.
 const _FORCE_KA_CPU = Ref(false)
 function __init__()
-    _FORCE_KA_CPU[] = get(ENV, "VLASOVDG_KA_CPU", "0") == "1"
+    _FORCE_KA_CPU[] = get(ENV, "LINGXIAODG_KA_CPU", "0") == "1"
     return nothing
 end
 @inline _use_native_cpu(arrays...) = !_FORCE_KA_CPU[] && all(a -> a isa Array, arrays)

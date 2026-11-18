@@ -1,8 +1,8 @@
 using Test
 using KernelAbstractions
 using StaticArrays
-using VlasovDG
-using VlasovDG.Collisions, VlasovDG.MultiSpecies
+using LingXiaoDG
+using LingXiaoDG.Collisions, LingXiaoDG.MultiSpecies
 
 # ==============================================================================
 # Milestone 46 — multi-species 3D3V

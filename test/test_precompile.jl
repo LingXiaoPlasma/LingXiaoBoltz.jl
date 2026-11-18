@@ -1,6 +1,6 @@
 using Test
-using VlasovDG
-using VlasovDG.IMEX
+using LingXiaoDG
+using LingXiaoDG.IMEX
 using KernelAbstractions
 
 @testset "Milestone 29: Precompilation Workflow & TTFX Optimization" begin

@@ -8,7 +8,7 @@ and transverse rippling instabilities.
 
 include(joinpath(@__DIR__, "example_utils.jl"))
 
-using VlasovDG
+using LingXiaoDG
 using KernelAbstractions
 using StaticArrays
 

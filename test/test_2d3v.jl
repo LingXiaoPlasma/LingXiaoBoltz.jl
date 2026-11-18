@@ -1,7 +1,7 @@
 using Test
 using KernelAbstractions
 using StaticArrays
-using VlasovDG
+using LingXiaoDG
 
 @testset "2D3V Multi-Dimensional Architecture" begin
     backend = CPU()

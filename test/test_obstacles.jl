@@ -1,7 +1,7 @@
 using Test
 using StaticArrays
 using KernelAbstractions
-using VlasovDG
+using LingXiaoDG
 
 @testset "Immersed Obstacles & Boundary Conditions" begin
     backend = CPU()

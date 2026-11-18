@@ -5,20 +5,20 @@
 #   julia -t 8 --project=. benchmark/cpu_kernels.jl       # 8 threads
 #
 # Host arrays dispatch to the element-loop kernels in src/KernelsVlasovCPU.jl;
-# `VlasovDG.KernelsVlasovCPU._FORCE_KA_CPU[] = true` (or VLASOVDG_KA_CPU=1 at load)
+# `LingXiaoDG.KernelsVlasovCPU._FORCE_KA_CPU[] = true` (or LINGXIAODG_KA_CPU=1 at load)
 # selects the KernelAbstractions kernels instead.  Reports, with random data, the
 # fused stage update at P = 3, 4, 5 (bitwise check included), the moment reduction,
 # and one coupled `step!` at P = 4, on a 4×4×(4,4,4) 2D3V grid, a 3³×(3,3,3) 3D3V
 # grid and a 32×(4,4,4) 1D3V grid.
 # ==============================================================================
 
-using VlasovDG
+using LingXiaoDG
 using KernelAbstractions
 using Random
 using Printf
 using Statistics: median
 
-const K = VlasovDG.KernelsVlasovCPU
+const K = LingXiaoDG.KernelsVlasovCPU
 const V3 = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0))
 
 function sim2d(P)

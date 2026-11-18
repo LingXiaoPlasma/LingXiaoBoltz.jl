@@ -1,8 +1,8 @@
 using Test
 using Random
 using KernelAbstractions
-using VlasovDG
-using VlasovDG.CFLAlleviation
+using LingXiaoDG
+using LingXiaoDG.CFLAlleviation
 
 # ==============================================================================
 # Stepper integrity (Phase 14, M64/M65)

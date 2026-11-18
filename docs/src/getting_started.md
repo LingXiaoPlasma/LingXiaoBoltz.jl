@@ -1,41 +1,41 @@
-# Getting Started with VlasovDG.jl
+# Getting Started with LingXiaoDG.jl
 
-This guide walks you through installing `VlasovDG.jl`, selecting compute backends (CPU/GPU), the basic simulation workflow, and exporting results for visualization.
+This guide walks you through installing `LingXiaoDG.jl`, selecting compute backends (CPU/GPU), the basic simulation workflow, and exporting results for visualization.
 
 ---
 
 ## Installation
 
-`VlasovDG.jl` is implemented in pure Julia. To install the development version from GitHub, open the Julia REPL and enter Pkg mode by pressing `]`:
+`LingXiaoDG.jl` is implemented in pure Julia. To install the development version from GitHub, open the Julia REPL and enter Pkg mode by pressing `]`:
 
 ```julia
-pkg> add https://github.com/henry2004y/VlasovDG.jl.git
+pkg> add https://github.com/henry2004y/LingXiaoDG.jl.git
 ```
 
 Or programmatically:
 
 ```julia
 using Pkg
-Pkg.add(url="https://github.com/henry2004y/VlasovDG.jl.git")
+Pkg.add(url="https://github.com/henry2004y/LingXiaoDG.jl.git")
 ```
 
 ---
 
 ## Compute Hardware & GPU Acceleration
 
-`VlasovDG.jl` computational kernels are written using `KernelAbstractions.jl`. By default, simulations run on multi-threaded CPUs using `CPU()`:
+`LingXiaoDG.jl` computational kernels are written using `KernelAbstractions.jl`. By default, simulations run on multi-threaded CPUs using `CPU()`:
 
 ```julia
-using VlasovDG
+using LingXiaoDG
 backend = CPU()
 ```
 
-To run on a GPU accelerator, import your vendor package and pass its backend. `VlasovDG.jl` ships one
+To run on a GPU accelerator, import your vendor package and pass its backend. `LingXiaoDG.jl` ships one
 package extension, for NVIDIA CUDA, which provides device workspace allocation, pinned host staging and
 device identification:
 
 ```julia
-using CUDA, VlasovDG
+using CUDA, LingXiaoDG
 backend = CUDA.CUDABackend()
 ```
 
@@ -48,7 +48,7 @@ Other vendors are reached through `KernelAbstractions.jl` directly — no packag
 shipped for them. Bring your own vendor package and pass its backend:
 
 ```julia
-using AMDGPU, VlasovDG
+using AMDGPU, LingXiaoDG
 backend = AMDGPU.ROCBackend()      # likewise Metal.MetalBackend(), oneAPI.oneAPIBackend()
 ```
 
@@ -61,13 +61,13 @@ backend = AMDGPU.ROCBackend()      # likewise Metal.MetalBackend(), oneAPI.oneAP
 
 ## Basic Simulation Workflow
 
-Running a simulation in `VlasovDG.jl` follows a four-step pipeline:
+Running a simulation in `LingXiaoDG.jl` follows a four-step pipeline:
 
 ### 1. Configure the Simulation
 Choose your compute backend and define spatial and velocity domain bounds, element counts, polynomial degree, and CFL limit:
 
 ```julia
-using VlasovDG
+using LingXiaoDG
 
 # Create a simulation instance (e.g., 1D3V hybrid system)
 sim = Simulation(
@@ -144,8 +144,8 @@ sim = Simulation(
 ```
 
 Experimental standalone capabilities (collisions, multi-species, IMEX, LTS/Boris, and curvilinear
-metrics) live in submodules (`VlasovDG.Collisions`, `VlasovDG.MultiSpecies`, `VlasovDG.IMEX`,
-`VlasovDG.CFLAlleviation`, `VlasovDG.Curvilinear`) and are marked `exp` in the
+metrics) live in submodules (`LingXiaoDG.Collisions`, `LingXiaoDG.MultiSpecies`, `LingXiaoDG.IMEX`,
+`LingXiaoDG.CFLAlleviation`, `LingXiaoDG.Curvilinear`) and are marked `exp` in the
 [Support Matrix](support_matrix.md).
 
 ---

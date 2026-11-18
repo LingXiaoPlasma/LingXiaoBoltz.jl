@@ -1,5 +1,5 @@
 using Test
-using VlasovDG
+using LingXiaoDG
 using KernelAbstractions
 using StaticArrays
 
@@ -7,8 +7,8 @@ using StaticArrays
     backend = CPU()
     FT = Float64
 
-    @test !isdefined(VlasovDG, :PIDTimeStepController)
-    @test !isdefined(VlasovDG, :step_adaptive!)
+    @test !isdefined(LingXiaoDG, :PIDTimeStepController)
+    @test !isdefined(LingXiaoDG, :step_adaptive!)
 
     @testset "LineDipole2D Solenoidal Exactness" begin
         # Test 2D in-plane line dipole analytical formulation

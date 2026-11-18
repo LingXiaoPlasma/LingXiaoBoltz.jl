@@ -5,7 +5,7 @@ using Test
 using StaticArrays
 using KernelAbstractions
 using LinearAlgebra
-using VlasovDG
+using LingXiaoDG
 
 @testset "Phase 10: Conducting Inner Boundary Conditions" begin
     backend = CPU()
@@ -157,8 +157,8 @@ using VlasovDG
         # Compute spatial derivative dEy/dx for both
         dEy_dx_smooth = similar(fields_smooth.Ey)
         dEy_dx_raw = similar(fields_raw.Ey)
-        VlasovDG.FieldSolver2D.spatial_derivative_gll_2d_x!(dEy_dx_smooth, fields_smooth.Ey, basis, grid.dx_inv; periodic = false)
-        VlasovDG.FieldSolver2D.spatial_derivative_gll_2d_x!(dEy_dx_raw, fields_raw.Ey, basis, grid.dx_inv; periodic = false)
+        LingXiaoDG.FieldSolver2D.spatial_derivative_gll_2d_x!(dEy_dx_smooth, fields_smooth.Ey, basis, grid.dx_inv; periodic = false)
+        LingXiaoDG.FieldSolver2D.spatial_derivative_gll_2d_x!(dEy_dx_raw, fields_raw.Ey, basis, grid.dx_inv; periodic = false)
 
         max_grad_smooth = maximum(abs.(dEy_dx_smooth))
         max_grad_raw = maximum(abs.(dEy_dx_raw))

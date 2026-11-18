@@ -1,6 +1,6 @@
 using Test
 using KernelAbstractions
-using VlasovDG
+using LingXiaoDG
 
 # ==============================================================================
 # Reference fingerprints (Phase 12, Milestone 49)

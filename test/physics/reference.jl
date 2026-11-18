@@ -1,7 +1,7 @@
 # ==============================================================================
 # Reference bridge to PlasmaBO.jl (Phase 16, M80).
 #
-# Decks are specified in VlasovDG hybrid units (`v_A = Ω_ci = d_i = m_i = 1`,
+# Decks are specified in LingXiaoDG hybrid units (`v_A = Ω_ci = d_i = m_i = 1`,
 # `B_0 = n_0 = 1`); PlasmaBO takes SI densities, eV temperatures and Tesla. The
 # conversion lives here and is itself tested: the PCAI testset asserts that the
 # bridge reproduces FLEKS's published γ/Ω_ci = 0.162 at the FLEKS parameters,

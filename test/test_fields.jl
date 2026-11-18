@@ -1,6 +1,6 @@
 using Test
 using KernelAbstractions
-using VlasovDG
+using LingXiaoDG
 
 @testset "1D & 2D DG-GLL Field Derivatives, Ohm Solver & Faraday RHS" begin
     backend = CPU()

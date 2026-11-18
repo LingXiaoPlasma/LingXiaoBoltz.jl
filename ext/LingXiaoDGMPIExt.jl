@@ -1,9 +1,9 @@
-module VlasovDGMPIExt
+module LingXiaoDGMPIExt
 
 using MPI
-using VlasovDG
-using VlasovDG.DistributedDomain: GhostExchange
-import VlasovDG.DistributedDomain: pack_ghost_elements!, unpack_ghost_elements!,
+using LingXiaoDG
+using LingXiaoDG.DistributedDomain: GhostExchange
+import LingXiaoDG.DistributedDomain: pack_ghost_elements!, unpack_ghost_elements!,
     mpi_ghost_exchange!, mpi_ghost_exchange_begin!, mpi_ghost_exchange_end!, global_reduce
 
 """
@@ -71,4 +71,4 @@ function mpi_ghost_exchange!(
     return nothing
 end
 
-end # module VlasovDGMPIExt
+end # module LingXiaoDGMPIExt

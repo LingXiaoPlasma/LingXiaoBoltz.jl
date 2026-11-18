@@ -108,9 +108,9 @@ as $n \to 0$. When `nu_en == 0`, the Generalized Ohm's law fast path is unchange
 
 ## 2. Collision operators
 
-Three collision operators serve distinct physical regimes. The experimental `VlasovDG.Collisions`
+Three collision operators serve distinct physical regimes. The experimental `LingXiaoDG.Collisions`
 module provides Dougherty and Coulomb operators in velocity-space weak DG form with BR2/SIPG jump
-penalties; by contrast, `VlasovDG.NeutralBGK` (`BGKCollisionOperator`) relaxes ions toward a fixed
+penalties; by contrast, `LingXiaoDG.NeutralBGK` (`BGKCollisionOperator`) relaxes ions toward a fixed
 neutral Maxwellian and is wired directly into `Simulation` and `step!`.
 
 ### Fixed-neutral BGK collisions (`step!`-integrated, unconditionally stable)
@@ -137,7 +137,7 @@ avoid negative tail block-mean clipping under the positivity limiter.
 
 ```julia
 using KernelAbstractions: CPU
-using VlasovDG
+using LingXiaoDG
 
 bgk = BGKCollisionOperator(nu = 20.0, Tn = 1.0, un = (0.0, 0.0, 0.0))
 sim = Simulation(
@@ -155,10 +155,10 @@ step!(sim; dt = dt, apply_limiter = false)
 ```
 
 > [!IMPORTANT]
-> **Experimental (`exp`):** `VlasovDG.Collisions` (and `VlasovDG.MultiSpecies` for multi-species
+> **Experimental (`exp`):** `LingXiaoDG.Collisions` (and `LingXiaoDG.MultiSpecies` for multi-species
 > Strang wrappers) is a standalone submodule not wired into `Simulation` / `step!`, and its
-> symbols are not exported from top-level `VlasovDG`. Import them explicitly with
-> `using VlasovDG.Collisions` (and `using VlasovDG.MultiSpecies`).
+> symbols are not exported from top-level `LingXiaoDG`. Import them explicitly with
+> `using LingXiaoDG.Collisions` (and `using LingXiaoDG.MultiSpecies`).
 
 | | `BGKCollisionOperator` (`NeutralBGK`) | `DoughertyCollisionOperator` | `CoulombCollisionOperator` |
 | :--- | :--- | :--- | :--- |
@@ -169,7 +169,7 @@ step!(sim; dt = dt, apply_limiter = false)
 | Typical use | E-region ion–neutral collisions, Farley–Buneman instability | thermalising a single ion population, numerical smoothing | ion temperature equilibration, $H$-theorem checks |
 
 ```julia
-using VlasovDG.Collisions
+using LingXiaoDG.Collisions
 
 # Dougherty: single pool, constant rate
 op = DoughertyCollisionOperator(nu = 0.01, sigma = 8.0)
@@ -209,7 +209,7 @@ the temperature gap closing, and asserts monotone entropy and mass conservation.
 Strang splitting gives second-order accuracy in `dt` and keeps both halves independent:
 
 ```julia
-using VlasovDG.Collisions, VlasovDG.MultiSpecies
+using LingXiaoDG.Collisions, LingXiaoDG.MultiSpecies
 
 # single-species
 strang_collision_step_1d!(pool, fields, basis, grid, mgr, dt; op = dougherty_op, work = sim.work)

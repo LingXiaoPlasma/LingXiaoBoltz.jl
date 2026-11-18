@@ -7,7 +7,7 @@
 # plasma with B₀ = (1, 0, 0). The mode is carried by the Hall term (J × B)/n in
 # the generalised Ohm law, with optional electron inertia E_in = +(m_e/n) ∂_t J.
 #
-# Exact cold-ion Hall-MHD dispersion root (in VlasovDG hybrid units, Ω_ci = 1,
+# Exact cold-ion Hall-MHD dispersion root (in LingXiaoDG hybrid units, Ω_ci = 1,
 # d_i = 1, v_A = 1):
 #   ω(1 + k² m_e) = ω / (ω + 1) + k²
 #   ⟹ ω²(1 + k² m_e) - k²(1 - m_e)ω - k² = 0

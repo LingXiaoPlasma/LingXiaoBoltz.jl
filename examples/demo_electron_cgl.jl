@@ -1,4 +1,4 @@
-# VlasovDG.jl Demonstration: CGL (double-adiabatic) electron closure
+# LingXiaoDG.jl Demonstration: CGL (double-adiabatic) electron closure
 #
 # Physics: a static, non-uniform magnetic field B = (B0, B1 cos(2πx/L), 0) in 2D with
 # uniform parallel/perpendicular electron pressures (P_par, P_perp). Because |B|
@@ -11,9 +11,9 @@
 # gates it at 2 % (measured: 0.67 % at N = 16, 0.084 % at N = 32).
 #
 # Run:   julia --project examples/demo_electron_cgl.jl
-# Smoke: VLASOVDG_EXAMPLE_STEPS=2 julia --project examples/demo_electron_cgl.jl
+# Smoke: LINGXIAODG_EXAMPLE_STEPS=2 julia --project examples/demo_electron_cgl.jl
 
-using VlasovDG
+using LingXiaoDG
 using KernelAbstractions
 
 include(joinpath(@__DIR__, "example_utils.jl"))

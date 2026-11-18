@@ -5,7 +5,7 @@
 # side by side:
 #
 #   1. the `@autodocs` module list in docs/src/api.md equals the set of submodules
-#      `src/VlasovDG.jl` actually includes;
+#      `src/LingXiaoDG.jl` actually includes;
 #   2. every page under docs/src/ is registered in docs/make.jl, and every page
 #      registered there exists.
 #
@@ -23,7 +23,7 @@ const _DOCS_SRC = joinpath(_PAGES_DIR, "src")
 """
     documented_modules(path = "docs/src/api.md") -> Vector{String}
 
-Submodule names listed in the `@autodocs` block, without the `VlasovDG.` prefix.
+Submodule names listed in the `@autodocs` block, without the `LingXiaoDG.` prefix.
 The root module itself is skipped.
 """
 function documented_modules(path = joinpath(_DOCS_SRC, "api.md"))
@@ -34,22 +34,22 @@ function documented_modules(path = joinpath(_DOCS_SRC, "api.md"))
     for raw in split(m.captures[1], ',')
         entry = strip(raw)
         isempty(entry) && continue
-        entry == "VlasovDG" && continue
-        startswith(entry, "VlasovDG.") || continue
-        push!(mods, entry[length("VlasovDG.")+1:end])
+        entry == "LingXiaoDG" && continue
+        startswith(entry, "LingXiaoDG.") || continue
+        push!(mods, entry[(length("LingXiaoDG.") + 1):end])
     end
     return sort(mods)
 end
 
 """
-    source_modules(path = "src/VlasovDG.jl") -> Vector{String}
+    source_modules(path = "src/LingXiaoDG.jl") -> Vector{String}
 
 Submodules included by the root module, taken from its `using .Name` lines rather than
 from the file names: `include("Simulation.jl")` brings in `SimulationModule`, and the
 mapping is not always one-to-one. `PrecompileWorkload.jl` is included as plain code (no
 `using .PrecompileWorkload`), so it is correctly not a submodule.
 """
-function source_modules(path = joinpath(_SRC_ROOT, "VlasovDG.jl"))
+function source_modules(path = joinpath(_SRC_ROOT, "LingXiaoDG.jl"))
     text = read(path, String)
     return sort(unique([m.captures[1] for m in eachmatch(r"^using \.([A-Za-z0-9_]+)\s*$"m, text)]))
 end
@@ -94,12 +94,16 @@ function check_api_modules()
     documented = documented_modules()
     actual = source_modules()
     for name in setdiff(actual, documented)
-        push!(problems, "module `VlasovDG.$name` is included by `src/VlasovDG.jl` but missing " *
-                        "from the `@autodocs` list in docs/src/api.md")
+        push!(
+            problems, "module `LingXiaoDG.$name` is included by `src/LingXiaoDG.jl` but missing " *
+                "from the `@autodocs` list in docs/src/api.md"
+        )
     end
     for name in setdiff(documented, actual)
-        push!(problems, "module `VlasovDG.$name` is listed in docs/src/api.md but is not a " *
-                        "submodule of `src/VlasovDG.jl`")
+        push!(
+            problems, "module `LingXiaoDG.$name` is listed in docs/src/api.md but is not a " *
+                "submodule of `src/LingXiaoDG.jl`"
+        )
     end
     return problems
 end
@@ -136,8 +140,10 @@ check_pages() = vcat(check_api_modules(), check_page_registry())
 if abspath(PROGRAM_FILE) == @__FILE__
     problems = check_pages()
     if isempty(problems)
-        println("check_pages: OK — $(length(source_modules())) submodules documented," *
-                " $(length(existing_pages())) pages registered")
+        println(
+            "check_pages: OK — $(length(source_modules())) submodules documented," *
+                " $(length(existing_pages())) pages registered"
+        )
         exit(0)
     else
         println("check_pages: $(length(problems)) problem(s):")

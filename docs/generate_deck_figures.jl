@@ -11,7 +11,7 @@
 # `docs/check_figures.jl` then verifies the committed PNGs against the manifest hashes, and
 # `docs/make.jl` runs this file when `GENERATE_DOCS_FIGURES=true`.
 
-using VlasovDG
+using LingXiaoDG
 using CairoMakie
 
 include(joinpath(@__DIR__, "plotting_decks.jl"))
@@ -21,7 +21,7 @@ include(joinpath(@__DIR__, "figure_manifest.jl"))
 mkpath(FIGURES_DIR)
 
 println("="^75)
-println("VlasovDG.jl physics-deck figure generation")
+println("LingXiaoDG.jl physics-deck figure generation")
 println("Target output directory: ", FIGURES_DIR)
 println("="^75)
 

@@ -1,4 +1,4 @@
-# VlasovDG.jl Demonstration 3: 1D Collisionless Hybrid Shock Tube
+# LingXiaoDG.jl Demonstration 3: 1D Collisionless Hybrid Shock Tube
 # Physics: High-density, magnetized plasma expanding into a low-density downstream region
 # (Brio-Wu / Riemann problem) in 1D3V phase space.
 #
@@ -9,7 +9,7 @@
 
 include(joinpath(@__DIR__, "example_utils.jl"))
 
-using VlasovDG
+using LingXiaoDG
 using KernelAbstractions
 
 """

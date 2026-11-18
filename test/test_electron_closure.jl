@@ -1,5 +1,5 @@
 using Test
-using VlasovDG
+using LingXiaoDG
 using KernelAbstractions
 
 # ==============================================================================
@@ -50,7 +50,7 @@ function mirror_force_relative_error(N; P = 4, B0 = 1.0, B1 = 0.4, L = 1.0, Ppar
     Ppx = similar(fields.Bx)
     Ppy = similar(fields.Bx)
     Ppz = similar(fields.Bx)
-    VlasovDG.cgl_pressure_divergence_2d!(
+    LingXiaoDG.cgl_pressure_divergence_2d!(
         Ppx, Ppy, Ppz, fields, basis, grid.dx_inv, grid.dy_inv;
         periodic = true, work = sim.work
     )

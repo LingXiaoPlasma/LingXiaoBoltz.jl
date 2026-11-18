@@ -5,7 +5,7 @@ cannot be replaced by a fluid closure: the shock is supported by **ion reflectio
 cross-shock potential, and the downstream state is populated by gyro-phase-bunched crescent
 distributions that no Maxwellian can reproduce.
 
-`VlasovDG.jl` runs this configuration in 2D3V with a hybrid ion/fluid-electron model, so the
+`LingXiaoDG.jl` runs this configuration in 2D3V with a hybrid ion/fluid-electron model, so the
 reflected population and the transverse rippling of the shock front are resolved without particle
 noise.
 
@@ -44,7 +44,7 @@ Open the `.vtr` files in ParaView, or use the programmatic readers described in
 To run a shorter check, set the step count:
 
 ```bash
-VLASOVDG_EXAMPLE_STEPS=2 julia --project examples/bow_shock.jl
+LINGXIAODG_EXAMPLE_STEPS=2 julia --project examples/bow_shock.jl
 ```
 
 ---

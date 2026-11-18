@@ -1,7 +1,7 @@
 using Test
 using Random
 using KernelAbstractions
-using VlasovDG
+using LingXiaoDG
 
 # ==============================================================================
 # Native CPU Vlasov kernels (Phase 14, M70)
@@ -12,7 +12,7 @@ using VlasovDG
 # random data with random fields and ghost planes, at every supported degree.
 # ==============================================================================
 
-const _K2 = VlasovDG.KernelsVlasovCPU
+const _K2 = LingXiaoDG.KernelsVlasovCPU
 
 function _random_2d(P; seed = 1)
     sim = Simulation(
@@ -290,9 +290,9 @@ end
 
         # Non-periodic SBP derivative, all axes.
         for (sim, derivs) in (
-                (s2, (VlasovDG.FieldSolver2D.spatial_derivative_gll_2d_x!, VlasovDG.FieldSolver2D.spatial_derivative_gll_2d_y!)),
-                (s3, (VlasovDG.FieldSolver3D.spatial_derivative_gll_3d_x!, VlasovDG.FieldSolver3D.spatial_derivative_gll_3d_y!,
-                    VlasovDG.FieldSolver3D.spatial_derivative_gll_3d_z!)),
+                (s2, (LingXiaoDG.FieldSolver2D.spatial_derivative_gll_2d_x!, LingXiaoDG.FieldSolver2D.spatial_derivative_gll_2d_y!)),
+                (s3, (LingXiaoDG.FieldSolver3D.spatial_derivative_gll_3d_x!, LingXiaoDG.FieldSolver3D.spatial_derivative_gll_3d_y!,
+                    LingXiaoDG.FieldSolver3D.spatial_derivative_gll_3d_z!)),
             )
             u = sim.fields.By
             for d! in derivs, periodic in (true, false)
@@ -305,8 +305,8 @@ end
     end
 
     # Closures without a device implementation fail clearly, not with scalar indexing.
-    @test VlasovDG.FieldKernels.require_host_closure(:cgl, zeros(2)) === nothing
-    @test_throws ArgumentError VlasovDG.FieldKernels.require_host_closure(:cgl, view(zeros(4), 1:2))
+    @test LingXiaoDG.FieldKernels.require_host_closure(:cgl, zeros(2)) === nothing
+    @test_throws ArgumentError LingXiaoDG.FieldKernels.require_host_closure(:cgl, view(zeros(4), 1:2))
 end
 
 # Fused device subcycler (M72): forced onto the KA CPU backend, a whole Faraday
@@ -385,7 +385,7 @@ end
     for left in (:periodic, :inflow, :outflow), right in (:periodic, :outflow, :reflecting)
         sim = _random_1d(4; periodic = false)
         bc = BoundaryCondition1D(; left, right, n_sw = 1.1, u_sw = (0.7, 0.0, 0.1), vth_sw = 0.6, B_sw = (0.2, -0.1))
-        @test _ka_vs_host(sim, () -> VlasovDG.Boundaries.apply_boundary_conditions!(sim.fields, sim.pool, sim.basis, sim.grid, bc);
+        @test _ka_vs_host(sim, () -> LingXiaoDG.Boundaries.apply_boundary_conditions!(sim.fields, sim.pool, sim.basis, sim.grid, bc);
             rtol = left === :inflow ? 1.0e-14 : 0.0)
     end
 

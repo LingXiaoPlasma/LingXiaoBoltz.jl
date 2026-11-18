@@ -8,7 +8,7 @@
 # less data (M52c) rather than to schedule better.
 # ==============================================================================
 
-using VlasovDG
+using LingXiaoDG
 using KernelAbstractions
 using MPI
 using Printf
@@ -38,19 +38,19 @@ function main()
         sim.pool.f .= 0.1 * (RANK + 1)
         ex = create_ghost_exchange(sim.pool; nbr = part.neighbors)
 
-        VlasovDG.mpi_ghost_exchange!(ex, sim.pool, part, COMM)
+        LingXiaoDG.mpi_ghost_exchange!(ex, sim.pool, part, COMM)
         MPI.Barrier(COMM)
         t_full = @elapsed for _ in 1:REPS
-            VlasovDG.mpi_ghost_exchange!(ex, sim.pool, part, COMM)
+            LingXiaoDG.mpi_ghost_exchange!(ex, sim.pool, part, COMM)
         end
 
         t_pack = @elapsed for _ in 1:REPS
-            VlasovDG.pack_ghost_elements!(ex, sim.pool)
+            LingXiaoDG.pack_ghost_elements!(ex, sim.pool)
         end
 
-        VlasovDG.mpi_ghost_exchange!(ex, sim.pool, part, COMM)
+        LingXiaoDG.mpi_ghost_exchange!(ex, sim.pool, part, COMM)
         t_unpack = @elapsed for _ in 1:REPS
-            VlasovDG.unpack_ghost_elements!(sim.pool, ex)
+            LingXiaoDG.unpack_ghost_elements!(sim.pool, ex)
         end
 
         t_full /= REPS

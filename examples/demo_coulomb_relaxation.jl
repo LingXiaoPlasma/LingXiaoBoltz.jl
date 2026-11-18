@@ -1,4 +1,4 @@
-# VlasovDG.jl Demonstration: cross-species Coulomb temperature relaxation
+# LingXiaoDG.jl Demonstration: cross-species Coulomb temperature relaxation
 #
 # Physics: two ion species (H+ and O++) with different initial temperatures in a
 # uniform plasma, evolved by the cross-species Coulomb operator alone. Coulomb
@@ -17,10 +17,10 @@
 # limit is a property of the explicit discretisation, not of the physics.
 #
 # Run:   julia --project examples/demo_coulomb_relaxation.jl
-# Smoke: VLASOVDG_EXAMPLE_STEPS=3 julia --project examples/demo_coulomb_relaxation.jl
+# Smoke: LINGXIAODG_EXAMPLE_STEPS=3 julia --project examples/demo_coulomb_relaxation.jl
 
-using VlasovDG
-using VlasovDG.Collisions, VlasovDG.MultiSpecies
+using LingXiaoDG
+using LingXiaoDG.Collisions, LingXiaoDG.MultiSpecies
 using KernelAbstractions
 
 include(joinpath(@__DIR__, "example_utils.jl"))

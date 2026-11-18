@@ -2,8 +2,8 @@ using Test
 using LinearAlgebra
 using StaticArrays
 using KernelAbstractions
-using VlasovDG
-using VlasovDG.Curvilinear
+using LingXiaoDG
+using LingXiaoDG.Curvilinear
 
 struct _PeriodicWavyMapping2D <: AbstractCurvilinearMapping2D end
 function (::_PeriodicWavyMapping2D)(xi::Real, eta::Real)

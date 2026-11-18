@@ -12,7 +12,7 @@
 # - Split background dipole field B = B0(x) + B1(x, t) (curl(B0) = 0 analytically)
 # ==============================================================================
 
-using VlasovDG
+using LingXiaoDG
 using KernelAbstractions
 using StaticArrays
 using LinearAlgebra

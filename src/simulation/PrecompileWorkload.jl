@@ -1,4 +1,4 @@
-# Precompile workloads for VlasovDG.jl via PrecompileTools.jl
+# Precompile workloads for LingXiaoDG.jl via PrecompileTools.jl
 # Automatically precompiles core phase-space kernels and stepping pipelines
 # during package installation to eliminate JIT compilation latency (TTFX < 0.5s).
 

@@ -1,7 +1,7 @@
 using Test
 using LinearAlgebra
 using StaticArrays
-using VlasovDG
+using LingXiaoDG
 using SummationByPartsOperators
 
 @testset "GLL Basis (p=3, 4 nodes)" begin

@@ -1,7 +1,7 @@
 using Test
 using StaticArrays
 using KernelAbstractions
-using VlasovDG
+using LingXiaoDG
 
 @testset "3D Global Mini-Magnetosphere & Obstacle Benchmarks" begin
     backend = CPU()
@@ -154,7 +154,7 @@ using VlasovDG
 
         tmpdir = mktempdir()
         chk_path = joinpath(tmpdir, "checkpoint_3d.jld2")
-        saved = save_checkpoint(chk_path, sim; metadata = Dict{String, Any}("author" => "VlasovDG"))
+        saved = save_checkpoint(chk_path, sim; metadata = Dict{String, Any}("author" => "LingXiaoDG"))
         @test isfile(saved)
 
         # Reload
@@ -164,7 +164,7 @@ using VlasovDG
         @test sim_loaded.fields.Bx[1, 1, 1, 1, 1, 1] ≈ 1.23
         @test sim_loaded.fields.n[1, 1, 1, 1, 1, 1] ≈ 2.5
         @test sim_loaded.pool.f[1, 1, 1, 1, 1, 1, 1] ≈ 0.77
-        @test sim_loaded.metadata["author"] == "VlasovDG"
+        @test sim_loaded.metadata["author"] == "LingXiaoDG"
 
         # VTK field export
         vtk_f = write_vtk_fields(joinpath(tmpdir, "test_fields_3d"), sim)

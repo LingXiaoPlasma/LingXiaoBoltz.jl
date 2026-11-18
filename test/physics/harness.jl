@@ -3,7 +3,7 @@
 #
 # Shared machinery for the linear physics decks:
 #   * one `DeckSpec` per deck, with a `ci`/`full` tier selected by
-#     `VLASOVDG_PHYSICS_TIER` (mirrors `VLASOVDG_EXAMPLE_STEPS` in examples/);
+#     `LINGXIAODG_PHYSICS_TIER` (mirrors `LINGXIAODG_EXAMPLE_STEPS` in examples/);
 #   * physical initialisation (Maxwellian, Bi-Maxwellian, density/tranverse-B
 #     seeds) normalised with the *discrete* quadrature, so ∫f d³v = n₀ exactly;
 #   * measurements (single-mode complex amplitude, growth-rate/phase fit,
@@ -15,21 +15,21 @@
 # Nothing here allocates in the step loop beyond the sampled history.
 # ==============================================================================
 
-using VlasovDG
+using LingXiaoDG
 using KernelAbstractions
 using LinearAlgebra
 
 """
     physics_tier() -> Symbol
 
-Deck resolution tier from `VLASOVDG_PHYSICS_TIER` (`:ci` by default, `:full` for
+Deck resolution tier from `LINGXIAODG_PHYSICS_TIER` (`:ci` by default, `:full` for
 production runs). Throws on an unknown value so a typo cannot silently run the
 cheap configuration.
 """
 function physics_tier()
-    raw = lowercase(get(ENV, "VLASOVDG_PHYSICS_TIER", "ci"))
+    raw = lowercase(get(ENV, "LINGXIAODG_PHYSICS_TIER", "ci"))
     raw in ("ci", "full") ||
-        error("VLASOVDG_PHYSICS_TIER must be `ci` or `full`, got \"$raw\"")
+        error("LINGXIAODG_PHYSICS_TIER must be `ci` or `full`, got \"$raw\"")
     return Symbol(raw)
 end
 
@@ -37,7 +37,7 @@ end
     DeckSpec
 
 Numerical + physical specification of one deck. All temperatures are in
-VlasovDG hybrid units (`v_A = Ω_ci = d_i = m_i = 1`), so `T_e = 1` means
+LingXiaoDG hybrid units (`v_A = Ω_ci = d_i = m_i = 1`), so `T_e = 1` means
 `c_s = 1` for the isothermal closure.
 """
 struct DeckSpec

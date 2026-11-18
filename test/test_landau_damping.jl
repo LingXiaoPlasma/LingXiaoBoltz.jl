@@ -1,5 +1,5 @@
 using Test
-using VlasovDG
+using LingXiaoDG
 
 include(joinpath(@__DIR__, "..", "examples", "demo_landau_damping.jl"))
 

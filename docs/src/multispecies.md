@@ -7,9 +7,9 @@ discretisation detail. The derivation is in
 [Mathematical Formulation](mathematical_formulation.md) §3.0.
 
 > [!IMPORTANT]
-> **Experimental (`exp`):** `VlasovDG.MultiSpecies` is a standalone submodule outside
-> `Simulation` / `step!`, and its symbols are not exported from top-level `VlasovDG`. Import them
-> explicitly with `using VlasovDG.MultiSpecies`. Multi-species entry points accept any `GLLBasis{P}`
+> **Experimental (`exp`):** `LingXiaoDG.MultiSpecies` is a standalone submodule outside
+> `Simulation` / `step!`, and its symbols are not exported from top-level `LingXiaoDG`. Import them
+> explicitly with `using LingXiaoDG.MultiSpecies`. Multi-species entry points accept any `GLLBasis{P}`
 > (tested across `P ∈ {2,3,4,5}` in `test/test_multispecies_3d.jl`; see the
 > [Support Matrix](support_matrix.md) §1).
 
@@ -43,7 +43,7 @@ Each species owns a phase-space pool, a block manager, and its own moment arrays
 `HybridFields` hold the composite fields.
 
 ```julia
-using VlasovDG, VlasovDG.MultiSpecies
+using LingXiaoDG, LingXiaoDG.MultiSpecies
 
 grid, pool_h, fields, mgr_h = create_dense_grid_3d3v(
     CPU(); Nx = 2, Ny = 2, Nz = 2, Nv = (2, 2, 2),
@@ -141,7 +141,7 @@ instead of the composite ones. Results from those versions overstate the field e
 Strang splitting is also available directly:
 
 ```julia
-using VlasovDG.Collisions, VlasovDG.MultiSpecies
+using LingXiaoDG.Collisions, LingXiaoDG.MultiSpecies
 
 strang_coulomb_step_1d!(state, fields, basis, grid, dt; op = coulomb_op, ws = coulomb_ws)
 ```

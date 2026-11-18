@@ -16,7 +16,7 @@
 # ==============================================================================
 using CUDA
 using KernelAbstractions
-using VlasovDG
+using LingXiaoDG
 using Random
 using Printf
 

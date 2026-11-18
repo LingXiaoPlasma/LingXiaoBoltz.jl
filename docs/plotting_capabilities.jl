@@ -8,7 +8,7 @@
 module PlottingCapabilityRecipes
 
 using CairoMakie
-using VlasovDG
+using LingXiaoDG
 
 export plot_degree_sweep, plot_cgl_mirror_force, plot_coulomb_relaxation,
     plot_multispecies_velocities, plot_curvilinear_gcl

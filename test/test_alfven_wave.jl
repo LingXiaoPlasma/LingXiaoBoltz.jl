@@ -1,6 +1,6 @@
 using Test
 using KernelAbstractions
-using VlasovDG
+using LingXiaoDG
 
 @testset "Circularly Polarized Alfvén Wave (Self-Consistent Hybrid)" begin
     backend = CPU()

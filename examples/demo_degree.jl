@@ -1,4 +1,4 @@
-# VlasovDG.jl Demonstration: Choosing the Polynomial Degree P
+# LingXiaoDG.jl Demonstration: Choosing the Polynomial Degree P
 #
 # Physics: a 1D3V free-streaming configuration with a uniform distribution
 # function. Nothing physical happens -- f must stay exactly constant -- so the
@@ -11,9 +11,9 @@
 # - wall-clock milliseconds per step
 #
 # Run:   julia --project examples/demo_degree.jl
-# Smoke: VLASOVDG_EXAMPLE_STEPS=2 julia --project examples/demo_degree.jl
+# Smoke: LINGXIAODG_EXAMPLE_STEPS=2 julia --project examples/demo_degree.jl
 
-using VlasovDG
+using LingXiaoDG
 using KernelAbstractions
 
 include(joinpath(@__DIR__, "example_utils.jl"))

@@ -2,8 +2,8 @@ using Test
 using KernelAbstractions
 using StaticArrays
 using LinearAlgebra
-using VlasovDG
-using VlasovDG.Collisions, VlasovDG.MultiSpecies
+using LingXiaoDG
+using LingXiaoDG.Collisions, LingXiaoDG.MultiSpecies
 
 # ==============================================================================
 # Milestone 45 — cross-species Coulomb collisions

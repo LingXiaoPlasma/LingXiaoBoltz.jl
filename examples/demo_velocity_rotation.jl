@@ -1,4 +1,4 @@
-# VlasovDG.jl Demonstration 1: Velocity Space Rotation & Gyration
+# LingXiaoDG.jl Demonstration 1: Velocity Space Rotation & Gyration
 # Physics: An off-center Maxwellian ion beam in (vx, vy) gyrates under a uniform perpendicular
 # magnetic field B = (0, 0, B0) at cyclotron frequency Ω = qB0/m.
 #
@@ -9,7 +9,7 @@
 
 include(joinpath(@__DIR__, "example_utils.jl"))
 
-using VlasovDG
+using LingXiaoDG
 using KernelAbstractions
 
 """

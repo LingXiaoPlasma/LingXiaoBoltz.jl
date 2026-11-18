@@ -1,6 +1,6 @@
 # Demo 3: 1D Collisionless Hybrid Shock Tube
 
-This tutorial demonstrates the simulation of a 1D3V collisionless hybrid Riemann shock tube in `VlasovDG.jl`. 
+This tutorial demonstrates the simulation of a 1D3V collisionless hybrid Riemann shock tube in `LingXiaoDG.jl`. 
 
 Shock tube problems are fundamental tests for compressible fluid and plasma dynamics. In kinetic hybrid plasmas, the hydrodynamic discontinuity dissolves into kinetic dispersive shock structures, dispersive whistler precursor trains, ion reflection, and ambipolar potential jumps.
 
@@ -32,7 +32,7 @@ As the discontinuity evolves, plasma flows from the high-pressure left state int
 We configure the 1D3V simulation with Neumann open boundary conditions:
 
 ```julia
-using VlasovDG
+using LingXiaoDG
 using KernelAbstractions
 
 # 1. Initialize Simulation struct

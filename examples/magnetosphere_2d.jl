@@ -1,4 +1,4 @@
-# VlasovDG.jl Example: 2D Supersonic Flow Past a Magnetized Body (Planetary Magnetosphere)
+# LingXiaoDG.jl Example: 2D Supersonic Flow Past a Magnetized Body (Planetary Magnetosphere)
 #
 # Physics:
 # - Supersonic and super-Alfvénic solar wind (u_sw = 1.5, T_sw = 0.3)
@@ -11,7 +11,7 @@
 
 include(joinpath(@__DIR__, "example_utils.jl"))
 
-using VlasovDG
+using LingXiaoDG
 using KernelAbstractions
 using StaticArrays
 

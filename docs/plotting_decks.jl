@@ -64,7 +64,7 @@ function plot_demo_iaw(res, output_png::String)
     ylims!(ax2, 1.5e-5, 3.0e-2)
     lines!(
         ax2, res.times, max.(res.l2, 1.0e-6), color = :navy, linewidth = 2.0,
-        label = "VlasovDG ‖δn/n₀‖₂"
+        label = "LingXiaoDG ‖δn/n₀‖₂"
     )
     if hasproperty(res, :peak_times) && !isempty(res.peak_times)
         scatter!(
@@ -146,7 +146,7 @@ function plot_demo_pcai(res, output_png::String)
         fig[1, 3], title = "(b) Ion velocity |δUᵢ|",
         xlabel = "t [Ω_ci⁻¹]", ylabel = "|δUᵢ| / v_A", yscale = log10
     )
-    lines!(ax2, res.t, res.dU, color = :navy, linewidth = 2.2, label = "VlasovDG")
+    lines!(ax2, res.t, res.dU, color = :navy, linewidth = 2.2, label = "LingXiaoDG")
     _linear_overlay!(ax2, res.t, res.dU, res.gamma_ref; label = "linear theory: γ = $(res.gamma_ref)")
     axislegend(ax2, position = :rb)
 
@@ -174,7 +174,7 @@ function plot_demo_pcai(res, output_png::String)
         fig[2, 3], title = "(d) Transverse magnetic field |δB⊥|",
         xlabel = "t [Ω_ci⁻¹]", ylabel = "|δB⊥| / B₀", yscale = log10
     )
-    lines!(ax4, res.t, res.dB, color = :seagreen, linewidth = 2.2, label = "VlasovDG")
+    lines!(ax4, res.t, res.dB, color = :seagreen, linewidth = 2.2, label = "LingXiaoDG")
     _linear_overlay!(ax4, res.t, res.dB, res.gamma_ref; label = "linear theory: γ = $(res.gamma_ref)")
     axislegend(ax4, position = :rb)
 

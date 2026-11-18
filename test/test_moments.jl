@@ -1,6 +1,6 @@
 using Test
 using KernelAbstractions
-using VlasovDG
+using LingXiaoDG
 
 @testset "Macroscopic Moment Reductions" begin
     backend = CPU()

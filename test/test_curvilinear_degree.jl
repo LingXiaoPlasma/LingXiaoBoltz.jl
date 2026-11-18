@@ -1,6 +1,6 @@
 using Test
-using VlasovDG
-using VlasovDG.Curvilinear
+using LingXiaoDG
+using LingXiaoDG.Curvilinear
 
 # ==============================================================================
 # Curvilinear degree criterion (Phase 12, Milestone 50)

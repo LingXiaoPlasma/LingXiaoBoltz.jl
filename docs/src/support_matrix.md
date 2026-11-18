@@ -1,6 +1,6 @@
 # Support Matrix
 
-This page is the **single source of truth** for what `VlasovDG.jl` supports. Every other page quotes
+This page is the **single source of truth** for what `LingXiaoDG.jl` supports. Every other page quotes
 it rather than restating it, and `docs/check_claims.jl` verifies three things on every build:
 
 1. no forbidden phrasing appears anywhere under `docs/src/` (see §5);
@@ -12,7 +12,7 @@ If you are about to add a capability claim to any page, add the row here first.
 Cell markers:
 
 - **`✓`**: validated on the `Simulation` / `step!` path against dispersion relations, convergence slopes, or discrete conservation laws on non-uniform states.
-- **`exp`**: experimental standalone submodule API (`VlasovDG.<Submodule>`, not exported from top-level `VlasovDG` and not wired into `Simulation` / `step!`), or verified by self-consistency tests only.
+- **`exp`**: experimental standalone submodule API (`LingXiaoDG.<Submodule>`, not exported from top-level `LingXiaoDG` and not wired into `Simulation` / `step!`), or verified by self-consistency tests only.
 - **`—`**: not implemented or not instantiated.
 
 <!-- DEGREE_CONTRACT: 2,3,4,5 -->
@@ -39,11 +39,11 @@ the extra compile time and register pressure buy nothing the current physics nee
 | Boundary conditions (1D/2D/3D) | ✓ | ✓ | ✓ | ✓ | — | `test/test_3d_boundaries.jl` |
 | Immersed obstacles | ✓ | ✓ | ✓ | ✓ | — | `test/test_obstacles.jl` |
 | Diagnostics, IO, VTK writers | ✓ | ✓ | ✓ | ✓ | — | `test/test_diagnostics.jl`, `test/test_io_simulation.jl` |
-| Collisions (`VlasovDG.Collisions`) | exp | exp | exp | exp | — | `test/test_collisions.jl`, `test/test_coulomb_collisions.jl` |
-| IMEX ARK steppers (`VlasovDG.IMEX`) | — | exp | exp | exp | — | `test/test_imex_degree.jl` |
-| CFL alleviation (`VlasovDG.CFLAlleviation`) | exp | exp | exp | exp | — | `test/test_cfl_degree.jl` |
-| Curvilinear metrics and GCL (`VlasovDG.Curvilinear`) | — | exp | exp | exp | — | `test/test_curvilinear_degree.jl` |
-| Multi-species entry points (`VlasovDG.MultiSpecies`) | exp | exp | exp | exp | — | `test/test_multispecies_3d.jl`, `test/test_parity_multispecies.jl` |
+| Collisions (`LingXiaoDG.Collisions`) | exp | exp | exp | exp | — | `test/test_collisions.jl`, `test/test_coulomb_collisions.jl` |
+| IMEX ARK steppers (`LingXiaoDG.IMEX`) | — | exp | exp | exp | — | `test/test_imex_degree.jl` |
+| CFL alleviation (`LingXiaoDG.CFLAlleviation`) | exp | exp | exp | exp | — | `test/test_cfl_degree.jl` |
+| Curvilinear metrics and GCL (`LingXiaoDG.Curvilinear`) | — | exp | exp | exp | — | `test/test_curvilinear_degree.jl` |
+| Multi-species entry points (`LingXiaoDG.MultiSpecies`) | exp | exp | exp | exp | — | `test/test_multispecies_3d.jl`, `test/test_parity_multispecies.jl` |
 | Precompile workload (`PrecompileWorkload.jl`) | — | — | exp | — | — | `test/test_precompile.jl` |
 
 Every entry in the table above is parametric in the polynomial node count `P` (via `GLLBasis{P}`).
@@ -59,7 +59,7 @@ are literals emitted by parse-time macros (one instantiation per `P`), never a r
 | Backend | Status | Package-specific code | Verified |
 | :--- | :--- | :--- | :--- |
 | CPU (`KernelAbstractions.CPU`) | **Fully supported** — the default and the only backend exercised end-to-end | not needed | `CI.yml`: full CPU test suite |
-| CUDA | **Coupled `step!`: yes, including domain boundaries and obstacles.** Both hybrid steppers run on `CuArray`s in 1D/2D/3D with the isothermal and `:pe` closures, inflow/outflow/wall faces, and sphere/cylinder/ellipsoid obstacles. They agree with the CPU to ≤ 3e-14 after several steps; at `P = 4` they are 11–15× faster than the native CPU path on one thread. `:cgl`/`:inertial`, LTS, Boris and Dougherty collisions also run on the device and agree with the CPU to round-off. IMEX runs with a device implicit solver (Gaussian elimination + Jacobi block sweeps, `P ≤ 4`) that converges to the same solution as the host's Gauss–Seidel-preconditioned GMRES for stage steps `c_dt · Ω ≲ 0.3`; at larger stage steps its Jacobi sweeps need many more than the default 30, and it warns when it stops early. The Coulomb operator accepts device pools: it runs on the host through persistent staging buffers and matches the host-array run to round-off (likewise `NeutralBGK` stages device pools on host; `:quasineutral` requires host arrays). The kernels work with both KernelAbstractions 0.9 (CUDA.jl 6) and 0.10 | `ext/VlasovDGCUDAExt.jl`, `benchmark/gpu_kernels.jl` | **local-only**, RTX 5070, CUDA.jl 6.4.2, KA 0.9.45 — no GPU runner in CI; `test/test_gpu_backend.jl` skips when `CUDA.functional()` is false |
+| CUDA | **Coupled `step!`: yes, including domain boundaries and obstacles.** Both hybrid steppers run on `CuArray`s in 1D/2D/3D with the isothermal and `:pe` closures, inflow/outflow/wall faces, and sphere/cylinder/ellipsoid obstacles. They agree with the CPU to ≤ 3e-14 after several steps; at `P = 4` they are 11–15× faster than the native CPU path on one thread. `:cgl`/`:inertial`, LTS, Boris and Dougherty collisions also run on the device and agree with the CPU to round-off. IMEX runs with a device implicit solver (Gaussian elimination + Jacobi block sweeps, `P ≤ 4`) that converges to the same solution as the host's Gauss–Seidel-preconditioned GMRES for stage steps `c_dt · Ω ≲ 0.3`; at larger stage steps its Jacobi sweeps need many more than the default 30, and it warns when it stops early. The Coulomb operator accepts device pools: it runs on the host through persistent staging buffers and matches the host-array run to round-off (likewise `NeutralBGK` stages device pools on host; `:quasineutral` requires host arrays). The kernels work with both KernelAbstractions 0.9 (CUDA.jl 6) and 0.10 | `ext/LingXiaoDGCUDAExt.jl`, `benchmark/gpu_kernels.jl` | **local-only**, RTX 5070, CUDA.jl 6.4.2, KA 0.9.45 — no GPU runner in CI; `test/test_gpu_backend.jl` skips when `CUDA.functional()` is false |
 | AMDGPU / Metal / oneAPI | **KernelAbstractions-generic only.** The vendor extensions and their weak dependencies were removed in M42; bring your own vendor package and pass its backend | none shipped | untested — no CI coverage |
 
 Consequence: `docs/src/performance.md` publishes CPU numbers from CI and marks device numbers
@@ -82,17 +82,17 @@ Consequence: `docs/src/performance.md` publishes CPU numbers from CI and marks d
 | Quasineutral electrostatic stepper (`:quasineutral`) | ✓ | ✓ | ✓ | `test_farley_buneman.jl` (1D/2D/3D `step!` temporal & MMS; 1D/2D FB dispersion) |
 | Zhang–Shu positivity limiter | ✓ | ✓ | ✓ | `test_limiter.jl` |
 | Subcell positivity limiter (`:subcell`) | ✓ | ✓ | ✓ | `test_limiter.jl` |
-| Dougherty collisions (`VlasovDG.Collisions`) | exp | exp | exp | `test_collisions.jl` |
-| Coulomb collisions (`VlasovDG.Collisions`) | exp | exp | exp | `test_coulomb_collisions.jl` |
+| Dougherty collisions (`LingXiaoDG.Collisions`) | exp | exp | exp | `test_collisions.jl` |
+| Coulomb collisions (`LingXiaoDG.Collisions`) | exp | exp | exp | `test_coulomb_collisions.jl` |
 | Electron closure `:cgl` / `:inertial` | ✓ | ✓ | ✓ | `test_electron_closure.jl` |
 | Immersed obstacles | — | ✓ | ✓ | `test_obstacles.jl`, `test_obstacle_shapes.jl` |
 | Block-sparse velocity pool (`sparse = true`) | ✓ | ✓ | ✓ | `test_sparse.jl`, `test_lowstorage_rk.jl`, `test_io_simulation.jl` |
-| Dynamic velocity halo activation / pruning (`VlasovDG.BlockSparse`) | exp | exp | exp | `test_sparse.jl`, `test_3d3v_memory_phase17.jl` |
+| Dynamic velocity halo activation / pruning (`LingXiaoDG.BlockSparse`) | exp | exp | exp | `test_sparse.jl`, `test_3d3v_memory_phase17.jl` |
 | Decoupled velocity GLL degree `(Px, Pv)` | — | — | ✓ | `test_3d3v_memory_phase17.jl` |
-| Curvilinear mapping (`VlasovDG.Curvilinear`; 2D metric + x-advection, 3D metric only) | — | exp | exp | `test_curvilinear.jl` |
-| IMEX ARK steppers (`VlasovDG.IMEX`) | exp | exp | — | `test_imex.jl` |
-| CFL alleviation (LTS / Boris, `VlasovDG.CFLAlleviation`) | exp | exp | exp | `test_cfl_alleviation.jl`, `test_cfl_degree.jl` |
-| Multi-species (`VlasovDG.MultiSpecies`) | exp | exp | exp | `test_multispecies_3d.jl`, `test_parity_multispecies.jl` |
+| Curvilinear mapping (`LingXiaoDG.Curvilinear`; 2D metric + x-advection, 3D metric only) | — | exp | exp | `test_curvilinear.jl` |
+| IMEX ARK steppers (`LingXiaoDG.IMEX`) | exp | exp | — | `test_imex.jl` |
+| CFL alleviation (LTS / Boris, `LingXiaoDG.CFLAlleviation`) | exp | exp | exp | `test_cfl_alleviation.jl`, `test_cfl_degree.jl` |
+| Multi-species (`LingXiaoDG.MultiSpecies`) | exp | exp | exp | `test_multispecies_3d.jl`, `test_parity_multispecies.jl` |
 
 ### 3.2 Electron models
 

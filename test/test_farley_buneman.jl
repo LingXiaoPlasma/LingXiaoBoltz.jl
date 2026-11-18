@@ -1,5 +1,5 @@
 using Test
-using VlasovDG
+using LingXiaoDG
 using KernelAbstractions
 using LinearAlgebra
 
@@ -118,7 +118,7 @@ end
 function _fb_steady_ion_vdf_factory(E0::NTuple{3, Float64}, B0z::Float64, nu_in::Float64, Tn::Float64)
     # Use transformed variable u = exp(-s) ∈ (0, 1], s = -log(u), ds * exp(-s) = du!
     # Wait: even better, composite Gauss-Legendre in s on [0, 12] + tail gives smooth exponential integrand!
-    nodes, weights = VlasovDG.BasisGLL.gausslobatto(32)
+    nodes, weights = LingXiaoDG.BasisGLL.gausslobatto(32)
     # Wait: rescale 32-pt GLL on [-1, 1] -> u ∈ [0, 1], s = -log(max(u, 1e-15))
     Ec = complex(E0[1], E0[2])
     E_over_iOm = Ec / (im * B0z)
@@ -176,7 +176,7 @@ function _fill_maxwellian!(sim, n_fn, u_fn, T_fn)
     coords = pool.block_coords
     bx = sim.basis.ξ
     pv = size(pool.f, 1)
-    bv = VlasovDG.BasisGLL.gll_basis(Val(pv), eltype(pool.f)).ξ
+    bv = LingXiaoDG.BasisGLL.gll_basis(Val(pv), eltype(pool.f)).ξ
     Px = length(bx)
     nd = ndims(pool.f) - 4
 
@@ -230,7 +230,7 @@ function _fill_maxwellian!(sim, n_fn, u_fn, T_fn)
 end
 
 function _ion_temperature_1d(sim, ix_cell::Int, α::Int)
-    bv = VlasovDG.BasisGLL.gll_basis(Val(size(sim.pool.f, 1)), Float64)
+    bv = LingXiaoDG.BasisGLL.gll_basis(Val(size(sim.pool.f, 1)), Float64)
     w = bv.w
     ξ = bv.ξ
     grid = sim.grid
@@ -533,8 +533,8 @@ end
         f0_64 = copy(sim_tiny_64.pool.f)
         f1_64 = similar(f0_64)
         fe_64 = f0_64 .+ 1.0e4 .* f0_64
-        VlasovDG.NeutralBGK.bgk_etd2rk_stage1!(f1_32, f0_32, fe_32, sim_tiny_32.pool, sim_tiny_32.basis, sim_tiny_32.grid, sim_tiny_32.mgr, z_tiny, op_tiny, sim_tiny_32.work)
-        VlasovDG.NeutralBGK.bgk_etd2rk_stage1!(f1_64, f0_64, fe_64, sim_tiny_64.pool, sim_tiny_64.basis, sim_tiny_64.grid, sim_tiny_64.mgr, z_tiny, op_tiny, sim_tiny_64.work)
+        LingXiaoDG.NeutralBGK.bgk_etd2rk_stage1!(f1_32, f0_32, fe_32, sim_tiny_32.pool, sim_tiny_32.basis, sim_tiny_32.grid, sim_tiny_32.mgr, z_tiny, op_tiny, sim_tiny_32.work)
+        LingXiaoDG.NeutralBGK.bgk_etd2rk_stage1!(f1_64, f0_64, fe_64, sim_tiny_64.pool, sim_tiny_64.basis, sim_tiny_64.grid, sim_tiny_64.mgr, z_tiny, op_tiny, sim_tiny_64.work)
         @test maximum(abs.(Float64.(f1_32 .- fe_32) .- (f1_64 .- fe_64))) < 2.0e-6
         @test maximum(abs.(Float64.(f0_32) .- f0_64)) / maximum(abs, f0_64) < 1.0e-6
     end
@@ -1242,7 +1242,7 @@ end
 
             coords = sim.pool.block_coords
             bx = sim.basis.ξ
-            bv = VlasovDG.BasisGLL.gll_basis(Val(4), Float64).ξ
+            bv = LingXiaoDG.BasisGLL.gll_basis(Val(4), Float64).ξ
             grid = sim.grid
             @inbounds for b in 1:sim.mgr.n_active
                 ix, ivx, ivy, ivz = coords[1, b], coords[2, b], coords[3, b], coords[4, b]
@@ -1345,7 +1345,7 @@ end
             sim.fields.Bz .= B0z
             coords = sim.pool.block_coords
             bx = sim.basis.ξ
-            bv = VlasovDG.BasisGLL.gll_basis(Val(4), Float64).ξ
+            bv = LingXiaoDG.BasisGLL.gll_basis(Val(4), Float64).ξ
             grid = sim.grid
             @inbounds for b in 1:sim.mgr.n_active
                 ix, iy, ivx, ivy, ivz = coords[1, b], coords[2, b], coords[3, b], coords[4, b], coords[5, b]

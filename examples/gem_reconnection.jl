@@ -7,7 +7,7 @@ Sets up the standard 2D3V kinetic-hybrid Harris current sheet with magnetic flux
 
 include(joinpath(@__DIR__, "example_utils.jl"))
 
-using VlasovDG
+using LingXiaoDG
 using KernelAbstractions
 using StaticArrays
 

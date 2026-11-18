@@ -23,7 +23,7 @@ The canonical Geospace Environmental Modeling (GEM) challenge (Birn et al., 2001
 ## Runnable Julia Code
 
 ```julia
-using VlasovDG
+using LingXiaoDG
 
 # Create 2D3V hybrid simulation with Dedner GLM divergence cleaning
 sim = Simulation(
@@ -75,7 +75,7 @@ run_gem_reconnection(; n_steps = 20, outdir = "gem_output")
 
 ## Physical Verification & Results
 
-Below is the verified GEM reconnection state computed with `VlasovDG.jl`, showing the in-plane magnetic topology and the out-of-plane Hall quadrupole $B_z$:
+Below is the verified GEM reconnection state computed with `LingXiaoDG.jl`, showing the in-plane magnetic topology and the out-of-plane Hall quadrupole $B_z$:
 
 ![GEM Magnetic Reconnection Simulation](../assets/figures/fig_gem_reconnection.png)
 

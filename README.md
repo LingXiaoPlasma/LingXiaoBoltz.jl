@@ -1,9 +1,9 @@
-# VlasovDG.jl
+# LingXiaoDG.jl
 
-*High-order Discontinuous Galerkin (DG) kinetic-ion / fluid-electron hybrid plasma simulation in pure Julia.*
+*High-order Discontinuous Galerkin (DG) Eulerian kinetic Vlasov/Boltzmann plasma solver in pure Julia — 灵鸮 (Língxiāo, agile owl) / 凌霄 (soaring into the upper atmosphere).*
 
-[![CI](https://github.com/henry2004y/VlasovDG.jl/actions/workflows/CI.yml/badge.svg)](https://github.com/henry2004y/VlasovDG.jl/actions/workflows/CI.yml)
-[![Documentation](https://img.shields.io/badge/docs-vitepress-blue.svg)](https://henry2004y.github.io/VlasovDG.jl/)
+[![CI](https://github.com/henry2004y/LingXiaoDG.jl/actions/workflows/CI.yml/badge.svg)](https://github.com/henry2004y/LingXiaoDG.jl/actions/workflows/CI.yml)
+[![Documentation](https://img.shields.io/badge/docs-vitepress-blue.svg)](https://henry2004y.github.io/LingXiaoDG.jl/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Aqua QA](https://raw.githubusercontent.com/JuliaTesting/Aqua.jl/master/badge.svg)](https://github.com/JuliaTesting/Aqua.jl)
 
@@ -11,9 +11,9 @@
 
 ## Overview
 
-`VlasovDG.jl` is a high-order Discontinuous Galerkin (DG) Eulerian plasma solver for collisionless space and astrophysical plasmas. It models ions kinetically via the Vlasov equation and electrons as a neutralizing fluid governed by Generalized Ohm's Law and Faraday's Law, capturing ion-scale kinetic dynamics without the statistical particle noise of Particle-in-Cell (PIC) methods. Electrostatic Vlasov–Poisson simulations are also supported.
+`LingXiaoDG.jl` (**灵鸮 / 凌霄**) is a high-order Discontinuous Galerkin (DG) Eulerian kinetic solver for space, ionospheric, and astrophysical plasmas. It evolves kinetic ions via the Vlasov and fixed-neutral Boltzmann–BGK equations coupled either to fluid electrons via Generalized Ohm's Law and Faraday's Law (with Pedersen/Hall collisional drag and isothermal, adiabatic, `:pe`, CGL, or inertial closures) or to electrostatic Poisson and periodic E-region quasineutral solvers, capturing fine 6D phase-space structure without the statistical noise of Particle-in-Cell (PIC) methods.
 
-Full documentation, tutorials, and verification benchmarks are available in the **[online documentation](https://henry2004y.github.io/VlasovDG.jl/dev/)**.
+Full documentation, tutorials, and verification benchmarks are available in the **[online documentation](https://henry2004y.github.io/LingXiaoDG.jl/dev/)**.
 
 ---
 
@@ -24,27 +24,27 @@ Full documentation, tutorials, and verification benchmarks are available in the 
 - **Boundaries & Obstacles:** Periodic, inflow, outflow, and conducting-wall domain boundaries across 1D–3D, plus background field splitting and immersed spherical, cylindrical, and ellipsoidal obstacles.
 - **Parallel & GPU Execution:** Multi-threaded CPU execution, GPU acceleration via `KernelAbstractions.jl` and `CUDA.jl`, and 3D distributed-memory domain decomposition via `MPI.jl`.
 - **Checkpointing & Visualization:** Portable JLD2 checkpoint/restart, conservation and phase-space slice diagnostics, and ParaView `.vtr` export for macroscopic fields and 3D velocity distributions.
-- **Experimental Extensions:** Standalone submodule prototypes for multi-species plasmas, Dougherty and Coulomb collisions, curvilinear meshes, and IMEX / local-time-stepping / Boris integrators (see the [Support Matrix](https://henry2004y.github.io/VlasovDG.jl/dev/support_matrix/) for validated vs. experimental status).
+- **Experimental Extensions:** Standalone submodule prototypes for multi-species plasmas, Dougherty and Coulomb collisions, curvilinear meshes, and IMEX / local-time-stepping / Boris integrators (see the [Support Matrix](https://henry2004y.github.io/LingXiaoDG.jl/dev/support_matrix/) for validated vs. experimental status).
 
 ---
 
 ## Installation
 
-Install `VlasovDG.jl` from GitHub with the Julia package manager:
+Install `LingXiaoDG.jl` from GitHub with the Julia package manager:
 
 ```julia
 using Pkg
-Pkg.add(url="https://github.com/henry2004y/VlasovDG.jl.git")
+Pkg.add(url="https://github.com/henry2004y/LingXiaoDG.jl.git")
 ```
 
-Simulations run on multi-threaded CPUs (`CPU()`) out of the box. Load `CUDA` or `MPI` to enable the optional GPU and distributed-memory package extensions; see the [Support Matrix](https://henry2004y.github.io/VlasovDG.jl/dev/support_matrix/) for backend details.
+Simulations run on multi-threaded CPUs (`CPU()`) out of the box. Load `CUDA` or `MPI` to enable the optional GPU and distributed-memory package extensions; see the [Support Matrix](https://henry2004y.github.io/LingXiaoDG.jl/dev/support_matrix/) for backend details.
 
 ---
 
 ## Quickstart
 
 ```julia
-using VlasovDG, KernelAbstractions
+using LingXiaoDG, KernelAbstractions
 
 Lx = 2π
 sim = Simulation(
@@ -86,10 +86,10 @@ end
 write_vtk_fields("alfven_wave", sim)
 ```
 
-See [`examples/`](examples/) and the [Getting Started guide](https://henry2004y.github.io/VlasovDG.jl/dev/getting_started/) for full 1D3V, 2D3V, and 3D3V simulation setups.
+See [`examples/`](examples/) and the [Getting Started guide](https://henry2004y.github.io/LingXiaoDG.jl/dev/getting_started/) for full 1D3V, 2D3V, and 3D3V simulation setups.
 
 ---
 
 ## License
 
-`VlasovDG.jl` is licensed under the [MIT License](LICENSE).
+`LingXiaoDG.jl` is licensed under the [MIT License](LICENSE).

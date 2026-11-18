@@ -8,9 +8,9 @@
 # suite runs the `ci` tier); the weekly `physics-full` CI job executes this file.
 # ==============================================================================
 
-ENV["VLASOVDG_PHYSICS_TIER"] = get(ENV, "VLASOVDG_PHYSICS_TIER", "full")
+ENV["LINGXIAODG_PHYSICS_TIER"] = get(ENV, "LINGXIAODG_PHYSICS_TIER", "full")
 
-using VlasovDG
+using LingXiaoDG
 using KernelAbstractions
 using LinearAlgebra
 

@@ -1,6 +1,6 @@
 using Test
 using KernelAbstractions
-using VlasovDG
+using LingXiaoDG
 
 @testset "IO: Checkpointing and VTK Export" begin
     backend = CPU()

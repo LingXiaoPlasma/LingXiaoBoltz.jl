@@ -1,7 +1,7 @@
 using Test
 using StaticArrays
 using KernelAbstractions
-using VlasovDG
+using LingXiaoDG
 
 @testset "Magnetic Field Splitting (B0 + B1)" begin
     backend = CPU()

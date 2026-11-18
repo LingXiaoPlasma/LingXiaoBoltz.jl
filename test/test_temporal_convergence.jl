@@ -1,7 +1,7 @@
 using Test
 using KernelAbstractions
-using VlasovDG
-using VlasovDG.CFLAlleviation, VlasovDG.IMEX, VlasovDG.MultiSpecies
+using LingXiaoDG
+using LingXiaoDG.CFLAlleviation, LingXiaoDG.IMEX, LingXiaoDG.MultiSpecies
 
 # ==============================================================================
 # Temporal order of accuracy of the coupled hybrid steppers (Phase 14, M66)

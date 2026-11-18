@@ -1,7 +1,7 @@
 using Test
 using KernelAbstractions
 using StaticArrays
-using VlasovDG
+using LingXiaoDG
 
 include(joinpath(@__DIR__, "..", "examples", "gem_reconnection.jl"))
 

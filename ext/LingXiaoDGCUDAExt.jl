@@ -1,10 +1,10 @@
-module VlasovDGCUDAExt
+module LingXiaoDGCUDAExt
 
-using VlasovDG
+using LingXiaoDG
 using CUDA
 using KernelAbstractions
 
-import VlasovDG.BackendServices: device_workspace, pinned_buffer, stage_to_host!,
+import LingXiaoDG.BackendServices: device_workspace, pinned_buffer, stage_to_host!,
     device_synchronize, device_kind
 
 # ------------------------------------------------------------------------------
@@ -49,4 +49,4 @@ device_synchronize(::CUDABackend) = CUDA.synchronize()
 
 device_kind(::CUDABackend) = CUDA.functional() ? "CUDA ($(CUDA.name(CUDA.device())))" : "CUDA (unavailable)"
 
-end # module VlasovDGCUDAExt
+end # module LingXiaoDGCUDAExt

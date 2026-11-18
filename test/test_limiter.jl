@@ -1,6 +1,6 @@
 using Test
 using KernelAbstractions
-using VlasovDG
+using LingXiaoDG
 
 @testset "Zhang-Shu Positivity Limiter" begin
     backend = CPU()

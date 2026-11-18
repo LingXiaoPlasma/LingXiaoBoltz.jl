@@ -1,7 +1,7 @@
 using Test
 using KernelAbstractions
-using VlasovDG
-using VlasovDG.CFLAlleviation
+using LingXiaoDG
+using LingXiaoDG.CFLAlleviation
 
 # ==============================================================================
 # Degree-parametrized CFL alleviation (Phase 12, M48) — criterion only
@@ -239,7 +239,7 @@ end
         pool.f_bc_right .= 3.0
 
         dest = similar(pool.f)
-        VlasovDG.CFLAlleviation.vlasov_dg_advection_es_stage_update!(
+        LingXiaoDG.CFLAlleviation.vlasov_dg_advection_es_stage_update!(
             dest, f_src, f_base, 0.5, 0.5, 1.0,
             pool, fields, basis, grid, mgr.n_active
         )
@@ -254,7 +254,7 @@ end
         pool.f_bc_left .= 1.0
         pool.f_bc_right .= 2.0
         dest2 = similar(pool.f)
-        VlasovDG.CFLAlleviation.vlasov_dg_advection_es_stage_update!(
+        LingXiaoDG.CFLAlleviation.vlasov_dg_advection_es_stage_update!(
             dest2, f_src, f_base, 0.5, 0.5, 1.0,
             pool, fields, basis, grid, mgr.n_active
         )
@@ -305,7 +305,7 @@ end
 
         subset = Int32[k for k in 1:mgr.n_active]
         dest = similar(pool.f)
-        VlasovDG.CFLAlleviation.vlasov_dg_stage_update_subset!(
+        LingXiaoDG.CFLAlleviation.vlasov_dg_stage_update_subset!(
             dest, f_src, f_base, 0.5, 0.5, 1.0, subset,
             pool, fields, basis, grid
         )
@@ -357,7 +357,7 @@ end
 
         subset = Int32[k for k in 1:mgr.n_active]
         dest = similar(pool.f)
-        VlasovDG.CFLAlleviation.vlasov_dg_stage_update_subset_2d!(
+        LingXiaoDG.CFLAlleviation.vlasov_dg_stage_update_subset_2d!(
             dest, f_src, f_base, 0.5, 0.5, 1.0, subset,
             pool, fields, basis, grid
         )
@@ -402,12 +402,12 @@ end
         end
 
         shells = classify_velocity_shells(grid, pool, mgr; r_core = 1.5)
-        VlasovDG.CFLAlleviation.lts_vlasov_step_1d!(
+        LingXiaoDG.CFLAlleviation.lts_vlasov_step_1d!(
             pool, fields, basis, grid, shells; dt = 1.0e-4
         )
         @test all(isfinite, pool.f)
 
-        VlasovDG.CFLAlleviation.boris_strang_step_1d!(
+        LingXiaoDG.CFLAlleviation.boris_strang_step_1d!(
             pool, fields, basis, grid, mgr; dt = 1.0e-4
         )
         @test all(isfinite, pool.f)

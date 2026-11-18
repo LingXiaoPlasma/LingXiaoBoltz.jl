@@ -1,6 +1,6 @@
 # Degree and Basis
 
-`VlasovDG.jl` discretises every element with nodal Gauss-Lobatto-Legendre (GLL) tensor-product
+`LingXiaoDG.jl` discretises every element with nodal Gauss-Lobatto-Legendre (GLL) tensor-product
 elements. The number of nodes per dimension, `P`, is a **compile-time parameter** — not a runtime
 option — so changing it changes what the compiler emits, not what a loop does.
 
@@ -30,7 +30,7 @@ this table, including which *layer* supports which degree, is the
 Two constructors, one in each direction:
 
 ```julia
-using VlasovDG
+using LingXiaoDG
 
 b_p   = gll_basis(3)              # degree in  -> p = 3, so P = 4 nodes
 b_P   = gll_basis(Val(5))         # nodes in   -> P = 5 nodes, p = 4

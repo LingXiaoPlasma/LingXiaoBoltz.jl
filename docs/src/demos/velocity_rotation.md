@@ -1,6 +1,6 @@
 # Demo 1: Velocity Space Rotation & Gyration
 
-This tutorial demonstrates kinetic velocity space advection under a background Lorentz force in `VlasovDG.jl`. In magnetized space plasmas, charged particles gyrate around magnetic field lines at the cyclotron frequency $\Omega_c = \frac{q B}{m}$. This test verifies the unsplit nodal DG discretization of the Lorentz acceleration operator:
+This tutorial demonstrates kinetic velocity space advection under a background Lorentz force in `LingXiaoDG.jl`. In magnetized space plasmas, charged particles gyrate around magnetic field lines at the cyclotron frequency $\Omega_c = \frac{q B}{m}$. This test verifies the unsplit nodal DG discretization of the Lorentz acceleration operator:
 
 $$\frac{\partial f}{\partial t} + \frac{q}{m} (\mathbf{v} \times \mathbf{B}) \cdot \nabla_v f = 0$$
 
@@ -33,7 +33,7 @@ $$\tau_{ci} = \frac{2\pi}{\Omega_{ci}}$$
 We configure the problem using the modular Trixi-style `Simulation` constructor, setting the grid bounds, nodal polynomial basis, and stepper.
 
 ```julia
-using VlasovDG
+using LingXiaoDG
 using KernelAbstractions
 
 # Problem parameters

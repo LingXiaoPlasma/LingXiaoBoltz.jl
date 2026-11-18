@@ -1,6 +1,6 @@
-# AGENTS.md — AI Development Guidelines for VlasovDG.jl
+# AGENTS.md — AI Development Guidelines for LingXiaoDG.jl
 
-`VlasovDG.jl` is a nodal Gauss–Lobatto–Legendre (GLL) discontinuous Galerkin solver for hybrid kinetic-ion / fluid-electron Vlasov–Maxwell and electrostatic Vlasov–Poisson plasmas in 1D3V, 2D3V, and 3D3V (`P ∈ {2,3,4,5}`).
+`LingXiaoDG.jl` is a nodal Gauss–Lobatto–Legendre (GLL) discontinuous Galerkin solver for hybrid kinetic-ion / fluid-electron Vlasov–Maxwell and electrostatic Vlasov–Poisson plasmas in 1D3V, 2D3V, and 3D3V (`P ∈ {2,3,4,5}`).
 
 Every agent session working in this repository must follow the rules below.
 
@@ -21,16 +21,16 @@ Every module and feature belongs to one of three tiers:
   - analytical or `PlasmaBO` linear dispersion frequencies and growth/damping rates (`test/physics/`, `test/test_landau_damping.jl`),
   - multi-resolution spatial or temporal convergence slopes (`test/test_convergence.jl`, `test/test_temporal_convergence.jl`), or
   - discrete conservation laws and exact identities on non-uniform, non-symmetric states (`test/test_stepper_integrity.jl`, `test/test_electron_closure.jl`).
-- **`(b)` Experimental (`exp` in `docs/src/support_matrix.md`)**: Standalone kernels or parallel APIs not wired into `Simulation` / `step!`, or features with self-consistency tests only. Symbols belonging only to `(b)` modules stay inside their submodule (`VlasovDG.IMEX.*`, `VlasovDG.Collisions.*`, etc.) and **must not** be re-exported from top-level `src/VlasovDG.jl`.
+- **`(b)` Experimental (`exp` in `docs/src/support_matrix.md`)**: Standalone kernels or parallel APIs not wired into `Simulation` / `step!`, or features with self-consistency tests only. Symbols belonging only to `(b)` modules stay inside their submodule (`LingXiaoDG.IMEX.*`, `LingXiaoDG.Collisions.*`, etc.) and **must not** be re-exported from top-level `src/LingXiaoDG.jl`.
 - **`(c)` Toy, facade, or superseded duplicate (delete)**: Code whose name promises physics it does not evolve, in-memory mocks posing as distributed runtime support, controllers without error estimators, or older kernels left beside their replacements. Delete `(c)` code, its exports, its tests, and its doc claims outright.
 
 `✓` in `docs/src/support_matrix.md` strictly means **`(a)`**. Never mark a `(b)` or partial capability `✓`.
 
 ### Baseline Module Triage (Keep in Sync as Cleanup PRs Land)
 
-- **`(a)` Core `step!` path**: `core/*` (`BasisGLL`, `Grids`, `Workspace`, `Normalization`, `BackendServices`, `TimerUtils`), `kernels/*` (`KernelsVlasov`, `KernelsVlasov2D`, `KernelsVlasov3D`, `KernelsVlasovCPU`, `KernelsMoments`, `KernelsLimiter`), `fields/*` (`FieldSolver`, `FieldKernels`, `ElectronClosure`, `PoissonSolvers`, `FieldSplitting`), `physics/Boundaries.jl`, `physics/Obstacles.jl`, `numerics/TimeIntegration.jl`, `simulation/*` (`Simulation`, `Diagnostics`, `IO`, `PrecompileWorkload`), and `GhostExchange` / `DomainPartition3D` / `DistributedHaloExchange` in `parallel/DistributedDomain.jl` (+ `ext/VlasovDGMPIExt.jl` ghost exchange).
+- **`(a)` Core `step!` path**: `core/*` (`BasisGLL`, `Grids`, `Workspace`, `Normalization`, `BackendServices`, `TimerUtils`), `kernels/*` (`KernelsVlasov`, `KernelsVlasov2D`, `KernelsVlasov3D`, `KernelsVlasovCPU`, `KernelsMoments`, `KernelsLimiter`), `fields/*` (`FieldSolver`, `FieldKernels`, `ElectronClosure`, `PoissonSolvers`, `FieldSplitting`), `physics/Boundaries.jl`, `physics/Obstacles.jl`, `numerics/TimeIntegration.jl`, `simulation/*` (`Simulation`, `Diagnostics`, `IO`, `PrecompileWorkload`), and `GhostExchange` / `DomainPartition3D` / `DistributedHaloExchange` in `parallel/DistributedDomain.jl` (+ `ext/LingXiaoDGMPIExt.jl` ghost exchange).
   - *Known wiring caveat*: `Simulation(...; sparse = true)` allocates via `BlockSparse`, but `step!` does **not** call `activate_halo_blocks!` or `prune_empty_blocks!`; dynamic velocity adaptation is currently `(b)`.
-- **`(b)` Experimental / standalone (do not export from top-level `VlasovDG`)**:
+- **`(b)` Experimental / standalone (do not export from top-level `LingXiaoDG`)**:
   - `numerics/IMEX.jl` (standalone 1D3V/2D3V ARK steppers; not selectable via `Simulation`),
   - `numerics/CFLAlleviation.jl` (standalone LTS velocity-shell and Boris steppers),
   - `physics/Collisions.jl` (Dougherty and Coulomb operators; not wired into `Simulation`/`step!`),
@@ -57,14 +57,14 @@ Every feature or fix must meet outcome-based criteria:
 - **Reproduces a known result**: Verified end-to-end against an analytical formula, dispersion root, or convergence order.
   - Run smooth convergence and linear wave/instability rate fits at the CFL step (`compute_vlasov_dt`) with **`apply_limiter = false`** (`use_limiter = false`). Positivity limiters clip unstable or under-resolved runs into bounded wrong answers and reduce smooth temporal/spatial order.
 - **Superseded code deleted**: Remove replaced functions, types, exports, tests, and docs in the same PR.
-- **Dependency discipline**: Do not add a package to `[deps]` in `Project.toml` without measuring and reporting `using VlasovDG` load time and precompile time before and after. Put optional hardware/MPI integrations in `[weakdeps]` + `ext/`, and test-only packages in `[extras]` / `[targets]`.
+- **Dependency discipline**: Do not add a package to `[deps]` in `Project.toml` without measuring and reporting `using LingXiaoDG` load time and precompile time before and after. Put optional hardware/MPI integrations in `[weakdeps]` + `ext/`, and test-only packages in `[extras]` / `[targets]`.
 
 ---
 
 ## 5. Banned Patterns
 
 - **Parallel implementations**: Never add a second metric path, field stepper, mortar/halo exchanger, or simulation state alongside an existing one.
-- **Unreachable top-level exports**: Never `export` symbols from `src/VlasovDG.jl` that are not part of the `Simulation` / `step!` workflow (including internal `*_kernel!` functions or standalone `(b)` prototypes).
+- **Unreachable top-level exports**: Never `export` symbols from `src/LingXiaoDG.jl` that are not part of the `Simulation` / `step!` workflow (including internal `*_kernel!` functions or standalone `(b)` prototypes).
 - **Constant- or trivial-state tests as feature verification**:
   - `f ≡ const` checks free-stream metric/stencil cancellation only; inter-element fluxes and neighbor lookups vanish on constant states.
   - Zero velocity, uniform `E`/`B`, or symmetric pulses hide swapped neighbors, missing surface penalties, and broken stage coupling.
@@ -102,7 +102,7 @@ If a test still passes under any relevant fault above, rewrite the test so it ca
 - **Shell quoting on Windows PowerShell**: Escape double quotes inside `julia -e "..."` as `` `" `` (for example, `julia --project=. -e "include(\`"test/test_fields.jl\`")"`), or use single-quoted `-e '...'` strings when no PowerShell variable interpolation is needed.
 - **Iterate with targeted test files** before running the full suite:
   ```powershell
-  julia --project=. -e "using Test, VlasovDG; include(\`"test/test_stepper_integrity.jl\`")"
+  julia --project=. -e "using Test, LingXiaoDG; include(\`"test/test_stepper_integrity.jl\`")"
   ```
 - **Physics & numerical correctness suites**:
   - Linear dispersion & instability decks: `julia --project=. test/test_physics.jl` and `julia --project=. test/test_landau_damping.jl`
@@ -113,7 +113,7 @@ If a test still passes under any relevant fault above, rewrite the test so it ca
 - **Documentation consistency gates** (`julia --project=. test/test_docs.jl`):
   These scripts verify **internal consistency only**, never physical correctness:
   - `docs/check_claims.jl`: forbidden phrasing, `DEGREE_CONTRACT`, and non-empty `Verified` cells in `docs/src/support_matrix.md`.
-  - `docs/check_pages.jl`: `@autodocs` module list in `docs/src/api.md` must match `using .<Submodule>` lines in `src/VlasovDG.jl`; `pages` in `docs/make.jl` must match `docs/src/**/*.md`.
+  - `docs/check_pages.jl`: `@autodocs` module list in `docs/src/api.md` must match `using .<Submodule>` lines in `src/LingXiaoDG.jl`; `pages` in `docs/make.jl` must match `docs/src/**/*.md`.
   - `docs/check_api_coverage.jl` & `test/test_docs.jl`: every exported symbol requires a docstring (when unexporting `(b)` symbols, update `docs/src/api.md` `@docs` blocks and the export-count guard in `test/test_docs.jl`).
   - `docs/check_tables.jl`: file paths in `docs/src/numerical_verification.md` §8 and `benchmark/*.jl` must match.
   - `docs/check_figures.jl`: hashes source files listed in `docs/figures.toml` (including `src/numerics/Curvilinear.jl` and `examples/*.jl`) and `test/reference_fingerprints.jl`. Editing a tracked source file requires regenerating the affected figure manifest entry (`docs/generate_figures.jl`, `docs/generate_capability_figures.jl`, or `docs/generate_deck_figures.jl`).

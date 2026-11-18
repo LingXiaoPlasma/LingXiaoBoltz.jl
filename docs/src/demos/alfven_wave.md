@@ -1,6 +1,6 @@
 # Demo 2: Circularly Polarized Alfvén Wave Propagation
 
-This tutorial demonstrates the propagation of a large-amplitude, non-linear circularly polarized Alfvén wave in a 1D3V hybrid plasma using `VlasovDG.jl`. 
+This tutorial demonstrates the propagation of a large-amplitude, non-linear circularly polarized Alfvén wave in a 1D3V hybrid plasma using `LingXiaoDG.jl`. 
 
 Circularly polarized shear Alfvén waves are exact non-linear solutions to the ideal and Hall-MHD equations. Because the total magnetic pressure $|\mathbf{B}|^2 = B_0^2 + \delta B^2$ remains spatially uniform, the wave does not suffer from acoustic steepening or shock formation, making it a canonical benchmark for kinetic hybrid codes.
 
@@ -33,7 +33,7 @@ The transverse hodogram $(B_y, B_z)$ traces a circle of radius $\delta B = 0.2\,
 We configure the 1D3V simulation over spatial domain $x \in [0, 2\pi]$ with periodic boundary conditions:
 
 ```julia
-using VlasovDG
+using LingXiaoDG
 using KernelAbstractions
 
 # Physical parameters

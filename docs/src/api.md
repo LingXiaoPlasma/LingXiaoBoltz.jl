@@ -1,6 +1,6 @@
 # API Reference
 
-This page documents every type, struct and function across `VlasovDG.jl`. Every exported name
+This page documents every type, struct and function across `LingXiaoDG.jl`. Every exported name
 carries a docstring; `docs/check_api_coverage.jl` enforces that, and `docs/check_pages.jl` enforces
 that every submodule is listed below.
 
@@ -64,43 +64,43 @@ DistributedHaloExchange
 global_reduce
 ```
 
-Experimental standalone submodules (`VlasovDG.Collisions`, `VlasovDG.MultiSpecies`, `VlasovDG.IMEX`,
-`VlasovDG.CFLAlleviation`, `VlasovDG.Curvilinear`, and dynamic adaptation helpers in
-`VlasovDG.BlockSparse`) are not exported at top level and are documented in
+Experimental standalone submodules (`LingXiaoDG.Collisions`, `LingXiaoDG.MultiSpecies`, `LingXiaoDG.IMEX`,
+`LingXiaoDG.CFLAlleviation`, `LingXiaoDG.Curvilinear`, and dynamic adaptation helpers in
+`LingXiaoDG.BlockSparse`) are not exported at top level and are documented in
 [Submodule reference](#submodule-reference) below.
 
 ## Submodule reference
 
 ```@autodocs
 Modules = [
-    VlasovDG,
-    VlasovDG.Normalization,
-    VlasovDG.BasisGLL,
-    VlasovDG.Grids,
-    VlasovDG.Workspace,
-    VlasovDG.BackendServices,
-    VlasovDG.KernelsVlasov,
-    VlasovDG.KernelsVlasov2D,
-    VlasovDG.KernelsVlasov3D,
-    VlasovDG.FieldSolver,
-    VlasovDG.ElectronClosure,
-    VlasovDG.KernelsLimiter,
-    VlasovDG.KernelsMoments,
-    VlasovDG.Boundaries,
-    VlasovDG.FieldSplitting,
-    VlasovDG.Obstacles,
-    VlasovDG.PoissonSolvers,
-    VlasovDG.TimeIntegration,
-    VlasovDG.CFLAlleviation,
-    VlasovDG.IMEX,
-    VlasovDG.Curvilinear,
-    VlasovDG.Diagnostics,
-    VlasovDG.BlockSparse,
-    VlasovDG.IO,
-    VlasovDG.SimulationModule,
-    VlasovDG.DistributedDomain,
-    VlasovDG.Collisions,
-    VlasovDG.NeutralBGK,
-    VlasovDG.MultiSpecies
+    LingXiaoDG,
+    LingXiaoDG.Normalization,
+    LingXiaoDG.BasisGLL,
+    LingXiaoDG.Grids,
+    LingXiaoDG.Workspace,
+    LingXiaoDG.BackendServices,
+    LingXiaoDG.KernelsVlasov,
+    LingXiaoDG.KernelsVlasov2D,
+    LingXiaoDG.KernelsVlasov3D,
+    LingXiaoDG.FieldSolver,
+    LingXiaoDG.ElectronClosure,
+    LingXiaoDG.KernelsLimiter,
+    LingXiaoDG.KernelsMoments,
+    LingXiaoDG.Boundaries,
+    LingXiaoDG.FieldSplitting,
+    LingXiaoDG.Obstacles,
+    LingXiaoDG.PoissonSolvers,
+    LingXiaoDG.TimeIntegration,
+    LingXiaoDG.CFLAlleviation,
+    LingXiaoDG.IMEX,
+    LingXiaoDG.Curvilinear,
+    LingXiaoDG.Diagnostics,
+    LingXiaoDG.BlockSparse,
+    LingXiaoDG.IO,
+    LingXiaoDG.SimulationModule,
+    LingXiaoDG.DistributedDomain,
+    LingXiaoDG.Collisions,
+    LingXiaoDG.NeutralBGK,
+    LingXiaoDG.MultiSpecies
 ]
 ```

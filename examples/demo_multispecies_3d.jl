@@ -1,4 +1,4 @@
-# VlasovDG.jl Demonstration: 3D3V multi-species with two ion velocities
+# LingXiaoDG.jl Demonstration: 3D3V multi-species with two ion velocities
 #
 # Physics: an H+/O+ mixture with equal densities but different drift velocities
 # (H+ moving, O+ at rest). With more than one species the single symbol u_i hides
@@ -17,10 +17,10 @@
 # - quadrature-weighted mass per species before/after a few 3D3V steps.
 #
 # Run:   julia --project examples/demo_multispecies_3d.jl
-# Smoke: VLASOVDG_EXAMPLE_STEPS=2 julia --project examples/demo_multispecies_3d.jl
+# Smoke: LINGXIAODG_EXAMPLE_STEPS=2 julia --project examples/demo_multispecies_3d.jl
 
-using VlasovDG
-using VlasovDG.MultiSpecies
+using LingXiaoDG
+using LingXiaoDG.MultiSpecies
 using KernelAbstractions
 
 include(joinpath(@__DIR__, "example_utils.jl"))

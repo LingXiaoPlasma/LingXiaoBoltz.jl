@@ -1,6 +1,6 @@
 using Test
 using KernelAbstractions
-using VlasovDG
+using LingXiaoDG
 
 @testset "1D3V Hybrid Shock Tube Simulation" begin
     backend = CPU()

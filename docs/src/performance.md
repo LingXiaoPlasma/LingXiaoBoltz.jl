@@ -1,6 +1,6 @@
 # Computational Performance & Benchmarking
 
-`VlasovDG.jl` is engineered from the ground up for high-performance kinetic plasma physics, focusing on maximum arithmetic throughput, minimal DRAM memory bandwidth, and kernel execution whose host-side allocation is independent of the problem size (see [§5](#5-allocation-free-hot-path) for the precise claim).
+`LingXiaoDG.jl` is engineered from the ground up for high-performance kinetic plasma physics, focusing on maximum arithmetic throughput, minimal DRAM memory bandwidth, and kernel execution whose host-side allocation is independent of the problem size (see [§5](#5-allocation-free-hot-path) for the precise claim).
 
 ---
 
@@ -24,7 +24,7 @@ where:
 
 For high-dimensional kinetic simulations, device global memory (DRAM / HBM) capacity is often the primary operational bottleneck.
 
-`VlasovDG.jl` implements a fused 2-register Low-Storage SSP-RK2 integrator (`:lowstorage_rk2`):
+`LingXiaoDG.jl` implements a fused 2-register Low-Storage SSP-RK2 integrator (`:lowstorage_rk2`):
 
 ```text
 SSP-RK3:
@@ -83,7 +83,7 @@ and ignored the step-size difference.
 
 For sparse kinetic distributions (such as solar wind foreshocks, electron beams, lunar wakes, and magnetic reconnection exhausts), dense velocity grids waste $>90\%$ of memory on near-zero tail regions ($f < 10^{-7}$), and uniform $P^6$ 3D3V blocks require $4{,}096$ DOFs per block at $P = 4$.
 
-`VlasovDG.jl` combines four orthogonal memory-reduction layers (`test/test_3d3v_memory_phase17.jl`):
+`LingXiaoDG.jl` combines four orthogonal memory-reduction layers (`test/test_3d3v_memory_phase17.jl`):
 
 1. **Boundary-Only Ghost Buffers & Signed Neighbor Table (`M88`):**
    - `f_bc_{x,y,z}_{left,right}` is allocated only for boundary blocks (`0` length on periodic axes without MPI exchange; `Ny * Nz * nvx * nvy * nvz` on non-periodic `x` faces, a $32\times$ reduction at $N = 32$).
@@ -92,9 +92,9 @@ For sparse kinetic distributions (such as solar wind foreshocks, electron beams,
    - Stores distribution registers (`pool.f`, `pool.f0`, `pool.f_bc_*`) in `Float32` while keeping electromagnetic fields (`Bx, By, Bz, Ex, Ey, Ez, psi`) and moment reductions (`n, ux, uy, uz`) in `Float64`.
 3. **1D3V / 2D3V / 3D3V Block-Sparse Velocity Grids (`sparse = true`, `M89`):**
    - Supported via `create_sparse_grid_1d3v`, `create_sparse_grid_2d3v`, `create_sparse_grid_3d3v`, or `Simulation(...; sparse = true)` (static seeded active-block layout on `step!`).
-   - Experimental (`exp`) standalone helpers in `VlasovDG.BlockSparse` (not called automatically by `step!`):
-     - `VlasovDG.BlockSparse.activate_halo_blocks!`: spawns adjacent blocks across both velocity faces (`±vx, ±vy, ±vz`) and spatial faces (`±x, ±y, ±z`, 10 faces in 2D3V and 12 faces in 3D3V) when face traces exceed $f_{\text{spawn}}$.
-     - `VlasovDG.BlockSparse.prune_empty_blocks!`: reclaims blocks whose peak falls below $f_{\text{prune}}$ and compacts active blocks in lexicographic `(ix, iy, iz, ivx, ivy, ivz)` order.
+   - Experimental (`exp`) standalone helpers in `LingXiaoDG.BlockSparse` (not called automatically by `step!`):
+     - `LingXiaoDG.BlockSparse.activate_halo_blocks!`: spawns adjacent blocks across both velocity faces (`±vx, ±vy, ±vz`) and spatial faces (`±x, ±y, ±z`, 10 faces in 2D3V and 12 faces in 3D3V) when face traces exceed $f_{\text{spawn}}$.
+     - `LingXiaoDG.BlockSparse.prune_empty_blocks!`: reclaims blocks whose peak falls below $f_{\text{prune}}$ and compacts active blocks in lexicographic `(ix, iy, iz, ivx, ivy, ivz)` order.
 4. **Decoupled 3D3V Nodal GLL Velocity Degree (`Pv`, `M93`):**
    - In 3D3V, `Simulation(...; P = 4, Pv = 3, sparse = true)` decouples the velocity GLL node count $P_v \in \{2, 3, 4\}$ from the spatial GLL node count $P_x = P$, storing `pool.f` with shape `(Pv, Pv, Pv, Px, Px, Px, max_blocks)`.
    - Reduces per-block storage by $(4/3)^3 \approx 2.37\times$ at $P_v = 3$ ($1{,}728$ DOFs/block) and $(4/2)^3 = 8.0\times$ at $P_v = 2$ ($512$ DOFs/block, matching Gkeyll's $p_v = 1$ velocity order).
@@ -394,8 +394,8 @@ Linux (WSL2), Julia 1.13.1, `Float64`, medians after 3 warm-up calls (15 calls f
 Scope: the 2D3V limiter, the field solvers and the boundary/ghost kernels still use the
 KernelAbstractions CPU backend. In 3D3V they are a small share of the step; in 2D3V, on one
 thread, they are most of what remains after the stage update.
-To force the KernelAbstractions kernels on the host, e.g. to compare, set `VLASOVDG_KA_CPU=1`
-before loading the package, or `VlasovDG.KernelsVlasovCPU._FORCE_KA_CPU[] = true` at run time.
+To force the KernelAbstractions kernels on the host, e.g. to compare, set `LINGXIAODG_KA_CPU=1`
+before loading the package, or `LingXiaoDG.KernelsVlasovCPU._FORCE_KA_CPU[] = true` at run time.
 
 The throughput tables in §5 were measured with the KernelAbstractions kernels and predate this change.
 
@@ -577,7 +577,7 @@ multi-species 1D/2D steps have not been tried on the device.
 | Backend | Status | Notes |
 | :--- | :--- | :--- |
 | CPU (`KernelAbstractions.CPU`) | Fully supported and tested | All tests run here; PoCL backend of KernelAbstractions 0.10 |
-| CUDA | **Partial — kernel execution on a device is blocked upstream** | `ext/VlasovDGCUDAExt.jl` provides device workspace allocation, pinned host staging, synchronous copies and device identification only. Full device runs are blocked because `CUDACore` requires `KernelAbstractions = "0.9.38"` while the kernels are written against the 0.10 macro semantics |
+| CUDA | **Partial — kernel execution on a device is blocked upstream** | `ext/LingXiaoDGCUDAExt.jl` provides device workspace allocation, pinned host staging, synchronous copies and device identification only. Full device runs are blocked because `CUDACore` requires `KernelAbstractions = "0.9.38"` while the kernels are written against the 0.10 macro semantics |
 | AMDGPU / Metal / oneAPI | KernelAbstractions-generic, not tested in CI | No package-specific extension is shipped; the stubs and their weak dependencies were removed in M42 |
 
 This table is a copy of [Support Matrix](support_matrix.md) §2, which is the source of truth.

@@ -4,7 +4,7 @@ using CairoMakie
 using FastInterpolations: linear_interp
 using ReadVTK
 using UniformStreamlines
-using VlasovDG
+using LingXiaoDG
 
 export plot_bow_shock, plot_gem_reconnection,
     plot_mini_magnetosphere_3d, plot_lunar_wake_3d,

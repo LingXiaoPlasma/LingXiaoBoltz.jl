@@ -1,7 +1,7 @@
 using Test
-using VlasovDG
-using VlasovDG.BlockSparse: activate_halo_blocks!, prune_empty_blocks!
-using VlasovDG.CFLAlleviation: boris_rotation_step_3d!
+using LingXiaoDG
+using LingXiaoDG.BlockSparse: activate_halo_blocks!, prune_empty_blocks!
+using LingXiaoDG.CFLAlleviation: boris_rotation_step_3d!
 using KernelAbstractions
 using LinearAlgebra
 
@@ -164,7 +164,7 @@ using LinearAlgebra
             copyto!(sim.pool.f0, sim.pool.f)
 
             # Native CPU path
-            VlasovDG.KernelsVlasovCPU._FORCE_KA_CPU[] = false
+            LingXiaoDG.KernelsVlasovCPU._FORCE_KA_CPU[] = false
             apply_domain_boundaries_3d!(sim.fields, sim.pool, sim.basis, sim.grid, bcs, sim.mgr.n_active)
             fxl_cpu = copy(sim.pool.f_bc_x_left)
             fyl_cpu = copy(sim.pool.f_bc_y_left)
@@ -178,7 +178,7 @@ using LinearAlgebra
             n_cpu = copy(sim.fields.n)
 
             # KernelAbstractions device path on CPU backend
-            VlasovDG.KernelsVlasovCPU._FORCE_KA_CPU[] = true
+            LingXiaoDG.KernelsVlasovCPU._FORCE_KA_CPU[] = true
             try
                 fill!(sim.pool.f_bc_x_left, 0.0f0)
                 fill!(sim.pool.f_bc_y_left, 0.0f0)
@@ -204,7 +204,7 @@ using LinearAlgebra
                 compute_moments_3d!(sim.fields, sim.pool, sim.basis, sim.grid, n_act)
                 @test sim.fields.n ≈ n_cpu rtol = 1.0e-5 atol = 1.0e-6
             finally
-                VlasovDG.KernelsVlasovCPU._FORCE_KA_CPU[] = false
+                LingXiaoDG.KernelsVlasovCPU._FORCE_KA_CPU[] = false
             end
 
             # Full coupled hybrid step! and checkpoint round-trip

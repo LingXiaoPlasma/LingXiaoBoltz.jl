@@ -1,6 +1,6 @@
 using Test
 using KernelAbstractions
-using VlasovDG
+using LingXiaoDG
 
 # ==============================================================================
 # Phase 20 — strict zero-byte host allocation floor across grid size, stepper & P

@@ -31,8 +31,8 @@ const nav = [
 // https://vitepress.dev/reference/site-config
 export default defineConfig({
   base: '/',// TODO: replace this in makedocs!
-  title: 'VlasovDG.jl',
-  description: 'Documentation for VlasovDG.jl',
+  title: 'LingXiaoDG.jl',
+  description: 'Documentation for LingXiaoDG.jl',
   lastUpdated: true,
   cleanUrls: true,
   outDir: '../1', // This is required for MarkdownVitepress to work correctly...
@@ -96,9 +96,9 @@ export default defineConfig({
     nav,
     sidebar: 'REPLACE_ME_DOCUMENTER_VITEPRESS',
     sidebarDrawer: false,
-    editLink: { pattern: "https://https://github.com/henry2004y/VlasovDG.jl/edit/main/docs/src/:path" },
+    editLink: { pattern: "https://https://github.com/henry2004y/LingXiaoDG.jl/edit/main/docs/src/:path" },
     socialLinks: [
-      { icon: 'github', link: 'https://github.com/henry2004y/VlasovDG.jl' }
+      { icon: 'github', link: 'https://github.com/henry2004y/LingXiaoDG.jl' }
     ],
     footer: {
       message: 'Made with <a href="https://luxdl.github.io/DocumenterVitepress.jl/dev/" target="_blank"><strong>DocumenterVitepress.jl</strong></a><br>',

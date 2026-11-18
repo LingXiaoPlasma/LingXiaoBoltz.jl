@@ -2,7 +2,7 @@
 
 This tutorial runs the **proton cyclotron anisotropy instability (PCAI)**: a uniform
 Bi-Maxwellian proton plasma with $T_\perp > T_\parallel$ in a guide field, unstable to a
-parallel-propagating left-hand electromagnetic ion-cyclotron wave. It is the VlasovDG counterpart
+parallel-propagating left-hand electromagnetic ion-cyclotron wave. It is the LingXiaoDG counterpart
 of the FLEKS `tests/pcai` deck.
 
 The instability converts perpendicular thermal energy into magnetic wave energy, so it exercises
@@ -87,7 +87,7 @@ are plotted.
 ## 3. Running the demo
 
 ```julia
-using VlasovDG
+using LingXiaoDG
 using KernelAbstractions
 
 # 8 elements, 12x8x8 velocity blocks, fourth-order DG (P = 4)

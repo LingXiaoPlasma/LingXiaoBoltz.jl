@@ -659,7 +659,7 @@ function print_conservation_summary(io::IO, cb::ConservationCallback)
     P_final = cb.momentum_history[end]
 
     println(io, "═"^78)
-    println(io, "                    VlasovDG.jl Conservation Audit Summary")
+    println(io, "                    LingXiaoDG.jl Conservation Audit Summary")
     println(io, "═"^78)
     println(io, " Time Span        : t = $(cb.times[1]) ───> $(cb.times[end]) ($(length(cb.times)) recorded checkpoints)")
     println(io, "─"^78)

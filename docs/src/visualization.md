@@ -1,6 +1,6 @@
 # Visualization & I/O
 
-`VlasovDG.jl` provides production data management pipelines for checkpointing, bitwise restarts, and scientific visualization using ParaView.
+`LingXiaoDG.jl` provides production data management pipelines for checkpointing, bitwise restarts, and scientific visualization using ParaView.
 
 ---
 
@@ -12,7 +12,7 @@ Long-running simulations on supercomputing clusters require periodic checkpointi
 Save the complete state of a `Simulation` struct to an HDF5-compatible JLD2 file:
 
 ```julia
-using VlasovDG
+using LingXiaoDG
 
 # Save checkpoint at current step
 save_checkpoint(sim, "checkpoint_step_1000.jld2")
@@ -88,10 +88,10 @@ ParaView is an open-source, multi-platform data analysis and visualization appli
 
 While ParaView is ideal for interactive GUI exploration, automated workflows, publications, and continuous integration (CI) benefit from a **100% headless pure-Julia visualization stack**.
 
-`VlasovDG.jl` provides built-in utilities to read rectilinear VTK datasets into standard Julia numerical arrays:
+`LingXiaoDG.jl` provides built-in utilities to read rectilinear VTK datasets into standard Julia numerical arrays:
 
 ```julia
-using VlasovDG
+using LingXiaoDG
 using CairoMakie
 
 # Ingest exported VTK fields into native Julia dictionaries and coordinate ranges

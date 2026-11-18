@@ -1,7 +1,7 @@
 using Test
 using LinearAlgebra
 using FastGaussQuadrature
-using VlasovDG
+using LingXiaoDG
 
 # ==============================================================================
 # Degree-parametric GLL basis (Phase 11, Milestone 38)

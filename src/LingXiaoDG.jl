@@ -1,4 +1,4 @@
-module VlasovDG
+module LingXiaoDG
 
 include("core/TimerUtils.jl")
 
@@ -192,4 +192,4 @@ using .IMEX
 
 include("simulation/PrecompileWorkload.jl")
 
-end # module VlasovDG
+end # module LingXiaoDG

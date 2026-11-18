@@ -1,10 +1,10 @@
 using Test
 using Aqua
-using VlasovDG
+using LingXiaoDG
 
 @testset "Aqua.jl" begin
     Aqua.test_all(
-        VlasovDG;
+        LingXiaoDG;
         ambiguities = true,
         unbound_args = true,
         undefined_exports = true,

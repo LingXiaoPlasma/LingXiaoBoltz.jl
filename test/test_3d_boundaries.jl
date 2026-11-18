@@ -1,7 +1,7 @@
 using Test
 using KernelAbstractions
 using StaticArrays
-using VlasovDG
+using LingXiaoDG
 
 # ==============================================================================
 # Milestone 46 — six-face 3D domain boundaries and distribution-function ghosts
