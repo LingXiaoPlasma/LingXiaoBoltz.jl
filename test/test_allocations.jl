@@ -4,7 +4,7 @@ using LingXiaoDG.CFLAlleviation, LingXiaoDG.Collisions, LingXiaoDG.Curvilinear, 
 using KernelAbstractions
 
 # ---------------------------------------------------------------------------
-# Strict 0 B host steady-state allocation gates (Phase 20, M113).
+# Strict 0 B host steady-state allocation gates.
 #
 # Native CPU Polyester.@batch loops, FastBroadcast.@.. updates, static
 # polynomial/closure dispatch, and preallocated workspaces eliminate all

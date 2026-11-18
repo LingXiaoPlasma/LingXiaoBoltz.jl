@@ -72,7 +72,7 @@ obs = SphericalObstacle(
 ```
 
 ### Global 3D Mini-Magnetosphere Benchmark
-When a magnetized solar wind encounters a planetary magnetic dipole, a mini-magnetosphere forms with a compressed dayside magnetopause cavity, bow shock, polar cusps, and an extended nightside magnetotail. Using the Phase 17 memory-reduction stack (`FT = Float32`, `FTF = Float64`, `P = (4, 2)`, `:lowstorage_rk2`, `sparse = true`), the 3D3V benchmark runs on a $12 \times 8 \times 8 \times 4^3$ grid (`6,144` active blocks, $12.5\%$ occupancy) in `~59 MiB` of RAM.
+When a magnetized solar wind encounters a planetary magnetic dipole, a mini-magnetosphere forms with a compressed dayside magnetopause cavity, bow shock, polar cusps, and an extended nightside magnetotail. Using the memory-reduced 3D3V configuration (`FT = Float32`, `FTF = Float64`, `P = (4, 2)`, `:lowstorage_rk2`, `sparse = true`), the 3D3V benchmark runs on a $12 \times 8 \times 8 \times 4^3$ grid (`6,144` active blocks, $12.5\%$ occupancy) in `~59 MiB` of RAM.
 
 ![3D Global Mini-Magnetosphere](assets/figures/fig_mini_magnetosphere_3d.png)
 
@@ -139,7 +139,7 @@ that make them usable:
   $(n, \mathbf u, T)$ to $10^{-12}$ — a mismatch here is invisible in the fields and corrupts the
   run slowly, so it is asserted rather than assumed.
 - **Wall shielding.** A conducting wall suppresses the normal $\mathbf B_1$ and the tangential
-  $\mathbf E$ by ≥ 99 %, with no checkerboard $B_z$ patches (the Phase 10 patchiness metric).
+  $\mathbf E$ by ≥ 99 %, with no checkerboard $B_z$ grid-scale patches (`test/test_conducting_boundaries.jl`).
 - **Periodic round trip** is bitwise exact; **outflow** preserves a uniform state to $10^{-14}$.
 
 ### Ghost planes and the application order

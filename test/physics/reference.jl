@@ -1,12 +1,10 @@
 # ==============================================================================
-# Reference bridge to PlasmaBO.jl (Phase 16, M80).
+# Reference bridge to PlasmaBO.jl.
 #
 # Decks are specified in LingXiaoDG hybrid units (`v_A = Ω_ci = d_i = m_i = 1`,
 # `B_0 = n_0 = 1`); PlasmaBO takes SI densities, eV temperatures and Tesla. The
 # conversion lives here and is itself tested: the PCAI testset asserts that the
-# bridge reproduces FLEKS's published γ/Ω_ci = 0.162 at the FLEKS parameters,
-# which is the parameter-translation check the plan requires before any deck
-# gate depends on it.
+# bridge reproduces FLEKS's published γ/Ω_ci = 0.162 at the FLEKS parameters.
 #
 # PlasmaBO's solver is magnetised (`B_0 = 0` is singular inside its Bessel
 # expansion), so the unmagnetised `iaw` deck does not use it; that deck gates

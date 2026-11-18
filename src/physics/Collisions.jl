@@ -1487,7 +1487,7 @@ function compute_coulomb_collisions!(
     # conservative projection).  Host arrays are used in place; device arrays are copied
     # into the workspace's persistent host buffers and the result copied back.  The
     # operator is field-sized work applied once per collision substep, so the transfer
-    # is small next to a Vlasov stage (Phase 14, M74).
+    # is small next to a Vlasov stage.
     f_all = work.f_all
     rhs_host = work.rhs_host
     for s in 1:S

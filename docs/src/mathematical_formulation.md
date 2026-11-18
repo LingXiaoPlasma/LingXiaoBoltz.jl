@@ -144,8 +144,7 @@ adds no per-step allocation and no new array to the field state.  A positive `el
 is mandatory: `Simulation` and the three Ohm solvers raise `ArgumentError` otherwise, which
 keeps `m_e = 0` from silently reproducing the isothermal model.
 
-With the default `:isothermal` closure the branch is never entered and the electric field is
-bit-for-bit identical to the pre-inertia implementation.
+With the default `:isothermal` closure the branch is never entered and incurs zero overhead.
 
 ---
 
@@ -198,9 +197,8 @@ $\mathbf{B}$ frozen and SSP-RK2 inside. It is composed symmetrically:
 
 $$U^{n+1} = \Phi_P\!\left(\tfrac{\Delta t}{2}\right)\Phi_B\!\left(\tfrac{\Delta t}{2}\right)\Phi_A(\Delta t)\Phi_B\!\left(\tfrac{\Delta t}{2}\right)\Phi_P\!\left(\tfrac{\Delta t}{2}\right) U^n,$$
 
-with fresh moments before each $\Phi_P$ half step. This keeps the step second order in the pressures
-too. Before Phase 14 M74 the pressures took one forward-Euler step at the end of the step: first
-order in $P_\parallel, P_\perp$, and in 2D also in $f$ and $\mathbf{B}$, through Ohm's law.
+with fresh moments before each $\Phi_P$ half step. This symmetric composition keeps the coupled step
+second order in $P_\parallel, P_\perp$ as well as in $f$ and $\mathbf{B}$.
 
 ---
 

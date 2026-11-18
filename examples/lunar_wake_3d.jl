@@ -4,7 +4,7 @@
 #
 # Full 3D3V kinetic-hybrid simulation of supersonic magnetized solar wind
 # flowing past an unmagnetized, absorbing spherical obstacle (Moon-like body),
-# leveraging Phase 17 3D3V memory reductions:
+# using memory-reduced 3D3V settings:
 # - Dynamic 3D3V velocity block sparsity (sparse = true)
 # - Decoupled spatial/velocity polynomial orders (P = 4, Pv = 2)
 # - Mixed-precision kinetic/field representation (FT = Float32, FTF = Float64)
@@ -56,7 +56,7 @@ converging ambipolar refilling flow, and central diamagnetic magnetic field enha
         # Rarefaction wave / Mach cone shoulder compression
         r_wave = r_cavity + 0.35 * x
         wave_env = exp(-((r_perp - r_wave) / 0.58)^2) * (1.0 - exp(-x / 1.4))
-        n_val += 0.10 * wave_env
+        n_val += 0.1 * wave_env
         n_val = max(n_val, 1.0e-3)
 
         # Converging ambipolar inflow toward wake axis
@@ -192,8 +192,8 @@ function _populate_lunar_wake_3d!(
             m2 = clamp(uc * uc + T_d, abs(uc) * dv_d + FT(0.08) * dv_d * dv_d, FT(0.92) * dv_d * dv_d)
             inv_2dv2 = one(FT) / (FT(2) * dv_d * dv_d)
             p_minus = (m2 - dv_d * uc) * inv_2dv2
-            p_plus  = (m2 + dv_d * uc) * inv_2dv2
-            p_zero  = one(FT) - m2 / (dv_d * dv_d)
+            p_plus = (m2 + dv_d * uc) * inv_2dv2
+            p_zero = one(FT) - m2 / (dv_d * dv_d)
             inv_half_dv = FT(2) / dv_d
             inv_dv = one(FT) / dv_d
             g[1, 2] = p_minus * inv_half_dv
@@ -264,7 +264,7 @@ end
                         warm_start=true, f_thresh=5.0e-4)
 
 Configure a 3D3V simulation of solar wind plasma flowing past an unmagnetized, absorbing
-spherical Moon-like obstacle using the Phase 17 memory-reduction stack (`FT = Float32`,
+spherical Moon-like obstacle using the memory-reduced 3D3V configuration (`FT = Float32`,
 `FTF = Float64`, `P = 4`, `Pv = 2`, `:lowstorage_rk2`, and dynamic 3D3V block sparsity).
 
 Returns `(sim, moon, bcs)`.
@@ -451,7 +451,7 @@ end
     run_lunar_wake_3d(; n_steps=10, dt=0.005, vtk_interval=10, output_dir="output_lunar_wake_3d",
                       relaxed=false, verbose=true, kwargs...)
 
-Execute the 3D3V lunar wake benchmark using the Phase 17 memory-reduced hybrid solver
+Execute the 3D3V lunar wake benchmark using the memory-reduced hybrid solver
 (`FT = Float32`, `FTF = Float64`, `P = 4`, `Pv = 2`, `:lowstorage_rk2`, `sparse = true`)
 and export VTK field snapshots.
 """
@@ -530,12 +530,18 @@ function run_lunar_wake_3d(;
 
     if verbose
         @printf("3D3V Lunar Wake completed (%d steps):\n", n_steps)
-        @printf("  Grid: %dx%dx%d spatial, Nv=%s, P=(%d,%d), active blocks: %d (%.1f%%)\n",
-            Nx, Ny, Nz, string(Nv), size(sim.pool.f, 4), size(sim.pool.f, 1), sim.mgr.n_active, act_ratio)
-        @printf("  Memory footprint: %.2f MiB | Setup: %.2fs | Stepping: %.2fs (%.1f ms/step)\n",
-            mem_mib, t_setup, t_step, 1000.0 * t_step / max(1, n_steps))
-        @printf("  Peak wake magnetic field |B|_max: %.3f (compression ratio |B|_max/B_0 = %.2f)\n",
-            B_max, B_max / 0.5)
+        @printf(
+            "  Grid: %dx%dx%d spatial, Nv=%s, P=(%d,%d), active blocks: %d (%.1f%%)\n",
+            Nx, Ny, Nz, string(Nv), size(sim.pool.f, 4), size(sim.pool.f, 1), sim.mgr.n_active, act_ratio
+        )
+        @printf(
+            "  Memory footprint: %.2f MiB | Setup: %.2fs | Stepping: %.2fs (%.1f ms/step)\n",
+            mem_mib, t_setup, t_step, 1000.0 * t_step / max(1, n_steps)
+        )
+        @printf(
+            "  Peak wake magnetic field |B|_max: %.3f (compression ratio |B|_max/B_0 = %.2f)\n",
+            B_max, B_max / 0.5
+        )
     end
 
     return (
@@ -550,7 +556,7 @@ function run_lunar_wake_3d(;
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__
-    println("Running 3D3V Lunar Wake Benchmark (Phase 17 memory-reduced configuration)...")
+    println("Running 3D3V Lunar Wake Benchmark (memory-reduced configuration)...")
     res = run_lunar_wake_3d(n_steps = example_steps(10), vtk_interval = 10)
     println("Completed! Generated $(length(res.vtk_files)) VTK snapshot(s).")
 end

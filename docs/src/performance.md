@@ -30,7 +30,7 @@ For high-dimensional kinetic simulations, device global memory (DRAM / HBM) capa
 SSP-RK3:
   Memory: f (state) + f0 (stage base) + rhs (stage register) = 3 registers
   Stages 2 and 3 write the fused update into rhs and copy back, because the
-  update reads neighbour nodes of its source and cannot run in place (M64).
+  update reads neighbour nodes of its source and cannot run in place.
 
 Low-storage SSP-RK2:
   Memory: f (state) + f0 (stage base) = 2 registers (rhs = 0 bytes)
@@ -83,19 +83,19 @@ and ignored the step-size difference.
 
 For sparse kinetic distributions (such as solar wind foreshocks, electron beams, lunar wakes, and magnetic reconnection exhausts), dense velocity grids waste $>90\%$ of memory on near-zero tail regions ($f < 10^{-7}$), and uniform $P^6$ 3D3V blocks require $4{,}096$ DOFs per block at $P = 4$.
 
-`LingXiaoDG.jl` combines four orthogonal memory-reduction layers (`test/test_3d3v_memory_phase17.jl`):
+`LingXiaoDG.jl` combines four orthogonal memory-reduction layers (`test/test_3d3v_memory.jl`):
 
-1. **Boundary-Only Ghost Buffers & Signed Neighbor Table (`M88`):**
+1. **Boundary-Only Ghost Buffers & Signed Neighbor Table:**
    - `f_bc_{x,y,z}_{left,right}` is allocated only for boundary blocks (`0` length on periodic axes without MPI exchange; `Ny * Nz * nvx * nvy * nvz` on non-periodic `x` faces, a $32\times$ reduction at $N = 32$).
    - `pool.neighbors` uses a signed convention: `nb > 0` for active interior block `nb`, `nb == 0` for an inactive/vacuum neighbor (`zero(FT)`), and `nb < 0` for boundary/MPI ghost slot `k = -nb`.
 2. **Mixed-Precision Phase Space (`FT = Float32, FTF = Float64`):**
    - Stores distribution registers (`pool.f`, `pool.f0`, `pool.f_bc_*`) in `Float32` while keeping electromagnetic fields (`Bx, By, Bz, Ex, Ey, Ez, psi`) and moment reductions (`n, ux, uy, uz`) in `Float64`.
-3. **1D3V / 2D3V / 3D3V Block-Sparse Velocity Grids (`sparse = true`, `M89`):**
+3. **1D3V / 2D3V / 3D3V Block-Sparse Velocity Grids (`sparse = true`):**
    - Supported via `create_sparse_grid_1d3v`, `create_sparse_grid_2d3v`, `create_sparse_grid_3d3v`, or `Simulation(...; sparse = true)` (static seeded active-block layout on `step!`).
    - Experimental (`exp`) standalone helpers in `LingXiaoDG.BlockSparse` (not called automatically by `step!`):
      - `LingXiaoDG.BlockSparse.activate_halo_blocks!`: spawns adjacent blocks across both velocity faces (`±vx, ±vy, ±vz`) and spatial faces (`±x, ±y, ±z`, 10 faces in 2D3V and 12 faces in 3D3V) when face traces exceed $f_{\text{spawn}}$.
      - `LingXiaoDG.BlockSparse.prune_empty_blocks!`: reclaims blocks whose peak falls below $f_{\text{prune}}$ and compacts active blocks in lexicographic `(ix, iy, iz, ivx, ivy, ivz)` order.
-4. **Decoupled 3D3V Nodal GLL Velocity Degree (`Pv`, `M93`):**
+4. **Decoupled 3D3V Nodal GLL Velocity Degree (`Pv`):**
    - In 3D3V, `Simulation(...; P = 4, Pv = 3, sparse = true)` decouples the velocity GLL node count $P_v \in \{2, 3, 4\}$ from the spatial GLL node count $P_x = P$, storing `pool.f` with shape `(Pv, Pv, Pv, Px, Px, Px, max_blocks)`.
    - Reduces per-block storage by $(4/3)^3 \approx 2.37\times$ at $P_v = 3$ ($1{,}728$ DOFs/block) and $(4/2)^3 = 8.0\times$ at $P_v = 2$ ($512$ DOFs/block, matching Gkeyll's $p_v = 1$ velocity order).
 
@@ -105,13 +105,13 @@ For a $32^3$ spatial $\times$ $8^3$ velocity block grid ($16{,}777{,}216$ total 
 
 | Configuration | Precision & Stepper | Active Ratio | Total Memory (GiB) | Compression vs Baseline | Fits in 32 GB RAM / 12 GB GPU? |
 | :--- | :--- | ---: | ---: | ---: | :---: |
-| **0. Pre-Phase-17 Baseline (`f, f0, rhs` + 6D `f_bc_*`)** | `Float64`, `:ssprk3` | $100\%$ | **$2{,}305.12\text{ GiB}$** | $1.0\times$ | No / No |
-| **1. M88 Structural Fix Only (compact face `f_bc_*`)** | `Float32`, `:lowstorage_rk2` | $100\%$ | **$525.12\text{ GiB}$** | $4.4\times$ | No / No |
-| **2. M88 + M89 Block-Sparse `(Px=4, Pv=4)`** | `Float32`, `:lowstorage_rk2` | $8\%$ / $4\%$ | **$44.14\text{ GiB}$ / $22.07\text{ GiB}$** | $52.2\times$ / $104.4\times$ | At $4\%$ / No |
-| **3. M88 + M89 + Decoupled `(Px=4, Pv=3)`** | `Float32`, `:lowstorage_rk2` | $8\%$ / $4\%$ | **$18.67\text{ GiB}$ / $9.34\text{ GiB}$** | **$123.5\times$ / $246.9\times$** | **Yes / Yes (at $4\%$)** |
-| **4. M88 + M89 + Decoupled `(Px=4, Pv=2)`** | `Float32`, `:lowstorage_rk2` | $8\%$ / $4\%$ | **$5.59\text{ GiB}$ / $2.80\text{ GiB}$** | **$412.2\times$ / $824.4\times$** | **Yes / Yes** |
+| **0. Dense Uncompressed Baseline (`f, f0, rhs` + 6D `f_bc_*`)** | `Float64`, `:ssprk3` | $100\%$ | **$2{,}305.12\text{ GiB}$** | $1.0\times$ | No / No |
+| **1. Compact Boundary Buffers + Mixed Precision + RK2** | `Float32`, `:lowstorage_rk2` | $100\%$ | **$525.12\text{ GiB}$** | $4.4\times$ | No / No |
+| **2. + Block-Sparse `(Px=4, Pv=4)`** | `Float32`, `:lowstorage_rk2` | $8\%$ / $4\%$ | **$44.14\text{ GiB}$ / $22.07\text{ GiB}$** | $52.2\times$ / $104.4\times$ | At $4\%$ / No |
+| **3. + Decoupled `(Px=4, Pv=3)`** | `Float32`, `:lowstorage_rk2` | $8\%$ / $4\%$ | **$18.67\text{ GiB}$ / $9.34\text{ GiB}$** | **$123.5\times$ / $246.9\times$** | **Yes / Yes (at $4\%$)** |
+| **4. + Decoupled `(Px=4, Pv=2)`** | `Float32`, `:lowstorage_rk2` | $8\%$ / $4\%$ | **$5.59\text{ GiB}$ / $2.80\text{ GiB}$** | **$412.2\times$ / $824.4\times$** | **Yes / Yes** |
 
-### 3.2 Measured 3D3V Accuracy & Throughput (`M92` Benchmark Suite)
+### 3.2 Measured 3D3V Accuracy & Throughput
 
 Measured on a coupled 3D3V Circularly Polarized Alfvén Wave ($N_x=4, N_y=2, N_z=2, N_v=8^3$, 15 steps, $15.6\%$ active blocks [$1{,}280 / 8{,}192$ blocks], `:lowstorage_rk2`, `Float32` phase space / `Float64` fields) and a 3D3V Lunar Wake obstacle flow ($N_x=N_y=N_z=4, N_v=8^3$, 10 steps, $18.8\%$ active blocks [$6{,}144 / 32{,}768$ blocks]):
 
@@ -124,7 +124,7 @@ Measured on a coupled 3D3V Circularly Polarized Alfvén Wave ($N_x=4, N_y=2, N_z
 
 ### 3.3 Numerical & Physical Trade-Offs and Configuration Guidelines
 
-While **compact boundary buffers (`M88`)** have **zero numerical or physical cost** (bitwise identical to full-volume buffers), the other three levers introduce specific, tunable trade-offs:
+While **compact boundary buffers** have **zero numerical or physical cost** (bitwise identical to full-volume buffers), the other three levers introduce specific, tunable trade-offs:
 
 1. **Mixed Precision (`FT = Float32, FTF = Float64`):**
    - **Trade-off:** Single-precision distribution storage sets a machine-epsilon floor of $\epsilon_{\text{f32}} \approx 1.19 \times 10^{-7}$, raising long-time periodic mass drift from $\sim 10^{-14}$ to $\sim 10^{-6}\text{--}10^{-5}$.
@@ -138,7 +138,7 @@ While **compact boundary buffers (`M88`)** have **zero numerical or physical cos
 
 | Physics Regime / Goal | Recommended Configuration | Memory at $32^3 \times 8^3$ | Rationale |
 | :--- | :--- | :--- | :--- |
-| **Linear dispersion, Landau damping, cyclotron resonances, fine velocity filamentation** | `P = 4, Pv = 4, sparse = true` (`Float64` or `Float32`) | $22\text{--}44\text{ GiB}$ (`Float32`) | Preserves full 4th-order ($p_v = 3$) velocity accuracy and degree-5 GLL quadrature while still achieving $50\times\text{--}100\times$ compression from `M88` + 3D3V block sparsity. |
+| **Linear dispersion, Landau damping, cyclotron resonances, fine velocity filamentation** | `P = 4, Pv = 4, sparse = true` (`Float64` or `Float32`) | $22\text{--}44\text{ GiB}$ (`Float32`) | Preserves full 4th-order ($p_v = 3$) velocity accuracy and degree-5 GLL quadrature while still achieving $50\times\text{--}100\times$ compression from compact boundary buffers and 3D3V block sparsity. |
 | **3D global magnetosphere, lunar wake, or bow shock on a workstation (balanced fidelity)** | `P = 4, Pv = 3, sparse = true, FT = Float32` | **$9.3\text{--}18.7\text{ GiB}$** | Retains quadratic ($p_v = 2$, Simpson-rule exactness) velocity profiles per block; captures magnetic field and wake profiles to $< 0.1\%\text{--}3\%$ at $12\times$ faster stepping. |
 | **Fast 3D exploratory runs or single 12 GB GPU memory budget** | `P = 4, Pv = 2, sparse = true, FT = Float32` (with $v_{\text{th}} \ge \Delta v$) | **$2.8\text{--}5.6\text{ GiB}$** | $412\times\text{--}824\times$ memory reduction and $32\times$ speedup; best when the thermal core spans $\ge 2$ velocity blocks per axis so linear ($p_v = 1$) elements resolve the core. |
 
@@ -167,13 +167,13 @@ The benchmark suite (`SUITE`) measures:
 
 ## 5. Allocation-Free Hot Path
 
-Before M43, every stage of every stepper created fresh field-sized temporaries with
-`copy`/`similar` (`Bx0`, `By0`, `Bz0`, `psi0`, the Faraday/GLM derivative scratch, the Ohm
-gradients and the `B_tot` arrays). On a $4\times4\times(4,4,4)$ 2D3V grid that cost
-**~820 KiB per `step!`** and became the dominant per-step memory traffic once the kernels
-themselves were allocation-free.
+Without workspace pre-allocation (`work = nothing`), every stage of a stepper would allocate
+field-sized temporaries (`Bx0`, `By0`, `Bz0`, `psi0`, Faraday/GLM derivative scratch, Ohm
+gradients, and `B_tot` arrays) — roughly **~820 KiB per `step!`** on a $4\times4\times(4,4,4)$
+2D3V grid.
 
-`Simulation` now owns a `StepWorkspace` (`src/core/Workspace.jl`):
+`Simulation` owns a persistent `StepWorkspace` (`src/core/Workspace.jl`) that eliminates those
+per-step allocations:
 
 ```julia
 mutable struct StepWorkspace{FT, A, F}
@@ -214,8 +214,8 @@ across 1D, 2D, and 3D (single-threaded and multi-threaded).
 
 ### 5.1 Grid- and degree-independence (strict `0` B gate)
 
-Since Phase 20 eliminated KernelAbstractions host launch overhead, dynamic runtime `Val(...)`
-dispatch, and `Threads.@threads` closure allocations on the CPU hot path (using `Polyester.@batch`,
+Because the CPU hot path avoids KernelAbstractions host launch overhead, dynamic runtime `Val(...)`
+dispatch, and `Threads.@threads` closure allocations (using `Polyester.@batch`,
 `FastBroadcast.@..`, static `P` / closure branch trees, and pre-allocated workspaces across steppers,
 Poisson solvers, multi-species, diagnostics, collisions, CFL alleviation, IMEX, and curvilinear metrics),
 every configuration in `test/test_alloc_scaling.jl` and `test/test_allocations.jl` measures **0 bytes**
@@ -324,7 +324,7 @@ redirects the work from scheduling to data movement:
 strided face planes out of the 7-D `f` array, while unpacking writes into contiguous ghost
 buffers. MPI itself is only 27–31 %.
 
-This settles the M52c direction: the lever is the gather, not the schedule. In order of expected
+The dominant optimization lever is therefore the gather rather than the schedule. In order of expected
 value: store (or maintain) the face values contiguously so pack becomes a `copyto!`; drop host
 staging on device runs; and only then consider exchanging fewer values. At NX = 4 the pack alone
 costs 4 × 7.3 ms ≈ 29 ms per step, i.e. ~10 % of a 279 ms step.
@@ -421,21 +421,21 @@ of 1024. It is now `(P, P, P, P)` with a loop over `y`, like the 3D kernel.
 Device and CPU agree for the stage update, moments and limiter in 1D/2D/3D at `P = 3,4,5`; the worst
 relative error is 1.6e-14.
 
-### 7.1 Coupled `step!` on the device (M72)
+### 7.1 Coupled `step!` on the device
 
-A full hybrid `step!` now runs on `CuArray`s, with scalar indexing disallowed:
+A full hybrid `step!` runs on `CuArray`s with scalar indexing disallowed:
 - the SBP-SAT derivatives and the generalized Ohm's law (isothermal and `:pe` closures) have
   device kernels in `src/fields/FieldKernels.jl`, written with the host loops' expressions in the same
   order. On the KA CPU backend they match the host loops **bitwise** (`test/test_cpu_kernels.jl`);
-- the device moment reduction is now barrier-free: one work-item per spatial node and block sums
-  its `P³` velocity nodes. The old kernel let one work-item in `P³` do that sum while the rest
-  idled, which was 60 % of the GPU step; the new one is 15× faster.
+- the device moment reduction is barrier-free: one work-item per spatial node and block sums
+  its `P³` velocity nodes (15× faster than a barrier-synchronized threadblock reduction where only one
+  lane in `P³` accumulated the sum).
 
 After 3–5 coupled steps, device and CPU agree to ≤ 3e-14 relative in `f`, `B`, `E` and `n`, in
 1D/2D/3D, for both steppers, with `Te = 0` and `Te = 0.5`. `test_gpu_backend.jl` checks this
 whenever a device is present.
 
-`benchmark/gpu_kernels.jl`, coupled `step!`, `P = 4`, three runs:
+`benchmark/gpu_kernels.jl`, coupled `step!` (unfused field stages), `P = 4`, three runs:
 
 | | native CPU (1 thread) | RTX 5070 | speedup |
 | :--- | ---: | ---: | ---: |
@@ -446,11 +446,9 @@ whenever a device is present.
 
 The device times vary by about 30 % between runs; the card is shared with the WSL desktop.
 
-### 7.2 Fused Faraday subcycle (M72b)
+### 7.2 Fused Faraday subcycle
 
-The table above was launch-bound: each SSP-RK3 Faraday stage issued separate derivative passes and
-broadcasts, about 570 launches per 3D step. On the device, a stage is now three kernels
-(`FieldKernels.subcycle_device!`):
+Unfused SSP-RK3 Faraday stages are launch-bound (~570 launches per 3D step from separate derivative passes and broadcasts). On the device, `FieldKernels.subcycle_device!` fuses each stage into three kernels:
 1. Ohm's law with the B and n derivatives evaluated in-kernel;
 2. the Faraday–GLM right-hand side;
 3. the SSP-RK3 combination for all fields.
@@ -458,14 +456,14 @@ broadcasts, about 570 launches per 3D step. On the device, a stage is now three 
 The right-hand side cannot fuse into the update, because it reads neighbouring nodes the update
 overwrites. On the KA CPU backend a full subcycle reproduces the host subcycler bitwise.
 
-| coupled `step!`, `P = 4`, RTX 5070 | before | fused | vs native CPU (1 thread) |
+| coupled `step!`, `P = 4`, RTX 5070 | unfused | fused | vs native CPU (1 thread) |
 | :--- | ---: | ---: | ---: |
 | launches per 3D3V step | 569 | 131 | |
 | 2D3V `:ssprk3`, 4.2 M DOF | 15.8–19.2 ms | 11.5–12.1 ms | 11× |
 | 3D3V `:ssprk3`, 7.1 M DOF | 21.8–28.0 ms | 15.9–17.4 ms | 14–15× |
 | 3D3V `:lowstorage_rk2`, 7.1 M DOF | 15.7–20.2 ms | 10.7–11.0 ms | 15× |
 
-### 7.3 Domain boundaries and obstacles on the device (M72c)
+### 7.3 Domain boundaries and obstacles on the device
 
 The 1D/2D/3D domain boundaries (inflow, outflow, conducting wall, and the 1D reflecting wall) and the
 immersed obstacles (sphere, cylinder, ellipsoid; absorbing particles; conducting or dielectric
@@ -482,59 +480,51 @@ fields) have device kernels.
     to ≤ 2e-14;
   - `test_gpu_backend.jl` checks a 2D inflow/outflow box with a sphere, and a 3D box with
     inflow/outflow/wall faces and an ellipsoid;
-  - the obstacle keywords of the hybrid and 3D multi-species steppers now accept any
-    `AbstractObstacle`; they previously accepted only `SphericalObstacle`.
+  - the obstacle keywords of the hybrid and 3D multi-species steppers accept any `AbstractObstacle`.
 
-### 7.4 Remaining steppers and closures (M73)
+### 7.4 Remaining steppers and closures
 
-| Path | Device status | Agreement with CPU (RTX 5070) |
+| Path | Device implementation | Agreement with CPU (RTX 5070) |
 | :--- | :--- | :--- |
-| LTS hybrid (1D, 2D) | worked unchanged | ≤ 9e-16 after 3 steps |
-| Boris–Strang (1D, 2D) | worked unchanged | ≤ 2e-15 |
-| Dougherty collisions (1D, 2D, 3D) | worked unchanged | ≤ 6e-16 |
-| `:cgl` closure (1D, 2D, 3D) | ported (`foreach_node!`) | ≤ 1.4e-14 incl. `Pe_par`, `Pe_perp` |
-| `:inertial` closure (1D, 2D, 3D) | ported (`foreach_node!`) | ≤ 8.1e-14 |
-| IMEX ARS(2,2,2) hybrid (1D, 2D) | ported, new implicit solver | ≤ 1.2e-14 at `dt = 1e-3` |
+| LTS hybrid (1D, 2D) | KA Vlasov + field kernels | ≤ 9e-16 after 3 steps |
+| Boris–Strang (1D, 2D) | KA kernels | ≤ 2e-15 |
+| Dougherty collisions (1D, 2D, 3D) | KA kernels | ≤ 6e-16 |
+| `:cgl` closure (1D, 2D, 3D) | `foreach_node!` | ≤ 1.4e-14 incl. `Pe_par`, `Pe_perp` |
+| `:inertial` closure (1D, 2D, 3D) | `foreach_node!` | ≤ 8.1e-14 |
+| IMEX ARS(2,2,2) hybrid (1D, 2D) | per-block GE + Jacobi sweeps | ≤ 1.2e-14 at `dt = 1e-3` |
 
-`FieldKernels.foreach_node!(f, A)` runs an unchanged point-wise loop body once per index, on the
-device or as the original loop on the host. The closure and IMEX explicit loops use it.
+`FieldKernels.foreach_node!(f, A)` runs a point-wise loop body once per index on the device or as a
+plain nested loop on the host; the closure and IMEX explicit loops use it.
 
-**The IMEX implicit velocity stage** needs a different algorithm on the device. On the host each
-spatial node's `P³ × P³` system is factorised with LAPACK, and the velocity blocks are coupled by
-Gauss–Seidel sweeps. On the device, each (spatial node, block) work-item instead factorises its
-system in private memory with unpivoted Gaussian elimination, and the block coupling is iterated
-Jacobi-style.
+**The IMEX implicit velocity stage** uses distinct algorithms on host and device. On the host each
+spatial node's `P³ × P³` system is factorised with LAPACK (`P²` spatial nodes per 2D block), and the
+velocity blocks are coupled by Gauss–Seidel-preconditioned GMRES (or plain Gauss–Seidel sweeps). On
+the device, each (spatial node, block) work-item factorises its system in private memory with
+unpivoted Gaussian elimination (`64 × 64` private matrix, supporting `P ≤ 4`; `P = 5` throws
+`ArgumentError` on device arrays), and the block coupling is iterated Jacobi-style.
 
-Both paths now iterate until a sweep changes the solution by less than `sweep_tol = 1e-14` relative
-to `max |f*|`, up to `n_sweeps = 30` (M74). Until M74 the host default was a fixed 3 Gauss–Seidel
-sweeps, which was not converged at larger stage steps. Measured against a fully converged solve:
+When iterating sweeps directly, both host Gauss–Seidel and device Jacobi iterate until a sweep changes
+the solution by less than `sweep_tol = 1e-14` relative to `max |f*|`, up to `n_sweeps = 30`. Measured
+against a fully converged solve (comparing fixed 3-sweep truncation against `n_sweeps = 30`):
 
-| stage step `c_dt` | host, old default (3 sweeps) | host, new default | device |
+| stage step `c_dt` | host, 3 Gauss–Seidel sweeps | host, converged (`sweep_tol = 1e-14`) | device (`sweep_tol = 1e-14`) |
 | :--- | ---: | ---: | ---: |
 | 1e-3 | 2e-12 | 0 | 2e-15 |
 | 2e-2 | 3e-6 | 2e-16 | 2e-15 |
 | 1e-1 | 2e-4 | 5e-16 | 3e-15 |
 | 3e-1 | 7e-3 | 3e-15 | — |
 
-The new host default costs 1.0–1.8× the old one per implicit stage (the LU factorisations, which are
-unchanged, dominate). Host and device now reach the same solution under default settings;
-`test_gpu_backend.jl` checks a full IMEX step at `dt = 0.02`, where the old default differed by
-2e-8. IMEX results at large stage steps change by the old default's iteration error. The
-device solver holds the local system in a 64 × 64 private matrix, so it supports `P ≤ 4`; `P = 5`
-raises an `ArgumentError` on device arrays.
+Converging to `sweep_tol = 1e-14` costs 1.0–1.8× a fixed 3-sweep pass per implicit stage because the
+block LU factorisations dominate. `test_gpu_backend.jl` verifies a full IMEX step at `dt = 0.02`
+between host and device.
 
-While porting, a host bug turned up: the 2D implicit stage sized its LU cache for 16 spatial nodes
-per block, which is correct only at `P = 4`. At `P = 5` a 2D IMEX step failed with a `BoundsError`.
-It is now sized `P²`.
+**Krylov solver for the host implicit stage.** The table above stops at `c_dt = 0.3`. IMEX is
+designed for stiff cyclotron steps (`Ω Δt ≳ 10`, stage step `c_dt · Ω ≈ 3`), where plain block
+Gauss–Seidel barely converges: gyration couples the velocity blocks in closed loops, so at large
+stage steps each sweep removes only a small fraction of the error (and Jacobi-preconditioned GMRES or
+BiCGStab likewise scale linearly in iterations with `c_dt`).
 
-**Krylov solver for the host implicit stage (M75).** The M74 table stops at `c_dt = 0.3`, which
-hides the problem. IMEX exists for large steps, `Ω Δt ≳ 10`, so the stage step is `c_dt · Ω ≈ 3`.
-In that regime block Gauss–Seidel barely converges. Gyration couples the velocity blocks in closed
-loops, and with a large stage almost all of a block's content passes on to the next block around
-the loop, so each sweep removes only a small part of the error. Jacobi block-preconditioned
-GMRES and BiCGStab did no better: their iteration counts also grow linearly with `c_dt`.
-
-The host default is now GMRES from [Krylov.jl](https://github.com/JuliaSmoothOptimizers/Krylov.jl),
+The host default is therefore GMRES from [Krylov.jl](https://github.com/JuliaSmoothOptimizers/Krylov.jl),
 preconditioned by one block Gauss–Seidel sweep and solved one spatial node at a time. The nodes are
 independent, so the Krylov vectors hold only one node's velocity space (`P³ × blocks`), and each
 node takes only the iterations it needs. Measured on a 2D case with 3 × 2 elements, 4³ velocity
@@ -551,24 +541,23 @@ blocks, `P = 4`, against a fully converged reference:
 In 1D with 8³ velocity blocks, 30 Gauss–Seidel sweeps leave errors of 5e-4 at `c_dt = 1` and 2e-1
 at `c_dt = 10`. At large `c_dt` the sweep-change test also stalls at a round-off floor near 1e-13,
 so plain Gauss–Seidel cannot report convergence there. GMRES stops on its residual instead.
-`solver = :gauss_seidel` keeps the old iteration. Both solvers now warn once per session when they
-stop before reaching their tolerance; before M75, an unconverged stage returned silently.
+`solver = :gauss_seidel` selects plain Gauss–Seidel iteration. Both solvers warn once per session
+when they stop before reaching their tolerance.
 
 A sparse direct LU of each node's velocity system (SuiteSparse) is exact in one solve at any
 `c_dt`, but it does not scale: 27 ms per node at 4³ blocks, 0.73 s and 171 MB of fill at 8³, and
 8.6 s and about 1 GB at 12³.
 
-The device solver is unchanged (Jacobi block sweeps, `n_sweeps = 30`). It is accurate only for
-`c_dt · Ω ≲ 0.3`, and now warns when it stops early.
+The device solver uses Jacobi block sweeps (`n_sweeps = 30`), which is accurate for
+`c_dt · Ω ≲ 0.3` and warns when it stops early.
 
-**Coulomb collisions with device pools (M74).** The cross-species Coulomb operator is a host loop:
+**Coulomb collisions with device pools.** The cross-species Coulomb operator is a host loop:
 its conservative projection solves a 4 × 4 Gram system per spatial node and species set. With device
 pools, the species distributions are copied once per evaluation into persistent host buffers in the
-`CoulombWorkspace`, the operator runs on the host, and the result is copied back. Before M74 the
-operator indexed the device arrays directly and failed. With device pools it agrees with the
-host-array run to ≤ 2e-14 after three collision steps (`test_gpu_backend.jl`). It does not *run* on
+`CoulombWorkspace`, the operator runs on the host, and the result is copied back, agreeing with the
+host-array run to ≤ 2e-14 after three collision steps (`test_gpu_backend.jl`). It does not execute on
 the device; the transfer costs a host round trip of the distribution per evaluation. The
-multi-species 1D/2D steps have not been tried on the device.
+multi-species 1D/2D steps have not been tested on the device.
 
 ---
 
@@ -578,7 +567,7 @@ multi-species 1D/2D steps have not been tried on the device.
 | :--- | :--- | :--- |
 | CPU (`KernelAbstractions.CPU`) | Fully supported and tested | All tests run here; PoCL backend of KernelAbstractions 0.10 |
 | CUDA | **Partial — kernel execution on a device is blocked upstream** | `ext/LingXiaoDGCUDAExt.jl` provides device workspace allocation, pinned host staging, synchronous copies and device identification only. Full device runs are blocked because `CUDACore` requires `KernelAbstractions = "0.9.38"` while the kernels are written against the 0.10 macro semantics |
-| AMDGPU / Metal / oneAPI | KernelAbstractions-generic, not tested in CI | No package-specific extension is shipped; the stubs and their weak dependencies were removed in M42 |
+| AMDGPU / Metal / oneAPI | KernelAbstractions-generic, not tested in CI | No package-specific extension is shipped; pass the vendor backend directly |
 
 This table is a copy of [Support Matrix](support_matrix.md) §2, which is the source of truth.
 

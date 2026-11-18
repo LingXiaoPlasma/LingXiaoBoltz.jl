@@ -464,7 +464,7 @@ end
 end
 
 # Velocity multi-rate step shared by `lts_vlasov_step_{1d,2d}!` and the LTS hybrid
-# steps (rewritten in Phase 14, M68).  The tail takes two Heun steps of h = dt/2, the
+# steps.  The tail takes two Heun steps of h = dt/2, the
 # core one Heun step of dt, and each sees the other at the right time:
 #
 #   * the core takes its Heun predictor `fc = fⁿ + dt L(fⁿ)` first; the tail stages then

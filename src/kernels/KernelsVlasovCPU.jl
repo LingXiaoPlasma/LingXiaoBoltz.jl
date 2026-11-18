@@ -2,7 +2,7 @@ module KernelsVlasovCPU
 
 # ==============================================================================
 # Native CPU paths for the 1D3V, 2D3V and 3D3V fused Vlasov stage updates, moment
-# reductions and (1D3V, 3D3V) positivity limiters (Phase 14, M70 / M70b / M70c).
+# reductions and (1D3V, 3D3V) positivity limiters.
 #
 # The KernelAbstractions kernels are written for GPUs: one work-item per node, a
 # `@localmem` tile and `@synchronize` barriers.  On the CPU backend that pattern
@@ -310,7 +310,7 @@ const _SCRATCH = IdDict{Type, Vector}()
 const _SCRATCH_LOCK = ReentrantLock()
 function _moment_scratch(::Type{FT}, len::Int) where {FT}
     lock(_SCRATCH_LOCK)
-    try
+    return try
         if FT === Float64
             length(_SCRATCH_F64) < len && resize!(_SCRATCH_F64, len)
             return _SCRATCH_F64
@@ -328,7 +328,7 @@ function _moment_scratch(::Type{FT}, len::Int) where {FT}
 end
 
 # ------------------------------------------------------------------------------
-# 3D3V (M70b).  Same structure as 2D: threads over blocks, rows of the contiguous
+# 3D3V.  Same structure as 2D: threads over blocks, rows of the contiguous
 # velocity index β as `SVector{P}`, each lane doing the KA kernel's operations in its
 # order, so the result is bitwise identical to `vlasov_dg_stage_update_3d!`'s kernel.
 # ------------------------------------------------------------------------------
@@ -611,7 +611,7 @@ end
 end
 
 # ------------------------------------------------------------------------------
-# 1D3V (M70c).  Same structure: threads over blocks, rows of β as `SVector{P}`, each
+# 1D3V.  Same structure: threads over blocks, rows of β as `SVector{P}`, each
 # lane doing the KA kernel's operations in its order (bitwise identical).  In 1D the
 # magnetic field has a constant `grid.Bx` and evolved `By`, `Bz`.
 # ------------------------------------------------------------------------------

@@ -210,7 +210,7 @@ using LingXiaoDG
         include("test_temporal_convergence.jl")
     end
 
-    @testset "Physics Decks (Phase 16)" begin
+    @testset "Physics Decks" begin
         include("test_physics.jl")
     end
 
@@ -218,8 +218,8 @@ using LingXiaoDG
         include("test_farley_buneman.jl")
     end
 
-    @testset "Phase 17: 3D3V Memory Architecture & Block Sparsity" begin
-        include("test_3d3v_memory_phase17.jl")
+    @testset "3D3V Memory Architecture & Block Sparsity" begin
+        include("test_3d3v_memory.jl")
     end
 
     @testset "Documentation Integrity" begin

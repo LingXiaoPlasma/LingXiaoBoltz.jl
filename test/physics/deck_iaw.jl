@@ -1,5 +1,5 @@
 # ==============================================================================
-# `iaw` deck — unmagnetised ion acoustic wave (Phase 16, Milestone 81).
+# `iaw` deck — unmagnetised ion acoustic wave.
 #
 # Physics: a single sinusoidal ion density perturbation in a uniform, unmagnetised
 # (B₀ = 0), Maxwellian proton plasma. The only restoring force is the electron

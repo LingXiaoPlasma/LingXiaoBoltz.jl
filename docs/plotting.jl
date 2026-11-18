@@ -370,7 +370,7 @@ function plot_lunar_wake_3d(fields_vtr::String, output_png::String; R_moon::Real
         fig[1, 3], title = "(b) Equatorial Cut (z = 0): Diamagnetic |B| / B_0 & IMF Lines",
         xlabel = "x / d_i", ylabel = "y / d_i", aspect = DataAspect(), titlesize = 15
     )
-    hm2 = heatmap!(ax2, x, y, B_norm_eq, colormap = :plasma, colorrange = (0.90, max(1.22, maximum(B_norm_eq))))
+    hm2 = heatmap!(ax2, x, y, B_norm_eq, colormap = :plasma, colorrange = (0.9, max(1.22, maximum(B_norm_eq))))
     streamlines!(ax2, str_B; color = RGBAf(1, 1, 1, 0.72), linewidth = 1.15, with_arrows = true)
     poly!(ax2, Point2f.(zip(xc, yc)), color = (:black, 0.35))
     lines!(ax2, xc, yc, color = :white, linestyle = :dot, linewidth = 1.8)
@@ -395,8 +395,8 @@ function plot_lunar_wake_3d(fields_vtr::String, output_png::String; R_moon::Real
 
     # Panel (d): Transverse Cross-Wake Profiles n(y) & Ambipolar Inflow u_y(y)
     ix_near = argmin(abs.(x .- 1.8))
-    ix_mid  = argmin(abs.(x .- 4.0))
-    ix_far  = argmin(abs.(x .- 6.5))
+    ix_mid = argmin(abs.(x .- 4.0))
+    ix_far = argmin(abs.(x .- 6.5))
 
     ax4 = Axis(
         fig[2, 3:4], title = "(d) Transverse Cross-Wake Profiles (z = 0) Across Cavity Flanks",
@@ -860,7 +860,7 @@ function plot_magnetosphere_2d(data, output_png::String; R_obstacle::Real = 1.0)
 end
 
 # ==============================================================================
-# Phase 13 capability figures: degree cost, CGL mirror force, Coulomb
+# Capability guide figures: degree cost, CGL mirror force, Coulomb
 # relaxation, multi-species velocities, curvilinear GCL.
 #
 # These take *data* rather than a simulation object: the producing script returns a
@@ -884,23 +884,33 @@ function plot_degree_sweep(results, output_png::String)
     fig = Figure(size = (900, 340))
     Label(fig[0, :], "Degree sweep at fixed grid: what P costs", fontsize = 15, font = :bold)
 
-    ax1 = Axis(fig[1, 1]; xlabel = "nodes per dimension P", ylabel = "kB allocated per step!",
-               xticks = (Ps, string.(Ps)))
+    ax1 = Axis(
+        fig[1, 1]; xlabel = "nodes per dimension P", ylabel = "kB allocated per step!",
+        xticks = (Ps, string.(Ps))
+    )
     barplot!(ax1, Ps, bytes ./ 1024; color = (:steelblue, 0.75), strokewidth = 1)
     ylims!(ax1, 0, max(1.0, 1.22 * maximum(bytes) / 1024))
     for (i, b) in enumerate(bytes)
-        text!(ax1, Ps[i], b / 1024, text = string(round(b / 1024; digits = 1), " kB"),
-              align = (:center, :bottom), offset = (0, 4), fontsize = 10)
+        text!(
+            ax1, Ps[i], b / 1024, text = string(round(b / 1024; digits = 1), " kB"),
+            align = (:center, :bottom), offset = (0, 4), fontsize = 10
+        )
     end
 
-    ax2 = Axis(fig[1, 2]; xlabel = "nodes per dimension P", ylabel = "ms per step!",
-               xticks = (Ps, string.(Ps)))
+    ax2 = Axis(
+        fig[1, 2]; xlabel = "nodes per dimension P", ylabel = "ms per step!",
+        xticks = (Ps, string.(Ps))
+    )
     barplot!(ax2, Ps, ms; color = (:darkorange, 0.75), strokewidth = 1)
     ylims!(ax2, 0, 1.28 * maximum(ms))
     for (i, t) in enumerate(ms)
-        text!(ax2, Ps[i], t, text = string(round(t; digits = 1), " ms\n|Δm|= ",
-                                          round(drift[i]; sigdigits = 2)),
-              align = (:center, :bottom), offset = (0, 2), fontsize = 9)
+        text!(
+            ax2, Ps[i], t, text = string(
+                round(t; digits = 1), " ms\n|Δm|= ",
+                round(drift[i]; sigdigits = 2)
+            ),
+            align = (:center, :bottom), offset = (0, 2), fontsize = 9
+        )
     end
 
     mkpath(dirname(output_png))
@@ -916,16 +926,22 @@ Mirror-force relative error against resolution, with the 2 % acceptance gate dra
 """
 function plot_cgl_mirror_force(Ns, errors, output_png::String)
     fig = Figure(size = (620, 380))
-    ax = Axis(fig[1, 1]; xlabel = "spatial elements N", ylabel = "relative mirror-force error",
-              xscale = log10, yscale = log10,
-              title = "CGL tensor divergence vs the analytic mirror force")
+    ax = Axis(
+        fig[1, 1]; xlabel = "spatial elements N", ylabel = "relative mirror-force error",
+        xscale = log10, yscale = log10,
+        title = "CGL tensor divergence vs the analytic mirror force"
+    )
     scatterlines!(ax, Ns, errors; color = :black, marker = :circle, markersize = 10, linewidth = 2)
     hlines!(ax, [0.02]; color = :red, linestyle = :dash, linewidth = 1.5)
-    text!(ax, Ns[end], 0.02, text = " 2 % gate", color = :red, align = (:right, :bottom),
-          offset = (0, 4), fontsize = 10)
+    text!(
+        ax, Ns[end], 0.02, text = " 2 % gate", color = :red, align = (:right, :bottom),
+        offset = (0, 4), fontsize = 10
+    )
     for (n, e) in zip(Ns, errors)
-        text!(ax, n, e, text = string(round(100 * e; digits = 3), " %"), align = (:left, :top),
-              offset = (6, -4), fontsize = 9)
+        text!(
+            ax, n, e, text = string(round(100 * e; digits = 3), " %"), align = (:left, :top),
+            offset = (6, -4), fontsize = 9
+        )
     end
 
     mkpath(dirname(output_png))
@@ -947,15 +963,19 @@ function plot_coulomb_relaxation(trace, output_png::String)
     fig = Figure(size = (980, 360))
     Label(fig[0, :], "Coulomb relaxation of an H⁺ / O⁺⁺ mixture", fontsize = 15, font = :bold)
 
-    ax1 = Axis(fig[1, 1]; xlabel = "step", ylabel = "temperature",
-               title = "equipartition: gap " * string(round(100 * trace.gap[1]; digits = 1)) *
-                       " % -> " * string(round(100 * trace.gap[end]; digits = 1)) * " %")
+    ax1 = Axis(
+        fig[1, 1]; xlabel = "step", ylabel = "temperature",
+        title = "equipartition: gap " * string(round(100 * trace.gap[1]; digits = 1)) *
+            " % -> " * string(round(100 * trace.gap[end]; digits = 1)) * " %"
+    )
     lines!(ax1, steps, T1; color = :steelblue, linewidth = 2, label = "T(H⁺)")
     lines!(ax1, steps, T2; color = :firebrick, linewidth = 2, label = "T(O⁺⁺)")
     axislegend(ax1; position = :rt)
 
-    ax2 = Axis(fig[1, 2]; xlabel = "step", ylabel = "entropy change ΔS",
-               title = trace.entropy_ok ? "H-theorem: monotone" : "H-theorem: VIOLATED")
+    ax2 = Axis(
+        fig[1, 2]; xlabel = "step", ylabel = "entropy change ΔS",
+        title = trace.entropy_ok ? "H-theorem: monotone" : "H-theorem: VIOLATED"
+    )
     lines!(ax2, steps, trace.entropy; color = :black, linewidth = 2)
     hlines!(ax2, [0.0]; color = :gray, linestyle = :dot)
 
@@ -972,14 +992,20 @@ annotated. `data` needs `u_charge`, `u_mass`, `u_charge_y`, `u_mass_y` and `rati
 """
 function plot_multispecies_velocities(data, output_png::String)
     fig = Figure(size = (560, 400))
-    ax = Axis(fig[1, 1]; ylabel = "bulk velocity component",
-              title = "two averages, one mixture: |u_c| / |u_m| = " *
-                      string(round(data.ratio; digits = 2)))
+    ax = Axis(
+        fig[1, 1]; ylabel = "bulk velocity component",
+        title = "two averages, one mixture: |u_c| / |u_m| = " *
+            string(round(data.ratio; digits = 2))
+    )
     xs = [1, 2]
-    barplot!(ax, xs .- 0.18, [data.u_charge, data.u_charge_y]; width = 0.34,
-             color = (:steelblue, 0.8), label = "charge-weighted (Hall)")
-    barplot!(ax, xs .+ 0.18, [data.u_mass, data.u_mass_y]; width = 0.34,
-             color = (:darkorange, 0.8), label = "mass-weighted (motional)")
+    barplot!(
+        ax, xs .- 0.18, [data.u_charge, data.u_charge_y]; width = 0.34,
+        color = (:steelblue, 0.8), label = "charge-weighted (Hall)"
+    )
+    barplot!(
+        ax, xs .+ 0.18, [data.u_mass, data.u_mass_y]; width = 0.34,
+        color = (:darkorange, 0.8), label = "mass-weighted (motional)"
+    )
     ax.xticks = (xs, ["u_x", "u_y"])
     axislegend(ax; position = :rt)
 
@@ -997,17 +1023,23 @@ degree, with the 1e-12 contract drawn in. `residuals` are the `max(res_x, res_y)
 """
 function plot_curvilinear_gcl(Ps, residuals, output_png::String)
     fig = Figure(size = (600, 380))
-    ax = Axis(fig[1, 1]; xlabel = "nodes per dimension P",
-              ylabel = "max GCL residual", yscale = log10,
-              xticks = (Ps, string.(Ps)),
-              title = "GCL identity holds at every supported degree")
+    ax = Axis(
+        fig[1, 1]; xlabel = "nodes per dimension P",
+        ylabel = "max GCL residual", yscale = log10,
+        xticks = (Ps, string.(Ps)),
+        title = "GCL identity holds at every supported degree"
+    )
     barplot!(ax, Ps, max.(residuals, 1.0e-18); color = (:seagreen, 0.75), strokewidth = 1)
     hlines!(ax, [1.0e-12]; color = :red, linestyle = :dash, linewidth = 1.5)
-    text!(ax, Ps[end], 1.0e-12, text = " 1e-12 contract", color = :red, align = (:right, :bottom),
-          offset = (0, 4), fontsize = 10)
+    text!(
+        ax, Ps[end], 1.0e-12, text = " 1e-12 contract", color = :red, align = (:right, :bottom),
+        offset = (0, 4), fontsize = 10
+    )
     for (p, r) in zip(Ps, residuals)
-        text!(ax, p, max(r, 1.0e-18), text = string(round(r; sigdigits = 2)),
-              align = (:center, :bottom), offset = (0, 6), fontsize = 9)
+        text!(
+            ax, p, max(r, 1.0e-18), text = string(round(r; sigdigits = 2)),
+            align = (:center, :bottom), offset = (0, 6), fontsize = 9
+        )
     end
 
     mkpath(dirname(output_png))

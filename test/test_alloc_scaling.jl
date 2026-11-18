@@ -3,12 +3,11 @@ using KernelAbstractions
 using LingXiaoDG
 
 # ==============================================================================
-# Phase 20 — strict zero-byte host allocation floor across grid size, stepper & P
+# Strict zero-byte host allocation floor across grid size, stepper & P
 #
-# Phase 12 previously asserted a scaling ratio bounded above by 1.05 because KA
-# launch machinery allocated a few KB per step. In Phase 20, native CPU loops via
-# Polyester.@batch, FastBroadcast.@.., static dispatch over P in {2,3,4,5}, and
-# full workspace reuse bring all steady-state host step! allocations to 0 B.
+# Native CPU loops via Polyester.@batch, FastBroadcast.@.., static dispatch over
+# P in {2,3,4,5}, and full workspace reuse keep steady-state host `step!`
+# allocations at 0 B independent of grid resolution and polynomial degree.
 # ==============================================================================
 
 function _measure_step(sim; n = 3)

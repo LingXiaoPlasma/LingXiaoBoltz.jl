@@ -3,15 +3,13 @@ using KernelAbstractions
 using LingXiaoDG
 
 # ==============================================================================
-# Obstacle shape fingerprints (Phase 12, Milestone 54)
+# Obstacle shape fingerprints
 #
-# M54 generalises `SphericalObstacle` into an `AbstractObstacle` hierarchy with
-# cylindrical and ellipsoidal shapes.  Its first gate is "sphere bitwise unchanged":
-# the refactor must not move a single value of the existing sphere path.
-#
-# These sums are the baseline, captured from the code *before* any of that work at
-# P = 4.  They are checked at rtol = 1e-14, so any change to which nodes are masked,
-# or to how the fields are pinned, moves them far beyond round-off.
+# Verifies the `AbstractObstacle` hierarchy (`SphericalObstacle`,
+# `CylindricalObstacle`, `EllipsoidalObstacle`):
+#   1. baseline `P = 4` sums on `SphericalObstacle` at `rtol = 1e-14`;
+#   2. equivalence between a z-axis cylinder and a sphere in a 2D equatorial cut;
+#   3. interior particle shielding across all obstacle geometries.
 #
 # `sum(pool.f)` is an exact integer: f is seeded to 1.0 everywhere and the absorbing
 # boundary zeroes the nodes inside the body, so the sum is a raw count of surviving
@@ -126,20 +124,24 @@ using LingXiaoDG
     # need a driven flow and are still outstanding).
     @testset "non-spherical bodies drive the apply path" begin
         for (label, obs) in (
-            ("cylinder", CylindricalObstacle(
-                center = (0.0, 0.0, 0.0),
-                radius = 1.5,
-                axis = :z,
-                particle_bc = :absorbing,
-                field_bc = :superconducting
-            )),
-            ("ellipsoid", EllipsoidalObstacle(
-                center = (0.0, 0.0, 0.0),
-                semi_axes = (2.0, 1.0, 1.0),
-                particle_bc = :absorbing,
-                field_bc = :superconducting
-            )),
-        )
+                (
+                    "cylinder", CylindricalObstacle(
+                        center = (0.0, 0.0, 0.0),
+                        radius = 1.5,
+                        axis = :z,
+                        particle_bc = :absorbing,
+                        field_bc = :superconducting
+                    ),
+                ),
+                (
+                    "ellipsoid", EllipsoidalObstacle(
+                        center = (0.0, 0.0, 0.0),
+                        semi_axes = (2.0, 1.0, 1.0),
+                        particle_bc = :absorbing,
+                        field_bc = :superconducting
+                    ),
+                ),
+            )
             grid, pool, fields, mgr = create_dense_grid_3d3v(
                 backend;
                 Nx = 3,
@@ -167,12 +169,9 @@ using LingXiaoDG
         end
     end
 
-    # M54 gate: "a cylinder with the same radius must produce the same standoff at the
-    # stagnation line in a 2D cut".  In the x-y plane a sphere of radius R and a
-    # z-axis cylinder of radius R present the same circular cross-section, so their
-    # signed distances coincide: sqrt(rx^2+ry^2+0)-R for the sphere and sqrt(rx^2+ry^2)-R
-    # for the cylinder.  The plan allows 2 %, but the expectation here is exact
-    # agreement — the tolerance is a guard against a regression, not a target.
+    # In the x-y plane a sphere of radius R and a z-axis cylinder of radius R
+    # present the same circular cross-section, so their signed distances coincide:
+    # sqrt(rx^2+ry^2+0)-R for the sphere and sqrt(rx^2+ry^2)-R for the cylinder.
     @testset "cylinder matches sphere in a 2D cut" begin
         R = 1.5
         sph = SphericalObstacle(
@@ -203,13 +202,15 @@ using LingXiaoDG
             seed_obstacle_state!(pool, fields)
             apply_obstacle_particles_2d!(pool, obs, grid, basis, mgr.n_active)
             apply_obstacle_fields_2d!(fields, obs, grid, basis)
-            push!(runs, (
-                Array(pool.f),
-                Array(fields.Bx),
-                Array(fields.By),
-                Array(fields.Bz),
-                Array(fields.psi)
-            ))
+            push!(
+                runs, (
+                    Array(pool.f),
+                    Array(fields.Bx),
+                    Array(fields.By),
+                    Array(fields.Bz),
+                    Array(fields.psi),
+                )
+            )
         end
 
         for k in 1:5
@@ -221,30 +222,36 @@ using LingXiaoDG
         @test sum(runs[1][1]) < length(runs[1][1])
     end
 
-    # M54 gate: "shielding >= 99 %".  An absorbing body must empty its own interior.
+    # An absorbing body must empty its own interior (≥ 99 % shielding).
     # Tallying with `is_inside_obstacle` — the same predicate the particle mask uses —
     # makes this a direct measurement of the mask rather than of the field solver.
     @testset "absorbing bodies shield their interior" begin
         bodies = (
-            ("sphere", SphericalObstacle(
-                center = (0.0, 0.0, 0.0),
-                radius = 1.5,
-                particle_bc = :absorbing,
-                field_bc = :superconducting
-            )),
-            ("cylinder", CylindricalObstacle(
-                center = (0.0, 0.0, 0.0),
-                radius = 1.5,
-                axis = :z,
-                particle_bc = :absorbing,
-                field_bc = :superconducting
-            )),
-            ("ellipsoid", EllipsoidalObstacle(
-                center = (0.0, 0.0, 0.0),
-                semi_axes = (2.0, 1.0, 1.0),
-                particle_bc = :absorbing,
-                field_bc = :superconducting
-            )),
+            (
+                "sphere", SphericalObstacle(
+                    center = (0.0, 0.0, 0.0),
+                    radius = 1.5,
+                    particle_bc = :absorbing,
+                    field_bc = :superconducting
+                ),
+            ),
+            (
+                "cylinder", CylindricalObstacle(
+                    center = (0.0, 0.0, 0.0),
+                    radius = 1.5,
+                    axis = :z,
+                    particle_bc = :absorbing,
+                    field_bc = :superconducting
+                ),
+            ),
+            (
+                "ellipsoid", EllipsoidalObstacle(
+                    center = (0.0, 0.0, 0.0),
+                    semi_axes = (2.0, 1.0, 1.0),
+                    particle_bc = :absorbing,
+                    field_bc = :superconducting
+                ),
+            ),
         )
 
         for (label, obs) in bodies

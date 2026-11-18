@@ -4,7 +4,7 @@ using FastGaussQuadrature
 using LingXiaoDG
 
 # ==============================================================================
-# Degree-parametric GLL basis (Phase 11, Milestone 38)
+# Degree-parametric GLL basis
 # ==============================================================================
 
 @testset "Degree-Parametric GLL Basis" begin
@@ -84,7 +84,7 @@ using LingXiaoDG
         0.0 0.0 0.0 0.0;
         0.2206011329583298 0.3793988670416701 -0.0678153922250035 0.020601132958329815;
         0.14606553370833683 0.9011480617833333 0.4539344662916632 -0.05393446629166319;
-        1/6 5/6 5/6 1/6
+        1 / 6 5 / 6 5 / 6 1 / 6
     ]
     @test Matrix(b4.M_int) ≈ M4_ref atol = 1.0e-5
 end

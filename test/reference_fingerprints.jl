@@ -3,12 +3,10 @@ using KernelAbstractions
 using LingXiaoDG
 
 # ==============================================================================
-# Reference fingerprints (Phase 12, Milestone 49)
+# Reference fingerprints
 #
-# A tiny, fast regression net for the default configuration (`P = 4`, isothermal
-# electrons, periodic, no collisions, no MPI).  During Phase 11 every degree
-# conversion was verified by comparing `sum(pool.f)` before and after the change;
-# this file turns that ad-hoc check into a gate.
+# Fast regression net for the default configuration (`P = 4`, isothermal
+# electrons, periodic, no collisions, no MPI).
 #
 # The tolerances are `rtol = 1e-14`: any change to the discretisation, the RK
 # coefficients or the field solver moves these sums far beyond round-off, while a
@@ -56,10 +54,8 @@ using LingXiaoDG
     @test isapprox(sum(sim2.fields.n), 1638.3999999999996; rtol = 1.0e-14)
 end
 
-# Phase 14 (M64-M68): a uniform state is a fixed point of the coupled step, so the
-# fingerprints above cannot see a change to the field/particle coupling or a stencil
-# race.  These use a smooth non-uniform state.  The pre-Phase-14 code gives values that
-# differ by 1e-5 (sum f^2) to 3e-1 (sum Ex^2, 1D) relative.
+# A uniform state is a fixed point of the coupled step, so the fingerprints above
+# cannot detect changes to the field/particle coupling or an in-place stencil race.
 # Smooth non-uniform hybrid state: drifting, density-modulated Maxwellian with a transverse
 # magnetic perturbation.  Every coupling term (moments, Ohm, Hall, Faraday, Lorentz force)
 # is O(1), so a change to the coupled time step moves the fingerprint.
@@ -88,10 +84,14 @@ end
 
 _fp_sims() = (
     Simulation(CPU(); dim = 1, Nx = 4, Nv = 2, x_bounds = (0.0, 2π), v_bounds = ((-3.0, 3.0), (-3.0, 3.0), (-3.0, 3.0))),
-    Simulation(CPU(); dim = 2, Nx = 3, Ny = 2, Nv = 2, x_bounds = (0.0, 2π), y_bounds = (0.0, 2π),
-        v_bounds = ((-3.0, 3.0), (-3.0, 3.0), (-3.0, 3.0))),
-    Simulation(CPU(); dim = 3, Nx = 2, Ny = 2, Nz = 2, Nv = 2, x_bounds = (0.0, 2π), y_bounds = (0.0, 2π),
-        z_bounds = (0.0, 2π), v_bounds = ((-3.0, 3.0), (-3.0, 3.0), (-3.0, 3.0))),
+    Simulation(
+        CPU(); dim = 2, Nx = 3, Ny = 2, Nv = 2, x_bounds = (0.0, 2π), y_bounds = (0.0, 2π),
+        v_bounds = ((-3.0, 3.0), (-3.0, 3.0), (-3.0, 3.0))
+    ),
+    Simulation(
+        CPU(); dim = 3, Nx = 2, Ny = 2, Nz = 2, Nv = 2, x_bounds = (0.0, 2π), y_bounds = (0.0, 2π),
+        z_bounds = (0.0, 2π), v_bounds = ((-3.0, 3.0), (-3.0, 3.0), (-3.0, 3.0))
+    ),
 )
 
 @testset "Reference fingerprints, smooth non-uniform state (P = 4)" begin
@@ -111,13 +111,14 @@ _fp_sims() = (
     end
 end
 
-# M52b slice: a partition covering the whole domain must reproduce the undecomposed
-# grid and trajectory bitwise.  This is the degenerate case of the distributed path,
-# so it guards the local-subdomain allocation before any multi-rank work lands.
+# A single-rank partition covering the whole domain must reproduce the undecomposed
+# grid and trajectory bitwise.
 @testset "Partitioned construction matches the undecomposed grid" begin
-    kw = (; dim = 3, Nx = 3, Ny = 2, Nz = 2, Nv = (2, 2, 2),
+    kw = (;
+        dim = 3, Nx = 3, Ny = 2, Nz = 2, Nv = (2, 2, 2),
         x_bounds = (0.0, 3.0), y_bounds = (0.0, 2.0), z_bounds = (0.0, 2.0),
-        v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0)))
+        v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0)),
+    )
 
     plain = Simulation(CPU(); kw...)
     part = create_domain_partition_3d(0, 1, 1, 1, 3, 2, 2)

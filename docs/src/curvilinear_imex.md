@@ -154,16 +154,13 @@ solution and the stage solved once more. That predictor–corrector pass makes t
 limiter off) at the cost of four implicit solves per step instead of two. `use_limiter` (default
 `true`) controls the positivity limiter applied after the Vlasov step.
 
-Before Phase 14 these steps evaluated E once from the step-start moments and advanced B over the
-full step. They measured order ≈ 1, with errors about 300× larger at `dt = 0.02` on the same test.
-
 The implicit velocity stage is `solve_implicit_velocity_stage_{1d,2d}!`; call it directly only if you
 are building your own tableau. The stage decouples by spatial node. At each node the velocity blocks
 are coupled by upwind fluxes across their faces. The block-local `P³ × P³` systems are LU-factorised
 once per stage. The coupling between blocks is then solved by GMRES (Krylov.jl) on each node's velocity
 space, preconditioned by one block Gauss–Seidel sweep (`solver = :gmres`, the default, to
 `krylov_rtol = 1e-14`). Plain Gauss–Seidel (`solver = :gauss_seidel`) needs hundreds of sweeps once
-`c_dt · Ω ≳ 1`, the regime IMEX is used for ([Performance](performance.md), M75). The `refresh_E!` keyword of `imex_ark2_vlasov_step_{1d,2d}!` is the hook
+`c_dt · Ω ≳ 1`, the regime IMEX is used for ([Performance](performance.md) §7.4). The `refresh_E!` keyword of `imex_ark2_vlasov_step_{1d,2d}!` is the hook
 the hybrid steps use; leave it unset for a fixed-field Vlasov step.
 
 ### 2.3 Super-CFL stability

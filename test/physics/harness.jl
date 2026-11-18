@@ -1,5 +1,5 @@
 # ==============================================================================
-# Physics-deck harness (Phase 16, Milestone 80).
+# Physics-deck harness.
 #
 # Shared machinery for the linear physics decks:
 #   * one `DeckSpec` per deck, with a `ci`/`full` tier selected by

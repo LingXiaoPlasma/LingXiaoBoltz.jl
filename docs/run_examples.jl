@@ -1,5 +1,5 @@
 #!/usr/bin/env julia
-# docs/run_examples.jl — Phase 13 / M62 example smoke job.
+# docs/run_examples.jl — example script smoke runner.
 #
 # Every script under examples/ is executed once with `LINGXIAODG_EXAMPLE_STEPS=2`
 # (see examples/example_utils.jl) in a temporary working directory, so that the
@@ -59,8 +59,10 @@ function main()
     scripts = example_scripts()
     tmp = mktempdir()
 
-    println("Running $(length(scripts)) example scripts in smoke mode" *
-            " (LINGXIAODG_EXAMPLE_STEPS=2, timeout $(PER_SCRIPT_TIMEOUT_S) s each)")
+    println(
+        "Running $(length(scripts)) example scripts in smoke mode" *
+            " (LINGXIAODG_EXAMPLE_STEPS=2, timeout $(PER_SCRIPT_TIMEOUT_S) s each)"
+    )
     println()
     println(rpad("script", 36), rpad("status", 12), "seconds")
 
@@ -89,9 +91,11 @@ function main()
 
     rm(tmp; force = true, recursive = true)
     println()
-    if isempty(failures)
-        println("run_examples: OK — $(length(scripts)) scripts completed in ",
-                round(time() - t_start; digits = 1), " s")
+    return if isempty(failures)
+        println(
+            "run_examples: OK — $(length(scripts)) scripts completed in ",
+            round(time() - t_start; digits = 1), " s"
+        )
         exit(0)
     else
         println("run_examples: $(length(failures)) script(s) failed: ", join(failures, ", "))

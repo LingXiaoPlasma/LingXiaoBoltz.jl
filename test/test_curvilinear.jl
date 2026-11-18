@@ -12,7 +12,7 @@ function (::_PeriodicWavyMapping2D)(xi::Real, eta::Real)
     return (px + 0.12 * sin(px) * sin(py), py + 0.1 * sin(px) * cos(py))
 end
 
-@testset "Milestone 27: Curvilinear Coordinate Systems & Discrete GCL" begin
+@testset "Curvilinear Coordinate Systems & Discrete GCL" begin
     basis64 = gll_basis4(Float64)
     basis32 = gll_basis4(Float32)
 

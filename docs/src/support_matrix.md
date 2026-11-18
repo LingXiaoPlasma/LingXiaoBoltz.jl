@@ -60,7 +60,7 @@ are literals emitted by parse-time macros (one instantiation per `P`), never a r
 | :--- | :--- | :--- | :--- |
 | CPU (`KernelAbstractions.CPU`) | **Fully supported** — the default and the only backend exercised end-to-end | not needed | `CI.yml`: full CPU test suite |
 | CUDA | **Coupled `step!`: yes, including domain boundaries and obstacles.** Both hybrid steppers run on `CuArray`s in 1D/2D/3D with the isothermal and `:pe` closures, inflow/outflow/wall faces, and sphere/cylinder/ellipsoid obstacles. They agree with the CPU to ≤ 3e-14 after several steps; at `P = 4` they are 11–15× faster than the native CPU path on one thread. `:cgl`/`:inertial`, LTS, Boris and Dougherty collisions also run on the device and agree with the CPU to round-off. IMEX runs with a device implicit solver (Gaussian elimination + Jacobi block sweeps, `P ≤ 4`) that converges to the same solution as the host's Gauss–Seidel-preconditioned GMRES for stage steps `c_dt · Ω ≲ 0.3`; at larger stage steps its Jacobi sweeps need many more than the default 30, and it warns when it stops early. The Coulomb operator accepts device pools: it runs on the host through persistent staging buffers and matches the host-array run to round-off (likewise `NeutralBGK` stages device pools on host; `:quasineutral` requires host arrays). The kernels work with both KernelAbstractions 0.9 (CUDA.jl 6) and 0.10 | `ext/LingXiaoDGCUDAExt.jl`, `benchmark/gpu_kernels.jl` | **local-only**, RTX 5070, CUDA.jl 6.4.2, KA 0.9.45 — no GPU runner in CI; `test/test_gpu_backend.jl` skips when `CUDA.functional()` is false |
-| AMDGPU / Metal / oneAPI | **KernelAbstractions-generic only.** The vendor extensions and their weak dependencies were removed in M42; bring your own vendor package and pass its backend | none shipped | untested — no CI coverage |
+| AMDGPU / Metal / oneAPI | **KernelAbstractions-generic only.** No vendor-specific extension is shipped; bring your own vendor package and pass its backend | none shipped | untested — no CI coverage |
 
 Consequence: `docs/src/performance.md` publishes CPU numbers from CI and marks device numbers
 `local-only`. A device claim is never a CI pass/fail condition.
@@ -87,8 +87,8 @@ Consequence: `docs/src/performance.md` publishes CPU numbers from CI and marks d
 | Electron closure `:cgl` / `:inertial` | ✓ | ✓ | ✓ | `test_electron_closure.jl` |
 | Immersed obstacles | — | ✓ | ✓ | `test_obstacles.jl`, `test_obstacle_shapes.jl` |
 | Block-sparse velocity pool (`sparse = true`) | ✓ | ✓ | ✓ | `test_sparse.jl`, `test_lowstorage_rk.jl`, `test_io_simulation.jl` |
-| Dynamic velocity halo activation / pruning (`LingXiaoDG.BlockSparse`) | exp | exp | exp | `test_sparse.jl`, `test_3d3v_memory_phase17.jl` |
-| Decoupled velocity GLL degree `(Px, Pv)` | — | — | ✓ | `test_3d3v_memory_phase17.jl` |
+| Dynamic velocity halo activation / pruning (`LingXiaoDG.BlockSparse`) | exp | exp | exp | `test_sparse.jl`, `test_3d3v_memory.jl` |
+| Decoupled velocity GLL degree `(Px, Pv)` | — | — | ✓ | `test_3d3v_memory.jl` |
 | Curvilinear mapping (`LingXiaoDG.Curvilinear`; 2D metric + x-advection, 3D metric only) | — | exp | exp | `test_curvilinear.jl` |
 | IMEX ARK steppers (`LingXiaoDG.IMEX`) | exp | exp | — | `test_imex.jl` |
 | CFL alleviation (LTS / Boris, `LingXiaoDG.CFLAlleviation`) | exp | exp | exp | `test_cfl_alleviation.jl`, `test_cfl_degree.jl` |
@@ -98,7 +98,7 @@ Consequence: `docs/src/performance.md` publishes CPU numbers from CI and marks d
 
 | `electron_model` | Meaning | Requires | Verified |
 | :--- | :--- | :--- | :--- |
-| `:isothermal` (default) | Scalar $P_e = n T_e$; the pre-Phase-11 behaviour, bitwise unchanged | — | `test_electron_closure.jl`, `test_physics.jl` |
+| `:isothermal` (default) | Scalar $P_e = n T_e$ | — | `test_electron_closure.jl`, `test_physics.jl` |
 | `:adiabatic` | Scalar polytropic $P_e = T_e n^{\gamma_e}$ with sound speed $c_s = \sqrt{\gamma_e T_e}$ | `Te`, `gamma_e >= 1` | `test_electron_closure.jl`, `test_physics.jl` (`iaw` adiabatic) |
 | `:pe` | Differentiate the `Pe` array carried on the fields | `Te` | `test_electron_closure.jl` |
 | `:cgl` | Double-adiabatic tensor $\mathbf P_e$ with $P_{e\parallel}, P_{e\perp}$ | — | `test_electron_closure.jl` (mirror force 0.084 % at N = 32) |
@@ -137,7 +137,7 @@ All six 3D faces accept all four conditions through `DomainBoundaries3D`. See
 | Deferred wait as a *performance* feature | **No.** Measured gain −6.5 % … +0.4 %; the exchange costs 2.4× the overlap window | `performance.md` §5.2, `benchmark/mpi_scaling.jl` |
 | Host-staged pack/unpack | ~70 % of the exchange cost, pack-dominated | `benchmark/mpi_pack_split.jl` (**local-only**) |
 | CUDA-aware MPI | **Not implemented** | n/a — blocked with the CUDA backend (§2) |
-| Uneven splits (`Nx % Px != 0`) | **Not supported** by the compressed face buffers | n/a — M52c, open |
+| Uneven splits (`Nx % Px != 0`) | **Not supported** by the compressed face buffers | n/a — unsupported limitation |
 | VTK output | One file per rank; merging is not implemented | n/a — documented limitation |
 
 See [Distributed MPI](distributed_mpi.md).

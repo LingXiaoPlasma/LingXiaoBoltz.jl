@@ -1,11 +1,11 @@
 # ==============================================================================
-# M52c step 1 — split the exchange cost into pack / MPI / unpack
+# Split MPI ghost-exchange cost into pack / MPI / unpack
 #
 #   mpiexec -n 2 julia --project=. benchmark/mpi_pack_split.jl
 #
 # `mpi_ghost_exchange!` = pack + Isend/Irecv + Waitall + unpack.  Only the middle
 # term can overlap with computation; if pack/unpack dominate, the fix is to move
-# less data (M52c) rather than to schedule better.
+# less data rather than to schedule better.
 # ==============================================================================
 
 using LingXiaoDG
@@ -23,8 +23,10 @@ const REPS = 20
 
 function main()
     @printf("ranks=%d  Ny=Nz=%d  Nv=%s  P=%d\n", NR, NY, string(NV), P)
-    @printf("%5s %11s %11s %11s %11s %7s\n",
-        "NX", "T_full", "T_pack", "T_unpack", "T_mpi", "mpi%")
+    @printf(
+        "%5s %11s %11s %11s %11s %7s\n",
+        "NX", "T_full", "T_pack", "T_unpack", "T_mpi", "mpi%"
+    )
 
     for NX in (4, 8)
         part = create_domain_partition_3d(RANK, NR, 1, 1, NX * NR, NY, NZ)
@@ -59,9 +61,11 @@ function main()
         t_mpi = max(0.0, t_full - t_pack - t_unpack)
 
         if RANK == 0
-            @printf("%5d %9.2fms %9.2fms %9.2fms %9.2fms %6.0f%%\n",
+            @printf(
+                "%5d %9.2fms %9.2fms %9.2fms %9.2fms %6.0f%%\n",
                 NX, 1.0e3 * t_full, 1.0e3 * t_pack, 1.0e3 * t_unpack,
-                1.0e3 * t_mpi, 100.0 * t_mpi / t_full)
+                1.0e3 * t_mpi, 100.0 * t_mpi / t_full
+            )
         end
     end
     return nothing

@@ -51,15 +51,14 @@ b_p.D_weak     # -M⁻¹ Dᵀ M
 b_p.M_int      # M_int[α, β] = ∫_{-1}^{ξ_α} ℓ_β ds   (exact 1D Poisson)
 ```
 
-`GLLBasis4{FT}` is a zero-cost alias for `GLLBasis{4, FT}`, kept so that pre-parameterisation call
-sites keep working:
+`GLLBasis4{FT}` is a zero-cost convenience alias for `GLLBasis{4, FT}`:
 
 ```julia
 GLLBasis4{Float64} === GLLBasis{4, Float64}   # true, same type
 ```
 
 > [!WARNING]
-> `gll_basis4()` predates the parameterisation and defaults to `Float32`, unlike
+> `gll_basis4()` defaults to `Float32`, unlike
 > `gll_basis(Val(P))`, which defaults to `Float64`. Prefer `gll_basis(Val(4))` in new code and pass
 > `FT` explicitly when it matters.
 
@@ -111,12 +110,11 @@ Nothing downstream is allowed to assume four nodes. The parameter propagates thr
 | Field solvers (Ohm, Faraday–GLM, Poisson) | Generic in `P`; derivative workspaces come from `StepWorkspace` |
 | Boundary ghost planes | `f_bc_*` follow the node axis; inflow normalisation is a discrete quadrature over `P` nodes |
 | Obstacle masking and field pinning | Iterates `1:length(basis.ξ)` |
-| Diagnostics | Spatial averages use `1/P` (was a hard-coded `0.25`) |
-| VTK writers | Structured-grid stride is `P + (P-1)(k-2)` (was `4 + 3(k-2)`) |
-| Collisions, IMEX, CFL alleviation, curvilinear | Degree-parametric since Phases 11–12 |
+| Diagnostics | Spatial averages weight each element's GLL nodes uniformly by `1/P` |
+| VTK writers | Structured-grid stride is `P + (P-1)(k-2)` |
+| Collisions, IMEX, CFL alleviation, curvilinear | Parametric in `P` (`GLLBasis{P}`) |
 
-At `P = 4` every one of these reproduces the pre-parameterisation result bitwise; that is what
-`test/reference_fingerprints.jl` guards.
+`test/reference_fingerprints.jl` pins summed 1D/2D/3D quantities at `P = 4` so refactors cannot silently alter baseline numerical results.
 
 ## 5. Degree-parametric coverage caveats
 

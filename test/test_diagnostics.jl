@@ -3,7 +3,7 @@ using KernelAbstractions
 using StaticArrays
 using LingXiaoDG
 
-@testset "Milestone 24: Exact Discrete Conservation Diagnostics" begin
+@testset "Exact Discrete Conservation Diagnostics" begin
     backend = CPU()
     FT = Float64
     basis = gll_basis4(FT)

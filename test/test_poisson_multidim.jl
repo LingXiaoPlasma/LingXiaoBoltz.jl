@@ -4,7 +4,7 @@ using StaticArrays
 using LinearAlgebra
 using LingXiaoDG
 
-@testset "Milestone 26: Multidimensional (2D & 3D) High-Order Poisson Solvers" begin
+@testset "Multidimensional (2D & 3D) High-Order Poisson Solvers" begin
     backend = CPU()
     FT = Float64
     basis = gll_basis4(FT)

@@ -67,7 +67,7 @@ function SphericalObstacle(;
 end
 
 # ------------------------------------------------------------------------------
-# Non-spherical bodies (M54)
+# Non-spherical bodies
 # ------------------------------------------------------------------------------
 
 """
@@ -549,7 +549,7 @@ function apply_obstacle_fields_3d!(
 end
 
 # ==============================================================================
-# Device path (Phase 14, M72).  The obstacle structs hold `Symbol`s, which cannot be
+# Device path.  The obstacle structs hold `Symbol`s, which cannot be
 # passed to a GPU kernel, so they are reduced to an isbits descriptor.  The kernels
 # reproduce the host loops' arithmetic (same position, distance and ramp
 # expressions), one work-item per node, so on the KA CPU backend they agree with the

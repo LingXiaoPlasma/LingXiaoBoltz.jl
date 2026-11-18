@@ -90,17 +90,17 @@ It pins a small set of summed quantities — `P = 4`, 1D/2D/3D, two steps each �
 | 2D3V | `sum(f)`, `sum(n)`, `sum(Bz)` |
 | 3D3V | `sum(f)`, `sum(n)`, `sum(uz)` |
 
-This is the check that caught every conversion trap in Phase 11 — a `1:4` that became `1:P` in the
-wrong place, a `0.25` that had to become `1/P`, a VTK stride that silently changed. A bitwise change
-here means a numerical result changed, and it must be justified in the commit, not adjusted in the
-file.
+This check catches subtle indexing or stride regressions — such as an off-by-one loop bound, an
+unscaled quadrature factor, or a changed VTK stride — that statistical order-of-accuracy gates
+would miss. A bitwise change here means a numerical result changed, and it must be justified in the
+commit message rather than silently adjusted.
 
 **Updating the fingerprints is a deliberate act.** If a change legitimately alters a result:
 
 1. reproduce the change on a physical test (Alfvén wave, gyration, GEM) and show the new result is
    the correct one;
 2. update the constant in `test/reference_fingerprints.jl` with the old and new value in a comment;
-3. note the change in the phase plan's implementation status.
+3. explain the physical or algorithmic cause in the git commit message.
 
 Never regenerate the file to "make CI green".
 
@@ -218,9 +218,8 @@ The multi-species and IMEX rows run with `use_limiter = false`, like the single-
 deliberately coarse velocity grid, the Zhang–Shu limiter clips slightly negative tail values,
 which lowers the measured order to about 1.
 
-The Vlasov stages are SSP-RK3 or SSP-RK2, but the coupled step is **second order** for both, because
-of the Strang composition ([Mathematical Formulation](mathematical_formulation.md) §5.1). The
-interleaved coupling used before Phase 14 measured 1.0–1.25 on the same test.
+The Vlasov stages are SSP-RK3 or SSP-RK2, and the coupled step is **second order** for both because
+of the Strang composition ([Mathematical Formulation](mathematical_formulation.md) §5.1).
 
 `test/test_stepper_integrity.jl` also requires the workspace and allocating paths of every hybrid
 stepper to agree **bitwise** on a non-uniform state, and the fused stage update to equal the unfused

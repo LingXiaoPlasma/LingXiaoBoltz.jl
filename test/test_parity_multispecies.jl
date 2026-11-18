@@ -4,7 +4,7 @@ using StaticArrays
 using LingXiaoDG
 using LingXiaoDG.CFLAlleviation, LingXiaoDG.MultiSpecies
 
-@testset "Parity & Multi-Species (Milestone 12)" begin
+@testset "Parity & Multi-Species" begin
     backend = CPU()
     FT = Float64
     basis = gll_basis4(FT)

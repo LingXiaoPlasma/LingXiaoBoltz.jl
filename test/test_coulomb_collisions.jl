@@ -6,7 +6,7 @@ using LingXiaoDG
 using LingXiaoDG.Collisions, LingXiaoDG.MultiSpecies
 
 # ==============================================================================
-# Milestone 45 — cross-species Coulomb collisions
+# Cross-species Coulomb collisions
 #
 # The operator relaxes every species against the *other* species' flow and
 # temperature, ν_αβ(v) ∝ Z_α² Z_β² n_β lnΛ / (m_α² (|v-u_β|² + v_th,β²)^{3/2}),

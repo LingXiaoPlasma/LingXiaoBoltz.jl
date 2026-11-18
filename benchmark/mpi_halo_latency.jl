@@ -1,5 +1,5 @@
 # ==============================================================================
-# Phase 12, M52b diagnostic — exchange latency vs the overlap window
+# MPI ghost-exchange latency vs the overlap window
 #
 #   mpiexec -n 2 julia --project=. benchmark/mpi_halo_latency.jl
 #
@@ -63,8 +63,10 @@ function main()
         t_w /= REPS
 
         if RANK == 0
-            @printf("ranks=%d NX=%2d  T_exchange=%7.2f ms  T_window=%7.2f ms  ratio=%.2f\n",
-                NR, NX, 1.0e3 * t_ex, 1.0e3 * t_w, t_ex / t_w)
+            @printf(
+                "ranks=%d NX=%2d  T_exchange=%7.2f ms  T_window=%7.2f ms  ratio=%.2f\n",
+                NR, NX, 1.0e3 * t_ex, 1.0e3 * t_w, t_ex / t_w
+            )
         end
     end
     return nothing

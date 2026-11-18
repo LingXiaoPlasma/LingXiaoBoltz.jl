@@ -4,7 +4,7 @@ using StaticArrays
 using LingXiaoDG
 
 # ==============================================================================
-# Milestone 46 — six-face 3D domain boundaries and distribution-function ghosts
+# Six-face 3D domain boundaries and distribution-function ghosts
 #
 # Every face of a 3D3V domain accepts PeriodicBoundary / InflowBoundary /
 # OutflowBoundary / ConductingWallBoundary.  The checks below pin down:

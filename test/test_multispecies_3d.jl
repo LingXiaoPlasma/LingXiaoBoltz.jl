@@ -5,7 +5,7 @@ using LingXiaoDG
 using LingXiaoDG.Collisions, LingXiaoDG.MultiSpecies
 
 # ==============================================================================
-# Milestone 46 — multi-species 3D3V
+# Multi-species 3D3V
 #
 # Checks:
 #   1. `compute_multispecies_moments_3d!` reproduces the analytic charge-weighted

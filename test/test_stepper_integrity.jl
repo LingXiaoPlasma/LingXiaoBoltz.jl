@@ -5,16 +5,13 @@ using LingXiaoDG
 using LingXiaoDG.CFLAlleviation
 
 # ==============================================================================
-# Stepper integrity (Phase 14, M64/M65)
+# Stepper integrity
 #
-# Properties the hybrid steppers must satisfy *exactly*, checked on non-uniform
-# random states.  The uniform states used by `reference_fingerprints.jl` make every
-# stencil trivially exact, which is why these defects went unnoticed:
-#
-#   M64  a fused stage update equals `c_base*f_base + c_src*f_src + c_dt*RHS(f_src)`
-#        computed through the unfused `rhs` path, and refuses to run in place;
-#   M65  the workspace (`work`) path and the allocating (`work = nothing`) path of
-#        every hybrid stepper give bitwise identical results.
+# Exact invariants of the hybrid steppers on non-uniform random states:
+#   1. a fused stage update equals `c_base*f_base + c_src*f_src + c_dt*RHS(f_src)`
+#      computed through the unfused `rhs` path, and refuses to run in place;
+#   2. the workspace (`work`) path and the allocating (`work = nothing`) path of
+#      every hybrid stepper give bitwise identical results.
 # ==============================================================================
 
 const _V3 = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0))
@@ -48,7 +45,7 @@ _update!(sim, args...) = _dim(sim) == 1 ? vlasov_dg_stage_update!(args..., sim.p
     _dim(sim) == 2 ? vlasov_dg_stage_update_2d!(args..., sim.pool, sim.fields, sim.basis, sim.grid, size(sim.pool.f, 6)) :
     vlasov_dg_stage_update_3d!(args..., sim.pool, sim.fields, sim.basis, sim.grid, size(sim.pool.f, 7))
 
-@testset "Stepper integrity (M64: fused stage update)" begin
+@testset "Stepper integrity: fused stage update" begin
     for dim in (1, 2, 3)
         sim = _randomise!(_sim(dim))
         p = sim.pool
@@ -63,7 +60,7 @@ _update!(sim, args...) = _dim(sim) == 1 ? vlasov_dg_stage_update!(args..., sim.p
         _update!(sim, out, p.f, base, c_base, c_src, c_dt)
         @test maximum(abs, out .- expected) < 1.0e-13
 
-        # Running in place used to be silently wrong (stencils read updated nodes).
+        # In-place update is disallowed because spatial/velocity stencils read neighbor nodes.
         @test_throws ArgumentError _update!(sim, p.f, p.f, base, c_base, c_src, c_dt)
     end
 
@@ -97,7 +94,7 @@ function _hybrid_state(dim, stepper, step!, use_work; nsteps = 3)
     return copy(sim.pool.f), map(nm -> copy(getfield(sim.fields, nm)), names)
 end
 
-@testset "Stepper integrity (M65: workspace path == allocating path)" begin
+@testset "Stepper integrity: workspace path == allocating path" begin
     for (dim, stepper, step!) in _HYBRID_STEPPERS
         f_w, F_w = _hybrid_state(dim, stepper, step!, true)
         f_n, F_n = _hybrid_state(dim, stepper, step!, false)
@@ -108,9 +105,8 @@ end
     end
 end
 
-# D4 (M68): the multi-rate LTS step must advance every shell by the full `dt`, with a
-# second-order shell interface.  Before the rewrite the tail moved (3/4) dt and the core
-# took a forward-Euler step; an intermediate version froze the interface at fⁿ (order 1).
+# The multi-rate LTS step must advance every shell by the full `dt` with a
+# second-order time-interpolated shell interface.
 _lts_sim(dim) = dim == 1 ?
     Simulation(CPU(); dim = 1, Nx = 4, Nv = 4, x_bounds = (0.0, 1.0), v_bounds = _V3) :
     Simulation(CPU(); dim = 2, Nx = 2, Ny = 2, Nv = 4, x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), v_bounds = _V3)
@@ -131,7 +127,7 @@ function _rk2!(sim, dt; nsteps = 1)
     return sim
 end
 
-@testset "Stepper integrity (M68: multi-rate LTS consistency)" begin
+@testset "Stepper integrity: multi-rate LTS consistency" begin
     dt = 0.01
     # With Nv = 4 on [-2, 2] no block is centred at v = 0, so r_core = 0 puts every
     # block in the tail and r_core = 10 puts every block in the core.

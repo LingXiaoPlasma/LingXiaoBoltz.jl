@@ -5,8 +5,8 @@ using LingXiaoDG.CFLAlleviation: boris_rotation_step_3d!
 using KernelAbstractions
 using LinearAlgebra
 
-@testset "Phase 17: 3D3V Memory & Block-Sparse + Decoupled (Px, Pv) Engine" begin
-    @testset "M88: Compact 3D Boundary Buffers, Signed Neighbors & Mixed Precision" begin
+@testset "3D3V Memory & Block-Sparse + Decoupled (Px, Pv) Engine" begin
+    @testset "Compact 3D Boundary Buffers, Signed Neighbors & Mixed Precision" begin
         Nx, Ny, Nz = 3, 2, 2
         Nv = (2, 2, 2)
         sim = Simulation(
@@ -45,7 +45,7 @@ using LinearAlgebra
         end
     end
 
-    @testset "M89: 2D3V & 3D3V Dynamic Block Sparsity, Halo Activation & Pruning" begin
+    @testset "2D3V & 3D3V Dynamic Block Sparsity, Halo Activation & Pruning" begin
         # 1. 2D3V Block-Sparse Lifecycle
         Nx2, Ny2 = 2, 2
         Nv2 = (6, 6, 6)
@@ -107,7 +107,7 @@ using LinearAlgebra
         @test norm(@view sim3.pool.f0[:, :, :, :, :, :, 1:sim3.mgr.n_active]) > 0
     end
 
-    @testset "M93: Decoupled (Px, Pv) Nodal GLL + 3D3V Block Sparsity & CPU/KA Parity" begin
+    @testset "Decoupled (Px, Pv) Nodal GLL + 3D3V Block Sparsity & CPU/KA Parity" begin
         Nx, Ny, Nz = 2, 2, 2
         Nv = (6, 6, 6)
         vb = ((-4.0, 4.0), (-4.0, 4.0), (-4.0, 4.0))

@@ -3,7 +3,7 @@ using LingXiaoDG
 using KernelAbstractions
 
 # ==============================================================================
-# Phase 11, Milestone 44: anisotropic (CGL) electron closure
+# Anisotropic (CGL), adiabatic, array-pressure, and inertial electron closures
 #
 # Acceptance checks
 #   1. mirror-force identity `b·(∇·P_e) = ∂_s P_∥ - (P_∥ - P_⊥) b·∇ln B` ≤ 2% at N = 32,
@@ -136,7 +136,7 @@ end
         @test maximum(abs, sim.fields.Ex .- E_iso) <= 1.0e-12 * max(1.0, maximum(abs, E_iso))
     end
 
-    @testset ":adiabatic closure (Pe = Te n^γ, M84)" begin
+    @testset ":adiabatic closure (Pe = Te n^γ)" begin
         for dim in (1, 2, 3)
             kw = dim == 1 ? (; Nx = 6, x_bounds = (0.0, 1.0)) :
                 dim == 2 ? (; Nx = 4, Ny = 4, x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0)) :

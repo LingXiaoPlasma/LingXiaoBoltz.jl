@@ -1,5 +1,5 @@
 # ==============================================================================
-# Phase 12, Milestone 52b — partitioned step timing sweep
+# Partitioned MPI step timing sweep
 #
 #   mpiexec -n 2 julia --project=. benchmark/mpi_scaling.jl
 #   mpiexec -n 4 julia --project=. benchmark/mpi_scaling.jl
@@ -56,8 +56,10 @@ end
 
 function main()
     @printf("ranks=%d  Ny=Nz=%d  Nv=%s  P=%d\n", NR, NY, string(NV), P)
-    @printf("%5s %10s %10s %10s %10s %8s %9s %9s\n",
-        "NX", "T_serial", "T_step", "T_nowait", "T_local", "speedup", "halo%", "overlap%")
+    @printf(
+        "%5s %10s %10s %10s %10s %8s %9s %9s\n",
+        "NX", "T_serial", "T_step", "T_nowait", "T_local", "speedup", "halo%", "overlap%"
+    )
 
     for NX in (4, 8, 12)
         part = create_domain_partition_3d(RANK, NR, 1, 1, NX * NR, NY, NZ)
@@ -85,11 +87,13 @@ function main()
         end
 
         if RANK == 0
-            @printf("%5d %10.1f %10.1f %10.1f %10.1f %8.2f %9.1f %9.1f\n",
+            @printf(
+                "%5d %10.1f %10.1f %10.1f %10.1f %8.2f %9.1f %9.1f\n",
                 NX, 1.0e3 * t_serial, 1.0e3 * t_step, 1.0e3 * t_nowait,
                 1.0e3 * t_local, t_serial / t_step,
                 100.0 * (t_step - t_local) / t_step,
-                100.0 * (t_nowait - t_step) / t_nowait)
+                100.0 * (t_nowait - t_step) / t_nowait
+            )
         end
     end
     return nothing

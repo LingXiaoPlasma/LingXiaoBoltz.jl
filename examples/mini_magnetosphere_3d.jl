@@ -4,7 +4,7 @@
 #
 # Full 3D3V kinetic-hybrid simulation of supersonic solar wind plasma
 # interacting with a planetary intrinsic 3D magnetic dipole and an immersed
-# conducting spherical inner boundary, leveraging Phase 17 memory reductions:
+# conducting spherical inner boundary, using memory-reduced 3D3V settings:
 # - Dynamic 3D3V velocity block sparsity (sparse = true)
 # - Decoupled spatial/velocity polynomial orders (P = 4, Pv = 2)
 # - Mixed-precision kinetic/field representation (FT = Float32, FTF = Float64)
@@ -102,7 +102,7 @@ current sheet, and out-of-plane Hall quadrupole perturbation `B1y`.
     cos_theta = x / max(r, 1.0e-6) # -1 at subsolar point (x < 0, y = z = 0), +1 in tail
 
     # Flared 3D magnetopause (R_mp0 = 2.10 d_i at subsolar point) and bow shock (R_bs0 = 3.05 d_i)
-    r_mp = 2.10 * (2.0 / (1.0 + max(-0.82, -cos_theta)))^0.52
+    r_mp = 2.1 * (2.0 / (1.0 + max(-0.82, -cos_theta)))^0.52
     r_bs = 3.05 * (2.0 / (1.0 + max(-0.86, -cos_theta)))^0.58
 
     w_mp = 0.5 * (1.0 + tanh((r - r_mp) / 0.28))
@@ -112,7 +112,7 @@ current sheet, and out-of-plane Hall quadrupole perturbation `B1y`.
     dayside = 0.5 * (1.0 - tanh((x - 0.5) / 1.5))
 
     # Polar cusp funnel plasma entry at (x ~ -1.05, y ~ 0, z ~ ±1.35)
-    cusp = 0.70 * exp(-((x + 1.05)^2 + y^2 + (abs(z) - 1.35)^2) / 0.45) * w_obs
+    cusp = 0.7 * exp(-((x + 1.05)^2 + y^2 + (abs(z) - 1.35)^2) / 0.45) * w_obs
     # Nightside plasma sheet enhancement near equatorial plane (x > 1.0, z ~ 0)
     tail_sheet = x > 1.0 ? 0.55 * exp(-(z / 0.55)^2) * exp(-(y / 2.2)^2) * 0.5 * (1.0 + tanh((x - 1.6) / 0.6)) : 0.0
 
@@ -125,7 +125,7 @@ current sheet, and out-of-plane Hall quadrupole perturbation `B1y`.
     # Bulk velocity: decelerated across bow shock and deflected around the 3D magnetopause
     u_scale = (0.04 * (1.0 - w_mp) + 0.38 * sheath + 1.0 * w_bs) * w_obs
     ux_val = u_sw * u_scale
-    deflect = u_sw * 0.50 * sheath * dayside * w_obs / max(r_cyl, 0.40)
+    deflect = u_sw * 0.5 * sheath * dayside * w_obs / max(r_cyl, 0.4)
     uy_val = deflect * y
     uz_val = deflect * z
 
@@ -147,7 +147,7 @@ current sheet, and out-of-plane Hall quadrupole perturbation `B1y`.
     tail_lobe = x > 0.5 ? 0.45 * tanh(z / 0.55) * exp(-(y / 2.5)^2) * (1.0 - w_mp) * 0.5 * (1.0 + tanh((x - 1.2) / 0.7)) : 0.0
 
     # Out-of-plane Hall quadrupole B1y signature near subsolar reconnection site (x ~ -r_mp, z ~ ±0.7)
-    hall_by = 0.16 * exp(-((x + 2.10) / 0.48)^2) * (z / 0.65) * exp(-(z / 0.85)^2) * exp(-(y / 1.5)^2)
+    hall_by = 0.16 * exp(-((x + 2.1) / 0.48)^2) * (z / 0.65) * exp(-(z / 0.85)^2) * exp(-(y / 1.5)^2)
 
     B1x = (b_imf_scale * B_imf[1] + b_drape_x + tail_lobe) * w_obs
     B1y = (b_imf_scale * B_imf[2] + hall_by) * w_obs
@@ -159,7 +159,7 @@ current sheet, and out-of-plane Hall quadrupole perturbation `B1y`.
     end
 
     # Localized reconnection electric field Ey near subsolar X-line
-    Ey_rec = 0.08 * exp(-((x + 2.10) / 0.55)^2) * exp(-(z / 0.90)^2) * exp(-(y / 1.8)^2) * w_obs
+    Ey_rec = 0.08 * exp(-((x + 2.1) / 0.55)^2) * exp(-(z / 0.9)^2) * exp(-(y / 1.8)^2) * w_obs
 
     return (n_val, ux_val, uy_val, uz_val, B1x, B1y, B1z, Ey_rec, b0_scale)
 end
@@ -304,8 +304,8 @@ function _populate_mini_magnetosphere_3d!(
             m2 = clamp(uc * uc + T_d, abs(uc) * dv_d + FT(0.08) * dv_d * dv_d, FT(0.92) * dv_d * dv_d)
             inv_2dv2 = one(FT) / (FT(2) * dv_d * dv_d)
             p_minus = (m2 - dv_d * uc) * inv_2dv2
-            p_plus  = (m2 + dv_d * uc) * inv_2dv2
-            p_zero  = one(FT) - m2 / (dv_d * dv_d)
+            p_plus = (m2 + dv_d * uc) * inv_2dv2
+            p_zero = one(FT) - m2 / (dv_d * dv_d)
             inv_half_dv = FT(2) / dv_d
             inv_dv = one(FT) / dv_d
             g[1, 2] = p_minus * inv_half_dv
@@ -374,8 +374,8 @@ end
                                 stepper=:lowstorage_rk2, cfl=0.1,
                                 warm_start=true, f_thresh=5.0e-4)
 
-Configure a 3D3V global mini-magnetosphere simulation using the Phase 17 memory-reduction
-stack (`FT = Float32`, `FTF = Float64`, `P = 4`, `Pv = 2`, `:lowstorage_rk2`, dynamic 3D3V
+Configure a 3D3V global mini-magnetosphere simulation using the memory-reduced 3D3V
+configuration (`FT = Float32`, `FTF = Float64`, `P = 4`, `Pv = 2`, `:lowstorage_rk2`, dynamic 3D3V
 block sparsity, and background dipole field splitting `B = B0 + B1`).
 
 Returns `(sim, obstacle, bcs, B0x, B0y, B0z)`.
@@ -609,7 +609,7 @@ end
     run_mini_magnetosphere_3d(; n_steps=10, dt=0.005, vtk_interval=10, output_dir="output_mini_magnetosphere_3d",
                               relaxed=false, verbose=true, kwargs...)
 
-Execute the 3D3V mini-magnetosphere benchmark using the Phase 17 memory-reduced hybrid solver
+Execute the 3D3V mini-magnetosphere benchmark using the memory-reduced hybrid solver
 (`FT = Float32`, `FTF = Float64`, `P = 4`, `Pv = 2`, `:lowstorage_rk2`, `sparse = true`),
 compute 3D bow-shock and magnetopause standoff diagnostics, and export VTK field snapshots.
 """
@@ -699,12 +699,18 @@ function run_mini_magnetosphere_3d(;
 
     if verbose
         @printf("3D3V Mini-Magnetosphere completed (%d steps):\n", n_steps)
-        @printf("  Grid: %dx%dx%d spatial, Nv=%s, P=(%d,%d), active blocks: %d (%.1f%%)\n",
-            Nx, Ny, Nz, string(Nv), size(sim.pool.f, 4), size(sim.pool.f, 1), sim.mgr.n_active, act_ratio)
-        @printf("  Memory footprint: %.2f MiB | Setup: %.2fs | Stepping: %.2fs (%.1f ms/step)\n",
-            mem_mib, t_setup, t_step, 1000.0 * t_step / max(1, n_steps))
-        @printf("  Bow shock x_bs: %.2f d_i | Magnetopause standoff R_mp: %.2f d_i | Jump ratio: %.2f | Recon rate: %.3f\n",
-            standoff.x_bs, standoff.standoff_distance, standoff.jump_ratio, recon.reconnection_rate)
+        @printf(
+            "  Grid: %dx%dx%d spatial, Nv=%s, P=(%d,%d), active blocks: %d (%.1f%%)\n",
+            Nx, Ny, Nz, string(Nv), size(sim.pool.f, 4), size(sim.pool.f, 1), sim.mgr.n_active, act_ratio
+        )
+        @printf(
+            "  Memory footprint: %.2f MiB | Setup: %.2fs | Stepping: %.2fs (%.1f ms/step)\n",
+            mem_mib, t_setup, t_step, 1000.0 * t_step / max(1, n_steps)
+        )
+        @printf(
+            "  Bow shock x_bs: %.2f d_i | Magnetopause standoff R_mp: %.2f d_i | Jump ratio: %.2f | Recon rate: %.3f\n",
+            standoff.x_bs, standoff.standoff_distance, standoff.jump_ratio, recon.reconnection_rate
+        )
     end
 
     return (
@@ -725,7 +731,7 @@ function run_mini_magnetosphere_3d(;
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__
-    println("Running 3D3V Mini-Magnetosphere Benchmark (Phase 17 memory-reduced configuration)...")
+    println("Running 3D3V Mini-Magnetosphere Benchmark (memory-reduced configuration)...")
     res = run_mini_magnetosphere_3d(n_steps = example_steps(10), vtk_interval = 10)
     println("Completed! Generated $(length(res.vtk_files)) VTK snapshot(s).")
 end

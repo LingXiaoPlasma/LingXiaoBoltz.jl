@@ -5,7 +5,7 @@ using KernelAbstractions
 using LingXiaoDG
 using LingXiaoDG.IMEX
 
-@testset "Milestone 28: Implicit-Explicit (IMEX) Time Steppers" begin
+@testset "Implicit-Explicit (IMEX) Time Steppers" begin
 
     @testset "IMEX Butcher Tableaux & Order Conditions" begin
         # 1. ARS(2,2,2)
@@ -203,7 +203,7 @@ using LingXiaoDG.IMEX
         @test residual2 < 5.0e-13
     end
 
-    @testset "Implicit stage at large c_dt: GMRES vs Gauss–Seidel (M75)" begin
+    @testset "Implicit stage at large c_dt: GMRES vs Gauss–Seidel" begin
         # Gyration couples the velocity blocks in closed loops, so plain block Gauss–Seidel
         # needs hundreds of sweeps at c_dt · Ω ≳ 1.  The default GMRES solver reaches the
         # converged solution; Gauss–Seidel with its default 30 sweeps does not, and warns.

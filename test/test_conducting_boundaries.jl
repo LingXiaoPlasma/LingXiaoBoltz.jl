@@ -1,5 +1,5 @@
 # test/test_conducting_boundaries.jl
-# Unit tests for Phase 10: Robust Conducting Inner Boundary Conditions on Immersed Cartesian Grids
+# Conducting inner and outer boundary conditions on immersed Cartesian grids
 
 using Test
 using StaticArrays
@@ -7,7 +7,7 @@ using KernelAbstractions
 using LinearAlgebra
 using LingXiaoDG
 
-@testset "Phase 10: Conducting Inner Boundary Conditions" begin
+@testset "Conducting Inner Boundary Conditions" begin
     backend = CPU()
     basis = gll_basis4(Float64)
 

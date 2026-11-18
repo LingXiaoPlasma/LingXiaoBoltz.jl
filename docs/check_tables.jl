@@ -1,5 +1,5 @@
 #!/usr/bin/env julia
-# docs/check_tables.jl — Phase 13 / M63 "every number has a source" gate.
+# docs/check_tables.jl — measurement-source reproduction table gate.
 #
 # The reproduction table in `docs/src/numerical_verification.md` §8 is the contract
 # between a published measurement and the script that produces it. Two things can
@@ -78,8 +78,10 @@ function check_benchmark_coverage()
     for script in readdir(_BENCHMARK_DIR)
         endswith(script, ".jl") || continue
         occursin(script, section) ||
-            push!(problems, "benchmark/$script produces numbers that no page cites; add it to " *
-                            "numerical_verification.md §8")
+            push!(
+            problems, "benchmark/$script produces numbers that no page cites; add it to " *
+                "numerical_verification.md §8"
+        )
     end
     return problems
 end
@@ -94,8 +96,10 @@ check_tables() = vcat(check_source_paths(), check_benchmark_coverage())
 if abspath(PROGRAM_FILE) == @__FILE__
     problems = check_tables()
     if isempty(problems)
-        println("check_tables: OK — $(length(source_paths(reproduction_section()))) cited sources, " *
-                "all present")
+        println(
+            "check_tables: OK — $(length(source_paths(reproduction_section()))) cited sources, " *
+                "all present"
+        )
         exit(0)
     else
         println("check_tables: $(length(problems)) problem(s):")

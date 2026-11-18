@@ -4,7 +4,7 @@ using LingXiaoDG
 using LingXiaoDG.CFLAlleviation, LingXiaoDG.IMEX, LingXiaoDG.MultiSpecies
 
 # ==============================================================================
-# Temporal order of accuracy of the coupled hybrid steppers (Phase 14, M66)
+# Temporal order of accuracy of the coupled hybrid steppers
 #
 # Spatial resolution is fixed and only `dt` is refined, against a reference run at
 # dt/16 of the coarsest level, so the measured slope is the order in time of the
@@ -108,8 +108,7 @@ end
     for (dim, stepper, step!) in _TC_STEPPERS
         ef, of, oB = temporal_orders(dim, stepper, step!)
         @testset "$(dim)D $(stepper)" begin
-            # Second order in time (M67 Strang coupling; the per-stage interleaving it
-            # replaced measured 1.0-1.25).
+            # Second order in time via Strang coupling.
             @test issorted(ef; rev = true)
             @test minimum(of) >= 1.8
             @test minimum(oB) >= 1.8
@@ -118,9 +117,9 @@ end
 end
 
 # ------------------------------------------------------------------------------
-# Multi-species steps (Phase 14, M68).  They share the Strang driver: composite
+# Multi-species steps.  They share the Strang driver: composite
 # moments, one E per Vlasov stage for all species, B advanced only in the two field
-# half steps.  Before M68 the 2D/3D steps advanced B once more per species.
+# half steps.
 # ------------------------------------------------------------------------------
 
 _ms_scratch(dim, sim) = dim == 1 ? allocate_fields_1d(CPU(), size(sim.fields.By, 2)) :
@@ -177,10 +176,9 @@ end
 end
 
 # ------------------------------------------------------------------------------
-# IMEX and LTS hybrid steps (Phase 14, M68).  Both run on the Strang driver with E
+# IMEX and LTS hybrid steps.  Both run on the Strang driver with E
 # re-evaluated at every Vlasov stage: IMEX with one predictor-corrector pass per
-# implicit stage, LTS with time-interpolated shell neighbours.  Before M68 both
-# were Lie-split with E frozen across the step and measured order ~1.
+# implicit stage, LTS with time-interpolated shell neighbours.
 # Nv = 3 so that r_core = 1.5 gives both core and tail blocks.
 # ------------------------------------------------------------------------------
 
@@ -220,11 +218,9 @@ end
 end
 
 # ------------------------------------------------------------------------------
-# CGL electron pressures (Phase 14, M74).  The double-adiabatic invariant advance is
+# CGL electron pressures.  The double-adiabatic invariant advance is
 # a third sub-flow, composed symmetrically: Φ_P(dt/2) Φ_B(dt/2) Φ_A(dt) Φ_B(dt/2)
-# Φ_P(dt/2), with Heun inside Φ_P and fresh moments before each half step.  Before
-# M74 it was one forward-Euler Φ_P(dt) at the end of the step, first order in the
-# pressures (and, in 2D, in f and B through Ohm's law: measured 1.1-1.3).
+# Φ_P(dt/2), with Heun inside Φ_P and fresh moments before each half step.
 # ------------------------------------------------------------------------------
 
 function _cgl_sim(dim, stepper)

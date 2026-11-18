@@ -4,7 +4,7 @@ using LingXiaoDG
 using LingXiaoDG.IMEX
 
 # ==============================================================================
-# Degree-parametrized IMEX operator partitioning (Phase 12, M48)
+# Degree-parametrized IMEX operator partitioning
 #
 # The implicit/explicit split is a property of the *operator*, not of the basis:
 #   F_exp (spatial advection) + F_imp (velocity acceleration) must equal the total
@@ -129,9 +129,8 @@ using LingXiaoDG.IMEX
     end
 end
 
-# The 2D implicit velocity stage sized its LU cache for 16 spatial nodes per block,
-# correct only at P = 4: a 2D IMEX step at P = 5 failed with a BoundsError (found in
-# Phase 14, M73).  Exercise the full 2D step at every degree.
+# The 2D implicit velocity stage sizes its LU cache for P² spatial nodes per block.
+# Exercise the full 2D step at every degree.
 @testset "2D3V IMEX hybrid step runs at P = $P" for P in (3, 4, 5)
     sim = Simulation(
         CPU(); dim = 2, Nx = 2, Ny = 2, Nv = 2, P = P,

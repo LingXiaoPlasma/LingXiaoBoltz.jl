@@ -1,5 +1,5 @@
 # ==============================================================================
-# `pcai` deck — proton cyclotron anisotropy instability (Phase 16, Milestone 82).
+# `pcai` deck — proton cyclotron anisotropy instability.
 #
 # Physics: parallel-propagating electromagnetic ion-cyclotron mode driven by
 # T_⊥/T_∥ > 1 in a uniform proton plasma with cold fluid electrons. Parameters
@@ -100,8 +100,8 @@ end
     pcai_reference(; beta_par=1, anisotropy=3, kd=2π/10.5) -> NamedTuple
 
 Frozen reference values. `gamma_over_omegaci = 0.162` is the FLEKS deck value
-and reproduces the PlasmaBO root at the same parameters (validated in the M80
-reference testset); `omega_over_omegaci = 0.580` is the same root's real part.
+and reproduces the PlasmaBO root at the same parameters (validated in the
+PlasmaBO reference testset); `omega_over_omegaci = 0.580` is the same root's real part.
 """
 function pcai_reference(; beta_par = 1.0, anisotropy = 3.0, kd = 2π / 10.5)
     return (;

@@ -1,6 +1,5 @@
 # ==============================================================================
-# `whistler` deck — right-hand Hall-whistler dispersion & electron inertia
-# (Phase 16, Milestone 83).
+# `whistler` deck — right-hand Hall-whistler dispersion & electron inertia.
 #
 # Physics: parallel-propagating right-hand circularly polarised electromagnetic
 # mode (handedness = -1, A₋(t) ∝ exp(-iωt)) in a cold/low-β uniform proton
@@ -116,4 +115,3 @@ function run_whistler(; kwargs...)
     fit = fit_mode(ts, aminus; t1 = 0.1 * spec.t_end, t2 = 0.95 * spec.t_end)
     return (; sim, spec, ref, hist, k, fit)
 end
-

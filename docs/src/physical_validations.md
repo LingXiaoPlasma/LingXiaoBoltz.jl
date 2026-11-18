@@ -100,12 +100,11 @@ Global 3D interactions test the fully coupled 3D3V Vlasov-Maxwell system against
 
 ---
 
-## 5. Phases 11–12 quantitative gates
+## 5. Quantitative subsystem gates
 
-The benchmarks above are qualitative in the sense that they show *the right physics*. The gates below
-are the quantitative checks added when the degree parameterisation, the collision operators and the
-distributed layer landed. Each one measures a number against an analytic value or a conservation law,
-and each is re-measured on every CI run.
+The benchmarks above demonstrate global nonlinear dynamics. The quantitative gates below verify
+individual closures, collision operators, boundary conditions, multi-species moments, and MPI
+halo exchanges against analytic identities or exact conservation laws on every CI run.
 
 | Gate | Criterion | Measured | Source |
 | :--- | :--- | :--- | :--- |
@@ -119,19 +118,18 @@ and each is re-measured on every CI run.
 | Two-velocity separation | mass- vs charge-weighted velocity for H⁺/O⁺ differ by ≥ 2× | ≈ 7.9× in the demo, 8.5× analytically | `test/test_multispecies_3d.jl` |
 | 2/4-rank agreement | distributed solution matches serial to $10^{-12}$ | within tolerance | `test/test_mpi_ghost.jl` |
 | Cross-rank conservation | mass drift ≤ $10^{-13}$ over 100 steps with the limiter active | within tolerance | `test/test_mpi_ghost.jl` |
-| Degree independence | $P = 4$ results bitwise unchanged across the parameterisation | identical fingerprints | `test/reference_fingerprints.jl` |
+| Reference fingerprints | $P = 4$ 1D/2D/3D step sums match to $10^{-14}$ | identical fingerprints | `test/reference_fingerprints.jl` |
 
 The full reproduction table, including the performance numbers, is in
 [Numerical Verification](numerical_verification.md) §8.
 
 ---
 
-## 6. Phase 16 hybrid physics decks
+## 6. Linear hybrid physics decks
 
-Phases 1–15 verified the *numerics* (order, conservation, fingerprints) and the *global* physics
-(reconnection, shocks, magnetospheres). Phase 16 adds decks that measure **one term of the
-generalized Ohm's law at a time** against linear theory, in the spirit of the FLEKS hybrid-PIC
-regression suite:
+Complementing the order/conservation gates and global nonlinear benchmarks above, the physics decks
+in `test/physics/` isolate **one term of the generalized Ohm's law at a time** against linear
+dispersion theory (following the FLEKS hybrid-PIC regression suite):
 
 | Deck | What it isolates | Reference | Measured | Source |
 | :--- | :--- | :--- | :--- | :--- |

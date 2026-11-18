@@ -1,5 +1,5 @@
 # ==============================================================================
-# Advisory JET type-stability check (Phase 11, Milestone 41)
+# Advisory JET type-stability check
 #
 # This script is intentionally NOT part of `runtests.jl`: KernelAbstractions
 # macro expansions produce a large amount of unavoidable JET noise, so the

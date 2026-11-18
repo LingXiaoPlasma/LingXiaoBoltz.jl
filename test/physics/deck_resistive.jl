@@ -1,5 +1,5 @@
 # ==============================================================================
-# `resistive`, `bipolar`, and `zerocurrent` decks (Phase 16, Milestone 84).
+# `resistive`, `bipolar`, and `zerocurrent` decks.
 #
 # Physics:
 #   1. `resistive`: sinusoidal transverse magnetic perturbation B_y(x, 0) = A cos(kx)
@@ -153,4 +153,3 @@ function run_zerocurrent(;
     u_max = max(maximum(abs, sim.fields.ux), maximum(abs, sim.fields.uy), maximum(abs, sim.fields.uz))
     return (; sim, spec, B_max, E_max, u_max)
 end
-

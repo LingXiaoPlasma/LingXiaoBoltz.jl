@@ -1,14 +1,13 @@
 module FieldKernels
 
 # ==============================================================================
-# Device kernels for the field-side operators (Phase 14, M72).
+# Device kernels for the field-side operators.
 #
-# The field solvers were written as host loops, which is right for `Array`s but
-# fails on device arrays (scalar indexing).  The kernels here evaluate the same
-# expressions in the same order, one work-item per output node, so the operator
-# is unchanged; host `Array`s keep the original loops (see `_use_native_cpu`), and
-# forcing the KA path on the host (`_FORCE_KA_CPU[] = true`) runs these kernels
-# on the KA CPU backend, which is how they are tested without a GPU.
+# Host `Array`s run native loops (see `_use_native_cpu`); device arrays cannot use
+# scalar indexing, so the kernels here evaluate the same expressions in the same
+# order, one work-item per output node.  Forcing the KA path on the host
+# (`_FORCE_KA_CPU[] = true`) runs these kernels on the KA CPU backend for testing
+# without a GPU.
 #
 # No kernel here uses `@synchronize`, so they behave identically under
 # KernelAbstractions 0.9 (required by CUDA.jl 6) and 0.10.
@@ -310,7 +309,7 @@ function moments_device!(n, nux, nuy, nuz, f, block_coords, basis::GLLBasis{P, F
 end
 
 # ==============================================================================
-# Fused Faraday subcycling (M72, launch fusion)
+# Fused Faraday subcycling
 #
 # The host subcyclers call ~27 small operations per SSP-RK3 stage (separate
 # derivative passes, broadcasts).  On a device each is a kernel launch, and a 3D
@@ -553,8 +552,10 @@ end
 #   stage 1:  X = X0 + dt dX
 #   stage 2:  X = 3/4 X0 + 1/4 (X + dt dX)
 #   stage 3:  X = 1/3 X0 + 2/3 (X + dt dX)
-@kernel function _rk_update!(X1, X2, X3, X4, @Const(Y1), @Const(Y2), @Const(Y3), @Const(Y4),
-        @Const(D1), @Const(D2), @Const(D3), @Const(D4), dt::FTF, ::Val{S}, ::Val{NF}) where {FTF, S, NF}
+@kernel function _rk_update!(
+        X1, X2, X3, X4, @Const(Y1), @Const(Y2), @Const(Y3), @Const(Y4),
+        @Const(D1), @Const(D2), @Const(D3), @Const(D4), dt::FTF, ::Val{S}, ::Val{NF}
+    ) where {FTF, S, NF}
     I = @index(Global, Linear)
     _rk_update_at!(X1, X2, X3, X4, Y1, Y2, Y3, Y4, D1, D2, D3, D4, dt, Val(S), Val(NF), I)
 end
@@ -952,7 +953,7 @@ function subcycle_device!(fields, basis::GLLBasis{P}, geom, dt_macro, n_sub::Int
 end
 
 # ==============================================================================
-# Generic per-node launch (M73)
+# Generic per-node launch
 #
 # `foreach_node!(f, A)` calls `f(i...)` once per index of `A`: on the device as one
 # work-item per node, on host `Array`s (or views of them) as the plain nested loop

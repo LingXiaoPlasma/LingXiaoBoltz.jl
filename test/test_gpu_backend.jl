@@ -4,7 +4,7 @@ using LingXiaoDG.Collisions, LingXiaoDG.IMEX, LingXiaoDG.MultiSpecies
 using KernelAbstractions
 
 # ==============================================================================
-# CUDA backend equivalence (Phase 11, Milestone 42)
+# CUDA backend equivalence
 #
 # Skipped unless CUDA.jl is installed *and* a functional device is present, so
 # the CPU-only CI matrix stays green.
@@ -62,7 +62,7 @@ cuda_available = _cuda_available()
         denom = max(maximum(abs.(rhs_cpu)), eps(Float64))
         @test maximum(abs.(rhs_gpu .- rhs_cpu)) / denom <= 1.0e-12
 
-        # Coupled hybrid step on the device (M72): field solvers, Ohm's law and the
+        # Coupled hybrid step on the device: field solvers, Ohm's law and the
         # moment reduction run as device kernels, scalar indexing disallowed.
         CUDA.allowscalar(false)
         rel(a, b) = maximum(abs.(Array(a) .- Array(b))) / max(maximum(abs.(Array(b))), eps())
@@ -90,7 +90,7 @@ cuda_available = _cuda_available()
             @test rel(g.fields.Ex, c.fields.Ex) <= 5.0e-12
         end
 
-        # Domain boundaries and immersed obstacles on the device (M72): open
+        # Domain boundaries and immersed obstacles on the device: open
         # domains with inflow/outflow/wall faces and a body, CPU vs device.
         inflow = InflowBoundary(; n0 = 1.0, u0 = (1.0, 0.0, 0.0), T0 = 0.3, B1_ext = (0.0, 0.4, 0.0))
         cases = (
@@ -127,7 +127,7 @@ cuda_available = _cuda_available()
             @test rel(g.fields.n, c.fields.n) <= 1.0e-12
         end
 
-        # IMEX implicit velocity stage (M73/M74).  The device solves each local system
+        # IMEX implicit velocity stage.  The device solves each local system
         # by Gaussian elimination and iterates the block coupling Jacobi-style; the
         # host uses LAPACK and Gauss–Seidel.  Both iterate to the same tolerance, so
         # with the defaults they reach the same solution.
@@ -164,9 +164,9 @@ cuda_available = _cuda_available()
             c.fields.By .= 0.5
             copyto!(g.pool.f, c.pool.f)
             copyto!(g.fields.By, c.fields.By)
-            for dt in (1.0e-3, 2.0e-2, 2.0e-2)       # includes a stage step where the old
-                st!(c.pool, c.fields, c.basis, c.grid, c.mgr; dt, Te = 0.3)   # 3-sweep host
-                st!(g.pool, g.fields, g.basis, g.grid, g.mgr; dt, Te = 0.3)   # default was 2e-6 off
+            for dt in (1.0e-3, 2.0e-2, 2.0e-2)
+                st!(c.pool, c.fields, c.basis, c.grid, c.mgr; dt, Te = 0.3)
+                st!(g.pool, g.fields, g.basis, g.grid, g.mgr; dt, Te = 0.3)
             end
             LingXiaoDG.device_synchronize(backend_gpu)
             @test rel(g.pool.f, c.pool.f) <= 1.0e-12
@@ -201,7 +201,7 @@ cuda_available = _cuda_available()
             em === :cgl && @test rel(g.fields.Pe_perp, c.fields.Pe_perp) <= 1.0e-12
         end
 
-        # Coulomb collisions with device pools (M74): the operator runs on the host
+        # Coulomb collisions with device pools: the operator runs on the host
         # through persistent staging buffers; results must match the host-array run.
         function _coulomb_state(be)
             specs = [Proton(Float64), Alpha(Float64)]

@@ -5,7 +5,7 @@ using LinearAlgebra
 using LingXiaoDG
 using LingXiaoDG.Collisions
 
-@testset "Milestone 25: Conservative Kinetic Collision Operators" begin
+@testset "Conservative Kinetic Collision Operators" begin
     backend = CPU()
     FT = Float64
     basis = gll_basis4(FT)

@@ -4,7 +4,7 @@ using StaticArrays
 using LingXiaoDG
 
 # ==============================================================================
-# Milestone 47 — ghost-element halos for distributed runs
+# Ghost-element halos for distributed runs
 #
 # The exchange hands the neighbour element's *interior trace* to the ghost plane, so no
 # averaging takes place and the upwind flux stays single-valued.  Checks:
@@ -110,9 +110,8 @@ end
 # receiver's first column land in different slots.  Every existing test uses a one-element
 # subdomain, where the indices coincide, which is why this went unnoticed.
 #
-# Regression guard for M52c.  Recorded as @test_broken while the defect was live; flipped
-# to @test once compressed buffers plus k-to-k slot mapping landed and it started passing.
-@testset "MPI ghosts: thick-subdomain slot mapping (known defect, M52c)" begin
+# Regression guard for multi-element subdomain slot mapping across compressed face buffers.
+@testset "MPI ghosts: thick-subdomain slot mapping" begin
     _, poola, _, _ = create_dense_grid_1d3v(
         CPU(); Nx = 2, Nv = 2, x_bounds = (0.0, 1.0),
         v_bounds = ((-4.0, 4.0), (-4.0, 4.0), (-4.0, 4.0))

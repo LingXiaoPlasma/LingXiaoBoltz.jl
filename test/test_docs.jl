@@ -2,7 +2,7 @@ using Test
 using REPL
 
 # ==============================================================================
-# Documentation integrity gates (Phase 13).
+# Documentation integrity gates.
 #
 # The checks themselves live under docs/ so that the documentation build and
 # `Pkg.test()` execute the *same* code:
@@ -99,14 +99,13 @@ end
 """
     unreferenced_examples() -> Vector{String}
 
-Example scripts that no documentation page and no plan mentions. An orphan script is one nobody will
-find, and the first thing to rot.
+Example scripts that neither `docs/src/` nor `README.md` mentions. An orphan script is one nobody
+will find, and the first thing to rot.
 """
 function unreferenced_examples()
     sources = String[]
-    for dir in (DOCS_SRC_DIR, joinpath(dirname(DOCS_SRC_DIR), "..", "plans"))
-        isdir(dir) || continue
-        for (root, _, files) in walkdir(dir)
+    if isdir(DOCS_SRC_DIR)
+        for (root, _, files) in walkdir(DOCS_SRC_DIR)
             for file in files
                 endswith(file, ".md") && push!(sources, read(joinpath(root, file), String))
             end
@@ -122,7 +121,7 @@ function unreferenced_examples()
         any(text -> occursin(script, text), sources) ||
             push!(
             problems, "examples/$script is not referenced by any page under docs/src/ " *
-                "or by plans/"
+                "or README.md"
         )
     end
     return problems

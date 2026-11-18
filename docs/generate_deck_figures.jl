@@ -1,4 +1,4 @@
-# Figure generation for the Phase 16 physics-deck demos (`iaw`, `pcai`).
+# Figure generation for the linear physics-deck demos (`iaw`, `pcai`).
 #
 #     julia --project=docs docs/generate_deck_figures.jl
 #

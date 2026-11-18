@@ -4,7 +4,7 @@ using KernelAbstractions
 using LingXiaoDG
 
 # ==============================================================================
-# Native CPU Vlasov kernels (Phase 14, M70)
+# Native CPU Vlasov kernels
 #
 # Host arrays dispatch to the element-loop kernels in `src/KernelsVlasovCPU.jl`;
 # the KernelAbstractions kernels stay in use for device arrays.  The native path
@@ -115,7 +115,7 @@ end
 end
 
 # ------------------------------------------------------------------------------
-# 3D3V (M70b)
+# 3D3V
 # ------------------------------------------------------------------------------
 
 function _random_3d(P; seed = 1, periodic = true)
@@ -192,7 +192,7 @@ end
 end
 
 # ------------------------------------------------------------------------------
-# 1D3V (M70c)
+# 1D3V
 # ------------------------------------------------------------------------------
 
 function _random_1d(P; seed = 1, periodic = true)
@@ -254,7 +254,7 @@ _stage_1d(sim, dest) = vlasov_dg_stage_update!(
 end
 
 # ------------------------------------------------------------------------------
-# Device field kernels (M72).  `_FORCE_KA_CPU[] = true` sends the field operators
+# Device field kernels.  `_FORCE_KA_CPU[] = true` sends the field operators
 # through the device kernels of `FieldKernels` on the KA CPU backend, so they are
 # checked against the host loops without a GPU.
 # ------------------------------------------------------------------------------
@@ -291,8 +291,12 @@ end
         # Non-periodic SBP derivative, all axes.
         for (sim, derivs) in (
                 (s2, (LingXiaoDG.FieldSolver2D.spatial_derivative_gll_2d_x!, LingXiaoDG.FieldSolver2D.spatial_derivative_gll_2d_y!)),
-                (s3, (LingXiaoDG.FieldSolver3D.spatial_derivative_gll_3d_x!, LingXiaoDG.FieldSolver3D.spatial_derivative_gll_3d_y!,
-                    LingXiaoDG.FieldSolver3D.spatial_derivative_gll_3d_z!)),
+                (
+                    s3, (
+                        LingXiaoDG.FieldSolver3D.spatial_derivative_gll_3d_x!, LingXiaoDG.FieldSolver3D.spatial_derivative_gll_3d_y!,
+                        LingXiaoDG.FieldSolver3D.spatial_derivative_gll_3d_z!,
+                    ),
+                ),
             )
             u = sim.fields.By
             for d! in derivs, periodic in (true, false)
@@ -309,14 +313,14 @@ end
     @test_throws ArgumentError LingXiaoDG.FieldKernels.require_host_closure(:cgl, view(zeros(4), 1:2))
 end
 
-# Fused device subcycler (M72): forced onto the KA CPU backend, a whole Faraday
+# Fused device subcycler: forced onto the KA CPU backend, a whole Faraday
 # subcycle must reproduce the host loops bitwise, with and without Te and :pe.
 @testset "Fused device subcycler == host subcycler (bitwise)" begin
     for (sim, sub!) in (
-            (_random_1d(4), (s; kw...) -> solve_fields_subcycled!(s.fields, s.basis, s.grid.dx_inv, 0.01; n_sub = 3, kw...)),
-            (_random_2d(4), (s; kw...) -> solve_fields_subcycled_2d!(s.fields, s.basis, s.grid, 0.01; n_sub = 3, kw...)),
-            (_random_3d(4), (s; kw...) -> solve_fields_subcycled_3d!(s.fields, s.basis, s.grid, 0.01; n_sub = 3, kw...)),
-        ), kw in ((; Te = 0.0), (; Te = 0.5, eta = 0.02), (; electron_model = :pe, Te = 0.5)), periodic in (true, false)
+                (_random_1d(4), (s; kw...) -> solve_fields_subcycled!(s.fields, s.basis, s.grid.dx_inv, 0.01; n_sub = 3, kw...)),
+                (_random_2d(4), (s; kw...) -> solve_fields_subcycled_2d!(s.fields, s.basis, s.grid, 0.01; n_sub = 3, kw...)),
+                (_random_3d(4), (s; kw...) -> solve_fields_subcycled_3d!(s.fields, s.basis, s.grid, 0.01; n_sub = 3, kw...)),
+            ), kw in ((; Te = 0.0), (; Te = 0.5, eta = 0.02), (; electron_model = :pe, Te = 0.5)), periodic in (true, false)
         F = sim.fields
         rng = Xoshiro(41)
         for nm in propertynames(F)
@@ -338,7 +342,7 @@ end
 end
 
 # ------------------------------------------------------------------------------
-# Device boundary and obstacle kernels (M72): forced onto the KA CPU backend they
+# Device boundary and obstacle kernels: forced onto the KA CPU backend they
 # must reproduce the host loops for every face type and obstacle shape — bitwise,
 # except the inflow Maxwellian's `exp` (see `_ka_vs_host`).
 # ------------------------------------------------------------------------------
@@ -362,6 +366,7 @@ function _restore!(sim, snap)
         dst = startswith(s, "pool_") ? getproperty(sim.pool, Symbol(s[6:end])) : getproperty(sim.fields, k)
         copyto!(dst, v)
     end
+    return
 end
 
 # `rtol = 0` demands bitwise equality.  Only the inflow ghost Maxwellian gets
@@ -385,8 +390,10 @@ end
     for left in (:periodic, :inflow, :outflow), right in (:periodic, :outflow, :reflecting)
         sim = _random_1d(4; periodic = false)
         bc = BoundaryCondition1D(; left, right, n_sw = 1.1, u_sw = (0.7, 0.0, 0.1), vth_sw = 0.6, B_sw = (0.2, -0.1))
-        @test _ka_vs_host(sim, () -> LingXiaoDG.Boundaries.apply_boundary_conditions!(sim.fields, sim.pool, sim.basis, sim.grid, bc);
-            rtol = left === :inflow ? 1.0e-14 : 0.0)
+        @test _ka_vs_host(
+            sim, () -> LingXiaoDG.Boundaries.apply_boundary_conditions!(sim.fields, sim.pool, sim.basis, sim.grid, bc);
+            rtol = left === :inflow ? 1.0e-14 : 0.0
+        )
     end
 
     # 2D: each face type on each face (others periodic), plus a magnetosphere-like mix.
@@ -397,8 +404,10 @@ end
     for bcs in cases2
         sim = _random_2d(4; seed = 3)
         has_inflow = any(fc -> fc isa InflowBoundary, (bcs.x_min, bcs.x_max, bcs.y_min, bcs.y_max))
-        @test _ka_vs_host(sim, () -> apply_domain_boundaries_2d!(sim.fields, sim.pool, sim.basis, sim.grid, bcs, size(sim.pool.f, 6));
-            rtol = has_inflow ? 1.0e-14 : 0.0)
+        @test _ka_vs_host(
+            sim, () -> apply_domain_boundaries_2d!(sim.fields, sim.pool, sim.basis, sim.grid, bcs, size(sim.pool.f, 6));
+            rtol = has_inflow ? 1.0e-14 : 0.0
+        )
     end
 
     # 3D: each face type on each of the six faces, plus an all-wall box.
@@ -406,8 +415,10 @@ end
     for nm in names3, fc in faces[2:4]
         bcs = DomainBoundaries3D(; NamedTuple{(nm,)}((fc,))...)
         sim = _random_3d(4; seed = 5, periodic = false)
-        @test _ka_vs_host(sim, () -> apply_domain_boundaries_3d!(sim.fields, sim.pool, sim.basis, sim.grid, bcs, size(sim.pool.f, 7));
-            rtol = fc isa InflowBoundary ? 1.0e-14 : 0.0)
+        @test _ka_vs_host(
+            sim, () -> apply_domain_boundaries_3d!(sim.fields, sim.pool, sim.basis, sim.grid, bcs, size(sim.pool.f, 7));
+            rtol = fc isa InflowBoundary ? 1.0e-14 : 0.0
+        )
     end
     walls = DomainBoundaries3D(; NamedTuple{names3}(ntuple(_ -> ConductingWallBoundary(), 6))...)
     sim = _random_3d(3; seed = 6, periodic = false)

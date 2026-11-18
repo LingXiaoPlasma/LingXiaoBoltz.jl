@@ -204,7 +204,7 @@ high-$k$ content from the piecewise-polynomial representation itself. Such a pea
 itself, proof of a physical grid-mode instability; the energy history and the actual spatial
 profile must be checked as well.
 
-The CI gate (`M82 pcai`) asserts the linear growth and frequency, polarisation, energy and the
+The CI gate (`pcai: proton cyclotron anisotropy instability`) asserts the linear growth and frequency, polarisation, energy and the
 isotropic control. A separate field/equilibrium testset checks the field operator and preservation
 of a uniform anisotropic equilibrium at $P=4$.
 
@@ -216,6 +216,6 @@ julia --project=. test/physics/run_full.jl                 # PCAI gate at full r
 julia --project=docs docs/generate_deck_figures.jl         # regenerate this figure
 ```
 
-The corresponding CI gate is `M82 pcai` in `test/test_physics.jl`: it asserts the growth rate
+The corresponding CI gate in `test/test_physics.jl` asserts the growth rate
 against the PlasmaBO/FLEKS value, the exponential fit quality, the left-hand polarisation, the
 anisotropy relaxation, the total-energy drift and the isotropic control.

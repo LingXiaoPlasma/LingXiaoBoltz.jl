@@ -4,21 +4,14 @@ using LingXiaoDG
 using LingXiaoDG.CFLAlleviation
 
 # ==============================================================================
-# Degree-parametrized CFL alleviation (Phase 12, M48) — criterion only
+# Degree-parametrized CFL alleviation
 #
-# Written BEFORE the code is converted, following the lesson of the IMEX pass: a
-# pattern sweep that returns no hits does not prove a file degree-clean; only a
-# P != 4 run does.
+# Verifies that `classify_velocity_shells`, the 1D/2D/3D Boris velocity-space
+# rotations, the electrostatic advection stage, the 1D/2D LTS subset stage
+# updates, and the LTS / Boris-Strang drivers operate cleanly across P ∈ {3, 4, 5}.
 #
-# Criterion: `classify_velocity_shells` partitions velocity *blocks* into core and
-# tail shells by block speed.  That is a block-level property, so the partition must
-# be identical at every degree — the nodal count inside a block cannot change which
-# block it is.  Any residual literal-4 loop inside the classifier shows up here as a
-# P-dependent shell count.
-#
-# NOT covered by this file: the six `@kernel`/`@localmem (4,4,4,4)` pairs and
-# `lagrange4(::SVector{4})`.  They still require a parse-time macro instantiation
-# (`@_cfl_kernels P`, P in 2..5) and are the remaining half of M48.
+# `classify_velocity_shells` partitions velocity *blocks* into core and tail
+# shells by block speed — a block-level property independent of the nodal count P.
 # ==============================================================================
 
 """Block-level shell partition, independent of the fields the struct may carry."""
@@ -73,17 +66,11 @@ end
         @test parts[3] == parts[4] == parts[5]
     end
 
-    # Criterion for the *kernel* half of M48, which is still degree-bound.
-    #
     # A Boris rotation rotates the velocity vector about B, so a distribution that
     # depends on |v| alone must come back unchanged; the residual is pure interpolation
     # error.  A wrong node count in the kernel does not give a small error — it gives an
     # O(1) difference or an out-of-bounds access — so this separates "correct" from
-    # "wrong degree" cleanly.
-    #
-    # Parametrized over P = 3, 4, 5 now that the Boris 1D kernel and launcher sit behind
-    # the `@_boris_1d_kernels P` macro and `lagrange4` is generic in the node count.  The
-    # 2D and 3D Boris kernels are still degree-bound and are not covered here.
+    # "wrong degree" cleanly across P = 3, 4, 5.
     #
     # Do not widen the tolerance to make a degree pass: a wrong node count produces an
     # O(1) difference (or an out-of-bounds access), not a slightly larger residual.

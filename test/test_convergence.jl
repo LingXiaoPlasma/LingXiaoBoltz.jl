@@ -12,7 +12,7 @@ function _poisson_grid_3d(N, P)
 end
 
 # ==============================================================================
-# h/p convergence verification (Phase 11, Milestone 40)
+# h/p convergence verification
 #
 # Every case fits the observed order from three refinement levels and asserts
 # it. A regression in the discretization fails the test instead of merely
@@ -268,8 +268,4 @@ end
         # E is the gradient of the degree-p potential, hence order p
         @test slope >= (P - 1) - 0.2
     end
-
-    # The velocity-space collision operator is still a four-node specialization
-    # (see plans/PHASE11_PLAN.md §10); its convergence is covered at fixed
-    # degree by test_collisions.jl and will join this table once it accepts P.
 end

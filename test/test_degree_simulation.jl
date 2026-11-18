@@ -3,7 +3,7 @@ using LingXiaoDG
 using KernelAbstractions
 
 # ==============================================================================
-# End-to-end degree-parametric simulations (Phase 11, Milestone 39)
+# End-to-end degree-parametric simulations
 # ==============================================================================
 
 @testset "Degree-Parametric Simulation" begin

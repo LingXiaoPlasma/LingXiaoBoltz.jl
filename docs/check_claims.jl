@@ -1,5 +1,5 @@
 #!/usr/bin/env julia
-# docs/check_claims.jl — Phase 13 / M55 claim audit.
+# docs/check_claims.jl — documentation claim audit.
 #
 # Three independent checks, all filesystem-based so that this file can be
 # `include`d from `test/test_docs.jl` as well as run standalone:
@@ -27,18 +27,30 @@ const _SRC_DIR = joinpath(_REPO, "src")
 # Each entry is (regex, what to write instead). The replacement strings live
 # here, next to the rule, so fixing a hit is mechanical.
 const FORBIDDEN = Tuple{Regex, String}[
-    (r"arbitrary[-\s]degree"i,
-     "degree-parameterised, P ∈ {2,3,4,5} (support_matrix.md §1)"),
-    (r"zero[-\s]allocation"i,
-     "allocation independent of grid size and degree (performance.md §5)"),
-    (r"still\s+four[-\s]node"i,
-     "`P = 4`-typed, naming the symbol (support_matrix.md §1)"),
-    (r"batched[^.\n]{0,40}Gram"i,
-     "the conservative projection solve (not implemented on device — support_matrix.md §2)"),
-    (r"launch[-\s]configuration\s+helpers"i,
-     "not implemented (support_matrix.md §2)"),
-    (r"device\s+reductions"i,
-     "not implemented (support_matrix.md §2)"),
+    (
+        r"arbitrary[-\s]degree"i,
+        "degree-parameterised, P ∈ {2,3,4,5} (support_matrix.md §1)",
+    ),
+    (
+        r"zero[-\s]allocation"i,
+        "allocation independent of grid size and degree (performance.md §5)",
+    ),
+    (
+        r"still\s+four[-\s]node"i,
+        "`P = 4`-typed, naming the symbol (support_matrix.md §1)",
+    ),
+    (
+        r"batched[^.\n]{0,40}Gram"i,
+        "the conservative projection solve (not implemented on device — support_matrix.md §2)",
+    ),
+    (
+        r"launch[-\s]configuration\s+helpers"i,
+        "not implemented (support_matrix.md §2)",
+    ),
+    (
+        r"device\s+reductions"i,
+        "not implemented (support_matrix.md §2)",
+    ),
 ]
 
 # `support_matrix.md` §5 tabulates the forbidden phrases themselves; scanning it
@@ -62,9 +74,11 @@ function check_forbidden_phrases()
                 for (re, instead) in FORBIDDEN
                     m = match(re, line)
                     m === nothing && continue
-                    push!(problems,
-                          "$(rel):$(i): forbidden claim \"$(m.match)\"\n" *
-                          "      write instead: $instead")
+                    push!(
+                        problems,
+                        "$(rel):$(i): forbidden claim \"$(m.match)\"\n" *
+                            "      write instead: $instead"
+                    )
                 end
             end
         end
@@ -122,11 +136,15 @@ function check_degree_contract()
     published = parse_degree_contract()
     actual = instantiated_degrees()
     isempty(actual) && return ["no kernel instantiations found under $(_SRC_DIR)"]
-    published == actual || push!(problems,
+    published == actual || push!(
+        problems,
         "degree contract mismatch: support_matrix.md publishes $(published), " *
-        "src/ instantiates $(actual)")
-    6 in published && push!(problems,
-        "P = 6 is published as supported; Phase 12 froze the ceiling at P ≤ 5")
+            "src/ instantiates $(actual)"
+    )
+    6 in published && push!(
+        problems,
+        "P = 6 is published as supported; the degree ceiling is P ≤ 5"
+    )
     6 in actual && push!(problems, "P = 6 kernels are instantiated but must not be")
     return problems
 end
@@ -139,7 +157,7 @@ end
     check_verified_cells(path) -> Vector{String}
 
 Every table in the support matrix must have a `Verified` column, and every data
-row must fill it. A claim without a source is exactly what this phase removes.
+row must fill it so that every published capability cites its verification source.
 """
 function check_verified_cells(path = joinpath(_DOC_SRC, "support_matrix.md"))
     problems = String[]
@@ -159,8 +177,10 @@ function check_verified_cells(path = joinpath(_DOC_SRC, "support_matrix.md"))
         while j <= length(lines) && is_table_row(lines[j])
             cells = split_cells(lines[j])
             if verified_col > length(cells) || isempty(strip(cells[verified_col]))
-                push!(problems, "$(relpath(path, _DOC_SRC)):$(j): row has an empty " *
-                                "`Verified:` cell → \"$(strip(lines[j]))\"")
+                push!(
+                    problems, "$(relpath(path, _DOC_SRC)):$(j): row has an empty " *
+                        "`Verified:` cell → \"$(strip(lines[j]))\""
+                )
             end
             j += 1
         end
@@ -170,7 +190,7 @@ function check_verified_cells(path = joinpath(_DOC_SRC, "support_matrix.md"))
 end
 
 is_table_row(line::AbstractString) = startswith(strip(line), "|")
-split_cells(line::AbstractString) = split(strip(line), '|'; keepempty = true)[begin:end-1]
+split_cells(line::AbstractString) = split(strip(line), '|'; keepempty = true)[begin:(end - 1)]
 
 # ---------------------------------------------------------------------------
 # Entry point

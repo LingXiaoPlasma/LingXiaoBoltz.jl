@@ -392,8 +392,7 @@ function imex_spatial_advection_rhs_1d!(
 
     fill!(rhs, zero(FT))
 
-    # One work-item per (velocity node, spatial node, active block); the body is the
-    # original loop body (M73: device arrays).
+    # One work-item per (velocity node, spatial node, active block) on host or device.
     _FT = _Conv{FT}()   # captured instead of the type `FT`, which is not isbits
     let Dw = Dw, coords = coords, f_arr = f_arr, f_bc_left = f_bc_left, f_bc_right = f_bc_right, neighbors = neighbors, rhs = rhs, winv = winv, ξ = ξ
         foreach_node!(view(rhs, ntuple(_ -> Colon(), 4)..., 1:n_active)) do β, γ, δ, α, b
@@ -548,8 +547,7 @@ function imex_velocity_acceleration_rhs_1d!(
 
     fill!(rhs, zero(FT))
 
-    # One work-item per (velocity node, spatial node, active block); the body is the
-    # original loop body (M73: device arrays).
+    # One work-item per (velocity node, spatial node, active block) on host or device.
     _FT = _Conv{FT}()   # captured instead of the type `FT`, which is not isbits
     let Dw = Dw, coords = coords, f_arr = f_arr, neighbors = neighbors, rhs = rhs, winv = winv, ξ = ξ, _f_By = _f_By, _f_Bz = _f_Bz, _f_Ex = _f_Ex, _f_Ey = _f_Ey, _f_Ez = _f_Ez
         foreach_node!(view(rhs, ntuple(_ -> Colon(), 4)..., 1:n_active)) do β, γ, δ, α, b
@@ -718,8 +716,7 @@ function imex_spatial_advection_rhs_2d!(
 
     fill!(rhs, zero(FT))
 
-    # One work-item per (velocity node, spatial node, active block); the body is the
-    # original loop body (M73: device arrays).
+    # One work-item per (velocity node, spatial node, active block) on host or device.
     _FT = _Conv{FT}()   # captured instead of the type `FT`, which is not isbits
     let Dw = Dw, coords = coords, f_arr = f_arr, f_bc_x_left = f_bc_x_left, f_bc_x_right = f_bc_x_right, f_bc_y_left = f_bc_y_left, f_bc_y_right = f_bc_y_right, neighbors = neighbors, rhs = rhs, winv = winv, ξ = ξ
         foreach_node!(view(rhs, ntuple(_ -> Colon(), 5)..., 1:n_active)) do β, γ, δ, ax, ay, b
@@ -887,8 +884,7 @@ function imex_velocity_acceleration_rhs_2d!(
 
     fill!(rhs, zero(FT))
 
-    # One work-item per (velocity node, spatial node, active block); the body is the
-    # original loop body (M73: device arrays).
+    # One work-item per (velocity node, spatial node, active block) on host or device.
     _FT = _Conv{FT}()   # captured instead of the type `FT`, which is not isbits
     let Dw = Dw, coords = coords, f_arr = f_arr, neighbors = neighbors, rhs = rhs, winv = winv, ξ = ξ, _f_Bx = _f_Bx, _f_By = _f_By, _f_Bz = _f_Bz, _f_Ex = _f_Ex, _f_Ey = _f_Ey, _f_Ez = _f_Ez
         foreach_node!(view(rhs, ntuple(_ -> Colon(), 5)..., 1:n_active)) do β, γ, δ, ax, ay, b
@@ -1056,7 +1052,7 @@ function _imex_local_matrix!(A::AbstractMatrix{FT}, basis::GLLBasis{P, FT}, grid
 end
 
 # ==============================================================================
-# Device path for the implicit velocity stage (Phase 14, M73)
+# Device path for the implicit velocity stage
 #
 # The host solver factorises one P³ × P³ matrix per (spatial node, block) with LAPACK
 # and solves the block coupling by GMRES preconditioned with sequential Gauss–Seidel
@@ -1190,8 +1186,10 @@ function _imex_implicit_device!(f_stage, f_star, fields, pool, grid, basis::GLLB
     change = zero(FT)
     for sweep in 1:n_sweeps
         copyto!(f_old, f_stage)
-        k!(f_stage, f_old, f_star, pool.block_coords, pool.neighbors, E, B, bx_const, basis,
-            grid.vmin, grid.dv, grid.dv_inv, FT(grid.qm), FT(c_dt), nd; ndrange = (P^ND, n_act))
+        k!(
+            f_stage, f_old, f_star, pool.block_coords, pool.neighbors, E, B, bx_const, basis,
+            grid.vmin, grid.dv, grid.dv_inv, FT(grid.qm), FT(c_dt), nd; ndrange = (P^ND, n_act)
+        )
         # Check convergence every 4 sweeps and after the last (each check is a device reduction).
         if sweep % 4 == 0 || sweep == n_sweeps
             change = maximum(abs.(f_stage .- f_old))
@@ -1203,7 +1201,7 @@ function _imex_implicit_device!(f_stage, f_star, fields, pool, grid, basis::GLLB
 end
 
 # ------------------------------------------------------------------------------
-# Host path (Phase 15, M75)
+# Host path for the implicit velocity stage
 #
 # The implicit stage decouples by spatial node; at each node it couples the velocity
 # blocks through upwind fluxes across their shared faces.  The host solver factorises
@@ -1368,7 +1366,7 @@ function _imex_nonconvergence_warning(n_sweeps, change, tol)
     return nothing
 end
 
-# --- Krylov acceleration (M75) -------------------------------------------------
+# --- Krylov acceleration -------------------------------------------------------
 
 struct _ImexSweepCtx{FT, BI, SP, FL, PL, GR, BS, BL}
     lu_mats::Array{FT, 3}

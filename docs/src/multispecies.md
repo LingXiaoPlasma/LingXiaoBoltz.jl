@@ -134,10 +134,6 @@ This is the Strang coupling of the single-species steppers
 `test/test_temporal_convergence.jl`). With one species it reproduces `ssp_rk2_lowstorage_hybrid_step*!`
 to $10^{-12}$.
 
-Before Phase 14, the 2D and 3D steppers called the single-species hybrid stepper once per species.
-That advanced `B` by an extra `dt` for every species, and computed E from one species' moments
-instead of the composite ones. Results from those versions overstate the field evolution.
-
 Strang splitting is also available directly:
 
 ```julia

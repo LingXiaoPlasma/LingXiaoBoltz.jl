@@ -1,5 +1,5 @@
 #!/usr/bin/env julia
-# docs/check_pages.jl — Phase 13 / M56 page- and module-registry gate.
+# docs/check_pages.jl — page- and module-registry gate.
 #
 # Two structural invariants that are otherwise only visible by reading two files
 # side by side:

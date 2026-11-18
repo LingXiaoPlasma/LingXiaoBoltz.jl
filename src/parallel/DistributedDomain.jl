@@ -184,11 +184,11 @@ function pack_ghost_elements!(ex::GhostExchange, pool)
     return nothing
 end
 
-# NOTE (M52c): packing only the blocks touching each face (`ex.blocks`) cuts the pack volume
-# by 4x, but the ghost planes of *interior* blocks then keep their previous contents, and the
-# current tests sweep every block.  The optimisation is therefore staged: land the test change
-# (assert on boundary blocks only, which is all the DG fluxes read) first, then switch pack and
-# unpack over together.  See plans/PHASE12_PLAN.md, M52c.
+# NOTE: packing only the blocks touching each face (`ex.blocks`) cuts the pack volume
+# by 4x, but the ghost planes of *interior* blocks then keep their previous contents, while
+# `test/test_mpi_ghost.jl` currently checks every block.  Switching pack and unpack to
+# boundary-only requires updating those assertions to inspect boundary blocks only (which is
+# all the DG surface fluxes read).
 
 @inline _ghost_planes(::Val{1}, pool) = (pool.f_bc_left, pool.f_bc_right)
 @inline _ghost_planes(::Val{2}, pool) = (

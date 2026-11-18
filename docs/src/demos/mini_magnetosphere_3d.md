@@ -23,7 +23,7 @@ immersed conducting obstacle, and 6D phase-space kinetics simultaneously.
   ($n_{\text{sw}} = 1.0$, $\mathbf{u}_{\text{sw}} = (1.5, 0, 0)$, $T_{\text{sw}} = 0.2$) and
   southward IMF $\mathbf{B}_{1,\text{ext}} = (0, 0, -0.2)$; `OutflowBoundary` on the remaining five
   faces.
-- **Phase 17 memory-reduced 3D3V discretization:**
+- **Memory-reduced 3D3V discretization:**
   - Spatial grid: $N_x \times N_y \times N_z = 12 \times 8 \times 8$ elements on
     $[-5, 5]^3\,d_i^3$ with 4-point GLL spatial basis ($P_x = 4$).
   - Velocity grid: $N_v = (4, 4, 4)$ blocks on $[-4, 4]^3\,v_A^3$ with decoupled 2-point GLL
@@ -36,7 +36,7 @@ immersed conducting obstacle, and 6D phase-space kinetics simultaneously.
 | Configuration ($12 \times 8 \times 8 \times 4^3$) | Active Blocks | VDF + Field RAM | Setup Time | Step Cost (CPU) |
 | :--- | :---: | :---: | :---: | :---: |
 | Dense `Float64`, `P=(4,4)`, `:ssprk3` + volume ghosts | $49{,}152$ ($100\%$) | $\approx 5.28\text{ GiB}$ | — | — |
-| **Phase 17 Default (`Float32`/`Float64`, `P=(4,2)`, `:lowstorage_rk2`, `sparse=true`)** | **$6{,}144$ ($12.5\%$)** | **$59.0\text{ MiB}$** | **$\approx 1.2\text{ s}$** | **$\approx 540\text{ ms/step}$** |
+| **Memory-Reduced Default (`Float32`/`Float64`, `P=(4,2)`, `:lowstorage_rk2`, `sparse=true`)** | **$6{,}144$ ($12.5\%$)** | **$59.0\text{ MiB}$** | **$\approx 1.2\text{ s}$** | **$\approx 540\text{ ms/step}$** |
 
 ---
 
@@ -95,7 +95,7 @@ showing the bow shock ($x \approx -3.45\,d_i$) and magnetopause standoff ($x \ap
 and (d) meridional $(y=0)$ $|\mathbf{B}_{\text{tot}}|$ cut highlighting dayside compression and
 polar cusps.*
 
-Gates: `test/test_mini_magnetosphere.jl` verifies the Phase 17 memory-reduced 3D3V setup, active
+Gates: `test/test_mini_magnetosphere.jl` verifies the memory-reduced 3D3V setup, active
 block ratio, memory footprint, bow-shock/magnetopause standoff distance, and positivity;
 `test/test_field_splitting.jl` guarantees that the $\mathbf{B}_0 + \mathbf{B}_1$ split preserves a
 curl-free background.

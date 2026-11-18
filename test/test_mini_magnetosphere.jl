@@ -175,7 +175,7 @@ using LingXiaoDG
         @test isfile(vtk_v[1])
     end
 
-    @testset "Phase 17 Memory-Reduced 3D3V Demos & 3D Standoff Diagnostics" begin
+    @testset "Memory-Reduced 3D3V Demos & 3D Standoff Diagnostics" begin
         include(joinpath(@__DIR__, "..", "examples", "mini_magnetosphere_3d.jl"))
         include(joinpath(@__DIR__, "..", "examples", "lunar_wake_3d.jl"))
 

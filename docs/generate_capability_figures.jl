@@ -1,7 +1,7 @@
-# docs/generate_capability_figures.jl — figures for the Phase 13 capability guides.
+# docs/generate_capability_figures.jl — figures for the capability guides.
 #
 # Companion to docs/generate_figures.jl: that script covers the tutorial/benchmark demos, this one
-# covers the six capability pages added in Phase 13 (degree, electron closure, collisions,
+# covers the capability guides (degree, electron closure, collisions,
 # multi-species, curvilinear). Both write into the same provenance manifest
 # (docs/figures.toml), so docs/check_figures.jl sees one list.
 #

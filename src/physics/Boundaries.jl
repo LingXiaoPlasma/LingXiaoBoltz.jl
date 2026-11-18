@@ -762,9 +762,11 @@ the outgoing half (matching the 1D/2D inflow convention).
     ) where {Pv, FT, V, S}
     u0 = SVector{3, FT}(bc.u0)
     inv2T = one(FT) / (FT(2) * FT(bc.T0))
-    v0 = (grid.vmin[1] + grid.dv[1] * FT(iv[1] - 1),
+    v0 = (
+        grid.vmin[1] + grid.dv[1] * FT(iv[1] - 1),
         grid.vmin[2] + grid.dv[2] * FT(iv[2] - 1),
-        grid.vmin[3] + grid.dv[3] * FT(iv[3] - 1))
+        grid.vmin[3] + grid.dv[3] * FT(iv[3] - 1),
+    )
     h = (FT(0.5) * grid.dv[1], FT(0.5) * grid.dv[2], FT(0.5) * grid.dv[3])
 
     if V === 1
@@ -1245,7 +1247,7 @@ function apply_domain_boundaries_3d!(
 end
 
 # ==============================================================================
-# Device paths (Phase 14, M72).  The boundary specifications hold `Symbol`s and
+# Device paths.  The boundary specifications hold `Symbol`s and
 # abstract types, so each face is reduced to an isbits code before launch:
 #   0 periodic, 1 inflow, 2 outflow, 3 conducting wall  (1D: 3 = reflecting).
 # Every kernel reproduces its host loop's expressions node for node; on the KA CPU
@@ -1568,8 +1570,10 @@ function _bc_3d_fields_device!(fields, bcs)
     FTF = eltype(fields.Bx)
     F = (fields.Bx, fields.By, fields.Bz, fields.Ex, fields.Ey, fields.Ez, fields.psi)
     P = size(fields.Bx, 1); N = (size(fields.Bx, 4), size(fields.Bx, 5), size(fields.Bx, 6))
-    for (ax, hi, bc) in ((1, false, bcs.x_min), (1, true, bcs.x_max), (2, false, bcs.y_min),
-                         (2, true, bcs.y_max), (3, false, bcs.z_min), (3, true, bcs.z_max))
+    for (ax, hi, bc) in (
+            (1, false, bcs.x_min), (1, true, bcs.x_max), (2, false, bcs.y_min),
+            (2, true, bcs.y_max), (3, false, bcs.z_min), (3, true, bcs.z_max),
+        )
         code = _face_code(bc)
         code == 0 && continue
         b1 = code == 1 ? bc.B1_ext : zero(SVector{3, FTF})

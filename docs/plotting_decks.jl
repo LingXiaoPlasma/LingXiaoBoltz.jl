@@ -1,4 +1,4 @@
-# Plot recipes for the Phase 16 physics-deck demos (`iaw`, `pcai`).
+# Plot recipes for the linear physics-deck demos (`iaw`, `pcai`).
 #
 # Kept in a separate module from `plotting.jl` on purpose: every existing figure in
 # `docs/figures.toml` lists `docs/plotting.jl` as a source, so adding a recipe there would

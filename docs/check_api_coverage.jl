@@ -1,5 +1,5 @@
 #!/usr/bin/env julia
-# docs/check_api_coverage.jl — Phase 13 / M56 docstring coverage gate.
+# docs/check_api_coverage.jl — exported-symbol docstring coverage gate.
 #
 # Every name exported by `LingXiaoDG` must resolve to a docstring, or be listed in
 # `docs/api_allowlist.txt` with a justification comment. The allowlist may only

@@ -1,5 +1,5 @@
 # ==============================================================================
-# Deck manifest (Phase 16, M80) — the single source of truth for the physics
+# Deck manifest — single source of truth for the linear physics
 # decks: parameters, frozen reference values and tolerances.
 #
 # `measured` fields are the numbers observed at the `ci` tier on the commit that
@@ -65,7 +65,7 @@ const PCAI_DECK = (
 """
     WHISTLER_DECK
 
-Right-hand parallel-propagating Hall-whistler dispersion deck (Phase 16, M83).
+Right-hand parallel-propagating Hall-whistler dispersion deck.
 Tests the Hall term `(J × B)/n` across multiple `k d_i` values against the exact
 cold-ion Hall-MHD dispersion root `ω(k, m_e)`, plus the finite electron-inertia
 (`electron_model = :inertial`) frequency down-shift.
@@ -89,7 +89,7 @@ const WHISTLER_DECK = (
 
 Adiabatic electron closure variant of the `iaw` deck (`P_e = T_e n^{γ_e}`,
 `c_s = √(γ_e T_e)`), validating the √(5/3) sound-speed upshift relative to the
-isothermal closure (Phase 16, M84).
+isothermal closure.
 """
 const IAW_ADIABATIC_DECK = (
     name = "iaw_adiabatic",
@@ -107,8 +107,7 @@ const IAW_ADIABATIC_DECK = (
 """
     RESISTIVE_DECK
 
-Resistive magnetic-diffusion deck (`∂_t B = η ∇²B`, `γ = -η k²`, `ω = 0`;
-Phase 16, M84).
+Resistive magnetic-diffusion deck (`∂_t B = η ∇²B`, `γ = -η k²`, `ω = 0`).
 """
 const RESISTIVE_DECK = (
     name = "resistive",
@@ -124,8 +123,7 @@ const RESISTIVE_DECK = (
 """
     BIPOLAR_DECK
 
-Ambipolar / bipolar electric-field deck (`E_x = -(T_e/n) ∂_x n` for `B = 0, u = 0`;
-Phase 16, M84).
+Ambipolar / bipolar electric-field deck (`E_x = -(T_e/n) ∂_x n` for `B = 0, u = 0`).
 """
 const BIPOLAR_DECK = (
     name = "bipolar",
@@ -140,8 +138,7 @@ const BIPOLAR_DECK = (
 """
     ZEROCURRENT_DECK
 
-Unperturbed neutral uniform-plasma equilibrium control (`B = 0`, `u = 0`;
-Phase 16, M84).
+Unperturbed neutral uniform-plasma equilibrium control (`B = 0`, `u = 0`).
 """
 const ZEROCURRENT_DECK = (
     name = "zerocurrent",

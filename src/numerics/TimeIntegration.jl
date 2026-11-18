@@ -127,8 +127,7 @@ end
     PostStage2D / PostStage3D
 
 Immutable (isbits) post-subcycle callbacks applying the immersed obstacle mask and the
-outer field boundary conditions.  They replace the allocating closures previously created
-inside every hybrid time step.
+outer field boundary conditions without closure allocations inside the hybrid time step.
 """
 struct PostStage2D{O, B, G, Ba}
     obstacle::O
@@ -798,7 +797,7 @@ Convenience overload automatically wrapping active elements into a BlockManager.
 ) = _hybrid_step_3d_n!(Val(:ssprk3), pool, fields, basis, grid, size(pool.f, 7); dt = dt, kwargs...)
 
 # ==============================================================================
-# Strang-coupled hybrid step (Phase 14, M67)
+# Strang-coupled hybrid step
 #
 # The hybrid state U = (f, B) is advanced as Φ_B(dt/2) ∘ Φ_A(dt) ∘ Φ_B(dt/2):
 #
@@ -808,9 +807,9 @@ Convenience overload automatically wrapping active elements into a BlockManager.
 #        substeps per half step, so a substep never exceeds dt / n_sub.
 #
 # Strang splitting is second order whenever both sub-flows are integrated to at least
-# second order.  The previous scheme advanced B over a whole sub-interval after every
-# Vlasov stage; its stages had SSP-RK shape but the coupled update was first order
-# (test_temporal_convergence.jl).  The CGL pressure advance remains a final Lie sub-step.
+# second order (test/test_temporal_convergence.jl).  When `electron_model === :cgl`,
+# symmetric half-steps `Φ_P(dt/2)` of the CGL pressure invariants wrap the step on the
+# outside.
 #
 # The six public hybrid steppers forward here; the dimension-specific calls are the
 # `_hs_*` hooks below, dispatched on the pool type.

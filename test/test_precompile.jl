@@ -3,7 +3,7 @@ using LingXiaoDG
 using LingXiaoDG.IMEX
 using KernelAbstractions
 
-@testset "Milestone 29: Precompilation Workflow & TTFX Optimization" begin
+@testset "Precompilation Workflow & TTFX Optimization" begin
     backend = CPU()
     FT = Float64
 

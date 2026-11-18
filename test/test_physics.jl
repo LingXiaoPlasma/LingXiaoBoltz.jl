@@ -1,13 +1,10 @@
 # ==============================================================================
-# Physics decks (Phase 16).
+# Linear physics decks.
 #
-# These are *measurements*, not bands: each deck runs a well-posed linear problem,
-# fits the mode frequency and growth rate, and compares them with a reference
-# (analytic fluid limit, kinetic frequency shift, PlasmaBO root). The deck
-# parameters and tolerances live in `test/physics/manifest.jl`.
-#
-# M80 provides the harness and the PlasmaBO reference bridge; the decks are added
-# in M81 (`iaw`) and M82 (`pcai`).
+# Each deck runs a well-posed linear problem, fits the mode frequency and growth
+# rate, and compares them with a reference (analytic fluid limit, kinetic
+# frequency shift, or PlasmaBO dispersion root). The deck parameters and
+# tolerances live in `test/physics/manifest.jl`.
 #
 # The Zhang–Shu limiter is off for these decks (`DeckSpec.use_limiter = false`).
 # It is a discontinuity device: measured on the isotropic β = 1 equilibrium it
@@ -30,8 +27,8 @@ include(joinpath(PHYS_DIR, "deck_pcai.jl"))
 include(joinpath(PHYS_DIR, "deck_whistler.jl"))
 include(joinpath(PHYS_DIR, "deck_resistive.jl"))
 
-@testset "Physics decks (Phase 16)" begin
-    @testset "M80 deck harness" begin
+@testset "Physics decks" begin
+    @testset "deck harness" begin
         # 1. Growth/phase fit on a synthetic damped mode: exact to round-off.
         t = collect(0.0:0.005:10.0)
         A = @. exp(-0.05 * t) * cis(-0.7 * t)
@@ -74,7 +71,7 @@ include(joinpath(PHYS_DIR, "deck_resistive.jl"))
         @test isapprox(d.n / box, 1.0; rtol = 1.0e-3)  # ∫f dV = 1 over the box
     end
 
-    @testset "M80 PlasmaBO reference translation" begin
+    @testset "PlasmaBO reference translation" begin
         # The bridge must reproduce FLEKS's published PCAI value. If this fails,
         # the SI↔hybrid translation is wrong and no deck gate is trustworthy.
         root = plasmabo_pcai(;
@@ -86,7 +83,7 @@ include(joinpath(PHYS_DIR, "deck_resistive.jl"))
         @test isapprox(root.gamma, 0.162; rtol = 0.02)   # FLEKS deck README
     end
 
-    @testset "M81 iaw: ion acoustic wave" begin
+    @testset "iaw: ion acoustic wave" begin
         ref = IAW_DECK
 
         # (a) cold-ion limit: ω → k c_s with c_s = √T_e
@@ -125,7 +122,7 @@ include(joinpath(PHYS_DIR, "deck_resistive.jl"))
         )
     end
 
-    @testset "M82 pcai: proton cyclotron anisotropy instability" begin
+    @testset "pcai: proton cyclotron anisotropy instability" begin
         ref = PCAI_DECK
         res = run_pcai(; t_end = 30.0)
         h = res.hist
@@ -168,7 +165,7 @@ include(joinpath(PHYS_DIR, "deck_resistive.jl"))
         println("  pcai isotropic control: growth ×", round(growth_iso, digits = 2))
     end
 
-    @testset "M82 field operator and equilibrium controls" begin
+    @testset "field operator and equilibrium controls" begin
         # A frozen, zero-velocity field test isolates Ohm + Faraday from the Vlasov
         # ions. With u = 0 the operator gives A_+(t) ∝ exp(-iωt), ω = -k²; this is
         # NOT the full Hall-MHD ion-cyclotron branch (which requires evolving ions).
@@ -232,7 +229,7 @@ include(joinpath(PHYS_DIR, "deck_resistive.jl"))
         @test abs(e1.E_tot / e0.E_tot - 1) < 0.002
     end
 
-    @testset "M83 whistler: right-hand Hall dispersion & electron inertia" begin
+    @testset "whistler: right-hand Hall dispersion & electron inertia" begin
         wspec = WHISTLER_DECK
         kds = physics_tier() === :full ? wspec.kds_full : wspec.kds_ci
         omegas_meas = Float64[]
@@ -268,7 +265,7 @@ include(joinpath(PHYS_DIR, "deck_resistive.jl"))
         )
     end
 
-    @testset "M84 adiabatic IAW, resistive diffusion, bipolar & zerocurrent" begin
+    @testset "adiabatic IAW, resistive diffusion, bipolar & zerocurrent" begin
         # 1. Adiabatic electron closure on cold-ion IAW: ω_ad / ω_iso ≈ √γ_e = √(5/3)
         ad_spec = IAW_ADIABATIC_DECK
         res_iso = run_iaw(;

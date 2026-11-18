@@ -1,5 +1,5 @@
 # ==============================================================================
-# Phase 14, Milestone 69 — time to solution of SSP-RK3 vs low-storage SSP-RK2
+# Time to solution of SSP-RK3 vs low-storage SSP-RK2
 #
 #   julia --project=. benchmark/stepper_cost.jl
 #
@@ -28,8 +28,10 @@ using Statistics: median
 const V3 = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0))
 
 function _cfl_sim(P)
-    sim = Simulation(CPU(); dim = 1, Nx = 6, Nv = 2, x_bounds = (0.0, 1.0), v_bounds = V3,
-        P = P, periodic_x = true, periodic_v = true)
+    sim = Simulation(
+        CPU(); dim = 1, Nx = 6, Nv = 2, x_bounds = (0.0, 1.0), v_bounds = V3,
+        P = P, periodic_x = true, periodic_v = true
+    )
     sim.pool.f .= 1 .+ 0.1 .* rand(Xoshiro(1), size(sim.pool.f)...)
     sim.fields.Ex .= 0.5
     sim.fields.By .= 0.3
@@ -62,8 +64,10 @@ end
 function t_step(dim, stepper)
     sim = dim == 1 ?
         Simulation(CPU(); dim = 1, Nx = 8, Nv = 4, x_bounds = (0.0, 1.0), v_bounds = V3, stepper = stepper) :
-        Simulation(CPU(); dim = 2, Nx = 4, Ny = 4, Nv = 4, x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0),
-            v_bounds = V3, stepper = stepper)
+        Simulation(
+            CPU(); dim = 2, Nx = 4, Ny = 4, Nv = 4, x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0),
+            v_bounds = V3, stepper = stepper
+        )
     sim.pool.f .= 0.1
     for _ in 1:3
         step!(sim; dt = 1.0e-4)
@@ -85,6 +89,8 @@ println("\n2./3. Coupled hybrid step at P = 4: wall time per step and time to so
 for dim in (1, 2)
     t3, t2 = t_step(dim, :ssprk3), t_step(dim, :lowstorage_rk2)
     r = cmax[(4, :ssprk3)] / cmax[(4, :lowstorage_rk2)]          # dt_RK3 / dt_RK2
-    @printf("  %dD3V   ms/step RK3 = %.2f   RK2 = %.2f   per-step ratio RK2/RK3 = %.2f   time-to-solution ratio = %.2f\n",
-        dim, 1.0e3 * t3, 1.0e3 * t2, t2 / t3, (t2 / t3) * r)
+    @printf(
+        "  %dD3V   ms/step RK3 = %.2f   RK2 = %.2f   per-step ratio RK2/RK3 = %.2f   time-to-solution ratio = %.2f\n",
+        dim, 1.0e3 * t3, 1.0e3 * t2, t2 / t3, (t2 / t3) * r
+    )
 end

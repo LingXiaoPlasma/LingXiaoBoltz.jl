@@ -1,9 +1,8 @@
 #!/usr/bin/env julia
-# docs/check_figures.jl — Phase 13: "the committed figure still matches the code" gate.
+# docs/check_figures.jl — figure provenance gate.
 #
-# The figures in docs/src/assets/figures/ are committed, not regenerated in CI (running the
-# demos is expensive). This script replaces the execution that CI used to do with a hash
-# comparison, which is microseconds:
+# The figures in docs/src/assets/figures/ are committed rather than regenerated in CI
+# (running the demos is expensive). This script verifies provenance via SHA-256 hashes:
 #
 #   1. every declared figure has a PNG and its SHA-256 matches the manifest;
 #   2. the source files listed for that figure are unchanged since it was generated;
@@ -67,45 +66,59 @@ function check_figures()
         png = joinpath(FIGURES_DIR, name * ".png")
 
         if !isfile(png)
-            push!(problems, "$name: manifest entry exists but $(relpath(png, REPO_ROOT)) is " *
-                            "missing — run: $(regenerate_hint(entry))")
+            push!(
+                problems, "$name: manifest entry exists but $(relpath(png, REPO_ROOT)) is " *
+                    "missing — run: $(regenerate_hint(entry))"
+            )
             continue
         end
 
         actual_png = file_sha(png)
         if string(entry["png_sha"]) != actual_png
-            push!(problems, "$name: PNG hash differs from the manifest (the file was edited or " *
-                            "truncated) — run: $REGENERATE_COMMAND")
+            push!(
+                problems, "$name: PNG hash differs from the manifest (the file was edited or " *
+                    "truncated) — run: $REGENERATE_COMMAND"
+            )
         end
 
         sources = Vector{String}(entry["sources"])
         for src in sources
-            isfile(repo_path(src)) || push!(problems,
+            isfile(repo_path(src)) || push!(
+                problems,
                 "$name: declared source `$src` no longer exists — update either the figure or " *
-                "the manifest")
+                    "the manifest"
+            )
         end
         if sources_hash(sources) != string(entry["sources_hash"])
             recorded = get(entry, "source_shas", Dict{String, Any}())
-            changed = [s for s in sources
-                       if !isfile(repo_path(s)) || source_sha(repo_path(s)) != get(recorded, s, "")]
+            changed = [
+                s for s in sources
+                    if !isfile(repo_path(s)) || source_sha(repo_path(s)) != get(recorded, s, "")
+            ]
             detail = isempty(changed) ? join(sources, ", ") : join(changed, ", ")
-            push!(problems, "$name: stale — its inputs changed since it was generated " *
-                            "($detail). Re-run: $(regenerate_hint(entry))")
+            push!(
+                problems, "$name: stale — its inputs changed since it was generated " *
+                    "($detail). Re-run: $(regenerate_hint(entry))"
+            )
         end
     end
 
     for png in declared_pngs()
-        haskey(figures, png) || push!(problems,
+        haskey(figures, png) || push!(
+            problems,
             "fig_$png.png has no manifest entry, so nothing guarantees it matches the code — " *
-            "add it to the generator and re-run: $REGENERATE_COMMAND")
+                "add it to the generator and re-run: $REGENERATE_COMMAND"
+        )
     end
 
     recorded = get(data["meta"], "fingerprints_sha", "missing")
     current = source_sha(FINGERPRINT_FILE)
     if recorded != current
-        push!(problems,
+        push!(
+            problems,
             "test/reference_fingerprints.jl changed since the figures were generated, so the " *
-            "numerical results they show may be out of date — re-run: $REGENERATE_COMMAND")
+                "numerical results they show may be out of date — re-run: $REGENERATE_COMMAND"
+        )
     end
 
     return problems
@@ -114,8 +127,10 @@ end
 if abspath(PROGRAM_FILE) == @__FILE__
     problems = check_figures()
     if isempty(problems)
-        println("check_figures: OK — $(length(read_manifest()["figures"])) figures, " *
-                "$(length(declared_pngs())) PNGs, all inputs unchanged")
+        println(
+            "check_figures: OK — $(length(read_manifest()["figures"])) figures, " *
+                "$(length(declared_pngs())) PNGs, all inputs unchanged"
+        )
         exit(0)
     else
         println("check_figures: $(length(problems)) problem(s):")

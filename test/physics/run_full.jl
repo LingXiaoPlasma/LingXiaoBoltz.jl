@@ -1,5 +1,5 @@
 # ==============================================================================
-# Production runner for the physics decks (Phase 16).
+# Full-resolution runner for the linear physics decks.
 #
 #     julia --project=. test/physics/run_full.jl
 #

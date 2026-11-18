@@ -3,7 +3,7 @@ using LingXiaoDG
 using LingXiaoDG.Curvilinear
 
 # ==============================================================================
-# Curvilinear degree criterion (Phase 12, Milestone 50)
+# Curvilinear degree criterion
 #
 # The GCL identity  D_xi (J a^xi) + D_eta (J a^eta) = 0  is a property of the
 # *mapping*, not of the polynomial degree: a metric assembly that is correct must

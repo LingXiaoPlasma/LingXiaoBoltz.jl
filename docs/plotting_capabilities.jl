@@ -1,4 +1,4 @@
-# Plot recipes for the Phase 13 capability guides (degree sweep, CGL mirror force,
+# Plot recipes for the capability guides (degree sweep, CGL mirror force,
 # Coulomb relaxation, multi-species velocities, curvilinear GCL).
 #
 # Kept in a separate module from `plotting.jl` on purpose (just like `plotting_decks.jl`):
@@ -33,7 +33,7 @@ function plot_degree_sweep(results, output_png::String)
     drift = [r.mass_drift for r in results]
     l2_err = [r.l2_error for r in results]
     dofs = [r.dofs_per_step for r in results]
-    xlabels = ["P = $(P)\n(p = $(P-1))" for P in Ps]
+    xlabels = ["P = $(P)\n(p = $(P - 1))" for P in Ps]
 
     fig = Figure(size = (1240, 460), fontsize = 13)
 
@@ -44,7 +44,7 @@ function plot_degree_sweep(results, output_png::String)
         title = "(a) Spectral Accuracy at Fixed Mesh (Nx = 4)",
         ylabel = "Relative L² Derivative Error",
         yscale = log10,
-        xticks = (Ps, ["P = $P (p = $(P-1))" for P in Ps]),
+        xticks = (Ps, ["P = $P (p = $(P - 1))" for P in Ps]),
         yminorgridvisible = true
     )
     ylims!(ax1, 4.0e-4, 4.5e-1)
@@ -84,8 +84,8 @@ function plot_degree_sweep(results, output_png::String)
             color = :navy, markersize = 10, strokecolor = :white, strokewidth = 1.5
         )
     end
-    rowsize!(ga, 1, Relative(0.60))
-    rowsize!(ga, 2, Relative(0.40))
+    rowsize!(ga, 1, Relative(0.6))
+    rowsize!(ga, 2, Relative(0.4))
     rowgap!(ga, 10)
 
     # Panel (b): Wall-clock ms/step vs P^4 phase-space DOF scaling
@@ -102,7 +102,7 @@ function plot_degree_sweep(results, output_png::String)
     xlims!(ax2, 2.45, 5.55)
     barplot!(
         ax2, Ps, ms;
-        color = (:darkorange, 0.80), strokecolor = :black, strokewidth = 1.2, width = 0.52,
+        color = (:darkorange, 0.8), strokecolor = :black, strokewidth = 1.2, width = 0.52,
         label = "Measured wall-clock (ms/step)"
     )
     scatterlines!(
@@ -133,7 +133,7 @@ function plot_degree_sweep(results, output_png::String)
     xlims!(ax3, 2.45, 5.55)
     barplot!(
         ax3, Ps, bytes_kb;
-        color = (:steelblue, 0.80), strokecolor = :black, strokewidth = 1.2, width = 0.52,
+        color = (:steelblue, 0.8), strokecolor = :black, strokewidth = 1.2, width = 0.52,
         label = "Steady-state host allocation per step!"
     )
     for (i, kb) in enumerate(bytes_kb)
@@ -249,7 +249,7 @@ function plot_cgl_mirror_force(data, output_png::String)
     ylims!(ax2, 4.0e-5, 1.2e-1)
 
     # Shaded passing zone below 2% gate
-    band!(ax2, [6.2, 84.0], [4.0e-5, 4.0e-5], [0.02, 0.02]; color = (:seagreen, 0.10))
+    band!(ax2, [6.2, 84.0], [4.0e-5, 4.0e-5], [0.02, 0.02]; color = (:seagreen, 0.1))
     hlines!(ax2, [0.02]; color = :crimson, linestyle = :dash, linewidth = 2.0)
     text!(
         ax2, 78.0, 0.022;
@@ -407,8 +407,8 @@ function plot_coulomb_relaxation(trace, output_png::String)
     lines!(ax2_e, steps, dE1; color = :steelblue, linewidth = 2.5, label = "+ΔE(H⁺)")
     lines!(ax2_e, steps, dE2; color = :firebrick, linewidth = 2.5, label = "-ΔE(He²⁺)")
     axislegend(ax2_e; position = :lb, labelsize = 9.5, framevisible = true, nbanks = 2)
-    rowsize!(gb, 1, Relative(0.50))
-    rowsize!(gb, 2, Relative(0.50))
+    rowsize!(gb, 1, Relative(0.5))
+    rowsize!(gb, 2, Relative(0.5))
     rowgap!(gb, 10)
 
     # Panel (c): Velocity distribution marginals f_s(v_x) & difference Δf_s(v_x)
@@ -440,8 +440,8 @@ function plot_coulomb_relaxation(trace, output_png::String)
     lines!(ax3_diff, trace.vx, df1; color = :steelblue, linewidth = 2.2, label = "Δf(H⁺): broadens")
     lines!(ax3_diff, trace.vx, df2; color = :firebrick, linewidth = 2.2, label = "Δf(He²⁺): narrows")
     axislegend(ax3_diff; position = :rb, labelsize = 9.5, framevisible = true)
-    rowsize!(gc, 1, Relative(0.50))
-    rowsize!(gc, 2, Relative(0.50))
+    rowsize!(gc, 1, Relative(0.5))
+    rowsize!(gc, 2, Relative(0.5))
     rowgap!(gc, 10)
 
     Label(
@@ -625,7 +625,7 @@ function _draw_curvilinear_mesh!(ax, mapping, metric; colormap = :viridis, log_j
             j1P = J_vals[1, P, ix, iy]
             jPP = J_vals[P, P, ix, iy]
             js[i, j] = (1 - sx) * (1 - sy) * j11 + sx * (1 - sy) * jP1 +
-                       (1 - sx) * sy * j1P + sx * sy * jPP
+                (1 - sx) * sy * j1P + sx * sy * jPP
         end
         last_hm = surface!(
             ax, xs, ys, zeros(size(xs));
@@ -696,14 +696,14 @@ function plot_curvilinear_gcl(data, output_png::String)
         xlabel = "GLL nodes per dimension P (polynomial degree p = P − 1)",
         ylabel = "Maximum discrete residual (∞-norm)",
         yscale = log10,
-        xticks = (Ps, ["P = $P\n(p = $(P-1))" for P in Ps]),
+        xticks = (Ps, ["P = $P\n(p = $(P - 1))" for P in Ps]),
         yminorgridvisible = true
     )
     ylims!(ax3, 1.0e-16, 1.0e-10)
     xlims!(ax3, 2.4, 5.6)
 
     # Shaded passing zone below 1e-12 contract
-    band!(ax3, [2.4, 5.6], [1.0e-16, 1.0e-16], [1.0e-12, 1.0e-12]; color = (:seagreen, 0.10))
+    band!(ax3, [2.4, 5.6], [1.0e-16, 1.0e-16], [1.0e-12, 1.0e-12]; color = (:seagreen, 0.1))
     hlines!(ax3, [1.0e-12]; color = :crimson, linestyle = :dash, linewidth = 2.0)
     text!(
         ax3, 5.5, 1.4e-12;

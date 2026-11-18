@@ -17,7 +17,7 @@ transport and deep-cavity Hall regularization.
 - **Plasma:** supersonic solar-wind inflow ($\mathbf{u}_{\text{sw}} = (1.2, 0, 0)$,
   $n_{\text{sw}} = 1.0$, $T_{\text{sw}} = 0.25$) carrying a transverse interplanetary magnetic field
   $\mathbf{B}_{\text{IMF}} = (0, 0.5, 0)$ along $+y$.
-- **Domain & Phase 17 memory-reduced 3D3V discretization:**
+- **Domain & memory-reduced 3D3V discretization:**
   - Spatial grid: $N_x \times N_y \times N_z = 12 \times 8 \times 8$ elements on
     $[-4, 8] \times [-4, 4] \times [-4, 4]\,d_i^3$ with 4-point GLL spatial basis ($P_x = 4$) and
     open `DomainBoundaries3D` (`InflowBoundary` on `x_min`, `OutflowBoundary` on the other five faces).
@@ -89,4 +89,4 @@ downstream distances alongside the converging ambipolar inflow $u_y(y)$.*
 
 Gates: `test/test_3d_boundaries.jl` covers the absorbing/dielectric pair on all six faces,
 `test/test_obstacles.jl` asserts that particle absorption and field masking agree node by node, and
-`test/test_mini_magnetosphere.jl` verifies the Phase 17 memory-reduced 3D3V lunar wake execution.
+`test/test_mini_magnetosphere.jl` verifies the memory-reduced 3D3V lunar wake execution.

@@ -45,9 +45,7 @@ end
     StepWorkspace{FT, A, F}
 
 Pre-allocated scratch storage owned by a [`Simulation`](@ref) and threaded through the
-time steppers and field solvers.  Every buffer that used to be created with `similar`/`copy`
-inside the per-step hot path lives here, so that one `step!` performs no field-sized heap
-allocation.
+time steppers and field solvers so that `step!` performs no field-sized heap allocation.
 
 Field-sized buffers (element type `A`) are grouped as
 
