@@ -1335,8 +1335,12 @@ function CoulombCollisionOperator(;
         sigma::Real = 8.0,
         conservative::Bool = true
     )
-    FT = float(promote_type(typeof(lnΛ), typeof(nu_scale), typeof(v_cutoff),
-        typeof(floor), typeof(vth_floor), typeof(sigma)))
+    FT = float(
+        promote_type(
+            typeof(lnΛ), typeof(nu_scale), typeof(v_cutoff),
+            typeof(floor), typeof(vth_floor), typeof(sigma)
+        )
+    )
     nu_scale >= 0 || throw(ArgumentError("nu_scale must be non-negative"))
     lnΛ >= 0 || throw(ArgumentError("lnΛ must be non-negative"))
     v_cutoff >= 0 || throw(ArgumentError("v_cutoff must be non-negative"))
@@ -1460,10 +1464,12 @@ function compute_coulomb_collisions!(
     R = ndims(f1) - 4
     fsz = size(f1)
     for s in 2:S
-        size(pools[s].f) == fsz || throw(ArgumentError(
-            "all species must share one phase-space block layout; species 1 is $(fsz), " *
-                "species $s is $(size(pools[s].f))"
-        ))
+        size(pools[s].f) == fsz || throw(
+            ArgumentError(
+                "all species must share one phase-space block layout; species 1 is $(fsz), " *
+                    "species $s is $(size(pools[s].f))"
+            )
+        )
     end
 
     if !accumulate
@@ -1887,10 +1893,12 @@ function _compute_coulomb_nd!(
             (K[1, 1] > zero(FT) && K[4, 4] > zero(FT)) || continue
 
             rhs4 = SVector{4, FT}(rmom1, rmom2, rmom3, ren)
-            Amat = SMatrix{4, 4, FT}(K[1, 1], K[2, 1], K[3, 1], K[4, 1],
+            Amat = SMatrix{4, 4, FT}(
+                K[1, 1], K[2, 1], K[3, 1], K[4, 1],
                 K[1, 2], K[2, 2], K[3, 2], K[4, 2],
                 K[1, 3], K[2, 3], K[3, 3], K[4, 3],
-                K[1, 4], K[2, 4], K[3, 4], K[4, 4])
+                K[1, 4], K[2, 4], K[3, 4], K[4, 4]
+            )
             λ = Amat \ rhs4
             μx = λ[1]; μy = λ[2]; μz = λ[3]; μ2 = λ[4]
 
@@ -1898,8 +1906,10 @@ function _compute_coulomb_nd!(
                 (active[α] && mom_n[α] >= dens_floor) || continue
                 M0 = work.M0[α]
                 (M0 > zero(FT)) || continue
-                λ0 = -(μx * work.M1[1, α] + μy * work.M1[2, α] + μz * work.M1[3, α] +
-                    μ2 * work.M2[α] + B0[α]) / M0
+                λ0 = -(
+                    μx * work.M1[1, α] + μy * work.M1[2, α] + μz * work.M1[3, α] +
+                        μ2 * work.M2[α] + B0[α]
+                ) / M0
 
                 uαx = mom_u[1, α]; uαy = mom_u[2, α]; uαz = mom_u[3, α]
                 θα = mom_vth2[α]
@@ -1914,8 +1924,10 @@ function _compute_coulomb_nd!(
                         vz = vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * half)
                         d2 = (vx - uαx)^2 + (vy - uαy)^2 + (vz - uαz)^2
                         fM = norm_M * exp(-d2 / (2 * θα))
-                        corr = (λ0 + μx * vx + μy * vy + μz * vz +
-                            μ2 * (vx * vx + vy * vy + vz * vz)) * fM
+                        corr = (
+                            λ0 + μx * vx + μy * vy + μz * vz +
+                                μ2 * (vx * vx + vy * vy + vz * vz)
+                        ) * fM
                         Rα[β, γ, δ, nidx..., b] += corr
                     end
                 end
@@ -1991,9 +2003,11 @@ function measure_species_moments(state, basis::GLLBasis, grid)
         coords = Array(pool.block_coords)
         R = ndims(f) - 4
         nact = size(f, ndims(f))
-        spvol = (grid.dx * FT(0.5),
+        spvol = (
+            grid.dx * FT(0.5),
             R >= 2 ? grid.dy * FT(0.5) : one(FT),
-            R >= 3 ? grid.dz * FT(0.5) : one(FT))
+            R >= 3 ? grid.dz * FT(0.5) : one(FT),
+        )
         mass_s = zero(FT); px = zero(FT); py = zero(FT); pz = zero(FT); e2 = zero(FT)
         for b in 1:nact
             ivx = coords[R + 1, b]; ivy = coords[R + 2, b]; ivz = coords[R + 3, b]
