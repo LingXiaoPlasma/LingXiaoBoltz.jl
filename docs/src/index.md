@@ -1,12 +1,14 @@
 # LingXiaoDG.jl Documentation
 
-Welcome to the documentation for **`LingXiaoDG.jl`** (**灵鸮 / 凌霄**, *Língxiāo* — agile owl soaring through the upper atmosphere), a high-order Discontinuous Galerkin (DG) Vlasov/Boltzmann kinetic simulation framework written in pure Julia.
+Welcome to the documentation for **`LingXiaoDG.jl`** (**灵鸮 / 凌霄**, *Língxiāo*), a high-order Discontinuous Galerkin (DG) Vlasov/Boltzmann kinetic simulation framework written in pure Julia.
 
 ## What is LingXiaoDG.jl?
 
 `LingXiaoDG.jl` bridges fluid magnetohydrodynamics (MHD) and particle-in-cell (PIC) models for space, ionospheric, and astrophysical plasmas. Across planetary magnetospheres, collisionless shocks, magnetic reconnection layers, and collisional E-region instabilities, kinetic ion dynamics and collisional relaxation shape wave excitation, transport, and dissipation alongside fluid electrons.
 
 By evolving the **Eulerian Vlasov–Maxwell, Vlasov–Poisson, and Vlasov–BGK (Boltzmann relaxation)** equations directly on a nodal grid in phase space, `LingXiaoDG.jl` eliminates the statistical sampling noise inherent in PIC methods, providing clean phase-space representations of velocity distribution functions (VDFs), non-thermal beams, and gyrophase-bunched rings.
+
+The name **LingXiao** (*Língxiāo*) carries a dual Chinese meaning: **灵鸮** (nimble owl, renowned for silent flight — reflecting the noise-free nature of Eulerian kinetic solvers) and **凌霄** (soaring into the upper skies — a nod to our interest in space plasma simulations, among broader kinetic plasma applications).
 
 ## Core Capabilities
 

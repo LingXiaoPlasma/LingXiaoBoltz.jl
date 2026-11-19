@@ -1,6 +1,6 @@
 # LingXiaoDG.jl
 
-*High-order Discontinuous Galerkin (DG) Eulerian kinetic Vlasov/Boltzmann plasma solver in pure Julia — 灵鸮 (Língxiāo, agile owl) / 凌霄 (soaring into the upper atmosphere).*
+*High-order Discontinuous Galerkin (DG) Eulerian kinetic Vlasov/Boltzmann plasma solver in pure Julia — 灵鸮 (Língxiāo, silent owl: noise-free) / 凌霄 (soaring into the upper skies).*
 
 [![CI](https://github.com/henry2004y/LingXiaoDG.jl/actions/workflows/CI.yml/badge.svg)](https://github.com/henry2004y/LingXiaoDG.jl/actions/workflows/CI.yml)
 [![Documentation](https://img.shields.io/badge/docs-vitepress-blue.svg)](https://henry2004y.github.io/LingXiaoDG.jl/)
@@ -11,7 +11,9 @@
 
 ## Overview
 
-`LingXiaoDG.jl` (**灵鸮 / 凌霄**) is a high-order Discontinuous Galerkin (DG) Eulerian kinetic solver for space, ionospheric, and astrophysical plasmas. It evolves kinetic ions via the Vlasov and fixed-neutral Boltzmann–BGK equations coupled either to fluid electrons via Generalized Ohm's Law and Faraday's Law (with Pedersen/Hall collisional drag and isothermal, adiabatic, `:pe`, CGL, or inertial closures) or to electrostatic Poisson and periodic E-region quasineutral solvers, capturing fine 6D phase-space structure without the statistical noise of Particle-in-Cell (PIC) methods.
+`LingXiaoDG.jl` is a high-order Discontinuous Galerkin (DG) Eulerian kinetic solver for space, ionospheric, and astrophysical plasmas. It evolves kinetic ions via the Vlasov and fixed-neutral Boltzmann–BGK equations coupled either to fluid electrons via Generalized Ohm's Law and Faraday's Law (with Pedersen/Hall collisional drag and isothermal, adiabatic, `:pe`, CGL, or inertial closures) or to electrostatic Poisson and periodic E-region quasineutral solvers, capturing fine 6D phase-space structure without the statistical noise of Particle-in-Cell (PIC) methods.
+
+The name **LingXiao** (*Língxiāo*) carries a dual Chinese meaning: **灵鸮** (nimble owl, renowned for silent flight — reflecting the noise-free Eulerian phase-space representation) and **凌霄** (soaring into the upper skies — a nod to our interest in space plasma simulations, among broader kinetic plasma applications).
 
 Full documentation, tutorials, and verification benchmarks are available in the **[online documentation](https://henry2004y.github.io/LingXiaoDG.jl/dev/)**.
 
