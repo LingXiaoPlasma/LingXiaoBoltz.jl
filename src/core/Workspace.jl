@@ -80,6 +80,7 @@ mutable struct StepWorkspace{FT, A, F}
     coll_blocks::Union{Nothing, Vector{Int32}}
     poisson_solver::Any
     quasineutral_solver::Any
+    obstacle_laplace::Any
 end
 
 _work_proto(fields::HybridFields1D) = fields.By
@@ -106,7 +107,7 @@ function create_step_workspace(backend, fields, pool)
         ntuple(_ -> make(), 12),
         nothing, nothing,
         nothing, nothing, nothing,
-        nothing, nothing, nothing, nothing
+        nothing, nothing, nothing, nothing, nothing
     )
 end
 
@@ -130,7 +131,7 @@ function create_field_workspace(fields::Union{HybridFields1D, HybridFields2D, Hy
         ntuple(_ -> make(), 12),
         nothing, nothing,
         nothing, nothing, nothing,
-        nothing, nothing, nothing, nothing
+        nothing, nothing, nothing, nothing, nothing
     )
 end
 

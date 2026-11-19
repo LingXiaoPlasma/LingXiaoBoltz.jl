@@ -93,7 +93,8 @@ end
 
 @inline function _apply_bc_and_obstacles_2d!(
         fields, pool, basis, grid, n_active, bcs, obstacle, timer,
-        halo_begin = nothing, halo_wait = nothing
+        halo_begin = nothing, halo_wait = nothing;
+        work = nothing
     )
     if bcs !== nothing
         @optional_timeit timer "Boundary Conditions" apply_domain_boundaries_2d!(fields, pool, basis, grid, bcs, n_active)
@@ -101,7 +102,7 @@ end
     if obstacle !== nothing
         @optional_timeit timer "Obstacle Masking" begin
             apply_obstacle_particles_2d!(pool, obstacle, grid, basis, n_active)
-            apply_obstacle_fields_2d!(fields, obstacle, grid, basis)
+            apply_obstacle_fields_2d!(fields, obstacle, grid, basis; work = work)
         end
     end
     return nothing
@@ -109,7 +110,8 @@ end
 
 @inline function _apply_bc_and_obstacles_3d!(
         fields, pool, basis, grid, n_active, bcs, obstacle, timer,
-        halo_begin = nothing, halo_wait = nothing
+        halo_begin = nothing, halo_wait = nothing;
+        work = nothing
     )
     if bcs !== nothing
         @optional_timeit timer "Boundary Conditions" apply_domain_boundaries_3d!(fields, pool, basis, grid, bcs, n_active)
@@ -117,7 +119,7 @@ end
     if obstacle !== nothing
         @optional_timeit timer "Obstacle Masking" begin
             apply_obstacle_particles_3d!(pool, obstacle, grid, basis, n_active)
-            apply_obstacle_fields_3d!(fields, obstacle, grid, basis)
+            apply_obstacle_fields_3d!(fields, obstacle, grid, basis; work = work)
         end
     end
     return nothing
@@ -140,16 +142,18 @@ function (p::PostStage1D)(fields)
     return nothing
 end
 
-struct PostStage2D{O, B, G, Ba}
+struct PostStage2D{O, B, G, Ba, W}
     obstacle::O
     bcs::B
     grid::G
     basis::Ba
+    work::W
 end
+PostStage2D(obstacle, bcs, grid, basis) = PostStage2D(obstacle, bcs, grid, basis, nothing)
 
 function (p::PostStage2D)(fields)
     if p.obstacle !== nothing
-        apply_obstacle_fields_2d!(fields, p.obstacle, p.grid, p.basis)
+        apply_obstacle_fields_2d!(fields, p.obstacle, p.grid, p.basis; work = p.work)
     end
     if p.bcs !== nothing
         apply_domain_boundaries_2d_fields!(fields, p.bcs)
@@ -157,16 +161,18 @@ function (p::PostStage2D)(fields)
     return nothing
 end
 
-struct PostStage3D{O, B, G, Ba}
+struct PostStage3D{O, B, G, Ba, W}
     obstacle::O
     bcs::B
     grid::G
     basis::Ba
+    work::W
 end
+PostStage3D(obstacle, bcs, grid, basis) = PostStage3D(obstacle, bcs, grid, basis, nothing)
 
 function (p::PostStage3D)(fields)
     if p.obstacle !== nothing
-        apply_obstacle_fields_3d!(fields, p.obstacle, p.grid, p.basis)
+        apply_obstacle_fields_3d!(fields, p.obstacle, p.grid, p.basis; work = p.work)
     end
     if p.bcs !== nothing
         apply_domain_boundaries_3d_fields!(fields, p.bcs)
@@ -1018,9 +1024,9 @@ end
 _hybrid_step(pool::PhaseSpacePool1D3V, fields, basis, grid, n, o) =
     _HybridStep(pool, fields, basis, grid, n, o, PostStage1D(o.bc), nothing)
 _hybrid_step(pool::PhaseSpacePool2D3V, fields, basis, grid, n, o) =
-    _HybridStep(pool, fields, basis, grid, n, o, PostStage2D(o.obstacle, o.bcs, grid, basis), _B_tot_buffers(fields, o))
+    _HybridStep(pool, fields, basis, grid, n, o, PostStage2D(o.obstacle, o.bcs, grid, basis, o.work), _B_tot_buffers(fields, o))
 _hybrid_step(pool::PhaseSpacePool3D3V, fields, basis, grid, n, o) =
-    _HybridStep(pool, fields, basis, grid, n, o, PostStage3D(o.obstacle, o.bcs, grid, basis), _B_tot_buffers(fields, o))
+    _HybridStep(pool, fields, basis, grid, n, o, PostStage3D(o.obstacle, o.bcs, grid, basis, o.work), _B_tot_buffers(fields, o))
 
 # --- boundary conditions, obstacle masks, inter-rank halos --------------------
 
@@ -1030,8 +1036,8 @@ function _hs_boundaries!(h::_HS1)
     end
     return nothing
 end
-_hs_boundaries!(h::_HS2) = _apply_bc_and_obstacles_2d!(h.fields, h.pool, h.basis, h.grid, h.n_active, h.o.bcs, h.o.obstacle, h.o.timer)
-_hs_boundaries!(h::_HS3) = _apply_bc_and_obstacles_3d!(h.fields, h.pool, h.basis, h.grid, h.n_active, h.o.bcs, h.o.obstacle, h.o.timer)
+_hs_boundaries!(h::_HS2) = _apply_bc_and_obstacles_2d!(h.fields, h.pool, h.basis, h.grid, h.n_active, h.o.bcs, h.o.obstacle, h.o.timer; work = h.o.work)
+_hs_boundaries!(h::_HS3) = _apply_bc_and_obstacles_3d!(h.fields, h.pool, h.basis, h.grid, h.n_active, h.o.bcs, h.o.obstacle, h.o.timer; work = h.o.work)
 
 _hs_halo_begin(::_HS1) = nothing
 _hs_halo_begin(h::_HS23) = _apply_halo!(h.o.halo_begin)

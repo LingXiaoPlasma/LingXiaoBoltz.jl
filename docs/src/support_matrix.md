@@ -121,8 +121,10 @@ All six 3D faces accept all four conditions through `DomainBoundaries3D`. See
 | Shape | 2D | 3D | Verified |
 | :--- | :---: | :---: | :--- |
 | `SphericalObstacle` | ✓ | ✓ | `test_obstacles.jl`, `test_mini_magnetosphere.jl` |
-| `CylindricalObstacle` | ✓ | ✓ | `test_obstacle_shapes.jl` |
-| `EllipsoidalObstacle` | ✓ | ✓ | `test_obstacle_shapes.jl` |
+| `CylindricalObstacle` | ✓ | ✓ | `test_obstacle_shapes.jl`, `test_obstacles.jl` |
+| `EllipsoidalObstacle` | ✓ | ✓ | `test_obstacle_shapes.jl`, `test_obstacles.jl` |
+
+All three shapes support `field_bc ∈ (:conducting, :superconducting, :dielectric, :insulating)` in 2D3V and 3D3V (CPU and KernelAbstractions device kernels), where `:insulating` solves $\nabla^2 \mathbf{E} = 0$ inside the obstacle via matrix-free GLL spectral-element PCG (`test/test_obstacles.jl`, `test/test_cpu_kernels.jl`).
 
 ---
 

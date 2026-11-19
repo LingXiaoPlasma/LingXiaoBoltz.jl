@@ -50,8 +50,9 @@ Planetary bodies (such as planets, moons, asteroids, or spacecraft) are modeled 
 - `:reflecting`: Particles specularly bounce off the obstacle surface.
 
 ### Field Boundary Conditions
-- `:dielectric`: Interior electric field is zeroed out ($\mathbf{E} = 0$), allowing magnetic flux to permeate or hold static.
-- `:conducting`: Perfect electric conductor with $\mathbf{E}_{\parallel} = 0$ on the surface and $\mathbf{E} = 0$ inside.
+- `:insulating`: Ideal-insulator core ($\sigma = 0, \mathbf{J} = 0$). Solves $\nabla^2 \mathbf{E} = 0$ inside the obstacle with Dirichlet values from the exterior plasma $\mathbf{E}$ on the surface (matrix-free GLL spectral-element PCG on the obstacle bounding box), leaving $\mathbf{B}_1$ and $\psi$ un-damped so uniform convective fields pass through with zero spurious surface curl and time-varying external fields propagate into the core via Faraday's law.
+- `:dielectric`: Frozen-flux core. Smoothly damps $\mathbf{E} \to 0$ and $\psi \to 0$ inside the obstacle via a $C^1$ mollifier $\chi(r)$ while leaving $\mathbf{B}_1$ un-damped (holds interior $\mathbf{B}_1$ static).
+- `:conducting` (or `:superconducting`): Smooth Brinkman volume penalization that damps $\mathbf{E}, \psi \to 0$ and exponentially damps $\mathbf{B}_1$ inside the core (`penalization_rate`).
 
 ### Regularized Hall Weighting in Deep Cavities
 When ions are absorbed inside an obstacle or in deep lunar wakes, density drops toward zero ($n \to 0$). Standard hybrid models divide by $n$, causing numerical division-by-zero catastrophe.

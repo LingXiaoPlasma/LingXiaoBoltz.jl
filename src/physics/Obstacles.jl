@@ -1,9 +1,11 @@
 module Obstacles
 
+using LinearAlgebra: dot
 using StaticArrays
 using ..BasisGLL: GLLBasis
 using ..Grids: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V
 using ..Grids: PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V
+using ..Workspace: StepWorkspace
 using KernelAbstractions
 using ..KernelsVlasovCPU: _use_native_cpu
 
@@ -28,12 +30,21 @@ Immersed spherical body (e.g. planet, moon, spacecraft) placed within the comput
 - `center::SVector{3, FT}`: Obstacle center position ``(x_B, y_B, z_B)``
 - `radius::FT`: Physical obstacle radius ``R_B``
 - `particle_bc::Symbol`: Particle surface interaction (`:absorbing`, `:specular`, `:thermal`)
-- `field_bc::Symbol`: Electromagnetic core boundary condition (`:conducting`, `:dielectric`)
+- `field_bc::Symbol`: Electromagnetic core boundary condition (`:conducting`, `:superconducting`, `:dielectric`, `:insulating`)
 - `core_resistivity::FT`: Core plasma resistivity ``\eta_{\text{core}}``
 - `surface_temp::FT`: Surface temperature for thermal emission / neutralization
 - `penalization_rate::FT`: Volume penalization damping rate for conducting boundary (default 0.05)
 """
 abstract type AbstractObstacle{FT} end
+
+const _VALID_FIELD_BC = (:conducting, :superconducting, :dielectric, :insulating)
+
+@inline function _validate_field_bc(field_bc::Symbol)
+    field_bc in _VALID_FIELD_BC || throw(
+        ArgumentError("invalid field_bc = $(repr(field_bc)); expected one of $_VALID_FIELD_BC")
+    )
+    return field_bc
+end
 
 struct SphericalObstacle{FT} <: AbstractObstacle{FT}
     center::SVector{3, FT}
@@ -55,6 +66,7 @@ function SphericalObstacle(;
         penalization_rate::Real = 0.05,
         FT::Type = Float64
     )
+    _validate_field_bc(field_bc)
     return SphericalObstacle{FT}(
         SVector{3, FT}(center[1], center[2], center[3]),
         FT(radius),
@@ -101,6 +113,7 @@ function CylindricalObstacle(;
     )
     axis in (:x, :y, :z) ||
         throw(ArgumentError("axis must be :x, :y or :z, got $(repr(axis))"))
+    _validate_field_bc(field_bc)
     return CylindricalObstacle{FT}(
         SVector{3, FT}(center[1], center[2], center[3]),
         FT(radius),
@@ -141,6 +154,7 @@ function EllipsoidalObstacle(;
     )
     any(a -> a <= 0, semi_axes) &&
         throw(ArgumentError("semi_axes must be strictly positive, got $semi_axes"))
+    _validate_field_bc(field_bc)
     return EllipsoidalObstacle{FT}(
         SVector{3, FT}(center[1], center[2], center[3]),
         SVector{3, FT}(semi_axes[1], semi_axes[2], semi_axes[3]),
@@ -322,7 +336,7 @@ function apply_obstacle_particles_2d!(
 end
 
 """
-    apply_obstacle_fields_2d!(fields, obs, grid, basis)
+    apply_obstacle_fields_2d!(fields, obs, grid, basis; work = nothing, rtol = nothing, maxiter = 500)
 
 Apply obstacle electrodynamic boundary conditions to 2D hybrid fields:
 - `:conducting` (or `:superconducting`): Smooth Brinkman Volume Penalization.
@@ -330,15 +344,29 @@ Apply obstacle electrodynamic boundary conditions to 2D hybrid fields:
   a C¹ interior mollifier χ(r) ∈ [0, 1] over transition width δ = min(R_B, 1.5 max(Δx, Δy)).
   Perturbation magnetic fields B₁ are exponentially damped in the core with rate `obs.penalization_rate`,
   ensuring >99.8% magnetic shielding with zero Gibbs ringing and no whistler grid-scale patches.
-- `:dielectric`: Insulating core. Electric fields and potential ψ are smoothly damped to 0 inside
-  the obstacle body via mollifier χ(r), while magnetic fields B₁ penetrate freely.
+- `:dielectric`: Frozen-flux core. Electric fields and potential ψ are smoothly damped to 0 inside
+  the obstacle body via mollifier χ(r), while magnetic fields B₁ are left un-damped.
+- `:insulating`: Ideal-insulator core (σ = 0, J = 0). Solves ∇²E = 0 inside the obstacle with
+  Dirichlet boundary values from the exterior plasma E via matrix-free GLL spectral-element PCG,
+  leaving B₁ and ψ un-damped so external magnetic perturbations diffuse/propagate cleanly.
 """
 function apply_obstacle_fields_2d!(
         fields::HybridFields2D{FTF},
         obs::AbstractObstacle{FT},
         grid::PhaseGrid2D3V{FT},
-        basis::GLLBasis
+        basis::GLLBasis;
+        work::Union{Nothing, StepWorkspace} = nothing,
+        rtol::Union{Nothing, Real} = nothing,
+        maxiter::Int = 500
     ) where {FTF, FT}
+    if obs.field_bc === :insulating
+        Nx, Ny = size(fields.Bx, 3), size(fields.Bx, 4)
+        return _apply_insulating_fields_nd!(
+            fields.Ex, fields.Ey, fields.Ez, obs,
+            (grid.xmin, grid.ymin, zero(FT)), (grid.dx, grid.dy, one(FT)), (Nx, Ny, 1),
+            basis, work, rtol, maxiter, Val(2)
+        )
+    end
     Nx, Ny = size(fields.Bx, 3), size(fields.Bx, 4)
     dx = grid.dx
     dy = grid.dy
@@ -441,11 +469,12 @@ function apply_obstacle_particles_3d!(
 end
 
 """
-    apply_obstacle_fields_3d!(Bx, By, Bz, Ex, Ey, Ez, psi, obs, xmin, ymin, zmin, dx, dy, dz, basis)
+    apply_obstacle_fields_3d!(Bx, By, Bz, Ex, Ey, Ez, psi, obs, xmin, ymin, zmin, dx, dy, dz, basis; work = nothing, rtol = nothing, maxiter = 500)
 
 Apply obstacle electrodynamic boundary conditions to 3D hybrid fields:
 - `:conducting` (or `:superconducting`): Smooth Brinkman Volume Penalization with interior mollifier.
-- `:dielectric`: Smooth damping of electric fields with magnetic field penetration.
+- `:dielectric`: Frozen-flux core with smooth damping of electric fields and ψ to 0.
+- `:insulating`: Ideal-insulator core solving ∇²E = 0 inside the obstacle with exterior plasma Dirichlet E.
 """
 function apply_obstacle_fields_3d!(
         Bx::AbstractArray{FTF, 6},
@@ -458,11 +487,21 @@ function apply_obstacle_fields_3d!(
         obs::AbstractObstacle{FT},
         xmin::Real, ymin::Real, zmin::Real,
         dx::Real, dy::Real, dz::Real,
-        basis::GLLBasis
+        basis::GLLBasis;
+        work::Union{Nothing, StepWorkspace} = nothing,
+        rtol::Union{Nothing, Real} = nothing,
+        maxiter::Int = 500
     ) where {FTF, FT}
     Nx = size(Bx, 4)
     Ny = size(Bx, 5)
     Nz = size(Bx, 6)
+    if obs.field_bc === :insulating
+        return _apply_insulating_fields_nd!(
+            Ex, Ey, Ez, obs,
+            (FT(xmin), FT(ymin), FT(zmin)), (FT(dx), FT(dy), FT(dz)), (Nx, Ny, Nz),
+            basis, work, rtol, maxiter, Val(3)
+        )
+    end
     ξ = basis.ξ
     delta = FT(min(characteristic_length(obs), 1.5 * max(dx, dy, dz)))
     is_conducting = (obs.field_bc == :conducting || obs.field_bc == :superconducting)
@@ -535,7 +574,7 @@ function apply_obstacle_particles_3d!(
 end
 
 """
-    apply_obstacle_fields_3d!(fields, obs, grid, basis)
+    apply_obstacle_fields_3d!(fields, obs, grid, basis; work = nothing, rtol = nothing, maxiter = 500)
 
 Apply obstacle electrodynamic boundary conditions to 3D hybrid fields.
 """
@@ -543,9 +582,16 @@ function apply_obstacle_fields_3d!(
         fields::HybridFields3D,
         obs::AbstractObstacle,
         grid::PhaseGrid3D3V,
-        basis::GLLBasis
+        basis::GLLBasis;
+        work::Union{Nothing, StepWorkspace} = nothing,
+        rtol::Union{Nothing, Real} = nothing,
+        maxiter::Int = 500
     )
-    return apply_obstacle_fields_3d!(fields.Bx, fields.By, fields.Bz, fields.Ex, fields.Ey, fields.Ez, fields.psi, obs, grid.xmin, grid.ymin, grid.zmin, grid.dx, grid.dy, grid.dz, basis)
+    return apply_obstacle_fields_3d!(
+        fields.Bx, fields.By, fields.Bz, fields.Ex, fields.Ey, fields.Ez, fields.psi,
+        obs, grid.xmin, grid.ymin, grid.zmin, grid.dx, grid.dy, grid.dz, basis;
+        work = work, rtol = rtol, maxiter = maxiter
+    )
 end
 
 # ==============================================================================
@@ -672,6 +718,832 @@ function _obstacle_fields_device!(F, obs, lo, h, basis, delta, is_conducting, de
     _obstacle_fields_kernel!(get_backend(F[1]))(
         F..., _dev_obstacle(obs, FT), lo, h, basis, delta, is_conducting, decay_rate, nd; ndrange = size(F[1])
     )
+    return nothing
+end
+
+# ==============================================================================
+# Insulating obstacle boundary condition: solve ∇²E = 0 inside the obstacle
+# using a matrix-free continuous GLL spectral-element stiffness operator on the
+# minimal element bounding box, solved with warm-started Jacobi-PCG.
+# ==============================================================================
+
+struct InsulatingObstacleCache{ND, P, FTF, FT, Obs, KMat, MaskArr, FieldArr, VecArr}
+    obs::Obs
+    lo::NTuple{3, FT}
+    h::NTuple{3, FT}
+    ncells::NTuple{3, Int}
+    box_min::NTuple{3, Int}
+    box_n::NTuple{3, Int}
+    n_inside::Int
+    K1D::KMat
+    inv_half_h::NTuple{3, FTF}
+    Mx::VecArr
+    My::VecArr
+    Mz::VecArr
+    inside::MaskArr
+    diag_buf::FieldArr
+    u::FieldArr
+    r::FieldArr
+    z::FieldArr
+    p::FieldArr
+    Ap::FieldArr
+    u_prev::NTuple{3, FieldArr}
+end
+
+function _cache_matches(
+        c::InsulatingObstacleCache{ND, P, FTF, FT},
+        obs, lo::NTuple{3, FT}, h::NTuple{3, FT}, ncells::NTuple{3, Int},
+        ::GLLBasis{P}, ::Type{FTF}, ::Val{ND}, arr_proto
+    ) where {ND, P, FTF, FT}
+    return c.obs == obs && c.lo == lo && c.h == h && c.ncells == ncells &&
+        typeof(get_backend(c.u)) == typeof(get_backend(arr_proto))
+end
+_cache_matches(::Any, obs, lo, h, ncells, basis, FTF, nd, arr_proto) = false
+
+@inline function _dg_axis_pair(g::Int, q::Int, i_min::Int, N::Int)
+    m = (g - 1) % q
+    e = (g - 1) ÷ q + 1
+    if m != 0
+        return (1, i_min + e - 1, m + 1, 1, 1)
+    end
+    ix_L = i_min + e - 2
+    ix_R = i_min + e - 1
+    has_L = ix_L >= 1
+    has_R = ix_R <= N
+    if has_L && has_R
+        return (2, ix_L, q + 1, ix_R, 1)
+    elseif has_L
+        return (1, ix_L, q + 1, 1, 1)
+    else
+        return (1, ix_R, 1, 1, 1)
+    end
+end
+
+function _build_1d_mass_and_kdiag(
+        n_box::Int, h::Real, basis::GLLBasis{P}, K1D::SMatrix{P, P, FTF}
+    ) where {P, FTF}
+    q = P - 1
+    N_cg = q * n_box + 1
+    M = zeros(FTF, N_cg)
+    Kdiag = zeros(FTF, N_cg)
+    half_h = FTF(0.5 * h)
+    inv_half_h = FTF(2.0 / h)
+    for g in 1:N_cg
+        m = (g - 1) % q
+        if m != 0
+            a = m + 1
+            M[g] = half_h * FTF(basis.w[a])
+            Kdiag[g] = inv_half_h * K1D[a, a]
+        else
+            m_val = zero(FTF)
+            k_val = zero(FTF)
+            if g > 1
+                m_val += half_h * FTF(basis.w[P])
+                k_val += inv_half_h * K1D[P, P]
+            end
+            if g < N_cg
+                m_val += half_h * FTF(basis.w[1])
+                k_val += inv_half_h * K1D[1, 1]
+            end
+            M[g] = m_val
+            Kdiag[g] = k_val
+        end
+    end
+    return M, Kdiag
+end
+
+function _build_insulating_cache(
+        arr_proto::AbstractArray{FTF},
+        obs::AbstractObstacle{FT},
+        lo::NTuple{3, FT},
+        h::NTuple{3, FT},
+        ncells::NTuple{3, Int},
+        basis::GLLBasis{P},
+        ::Val{ND}
+    ) where {ND, P, FTF, FT}
+    backend = get_backend(arr_proto)
+    ξ = basis.ξ
+    q = P - 1
+    Nx, Ny, Nz = ncells
+
+    # Reference 1D GLL stiffness matrix K_ref = D' * diag(w) * D
+    K_mat = zeros(FTF, P, P)
+    for j in 1:P, i in 1:P
+        s = zero(Float64)
+        for k in 1:P
+            s += Float64(basis.D[k, i]) * Float64(basis.w[k]) * Float64(basis.D[k, j])
+        end
+        K_mat[i, j] = FTF(s)
+    end
+    K1D = SMatrix{P, P, FTF, P * P}(K_mat)
+
+    # Scan for minimal element bounding box containing at least one interior node
+    ix_min, ix_max = Nx + 1, 0
+    iy_min, iy_max = Ny + 1, 0
+    iz_min, iz_max = Nz + 1, 0
+    for iz in 1:Nz
+        z_cell = lo[3] + (iz - 1) * h[3]
+        for iy in 1:Ny
+            y_cell = lo[2] + (iy - 1) * h[2]
+            for ix in 1:Nx
+                x_cell = lo[1] + (ix - 1) * h[1]
+                hit = false
+                if ND == 2
+                    for ay in 1:P, ax in 1:P
+                        x = x_cell + FT(0.5) * (ξ[ax] + one(FT)) * h[1]
+                        y = y_cell + FT(0.5) * (ξ[ay] + one(FT)) * h[2]
+                        if obstacle_distance(obs, x, y, zero(FT)) < zero(FT)
+                            hit = true
+                            break
+                        end
+                    end
+                else
+                    for az in 1:P, ay in 1:P, ax in 1:P
+                        x = x_cell + FT(0.5) * (ξ[ax] + one(FT)) * h[1]
+                        y = y_cell + FT(0.5) * (ξ[ay] + one(FT)) * h[2]
+                        z = z_cell + FT(0.5) * (ξ[az] + one(FT)) * h[3]
+                        if obstacle_distance(obs, x, y, z) < zero(FT)
+                            hit = true
+                            break
+                        end
+                    end
+                end
+                if hit
+                    ix < ix_min && (ix_min = ix)
+                    ix > ix_max && (ix_max = ix)
+                    iy < iy_min && (iy_min = iy)
+                    iy > iy_max && (iy_max = iy)
+                    iz < iz_min && (iz_min = iz)
+                    iz > iz_max && (iz_max = iz)
+                end
+            end
+        end
+    end
+
+    if ix_max < ix_min
+        # Obstacle has no interior nodes in the domain
+        empty_shape = ND == 2 ? (1, 1) : (1, 1, 1)
+        inside_d = KernelAbstractions.zeros(backend, Bool, empty_shape...)
+        ebuf = () -> KernelAbstractions.zeros(backend, FTF, empty_shape...)
+        v1 = () -> KernelAbstractions.zeros(backend, FTF, 1)
+        return InsulatingObstacleCache{ND, P, FTF, FT, typeof(obs), typeof(K1D), typeof(inside_d), typeof(ebuf()), typeof(v1())}(
+            obs, lo, h, ncells, (1, 1, 1), (0, 0, 0), 0, K1D,
+            (FTF(2 / h[1]), FTF(2 / h[2]), FTF(2 / h[3])),
+            v1(), v1(), v1(), inside_d, ebuf(), ebuf(), ebuf(), ebuf(), ebuf(), ebuf(),
+            (ebuf(), ebuf(), ebuf())
+        )
+    end
+
+    nx_box = ix_max - ix_min + 1
+    ny_box = iy_max - iy_min + 1
+    nz_box = ND == 3 ? (iz_max - iz_min + 1) : 1
+
+    Mx_h, Kdx_h = _build_1d_mass_and_kdiag(nx_box, h[1], basis, K1D)
+    My_h, Kdy_h = _build_1d_mass_and_kdiag(ny_box, h[2], basis, K1D)
+    Mz_h, Kdz_h = ND == 3 ? _build_1d_mass_and_kdiag(nz_box, h[3], basis, K1D) : (ones(FTF, 1), zeros(FTF, 1))
+
+    Nx_cg = length(Mx_h)
+    Ny_cg = length(My_h)
+    Nz_cg = ND == 3 ? length(Mz_h) : 1
+
+    cg_shape = ND == 2 ? (Nx_cg, Ny_cg) : (Nx_cg, Ny_cg, Nz_cg)
+    inside_h = falses(cg_shape...)
+    diag_h = zeros(FTF, cg_shape...)
+    n_inside = 0
+
+    @inline cg_coord(g, i_min, lo_d, h_d) = begin
+        e = (g - 1) ÷ q
+        m = (g - 1) % q
+        if g == q * ((g - 1) ÷ q) + 1 && e > 0
+            # shared face: right end of previous element == left end of element e
+            return lo_d + (i_min + e - 1) * h_d
+        end
+        return lo_d + (i_min + e - 1) * h_d + FT(0.5) * (ξ[m + 1] + one(FT)) * h_d
+    end
+
+    if ND == 2
+        for gy in 1:Ny_cg
+            y = cg_coord(gy, iy_min, lo[2], h[2])
+            on_y_bnd = (gy == 1 || gy == Ny_cg)
+            for gx in 1:Nx_cg
+                x = cg_coord(gx, ix_min, lo[1], h[1])
+                on_x_bnd = (gx == 1 || gx == Nx_cg)
+                d_val = My_h[gy] * Kdx_h[gx] + Mx_h[gx] * Kdy_h[gy]
+                is_in = !(on_x_bnd || on_y_bnd) && (obstacle_distance(obs, x, y, zero(FT)) < zero(FT))
+                inside_h[gx, gy] = is_in
+                if is_in
+                    n_inside += 1
+                    diag_h[gx, gy] = one(FTF) / d_val
+                else
+                    diag_h[gx, gy] = d_val
+                end
+            end
+        end
+    else
+        for gz in 1:Nz_cg
+            z = cg_coord(gz, iz_min, lo[3], h[3])
+            on_z_bnd = (gz == 1 || gz == Nz_cg)
+            for gy in 1:Ny_cg
+                y = cg_coord(gy, iy_min, lo[2], h[2])
+                on_y_bnd = (gy == 1 || gy == Ny_cg)
+                for gx in 1:Nx_cg
+                    x = cg_coord(gx, ix_min, lo[1], h[1])
+                    on_x_bnd = (gx == 1 || gx == Nx_cg)
+                    d_val = My_h[gy] * Mz_h[gz] * Kdx_h[gx] +
+                        Mx_h[gx] * Mz_h[gz] * Kdy_h[gy] +
+                        Mx_h[gx] * My_h[gy] * Kdz_h[gz]
+                    is_in = !(on_x_bnd || on_y_bnd || on_z_bnd) && (obstacle_distance(obs, x, y, z) < zero(FT))
+                    inside_h[gx, gy, gz] = is_in
+                    if is_in
+                        n_inside += 1
+                        diag_h[gx, gy, gz] = one(FTF) / d_val
+                    else
+                        diag_h[gx, gy, gz] = d_val
+                    end
+                end
+            end
+        end
+    end
+
+    to_dev(A::AbstractArray{T}) where {T} = begin
+        if backend isa CPU
+            return Array{T}(A)
+        end
+        d = KernelAbstractions.allocate(backend, T, size(A)...)
+        copyto!(d, Array{T}(A))
+        return d
+    end
+
+    Mx_d = to_dev(Mx_h)
+    My_d = to_dev(My_h)
+    Mz_d = to_dev(Mz_h)
+    inside_d = to_dev(Array{Bool}(inside_h))
+    diag_d = to_dev(diag_h)
+    zbuf = () -> KernelAbstractions.zeros(backend, FTF, cg_shape...)
+
+    return InsulatingObstacleCache{ND, P, FTF, FT, typeof(obs), typeof(K1D), typeof(inside_d), typeof(diag_d), typeof(Mx_d)}(
+        obs, lo, h, ncells, (ix_min, iy_min, iz_min), (nx_box, ny_box, nz_box),
+        n_inside, K1D,
+        (FTF(2 / h[1]), FTF(2 / h[2]), FTF(2 / h[3])),
+        Mx_d, My_d, Mz_d, inside_d, diag_d,
+        zbuf(), zbuf(), zbuf(), zbuf(), zbuf(),
+        (zbuf(), zbuf(), zbuf())
+    )
+end
+
+function _get_insulating_cache(
+        arr_proto::AbstractArray{FTF},
+        obs::AbstractObstacle{FT},
+        lo::NTuple{3, FT},
+        h::NTuple{3, FT},
+        ncells::NTuple{3, Int},
+        basis::GLLBasis{P},
+        work::Union{Nothing, StepWorkspace},
+        nd::Val{ND}
+    ) where {ND, P, FTF, FT}
+    if work !== nothing
+        c = work.obstacle_laplace
+        if _cache_matches(c, obs, lo, h, ncells, basis, FTF, nd, arr_proto)
+            return c
+        end
+        c_new = _build_insulating_cache(arr_proto, obs, lo, h, ncells, basis, nd)
+        work.obstacle_laplace = c_new
+        return c_new
+    end
+    return _build_insulating_cache(arr_proto, obs, lo, h, ncells, basis, nd)
+end
+
+# --- 1D stiffness action along one axis at a single CG node (zero atomics) ---
+
+@inline function _k1d_x_2d(u, K1D::SMatrix{P, P, FTF}, inv_hx::FTF, gx::Int, gy::Int, Nx_cg::Int) where {P, FTF}
+    q = P - 1
+    m = (gx - 1) % q
+    s = zero(FTF)
+    @inbounds if m != 0
+        a = m + 1
+        g0 = gx - a
+        for k in 1:P
+            s += K1D[a, k] * u[g0 + k, gy]
+        end
+    else
+        if gx > 1
+            g0 = gx - P
+            for k in 1:P
+                s += K1D[P, k] * u[g0 + k, gy]
+            end
+        end
+        if gx < Nx_cg
+            g0 = gx - 1
+            for k in 1:P
+                s += K1D[1, k] * u[g0 + k, gy]
+            end
+        end
+    end
+    return inv_hx * s
+end
+
+@inline function _k1d_y_2d(u, K1D::SMatrix{P, P, FTF}, inv_hy::FTF, gx::Int, gy::Int, Ny_cg::Int) where {P, FTF}
+    q = P - 1
+    m = (gy - 1) % q
+    s = zero(FTF)
+    @inbounds if m != 0
+        a = m + 1
+        g0 = gy - a
+        for k in 1:P
+            s += K1D[a, k] * u[gx, g0 + k]
+        end
+    else
+        if gy > 1
+            g0 = gy - P
+            for k in 1:P
+                s += K1D[P, k] * u[gx, g0 + k]
+            end
+        end
+        if gy < Ny_cg
+            g0 = gy - 1
+            for k in 1:P
+                s += K1D[1, k] * u[gx, g0 + k]
+            end
+        end
+    end
+    return inv_hy * s
+end
+
+@inline function _k1d_x_3d(u, K1D::SMatrix{P, P, FTF}, inv_hx::FTF, gx::Int, gy::Int, gz::Int, Nx_cg::Int) where {P, FTF}
+    q = P - 1
+    m = (gx - 1) % q
+    s = zero(FTF)
+    @inbounds if m != 0
+        a = m + 1
+        g0 = gx - a
+        for k in 1:P
+            s += K1D[a, k] * u[g0 + k, gy, gz]
+        end
+    else
+        if gx > 1
+            g0 = gx - P
+            for k in 1:P
+                s += K1D[P, k] * u[g0 + k, gy, gz]
+            end
+        end
+        if gx < Nx_cg
+            g0 = gx - 1
+            for k in 1:P
+                s += K1D[1, k] * u[g0 + k, gy, gz]
+            end
+        end
+    end
+    return inv_hx * s
+end
+
+@inline function _k1d_y_3d(u, K1D::SMatrix{P, P, FTF}, inv_hy::FTF, gx::Int, gy::Int, gz::Int, Ny_cg::Int) where {P, FTF}
+    q = P - 1
+    m = (gy - 1) % q
+    s = zero(FTF)
+    @inbounds if m != 0
+        a = m + 1
+        g0 = gy - a
+        for k in 1:P
+            s += K1D[a, k] * u[gx, g0 + k, gz]
+        end
+    else
+        if gy > 1
+            g0 = gy - P
+            for k in 1:P
+                s += K1D[P, k] * u[gx, g0 + k, gz]
+            end
+        end
+        if gy < Ny_cg
+            g0 = gy - 1
+            for k in 1:P
+                s += K1D[1, k] * u[gx, g0 + k, gz]
+            end
+        end
+    end
+    return inv_hy * s
+end
+
+@inline function _k1d_z_3d(u, K1D::SMatrix{P, P, FTF}, inv_hz::FTF, gx::Int, gy::Int, gz::Int, Nz_cg::Int) where {P, FTF}
+    q = P - 1
+    m = (gz - 1) % q
+    s = zero(FTF)
+    @inbounds if m != 0
+        a = m + 1
+        g0 = gz - a
+        for k in 1:P
+            s += K1D[a, k] * u[gx, gy, g0 + k]
+        end
+    else
+        if gz > 1
+            g0 = gz - P
+            for k in 1:P
+                s += K1D[P, k] * u[gx, gy, g0 + k]
+            end
+        end
+        if gz < Nz_cg
+            g0 = gz - 1
+            for k in 1:P
+                s += K1D[1, k] * u[gx, gy, g0 + k]
+            end
+        end
+    end
+    return inv_hz * s
+end
+
+# --- Gather DG -> CG (exterior Dirichlet average + interior warm start) ---
+
+@inline function _gather_node_2d(Ec, inside, u_prev, gx::Int, gy::Int, q::Int, box_min::NTuple{3, Int}, ncells::NTuple{3, Int})
+    @inbounds if inside[gx, gy]
+        return u_prev[gx, gy]
+    end
+    nx, ix1, ax1, ix2, ax2 = _dg_axis_pair(gx, q, box_min[1], ncells[1])
+    ny, iy1, ay1, iy2, ay2 = _dg_axis_pair(gy, q, box_min[2], ncells[2])
+    FTF = eltype(Ec)
+    @inbounds begin
+        s = Ec[ax1, ay1, ix1, iy1]
+        if nx == 2
+            s += Ec[ax2, ay1, ix2, iy1]
+        end
+        if ny == 2
+            s += Ec[ax1, ay2, ix1, iy2]
+            if nx == 2
+                s += Ec[ax2, ay2, ix2, iy2]
+            end
+        end
+    end
+    return s / FTF(nx * ny)
+end
+
+@inline function _gather_node_3d(Ec, inside, u_prev, gx::Int, gy::Int, gz::Int, q::Int, box_min::NTuple{3, Int}, ncells::NTuple{3, Int})
+    @inbounds if inside[gx, gy, gz]
+        return u_prev[gx, gy, gz]
+    end
+    nx, ix1, ax1, ix2, ax2 = _dg_axis_pair(gx, q, box_min[1], ncells[1])
+    ny, iy1, ay1, iy2, ay2 = _dg_axis_pair(gy, q, box_min[2], ncells[2])
+    nz, iz1, az1, iz2, az2 = _dg_axis_pair(gz, q, box_min[3], ncells[3])
+    FTF = eltype(Ec)
+    @inbounds begin
+        s = Ec[ax1, ay1, az1, ix1, iy1, iz1]
+        if nx == 2
+            s += Ec[ax2, ay1, az1, ix2, iy1, iz1]
+        end
+        if ny == 2
+            s += Ec[ax1, ay2, az1, ix1, iy2, iz1]
+            if nx == 2
+                s += Ec[ax2, ay2, az1, ix2, iy2, iz1]
+            end
+        end
+        if nz == 2
+            s += Ec[ax1, ay1, az2, ix1, iy1, iz2]
+            if nx == 2
+                s += Ec[ax2, ay1, az2, ix2, iy1, iz2]
+            end
+            if ny == 2
+                s += Ec[ax1, ay2, az2, ix1, iy2, iz2]
+                if nx == 2
+                    s += Ec[ax2, ay2, az2, ix2, iy2, iz2]
+                end
+            end
+        end
+    end
+    return s / FTF(nx * ny * nz)
+end
+
+@kernel function _gather_dg_to_cg_kernel!(u, Ec, inside, u_prev, q::Int, box_min::NTuple{3, Int}, ncells::NTuple{3, Int}, ::Val{ND}) where {ND}
+    I = @index(Global, Cartesian)
+    @inbounds if ND == 2
+        u[I] = _gather_node_2d(Ec, inside, u_prev, I[1], I[2], q, box_min, ncells)
+    else
+        u[I] = _gather_node_3d(Ec, inside, u_prev, I[1], I[2], I[3], q, box_min, ncells)
+    end
+end
+
+function _gather_dg_to_cg!(u, Ec, u_prev, c::InsulatingObstacleCache{ND, P}, ::Val{ND}) where {ND, P}
+    q = P - 1
+    if _use_native_cpu(u, Ec)
+        if ND == 2
+            Nx_cg, Ny_cg = size(u)
+            @inbounds for gy in 1:Ny_cg, gx in 1:Nx_cg
+                u[gx, gy] = _gather_node_2d(Ec, c.inside, u_prev, gx, gy, q, c.box_min, c.ncells)
+            end
+        else
+            Nx_cg, Ny_cg, Nz_cg = size(u)
+            @inbounds for gz in 1:Nz_cg, gy in 1:Ny_cg, gx in 1:Nx_cg
+                u[gx, gy, gz] = _gather_node_3d(Ec, c.inside, u_prev, gx, gy, gz, q, c.box_min, c.ncells)
+            end
+        end
+    else
+        _gather_dg_to_cg_kernel!(get_backend(u))(u, Ec, c.inside, u_prev, q, c.box_min, c.ncells, Val(ND); ndrange = size(u))
+    end
+    return nothing
+end
+
+# --- Scatter CG -> DG (interior nodes only) + save warm start ---
+
+@inline function _scatter_node_2d!(Ec, u, inside, u_prev, gx::Int, gy::Int, q::Int, box_min::NTuple{3, Int}, ncells::NTuple{3, Int})
+    @inbounds begin
+        val = u[gx, gy]
+        u_prev[gx, gy] = val
+        if inside[gx, gy]
+            nx, ix1, ax1, ix2, ax2 = _dg_axis_pair(gx, q, box_min[1], ncells[1])
+            ny, iy1, ay1, iy2, ay2 = _dg_axis_pair(gy, q, box_min[2], ncells[2])
+            Ec[ax1, ay1, ix1, iy1] = val
+            if nx == 2
+                Ec[ax2, ay1, ix2, iy1] = val
+            end
+            if ny == 2
+                Ec[ax1, ay2, ix1, iy2] = val
+                if nx == 2
+                    Ec[ax2, ay2, ix2, iy2] = val
+                end
+            end
+        end
+    end
+    return nothing
+end
+
+@inline function _scatter_node_3d!(Ec, u, inside, u_prev, gx::Int, gy::Int, gz::Int, q::Int, box_min::NTuple{3, Int}, ncells::NTuple{3, Int})
+    @inbounds begin
+        val = u[gx, gy, gz]
+        u_prev[gx, gy, gz] = val
+        if inside[gx, gy, gz]
+            nx, ix1, ax1, ix2, ax2 = _dg_axis_pair(gx, q, box_min[1], ncells[1])
+            ny, iy1, ay1, iy2, ay2 = _dg_axis_pair(gy, q, box_min[2], ncells[2])
+            nz, iz1, az1, iz2, az2 = _dg_axis_pair(gz, q, box_min[3], ncells[3])
+            Ec[ax1, ay1, az1, ix1, iy1, iz1] = val
+            if nx == 2
+                Ec[ax2, ay1, az1, ix2, iy1, iz1] = val
+            end
+            if ny == 2
+                Ec[ax1, ay2, az1, ix1, iy2, iz1] = val
+                if nx == 2
+                    Ec[ax2, ay2, az1, ix2, iy2, iz1] = val
+                end
+            end
+            if nz == 2
+                Ec[ax1, ay1, az2, ix1, iy1, iz2] = val
+                if nx == 2
+                    Ec[ax2, ay1, az2, ix2, iy1, iz2] = val
+                end
+                if ny == 2
+                    Ec[ax1, ay2, az2, ix1, iy2, iz2] = val
+                    if nx == 2
+                        Ec[ax2, ay2, az2, ix2, iy2, iz2] = val
+                    end
+                end
+            end
+        end
+    end
+    return nothing
+end
+
+@kernel function _scatter_cg_to_dg_kernel!(Ec, u, inside, u_prev, q::Int, box_min::NTuple{3, Int}, ncells::NTuple{3, Int}, ::Val{ND}) where {ND}
+    I = @index(Global, Cartesian)
+    if ND == 2
+        _scatter_node_2d!(Ec, u, inside, u_prev, I[1], I[2], q, box_min, ncells)
+    else
+        _scatter_node_3d!(Ec, u, inside, u_prev, I[1], I[2], I[3], q, box_min, ncells)
+    end
+end
+
+function _scatter_cg_to_dg!(Ec, u, u_prev, c::InsulatingObstacleCache{ND, P}, ::Val{ND}) where {ND, P}
+    q = P - 1
+    if _use_native_cpu(u, Ec)
+        if ND == 2
+            Nx_cg, Ny_cg = size(u)
+            @inbounds for gy in 1:Ny_cg, gx in 1:Nx_cg
+                _scatter_node_2d!(Ec, u, c.inside, u_prev, gx, gy, q, c.box_min, c.ncells)
+            end
+        else
+            Nx_cg, Ny_cg, Nz_cg = size(u)
+            @inbounds for gz in 1:Nz_cg, gy in 1:Ny_cg, gx in 1:Nx_cg
+                _scatter_node_3d!(Ec, u, c.inside, u_prev, gx, gy, gz, q, c.box_min, c.ncells)
+            end
+        end
+    else
+        _scatter_cg_to_dg_kernel!(get_backend(u))(Ec, u, c.inside, u_prev, q, c.box_min, c.ncells, Val(ND); ndrange = size(u))
+    end
+    return nothing
+end
+
+# --- Stiffness matvec & PCG kernels ---
+
+@kernel function _stiffness_cg_kernel!(
+        y, x, inside, Mx, My, Mz, K1D::SMatrix{P, P, FTF}, inv_h::NTuple{3, FTF}, sign_scale::FTF, ::Val{ND}
+    ) where {ND, P, FTF}
+    I = @index(Global, Cartesian)
+    @inbounds if inside[I]
+        if ND == 2
+            gx, gy = I[1], I[2]
+            val = My[gy] * _k1d_x_2d(x, K1D, inv_h[1], gx, gy, size(x, 1)) +
+                Mx[gx] * _k1d_y_2d(x, K1D, inv_h[2], gx, gy, size(x, 2))
+            y[I] = sign_scale * val
+        else
+            gx, gy, gz = I[1], I[2], I[3]
+            val = My[gy] * Mz[gz] * _k1d_x_3d(x, K1D, inv_h[1], gx, gy, gz, size(x, 1)) +
+                Mx[gx] * Mz[gz] * _k1d_y_3d(x, K1D, inv_h[2], gx, gy, gz, size(x, 2)) +
+                Mx[gx] * My[gy] * _k1d_z_3d(x, K1D, inv_h[3], gx, gy, gz, size(x, 3))
+            y[I] = sign_scale * val
+        end
+    else
+        y[I] = zero(FTF)
+    end
+end
+
+function _apply_stiffness_cg!(y, x, c::InsulatingObstacleCache{ND, P, FTF}, sign_scale::FTF, ::Val{ND}) where {ND, P, FTF}
+    if _use_native_cpu(y, x)
+        K1D = c.K1D
+        inv_h = c.inv_half_h
+        Mx, My, Mz = c.Mx, c.My, c.Mz
+        inside = c.inside
+        if ND == 2
+            Nx_cg, Ny_cg = size(x)
+            @inbounds for gy in 1:Ny_cg, gx in 1:Nx_cg
+                if inside[gx, gy]
+                    val = My[gy] * _k1d_x_2d(x, K1D, inv_h[1], gx, gy, Nx_cg) +
+                        Mx[gx] * _k1d_y_2d(x, K1D, inv_h[2], gx, gy, Ny_cg)
+                    y[gx, gy] = sign_scale * val
+                else
+                    y[gx, gy] = zero(FTF)
+                end
+            end
+        else
+            Nx_cg, Ny_cg, Nz_cg = size(x)
+            @inbounds for gz in 1:Nz_cg, gy in 1:Ny_cg, gx in 1:Nx_cg
+                if inside[gx, gy, gz]
+                    val = My[gy] * Mz[gz] * _k1d_x_3d(x, K1D, inv_h[1], gx, gy, gz, Nx_cg) +
+                        Mx[gx] * Mz[gz] * _k1d_y_3d(x, K1D, inv_h[2], gx, gy, gz, Ny_cg) +
+                        Mx[gx] * My[gy] * _k1d_z_3d(x, K1D, inv_h[3], gx, gy, gz, Nz_cg)
+                    y[gx, gy, gz] = sign_scale * val
+                else
+                    y[gx, gy, gz] = zero(FTF)
+                end
+            end
+        end
+    else
+        _stiffness_cg_kernel!(get_backend(y))(
+            y, x, c.inside, c.Mx, c.My, c.Mz, c.K1D, c.inv_half_h, sign_scale, Val(ND); ndrange = size(y)
+        )
+    end
+    return nothing
+end
+
+@kernel function _pcg_scale_init_kernel!(z, u, inside, diag_buf)
+    I = @index(Global, Linear)
+    @inbounds z[I] = inside[I] ? zero(eltype(z)) : diag_buf[I] * u[I]
+end
+
+@kernel function _pcg_precond_init_kernel!(z, p, r, inside, diag_buf)
+    I = @index(Global, Linear)
+    @inbounds begin
+        zi = inside[I] ? diag_buf[I] * r[I] : zero(eltype(z))
+        z[I] = zi
+        p[I] = zi
+    end
+end
+
+@kernel function _pcg_update_urz_kernel!(u, r, z, p, Ap, inside, diag_buf, alpha)
+    I = @index(Global, Linear)
+    @inbounds if inside[I]
+        u[I] += alpha * p[I]
+        ri = r[I] - alpha * Ap[I]
+        r[I] = ri
+        z[I] = diag_buf[I] * ri
+    end
+end
+
+@kernel function _pcg_update_p_kernel!(p, z, inside, beta)
+    I = @index(Global, Linear)
+    @inbounds if inside[I]
+        p[I] = z[I] + beta * p[I]
+    end
+end
+
+function _solve_insulating_component!(
+        Ec, u_prev_c, c::InsulatingObstacleCache{ND, P, FTF}, rtol::FTF, maxiter::Int, nd::Val{ND}
+    ) where {ND, P, FTF}
+    u, r, z, p, Ap = c.u, c.r, c.z, c.p, c.Ap
+    inside, diag_buf = c.inside, c.diag_buf
+    native = _use_native_cpu(u)
+    n_tot = length(u)
+
+    # 1. Gather exterior Dirichlet data & interior warm start
+    _gather_dg_to_cg!(u, Ec, u_prev_c, c, nd)
+
+    # 2. Initial residual r = -K u on interior (0 outside)
+    _apply_stiffness_cg!(r, u, c, -one(FTF), nd)
+
+    # Boundary-data scale b_scale = ||diag_buf * u_B||_2
+    if native
+        @inbounds for i in 1:n_tot
+            z[i] = inside[i] ? zero(FTF) : diag_buf[i] * u[i]
+        end
+    else
+        _pcg_scale_init_kernel!(get_backend(u))(z, u, inside, diag_buf; ndrange = n_tot)
+    end
+    b_scale = sqrt(dot(z, z))
+    tol_abs = rtol * max(b_scale, FTF(1.0e-30))
+    r_norm = sqrt(dot(r, r))
+
+    if r_norm > tol_abs
+        if native
+            @inbounds for i in 1:n_tot
+                zi = inside[i] ? diag_buf[i] * r[i] : zero(FTF)
+                z[i] = zi
+                p[i] = zi
+            end
+        else
+            _pcg_precond_init_kernel!(get_backend(u))(z, p, r, inside, diag_buf; ndrange = n_tot)
+        end
+        rz = dot(r, z)
+
+        for _ in 1:maxiter
+            _apply_stiffness_cg!(Ap, p, c, one(FTF), nd)
+            pAp = dot(p, Ap)
+            pAp <= zero(FTF) && break
+            alpha = rz / pAp
+
+            if native
+                @inbounds for i in 1:n_tot
+                    if inside[i]
+                        u[i] += alpha * p[i]
+                        ri = r[i] - alpha * Ap[i]
+                        r[i] = ri
+                        z[i] = diag_buf[i] * ri
+                    end
+                end
+            else
+                _pcg_update_urz_kernel!(get_backend(u))(u, r, z, p, Ap, inside, diag_buf, alpha; ndrange = n_tot)
+            end
+
+            r_norm = sqrt(dot(r, r))
+            r_norm <= tol_abs && break
+
+            rz_new = dot(r, z)
+            rz <= zero(FTF) && break
+            beta = rz_new / rz
+            if native
+                @inbounds for i in 1:n_tot
+                    if inside[i]
+                        p[i] = z[i] + beta * p[i]
+                    end
+                end
+            else
+                _pcg_update_p_kernel!(get_backend(u))(p, z, inside, beta; ndrange = n_tot)
+            end
+            rz = rz_new
+        end
+    end
+
+    # 3. Scatter interior solution back to DG array and save warm start
+    _scatter_cg_to_dg!(Ec, u, u_prev_c, c, nd)
+    return nothing
+end
+
+function _solve_insulating_with_cache!(
+        Ex, Ey, Ez, c::InsulatingObstacleCache{ND, P, FTF}, rtol_val::FTF, maxiter::Int, nd::Val{ND}
+    ) where {ND, P, FTF}
+    c.n_inside == 0 && return nothing
+    _solve_insulating_component!(Ex, c.u_prev[1], c, rtol_val, maxiter, nd)
+    _solve_insulating_component!(Ey, c.u_prev[2], c, rtol_val, maxiter, nd)
+    _solve_insulating_component!(Ez, c.u_prev[3], c, rtol_val, maxiter, nd)
+    return nothing
+end
+
+@inline function _cpu_cache_type(
+        ::Type{FTF}, ::Type{Obs}, ::Type{FT}, ::Val{P}, ::Val{ND}
+    ) where {FTF, Obs, FT, P, ND}
+    return InsulatingObstacleCache{
+        ND, P, FTF, FT, Obs, SMatrix{P, P, FTF, P * P},
+        Array{Bool, ND}, Array{FTF, ND}, Vector{FTF},
+    }
+end
+
+function _apply_insulating_fields_nd!(
+        Ex::AbstractArray{FTF},
+        Ey::AbstractArray{FTF},
+        Ez::AbstractArray{FTF},
+        obs::AbstractObstacle{FT},
+        lo::NTuple{3, FT},
+        h::NTuple{3, FT},
+        ncells::NTuple{3, Int},
+        basis::GLLBasis{P},
+        work::Union{Nothing, StepWorkspace},
+        rtol::Union{Nothing, Real},
+        maxiter::Int,
+        nd::Val{ND}
+    ) where {ND, P, FTF, FT}
+    size(Ex, 1) == P || throw(DimensionMismatch("field GLL size $(size(Ex, 1)) does not match basis P = $P"))
+    rtol_val = rtol === nothing ? (FTF === Float32 ? FTF(1.0e-5) : FTF(1.0e-11)) : FTF(rtol)
+    if work !== nothing && Ex isa Array
+        C = _cpu_cache_type(FTF, typeof(obs), FT, Val(P), nd)
+        raw = work.obstacle_laplace
+        if raw isa C && raw.obs == obs && raw.lo == lo && raw.h == h && raw.ncells == ncells
+            return _solve_insulating_with_cache!(Ex, Ey, Ez, raw, rtol_val, maxiter, nd)
+        end
+    end
+    c = _get_insulating_cache(Ex, obs, lo, h, ncells, basis, work, nd)
+    _solve_insulating_with_cache!(Ex, Ey, Ez, c, rtol_val, maxiter, nd)
     return nothing
 end
 

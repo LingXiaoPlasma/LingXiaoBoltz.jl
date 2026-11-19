@@ -429,6 +429,7 @@ end
     shapes = (
         SphericalObstacle(; center = (0.5, 0.5, 0.5), radius = 0.3),
         SphericalObstacle(; center = (0.5, 0.5, 0.5), radius = 0.3, field_bc = :dielectric),
+        SphericalObstacle(; center = (0.5, 0.5, 0.5), radius = 0.3, field_bc = :insulating),
         CylindricalObstacle(; center = (0.5, 0.5, 0.5), radius = 0.25, axis = :y),
         EllipsoidalObstacle(; center = (0.5, 0.5, 0.5), semi_axes = (0.35, 0.25, 0.3)),
     )
