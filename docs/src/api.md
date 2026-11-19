@@ -14,6 +14,7 @@ Simulation
 step!
 run_simulation!
 compute_vlasov_dt
+compute_faraday_nsub
 ```
 
 ### Basis and degree

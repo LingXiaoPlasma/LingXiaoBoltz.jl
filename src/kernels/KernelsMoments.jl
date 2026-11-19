@@ -51,8 +51,17 @@ function _compute_moments!(
 
     floor_val = FTF(n_floor)
     if n_arr isa Array
-        @_cpu_batch for i in eachindex(n_arr)
-            @inbounds begin
+        if length(n_arr) >= 4096
+            @_cpu_batch for i in eachindex(n_arr)
+                @inbounds begin
+                    denom = max(n_arr[i], floor_val)
+                    ux_arr[i] = ux_arr[i] / denom
+                    uy_arr[i] = uy_arr[i] / denom
+                    uz_arr[i] = uz_arr[i] / denom
+                end
+            end
+        else
+            @inbounds for i in eachindex(n_arr)
                 denom = max(n_arr[i], floor_val)
                 ux_arr[i] = ux_arr[i] / denom
                 uy_arr[i] = uy_arr[i] / denom

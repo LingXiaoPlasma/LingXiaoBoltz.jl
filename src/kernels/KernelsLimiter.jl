@@ -434,94 +434,108 @@ zhang_shu_limiter_3d!(pool::PhaseSpacePool3D3V, basis::GLLBasis, n_active::Int; 
         f::AbstractArray{FT}, base::Int, wv, eps_tiny::FT, ::Val{Pv}
     ) where {FT, Pv}
     @inbounds begin
-        # Fast check on this Pv^3 velocity slice
-        s_min = f[base + 1]
-        for k in 1:(Pv * Pv * Pv)
-            s_min = min(s_min, f[base + k])
+        stride_z = Pv * Pv
+        stride_v = Pv * stride_z
+        # Fast check on this Pv^3 velocity slice: skip if all >= 0, or fast-fail if all <= 0.
+        v0 = f[base + 1]
+        s_min = v0
+        s_max = v0
+        @simd for k in 2:stride_v
+            vk = f[base + k]
+            s_min = min(s_min, vk)
+            s_max = max(s_max, vk)
         end
         s_min >= zero(FT) && return false
+        s_max <= zero(FT) && return true
 
-        # Two rounds of isotropic 6-neighbor positive-mass subcell redistribution
-        for _ in 1:2
-            any_neg = false
-            for δ in 1:Pv, γ in 1:Pv, β in 1:Pv
-                i = base + β + Pv * ((γ - 1) + Pv * (δ - 1))
-                val = f[i]
-                val >= zero(FT) && continue
-                any_neg = true
-                w_i = wv[β] * wv[γ] * wv[δ]
-                D = -val * w_i
+        # Up to two rounds of isotropic 6-neighbor positive-mass subcell redistribution.
+        # Exit immediately after round 1 if every negative node was fully repaired.
+        for round in 1:2
+            still_neg_round = false
+            for δ in 1:Pv
+                wd = wv[δ]
+                off_d = base + (δ - 1) * stride_z
+                for γ in 1:Pv
+                    wg = wv[γ]
+                    wgd = wg * wd
+                    off_gd = off_d + (γ - 1) * Pv
+                    for β in 1:Pv
+                        i = off_gd + β
+                        val = f[i]
+                        val >= zero(FT) && continue
+                        wb = wv[β]
+                        w_i = wb * wgd
+                        D = -val * w_i
 
-                m_tot = zero(FT)
-                if β > 1
-                    v1 = f[i - 1]
-                    v1 > zero(FT) && (m_tot = m_tot + v1 * (wv[β - 1] * wv[γ] * wv[δ]))
-                end
-                if β < Pv
-                    v2 = f[i + 1]
-                    v2 > zero(FT) && (m_tot = m_tot + v2 * (wv[β + 1] * wv[γ] * wv[δ]))
-                end
-                if γ > 1
-                    v3 = f[i - Pv]
-                    v3 > zero(FT) && (m_tot = m_tot + v3 * (wv[β] * wv[γ - 1] * wv[δ]))
-                end
-                if γ < Pv
-                    v4 = f[i + Pv]
-                    v4 > zero(FT) && (m_tot = m_tot + v4 * (wv[β] * wv[γ + 1] * wv[δ]))
-                end
-                stride_z = Pv * Pv
-                if δ > 1
-                    v5 = f[i - stride_z]
-                    v5 > zero(FT) && (m_tot = m_tot + v5 * (wv[β] * wv[γ] * wv[δ - 1]))
-                end
-                if δ < Pv
-                    v6 = f[i + stride_z]
-                    v6 > zero(FT) && (m_tot = m_tot + v6 * (wv[β] * wv[γ] * wv[δ + 1]))
-                end
+                        v1 = β > 1 ? f[i - 1] : zero(FT)
+                        v2 = β < Pv ? f[i + 1] : zero(FT)
+                        v3 = γ > 1 ? f[i - Pv] : zero(FT)
+                        v4 = γ < Pv ? f[i + Pv] : zero(FT)
+                        v5 = δ > 1 ? f[i - stride_z] : zero(FT)
+                        v6 = δ < Pv ? f[i + stride_z] : zero(FT)
 
-                if m_tot > zero(FT)
-                    frac = min(one(FT), D / m_tot)
-                    keep = one(FT) - frac
-                    if β > 1 && f[i - 1] > zero(FT)
-                        f[i - 1] = f[i - 1] * keep
+                        m_tot = zero(FT)
+                        v1 > zero(FT) && (m_tot = m_tot + v1 * (wv[β - 1] * wgd))
+                        v2 > zero(FT) && (m_tot = m_tot + v2 * (wv[β + 1] * wgd))
+                        v3 > zero(FT) && (m_tot = m_tot + v3 * (wb * wv[γ - 1] * wd))
+                        v4 > zero(FT) && (m_tot = m_tot + v4 * (wb * wv[γ + 1] * wd))
+                        v5 > zero(FT) && (m_tot = m_tot + v5 * (wb * wg * wv[δ - 1]))
+                        v6 > zero(FT) && (m_tot = m_tot + v6 * (wb * wg * wv[δ + 1]))
+
+                        if m_tot > D
+                            keep = one(FT) - D / m_tot
+                            v1 > zero(FT) && (f[i - 1] = v1 * keep)
+                            v2 > zero(FT) && (f[i + 1] = v2 * keep)
+                            v3 > zero(FT) && (f[i - Pv] = v3 * keep)
+                            v4 > zero(FT) && (f[i + Pv] = v4 * keep)
+                            v5 > zero(FT) && (f[i - stride_z] = v5 * keep)
+                            v6 > zero(FT) && (f[i + stride_z] = v6 * keep)
+                            f[i] = zero(FT)
+                        elseif m_tot > zero(FT)
+                            v1 > zero(FT) && (f[i - 1] = zero(FT))
+                            v2 > zero(FT) && (f[i + 1] = zero(FT))
+                            v3 > zero(FT) && (f[i - Pv] = zero(FT))
+                            v4 > zero(FT) && (f[i + Pv] = zero(FT))
+                            v5 > zero(FT) && (f[i - stride_z] = zero(FT))
+                            v6 > zero(FT) && (f[i + stride_z] = zero(FT))
+                            new_val = val + m_tot / w_i
+                            f[i] = new_val
+                            still_neg_round |= (new_val < zero(FT))
+                        else
+                            still_neg_round = true
+                        end
                     end
-                    if β < Pv && f[i + 1] > zero(FT)
-                        f[i + 1] = f[i + 1] * keep
-                    end
-                    if γ > 1 && f[i - Pv] > zero(FT)
-                        f[i - Pv] = f[i - Pv] * keep
-                    end
-                    if γ < Pv && f[i + Pv] > zero(FT)
-                        f[i + Pv] = f[i + Pv] * keep
-                    end
-                    if δ > 1 && f[i - stride_z] > zero(FT)
-                        f[i - stride_z] = f[i - stride_z] * keep
-                    end
-                    if δ < Pv && f[i + stride_z] > zero(FT)
-                        f[i + stride_z] = f[i + stride_z] * keep
-                    end
-                    f[i] = frac >= one(FT) ? (val + m_tot / w_i) : zero(FT)
                 end
             end
-            !any_neg && return false
+            !still_neg_round && return false
+            round == 2 && break
         end
 
-        # Check if any node in the Pv^3 slice is still negative
-        sum_w = zero(FT)
-        f_min = f[base + 1]
-        for δ in 1:Pv, γ in 1:Pv, β in 1:Pv
-            i = base + β + Pv * ((γ - 1) + Pv * (δ - 1))
-            v = f[i]
-            sum_w = sum_w + v * (wv[β] * wv[γ] * wv[δ])
-            f_min = min(f_min, v)
+        # Some node remained negative after 2 rounds: compute slice min & mean.
+        s_min2 = f[base + 1]
+        @simd for k in 2:stride_v
+            s_min2 = min(s_min2, f[base + k])
         end
-        f_min >= zero(FT) && return false
+        s_min2 >= zero(FT) && return false
+
+        sum_w = zero(FT)
+        for δ in 1:Pv
+            wd = wv[δ]
+            off_d = base + (δ - 1) * stride_z
+            for γ in 1:Pv
+                wgd = wv[γ] * wd
+                off_gd = off_d + (γ - 1) * Pv
+                for β in 1:Pv
+                    sum_w = sum_w + f[off_gd + β] * (wv[β] * wgd)
+                end
+            end
+        end
 
         f_bar = sum_w * FT(0.125)
         if f_bar > zero(FT)
-            denom = f_bar - f_min
+            denom = f_bar - s_min2
             theta = denom > zero(FT) ? min(one(FT), f_bar / denom) : one(FT)
-            for k in 1:(Pv * Pv * Pv)
+            @simd for k in 1:stride_v
                 val = f[base + k]
                 f[base + k] = max(zero(FT), theta * (val - f_bar) + f_bar)
             end
@@ -531,73 +545,112 @@ zhang_shu_limiter_3d!(pool::PhaseSpacePool3D3V, basis::GLLBasis, n_active::Int; 
     end
 end
 
-@inline _sp_weight(w, t, ::Val{1}) = @inbounds w[t[1]]
-@inline _sp_weight(w, t, ::Val{2}) = @inbounds w[t[1]] * w[t[2]]
-@inline _sp_weight(w, t, ::Val{3}) = @inbounds w[t[1]] * w[t[2]] * w[t[3]]
+@inline _sp_weight_flat(w, idx::Int, ::Val{P}, ::Val{1}) where {P} = @inbounds w[idx + 1]
+@inline function _sp_weight_flat(w, idx::Int, ::Val{P}, ::Val{2}) where {P}
+    ix = idx % P + 1
+    iy = idx ÷ P + 1
+    return @inbounds w[ix] * w[iy]
+end
+@inline function _sp_weight_flat(w, idx::Int, ::Val{P}, ::Val{3}) where {P}
+    ix = idx % P + 1
+    t = idx ÷ P
+    iy = t % P + 1
+    iz = t ÷ P + 1
+    return @inbounds w[ix] * w[iy] * w[iz]
+end
 
 @_fma @inline function _subcell_block_nd!(
-        f::AbstractArray{FT}, w, wv, b::Int, eps_tiny::FT, ::Val{P}, ::Val{Pv}, ::Val{ND}
+        f::AbstractArray{FT}, w, wv, b::Int, eps_tiny::FT, vp::Val{P}, vpv::Val{Pv}, vnd::Val{ND}
     ) where {FT, P, Pv, ND}
     @inbounds begin
-        sp_dims = ntuple(_ -> P, Val(ND))
-        vel_dims = (Pv, Pv, Pv)
-        f_min_blk = typemax(FT)
-        for s in CartesianIndices(sp_dims), v in CartesianIndices(vel_dims)
-            f_min_blk = min(f_min_blk, f[v, s, b])
+        stride_z = Pv * Pv
+        stride_v = Pv * stride_z
+        nsp = P^ND
+        n_blk = nsp * stride_v
+        base_b = (b - 1) * n_blk
+
+        f_min_blk = f[base_b + 1]
+        @simd for k in 2:n_blk
+            f_min_blk = min(f_min_blk, f[base_b + k])
         end
         f_min_blk >= zero(FT) && return nothing
 
         inv_sp = FT(1 / 2^ND)
         any_neg_after_sp = false
-        for v in CartesianIndices(vel_dims)
-            s_w = zero(FT)
-            f_min_sp = typemax(FT)
-            for s in CartesianIndices(sp_dims)
-                val = f[v, s, b]
-                s_w = s_w + val * _sp_weight(w, Tuple(s), Val(ND))
-                f_min_sp = min(f_min_sp, val)
+        for gd in 0:(stride_z - 1)
+            off = base_b + gd * Pv
+            f_min_v = SVector{Pv, FT}(ntuple(β -> @inbounds(f[off + β]), vpv))
+            for s in 1:(nsp - 1)
+                off_s = off + s * stride_v
+                row_s = SVector{Pv, FT}(ntuple(β -> @inbounds(f[off_s + β]), vpv))
+                f_min_v = min.(f_min_v, row_s)
             end
-            f_min_sp >= zero(FT) && continue
-            f_bar_sp = s_w * inv_sp
-            if f_bar_sp > zero(FT)
-                denom = f_bar_sp - f_min_sp
-                theta = denom > zero(FT) ? min(one(FT), f_bar_sp / denom) : one(FT)
-                for s in CartesianIndices(sp_dims)
-                    val = f[v, s, b]
-                    f[v, s, b] = max(zero(FT), theta * (val - f_bar_sp) + f_bar_sp)
+            has_neg = false
+            for β in 1:Pv
+                has_neg |= (f_min_v[β] < zero(FT))
+            end
+            !has_neg && continue
+
+            s_w_v = zero(SVector{Pv, FT})
+            for s in 0:(nsp - 1)
+                ws = _sp_weight_flat(w, s, vp, vnd)
+                off_s = off + s * stride_v
+                row_s = SVector{Pv, FT}(ntuple(β -> @inbounds(f[off_s + β]), vpv))
+                s_w_v = s_w_v .+ row_s .* ws
+            end
+            f_bar_v = s_w_v .* inv_sp
+
+            for β in 1:Pv
+                f_min_sp = f_min_v[β]
+                f_min_sp >= zero(FT) && continue
+                f_bar_sp = f_bar_v[β]
+                if f_bar_sp > zero(FT)
+                    denom = f_bar_sp - f_min_sp
+                    theta = denom > zero(FT) ? min(one(FT), f_bar_sp / denom) : one(FT)
+                    for s in 0:(nsp - 1)
+                        i = off + s * stride_v + β
+                        val = f[i]
+                        f[i] = max(zero(FT), theta * (val - f_bar_sp) + f_bar_sp)
+                    end
+                else
+                    any_neg_after_sp = true
                 end
-            else
-                any_neg_after_sp = true
             end
         end
         !any_neg_after_sp && return nothing
 
         still_neg = false
-        stride_v = Pv * Pv * Pv
-        nsp = P^ND
-        base_b = (b - 1) * nsp * stride_v
         for idx in 0:(nsp - 1)
-            still_neg |= _subcell_velocity_slice!(f, base_b + idx * stride_v, wv, eps_tiny, Val(Pv))
+            still_neg |= _subcell_velocity_slice!(f, base_b + idx * stride_v, wv, eps_tiny, vpv)
         end
         !still_neg && return nothing
 
         sum_w = zero(FT)
-        f_min = typemax(FT)
-        for s in CartesianIndices(sp_dims)
-            ws = _sp_weight(w, Tuple(s), Val(ND))
-            for δ in 1:Pv, γ in 1:Pv, β in 1:Pv
-                val = f[β, γ, δ, s, b]
-                sum_w = sum_w + val * (wv[β] * wv[γ] * wv[δ] * ws)
-                f_min = min(f_min, val)
+        f_min = f[base_b + 1]
+        for s in 0:(nsp - 1)
+            ws = _sp_weight_flat(w, s, vp, vnd)
+            off_s = base_b + s * stride_v
+            for δ in 1:Pv
+                wd = wv[δ] * ws
+                off_d = off_s + (δ - 1) * stride_z
+                for γ in 1:Pv
+                    wgd = wv[γ] * wd
+                    off_gd = off_d + (γ - 1) * Pv
+                    for β in 1:Pv
+                        val = f[off_gd + β]
+                        sum_w = sum_w + val * (wv[β] * wgd)
+                        f_min = min(f_min, val)
+                    end
+                end
             end
         end
         f_bar = sum_w * FT(1 / 2^(3 + ND))
         theta = (f_min < zero(FT) && f_bar > zero(FT)) ?
             min(one(FT), f_bar / (f_bar - f_min + eps_tiny)) :
             (f_bar <= zero(FT) ? zero(FT) : one(FT))
-        for s in CartesianIndices(sp_dims), δ in 1:Pv, γ in 1:Pv, β in 1:Pv
-            val = f[β, γ, δ, s, b]
-            f[β, γ, δ, s, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
+        @simd for k in 1:n_blk
+            val = f[base_b + k]
+            f[base_b + k] = max(zero(FT), theta * (val - f_bar) + f_bar)
         end
     end
     return nothing
@@ -620,10 +673,11 @@ function _subcell_limiter!(
     w = basis.w
     wv = basis_v.w
     if _use_native_cpu(f_array)
+        f_vec = vec(f_array)
         vp = Val(P)
         vpv = Val(Pv)
         @_cpu_batch for b in 1:n_active
-            _subcell_block_nd!(f_array, w, wv, b, eps_ft, vp, vpv, vnd)
+            _subcell_block_nd!(f_vec, w, wv, b, eps_ft, vp, vpv, vnd)
         end
         return nothing
     end

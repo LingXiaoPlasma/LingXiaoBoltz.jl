@@ -8,7 +8,7 @@ using ..Grids: PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V
 using KernelAbstractions
 using ..KernelsVlasovCPU: _use_native_cpu
 
-export BoundaryCondition1D, apply_boundary_conditions!,
+export BoundaryCondition1D, apply_boundary_conditions!, apply_boundary_conditions_fields!,
     AbstractBoundaryCondition,
     PeriodicBoundary,
     OutflowBoundary,
@@ -41,6 +41,8 @@ struct BoundaryCondition1D{FT}
     B_sw::SVector{2, FT} # (By, Bz) upstream
 end
 
+const _VALID_BC_1D = (:periodic, :inflow, :outflow, :reflecting)
+
 function BoundaryCondition1D(;
         left::Symbol = :periodic,
         right::Symbol = :periodic,
@@ -49,6 +51,12 @@ function BoundaryCondition1D(;
         vth_sw::Real = 0.5,
         B_sw = (0.0, 0.0),
         FT::Type{<:AbstractFloat} = Float64
+    )
+    left in _VALID_BC_1D || throw(
+        ArgumentError("invalid BoundaryCondition1D left = $(repr(left)); expected one of $_VALID_BC_1D")
+    )
+    right in _VALID_BC_1D || throw(
+        ArgumentError("invalid BoundaryCondition1D right = $(repr(right)); expected one of $_VALID_BC_1D")
     )
     return BoundaryCondition1D{FT}(
         left,
@@ -70,6 +78,39 @@ end
     l4 = ((xi_val - xi_nodes[1]) * (xi_val - xi_nodes[2]) * (xi_val - xi_nodes[3])) /
         ((xi_nodes[4] - xi_nodes[1]) * (xi_nodes[4] - xi_nodes[2]) * (xi_nodes[4] - xi_nodes[3]))
     return (l1, l2, l3, l4)
+end
+
+"""
+    apply_boundary_conditions_fields!(fields, bc)
+
+Apply 1D outer electromagnetic field boundary conditions (`:inflow` pinning to `B_sw`,
+`:outflow` and `:reflecting` zero-gradient on `By` and `Bz`) on host or device arrays.
+Invoked at every Faraday sub-stage via `PostStage1D`, matching 2D/3D field boundary enforcement.
+"""
+function apply_boundary_conditions_fields!(
+        fields::HybridFields1D{FTF},
+        bc::BoundaryCondition1D
+    ) where {FTF}
+    if !_use_native_cpu(fields.By)
+        return _bc_1d_fields_device!(fields, bc)
+    end
+    P, Nx = size(fields.By)
+    if bc.left == :inflow
+        fields.By[1, 1] = FTF(bc.B_sw[1])
+        fields.Bz[1, 1] = FTF(bc.B_sw[2])
+    elseif bc.left == :outflow || bc.left == :reflecting
+        fields.By[1, 1] = fields.By[2, 1]
+        fields.Bz[1, 1] = fields.Bz[2, 1]
+    end
+
+    if bc.right == :inflow
+        fields.By[P, Nx] = FTF(bc.B_sw[1])
+        fields.Bz[P, Nx] = FTF(bc.B_sw[2])
+    elseif bc.right == :outflow || bc.right == :reflecting
+        fields.By[P, Nx] = fields.By[P - 1, Nx]
+        fields.Bz[P, Nx] = fields.Bz[P - 1, Nx]
+    end
+    return nothing
 end
 
 """
@@ -95,22 +136,7 @@ function apply_boundary_conditions!(
     ξ = basis.ξ
 
     # 1. Update electromagnetic field boundaries
-    if bc.left == :inflow
-        fields.By[1, 1] = FTF(bc.B_sw[1])
-        fields.Bz[1, 1] = FTF(bc.B_sw[2])
-    elseif bc.left == :outflow
-        fields.By[1, 1] = fields.By[2, 1]
-        fields.Bz[1, 1] = fields.Bz[2, 1]
-    end
-
-    if bc.right == :outflow
-        fields.By[P, Nx] = fields.By[P - 1, Nx]
-        fields.Bz[P, Nx] = fields.Bz[P - 1, Nx]
-    elseif bc.right == :reflecting
-        # Conducting wall: tangential magnetic field has zero normal gradient
-        fields.By[P, Nx] = fields.By[P - 1, Nx]
-        fields.Bz[P, Nx] = fields.Bz[P - 1, Nx]
-    end
+    apply_boundary_conditions_fields!(fields, bc)
 
     # 2. Update phase-space boundary buffers
     # Determine nvx, nvy, nvz from block_coords
@@ -148,12 +174,49 @@ function apply_boundary_conditions!(
                 for δ in 1:P, γ in 1:P, β in 1:P
                     pool.f_bc_left[β, γ, δ, b] = pool.f[β, γ, δ, 1, b]
                 end
+            elseif bc.left == :reflecting
+                for δ in 1:P, γ in 1:P, β in 1:P
+                    vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
+                    if vx > zero(FT)
+                        target_vx = -vx
+                        s = (target_vx - grid.vmin[1]) * grid.dv_inv[1]
+                        if zero(FT) <= s <= FT(nvx)
+                            target_ivx = clamp(floor(Int, s) + 1, 1, nvx)
+                            xi_loc = clamp(FT(2) * (s - FT(target_ivx - 1)) - one(FT), -one(FT), one(FT))
+                            wts = _lagrange_weights(ξ, xi_loc)
+
+                            b_target = 1 + Nx * ((target_ivx - 1) + nvx * ((ivy - 1) + nvy * (ivz - 1)))
+                            f_val = zero(FT)
+                            for k in 1:P
+                                f_val += wts[k] * pool.f[k, γ, δ, 1, b_target]
+                            end
+                            pool.f_bc_left[β, γ, δ, b] = max(zero(FT), f_val)
+                        else
+                            pool.f_bc_left[β, γ, δ, b] = zero(FT)
+                        end
+                    else
+                        pool.f_bc_left[β, γ, δ, b] = pool.f[β, γ, δ, 1, b]
+                    end
+                end
             end
         end
 
         # Right boundary face (ix == Nx)
         if ix == Nx && bc.right != :periodic
-            if bc.right == :outflow
+            if bc.right == :inflow
+                for δ in 1:P, γ in 1:P, β in 1:P
+                    vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
+                    vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
+                    vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
+
+                    if vx < zero(FT)
+                        dist2 = (vx - u_sw[1])^2 + (vy - u_sw[2])^2 + (vz - u_sw[3])^2
+                        pool.f_bc_right[β, γ, δ, b] = norm_const * exp(-dist2 / vth2)
+                    else
+                        pool.f_bc_right[β, γ, δ, b] = zero(FT)
+                    end
+                end
+            elseif bc.right == :outflow
                 for δ in 1:P, γ in 1:P, β in 1:P
                     pool.f_bc_right[β, γ, δ, b] = pool.f[β, γ, δ, P, b]
                 end
@@ -1269,21 +1332,32 @@ _inflow_par(_, ::Type{FT}) where {FT} = (zero(FT), zero(SVector{3, FT}), one(FT)
 
 # ---- 1D -----------------------------------------------------------------------
 
-@kernel function _bc_1d_fields_kernel!(By, Bz, left::Int, right::Int, B_sw, ::Val{P}) where {P}
+@kernel function _bc_1d_fields_kernel!(By, Bz, left::Int, right::Int, B_sw)
     @inbounds begin
-        Nx = size(By, 2)
+        P, Nx = size(By)
         if left == 1
             By[1, 1] = eltype(By)(B_sw[1])
             Bz[1, 1] = eltype(Bz)(B_sw[2])
-        elseif left == 2
+        elseif left == 2 || left == 3
             By[1, 1] = By[2, 1]
             Bz[1, 1] = Bz[2, 1]
         end
-        if right == 2 || right == 3
+        if right == 1
+            By[P, Nx] = eltype(By)(B_sw[1])
+            Bz[P, Nx] = eltype(Bz)(B_sw[2])
+        elseif right == 2 || right == 3
             By[P, Nx] = By[P - 1, Nx]
             Bz[P, Nx] = Bz[P - 1, Nx]
         end
     end
+end
+
+function _bc_1d_fields_device!(fields, bc)
+    be = get_backend(fields.By)
+    left, right = _face_code(bc.left), _face_code(bc.right)
+    (left == 0 && right == 0) && return nothing
+    _bc_1d_fields_kernel!(be)(fields.By, fields.Bz, left, right, bc.B_sw; ndrange = 1)
+    return nothing
 end
 
 @kernel function _bc_1d_ghost_kernel!(
@@ -1309,10 +1383,41 @@ end
                 end
             elseif left == 2
                 f_bc_left[β, γ, δ, b] = f[β, γ, δ, 1, b]
+            elseif left == 3
+                vx = vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
+                if vx > zero(FT)
+                    target_vx = -vx
+                    s = (target_vx - vmin[1]) * dv_inv[1]
+                    if zero(FT) <= s <= FT(nvx)
+                        target_ivx = clamp(floor(Int, s) + 1, 1, nvx)
+                        xi_loc = clamp(FT(2) * (s - FT(target_ivx - 1)) - one(FT), -one(FT), one(FT))
+                        wts = _lagrange_weights(ξ, xi_loc)
+                        b_target = 1 + Nx * ((target_ivx - 1) + nvx * ((ivy - 1) + nvy * (ivz - 1)))
+                        f_val = zero(FT)
+                        for k in 1:P
+                            f_val += wts[k] * f[k, γ, δ, 1, b_target]
+                        end
+                        f_bc_left[β, γ, δ, b] = max(zero(FT), f_val)
+                    else
+                        f_bc_left[β, γ, δ, b] = zero(FT)
+                    end
+                else
+                    f_bc_left[β, γ, δ, b] = f[β, γ, δ, 1, b]
+                end
             end
         end
         if ix == Nx && right != 0
-            if right == 2
+            if right == 1
+                vx = vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
+                vy = vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
+                vz = vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
+                if vx < zero(FT)
+                    dist2 = (vx - u_sw[1])^2 + (vy - u_sw[2])^2 + (vz - u_sw[3])^2
+                    f_bc_right[β, γ, δ, b] = norm_const * exp(-dist2 / vth2)
+                else
+                    f_bc_right[β, γ, δ, b] = zero(FT)
+                end
+            elseif right == 2
                 f_bc_right[β, γ, δ, b] = f[β, γ, δ, P, b]
             elseif right == 3
                 vx = vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
@@ -1343,7 +1448,7 @@ end
 function _bc_1d_device!(fields, pool, basis::GLLBasis{P, FT}, grid, bc) where {P, FT}
     be = get_backend(pool.f)
     left, right = _face_code(bc.left), _face_code(bc.right)
-    _bc_1d_fields_kernel!(be)(fields.By, fields.Bz, left, right, bc.B_sw, Val(P); ndrange = 1)
+    _bc_1d_fields_kernel!(be)(fields.By, fields.Bz, left, right, bc.B_sw; ndrange = 1)
     coords_h = Array(pool.block_coords)
     nvx = Int(maximum(@view coords_h[2, :])); nvy = Int(maximum(@view coords_h[3, :]))
     vth2 = FT(2) * bc.vth_sw^2

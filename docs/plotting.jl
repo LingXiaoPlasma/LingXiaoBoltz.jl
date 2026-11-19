@@ -505,31 +505,86 @@ end
 """
     plot_demo_shock_tube(res, output_png::String)
 
-Generate 3-panel figure for 1D hybrid shock tube:
-(a) Density n(x) comparing initial state and shock profile
-(b) Transverse magnetic field By(x) showing Rankine-Hugoniot jump
-(c) Ion bulk velocity ux(x) showing accelerated downstream flow.
+Generate 6-panel (2×3) comparison figure for canonical 1D shock tubes:
+- Top row (a–c): Sod (1978) hydrodynamic shock tube (`γ = 1.4`, `B = 0`, `t = 0.2`) comparing
+  unmagnetized hybrid DG-GLL profiles `(n, ux, Pxx)` against the exact 1D Euler Riemann solution.
+- Bottom row (d–f): Brio & Wu (1988) coplanar MHD shock tube (`γ = 2.0`, `Bx = 0.75`, `t/L = 0.1`)
+  comparing magnetized hybrid DG-GLL profiles `(n, By, Bz, ux)` against the 1D ideal-MHD reference.
 """
 function plot_demo_shock_tube(res, output_png::String)
-    fig = Figure(size = (1100, 340), fontsize = 14)
-    x = res.x
+    fig = Figure(size = (1220, 680), fontsize = 13)
 
-    # Panel (a): Density n(x)
-    ax1 = Axis(fig[1, 1], title = "(a) Plasma Density n(x)", xlabel = "x / d_i", ylabel = "n / n_0")
-    lines!(ax1, x, res.n0, color = :gray50, linestyle = :dash, linewidth = 2.0, label = "t = 0")
-    lines!(ax1, x, res.n, color = :firebrick, linewidth = 2.5, label = "t = $(round(res.t_final, digits = 2))")
-    axislegend(ax1, position = :rt)
+    sod = res.sod
+    bw = res.briowu
 
-    # Panel (b): By(x)
-    ax2 = Axis(fig[1, 2], title = "(b) Transverse Field B_y(x)", xlabel = "x / d_i", ylabel = "B_y / B_0")
-    lines!(ax2, x, res.By0, color = :gray50, linestyle = :dash, linewidth = 2.0, label = "t = 0")
-    lines!(ax2, x, res.By, color = :navy, linewidth = 2.5, label = "t = $(round(res.t_final, digits = 2))")
-    axislegend(ax2, position = :rb)
+    # --- Top row: Sod (1978) Hydrodynamic Shock Tube (γ = 1.4, B = 0) ---
+    ax1 = Axis(
+        fig[1, 1],
+        title = "(a) Sod HD (γ = 1.4): Density n(x)",
+        xlabel = "x",
+        ylabel = "Density n"
+    )
+    lines!(ax1, sod.x, sod.n0, color = (:gray60, 0.7), linestyle = :dot, linewidth = 1.6, label = "t = 0")
+    lines!(ax1, sod.exact.x, sod.exact.rho, color = :black, linestyle = :dash, linewidth = 2.0, label = "Exact Euler HD")
+    lines!(ax1, sod.x, sod.n, color = "#D55E00", linewidth = 2.4, label = "Hybrid DG-GLL")
+    axislegend(ax1, position = :rt, labelsize = 11)
 
-    # Panel (c): Bulk velocity ux(x)
-    ax3 = Axis(fig[1, 3], title = "(c) Ion Bulk Velocity u_x(x)", xlabel = "x / d_i", ylabel = "u_x / v_A")
-    lines!(ax3, x, res.ux, color = :teal, linewidth = 2.5, label = "Flow Velocity")
-    axislegend(ax3, position = :rt)
+    ax2 = Axis(
+        fig[1, 2],
+        title = "(b) Sod HD (γ = 1.4): Velocity u_x(x)",
+        xlabel = "x",
+        ylabel = "Bulk Velocity u_x"
+    )
+    lines!(ax2, sod.exact.x, sod.exact.ux, color = :black, linestyle = :dash, linewidth = 2.0, label = "Exact Euler HD")
+    lines!(ax2, sod.x, sod.ux, color = "#009E73", linewidth = 2.4, label = "Hybrid DG-GLL")
+    axislegend(ax2, position = :lt, labelsize = 11)
+
+    ax3 = Axis(
+        fig[1, 3],
+        title = "(c) Sod HD (γ = 1.4): Normal Stress P_xx(x)",
+        xlabel = "x",
+        ylabel = "Pressure P_xx = P_e + P_{i,xx}"
+    )
+    lines!(ax3, sod.exact.x, sod.exact.p, color = :black, linestyle = :dash, linewidth = 2.0, label = "Exact Euler P")
+    lines!(ax3, sod.x, sod.p, color = "#0072B2", linewidth = 2.4, label = "Hybrid P_e + P_{i,xx}")
+    lines!(ax3, sod.x, sod.pe, color = (:purple, 0.75), linestyle = :dot, linewidth = 1.8, label = "Fluid Electron P_e")
+    axislegend(ax3, position = :rt, labelsize = 11)
+
+    # --- Bottom row: Brio & Wu (1988) Coplanar MHD Shock Tube (γ = 2.0, Bx = 0.75) ---
+    L_label = Int(round(bw.L))
+    ax4 = Axis(
+        fig[2, 1],
+        title = "(d) Brio–Wu MHD (γ = 2.0, L = $(L_label) d_i): Density",
+        xlabel = "x / L  (L = $(L_label) d_i)",
+        ylabel = "Density n / n_0"
+    )
+    lines!(ax4, bw.mhd_ref.x, bw.mhd_ref.rho, color = :black, linestyle = :dash, linewidth = 2.0, label = "Ideal MHD")
+    lines!(ax4, bw.x_scaled, bw.n, color = "#D55E00", linewidth = 2.3, label = "Hybrid DG-GLL")
+    axislegend(ax4, position = :rt, labelsize = 11)
+
+    ax5 = Axis(
+        fig[2, 2],
+        title = "(e) Brio–Wu MHD: Magnetic Fields B_y, B_z",
+        xlabel = "x / L  (L = $(L_label) d_i)",
+        ylabel = "B / B_0"
+    )
+    lines!(ax5, bw.mhd_ref.x, bw.mhd_ref.By, color = :black, linestyle = :dash, linewidth = 2.0, label = "Ideal MHD B_y")
+    lines!(ax5, bw.x_scaled, bw.By, color = "#0072B2", linewidth = 2.3, label = "Hybrid B_y")
+    lines!(ax5, bw.x_scaled, bw.Bz, color = "#CC79A7", linewidth = 1.9, label = "Hall B_z (kinetic/d_i)")
+    axislegend(ax5, position = :lb, labelsize = 10)
+
+    ax6 = Axis(
+        fig[2, 3],
+        title = "(f) Brio–Wu MHD: Bulk Velocity u_x",
+        xlabel = "x / L  (L = $(L_label) d_i)",
+        ylabel = "u_x / v_A"
+    )
+    lines!(ax6, bw.mhd_ref.x, bw.mhd_ref.ux, color = :black, linestyle = :dash, linewidth = 2.0, label = "Ideal MHD u_x")
+    lines!(ax6, bw.x_scaled, bw.ux, color = "#009E73", linewidth = 2.3, label = "Hybrid u_x")
+    axislegend(ax6, position = :lt, labelsize = 11)
+
+    rowgap!(fig.layout, 18)
+    colgap!(fig.layout, 16)
 
     mkpath(dirname(output_png))
     save(output_png, fig, px_per_unit = 2)

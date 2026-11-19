@@ -20,7 +20,7 @@ using ..PoissonSolvers: QuasineutralSolver2D, QuasineutralSolver3D,
 using TimerOutputs: TimerOutputs, TimerOutput
 using ..TimerUtils: @optional_timeit
 
-export ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, compute_vlasov_dt,
+export ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, compute_vlasov_dt, compute_faraday_nsub,
     ssp_rk2_lowstorage_vlasov_step!, ssp_rk2_lowstorage_hybrid_step!,
     ssp_rk2_lowstorage_poisson_step!,
     ssp_rk3_hybrid_step_2d!, ssp_rk2_lowstorage_hybrid_step_2d!,
@@ -124,11 +124,22 @@ end
 end
 
 """
-    PostStage2D / PostStage3D
+    PostStage1D / PostStage2D / PostStage3D
 
-Immutable (isbits) post-subcycle callbacks applying the immersed obstacle mask and the
-outer field boundary conditions without closure allocations inside the hybrid time step.
+Immutable callable post-subcycle structs applying immersed obstacle masks and outer field
+boundary conditions without closure heap allocations inside the hybrid time step.
 """
+struct PostStage1D{B}
+    bc::B
+end
+
+function (p::PostStage1D)(fields)
+    if p.bc !== nothing
+        apply_boundary_conditions_fields!(fields, p.bc)
+    end
+    return nothing
+end
+
 struct PostStage2D{O, B, G, Ba}
     obstacle::O
     bcs::B
@@ -291,6 +302,157 @@ function compute_vlasov_dt(
 
     cfl_factor = FT(c_cfl / (2 * p + 1))
     return cfl_factor / denom
+end
+
+function _faraday_nsub_from_rates(
+        nd::Int, dt::Real, bmag_max::Float64, u_max::Float64, n_min_raw::Float64, n_max_raw::Float64,
+        k1::Float64, k2::Float64, ch_eff::Float64;
+        eta::Real = 0.0, n_floor::Real = 1.0e-4,
+        electron_model::Symbol = :isothermal, electron_mass::Real = 0.0, nu_en::Real = 0.0,
+        c_sub::Real = 0.6, min_nsub::Integer = 2, max_nsub::Integer = 100_000
+    )
+    (isfinite(dt) && dt >= 0.0) || throw(ArgumentError("dt must be finite and >= 0 (got $dt)"))
+    (isfinite(eta) && eta >= 0.0) || throw(ArgumentError("eta must be finite and >= 0 (got $eta)"))
+    (isfinite(n_floor) && n_floor > 0.0) || throw(ArgumentError("n_floor must be finite and > 0 (got $n_floor)"))
+    (isfinite(electron_mass) && electron_mass >= 0.0) ||
+        throw(ArgumentError("electron_mass must be finite and >= 0 (got $electron_mass)"))
+    (isfinite(nu_en) && nu_en >= 0.0) || throw(ArgumentError("nu_en must be finite and >= 0 (got $nu_en)"))
+    (isfinite(c_sub) && c_sub > 0.0) || throw(ArgumentError("c_sub must be finite and > 0 (got $c_sub)"))
+    min_nsub >= 1 || throw(ArgumentError("min_nsub must be >= 1 (got $min_nsub)"))
+    max_nsub >= min_nsub || throw(ArgumentError("max_nsub ($max_nsub) must be >= min_nsub ($min_nsub)"))
+
+    (isfinite(n_min_raw) && isfinite(n_max_raw)) ||
+        throw(DomainError(n_min_raw, "compute_faraday_nsub: non-finite density in fields.n"))
+    (isfinite(bmag_max) && isfinite(u_max)) ||
+        throw(DomainError(bmag_max, "compute_faraday_nsub: non-finite magnetic field or bulk velocity"))
+
+    nf = Float64(n_floor)
+    inv_n_hall = if nd == 1
+        # 1D Ohm's law regularizes with `inv(max(n, n_floor))`.
+        1.0 / max(n_min_raw, nf)
+    else
+        # 2D/3D Ohm's law uses Tikhonov regularization `w_hall = n / (n^2 + n_floor)` for `n >= 0`,
+        # whose exact maximum on `[a, b]` occurs at `clamp(sqrt(n_floor), a, b)`.
+        a = max(n_min_raw, 0.0)
+        b = max(n_max_raw, a)
+        x_star = clamp(sqrt(nf), a, b)
+        x_star / (x_star * x_star + nf)
+    end
+
+    # Only 1D inverts the elliptic Helmholtz screening `(1 - (m_e / n) ∂²/∂x²)`;
+    # 2D/3D `:inertial` uses explicit backward-differencing without Helmholtz screening.
+    denom_iner = (nd == 1 && electron_model === :inertial && electron_mass > 0.0) ?
+        (1.0 + (Float64(electron_mass) * inv_n_hall) * k2) : 1.0
+
+    eta_eff = Float64(eta) + Float64(electron_mass) * Float64(nu_en) * inv_n_hall
+    omega_B = (bmag_max * inv_n_hall) * (k2 / denom_iner) + eta_eff * k2 + (u_max + ch_eff) * k1
+    isfinite(omega_B) || throw(DomainError(omega_B, "compute_faraday_nsub: non-finite Faraday stiffness rate"))
+
+    dt_f = Float64(dt)
+    if dt_f == 0.0 || omega_B <= 0.0
+        return Int(min_nsub)
+    end
+
+    # Strang half-steps advance τ = dt / 2 with `cld(n_sub, 2)` SSP-RK3 substeps
+    # (imaginary-axis stability limit √3). Returning an even count avoids rounding waste.
+    req_half = 0.5 * dt_f * omega_B / (Float64(c_sub) * sqrt(3.0))
+    2.0 * req_half <= Float64(max_nsub) || throw(
+        DomainError(
+            2.0 * req_half,
+            "compute_faraday_nsub: required subcycle count exceeds max_nsub = $max_nsub (omega_B = $omega_B, dt = $dt)"
+        )
+    )
+    n_half = max(cld(Int(min_nsub), 2), ceil(Int, req_half))
+    return max(Int(min_nsub), 2 * n_half)
+end
+
+"""
+    compute_faraday_nsub(grid, fields, basis, dt; eta=0.0, n_floor=1e-4, electron_model=:isothermal,
+                         electron_mass=0.0, nu_en=0.0, c_sub=0.6, min_nsub=2, max_nsub=100_000, ...)
+
+Compute an even SSP-RK3 Faraday subcycle count `n_sub` over macro step `dt` that satisfies the
+Hall-whistler, resistive/Pedersen-diffusion, motional-advection, and Dedner-GLM CFL limits on
+`GLLBasis{P}`:
+
+```math
+\\omega_B = |\\mathbf{B}|_{\\max}\\,w_{\\mathrm{Hall},\\max}\\,\\frac{k_{\\max}^2}{D_{\\mathrm{iner}}}
++ (\\eta + m_e \\nu_{en} w_{\\mathrm{Hall},\\max})\\,k_{\\max}^2 + (|\\mathbf{u}|_{\\max} + c_h)\\,\\sum_d k_{\\max,d},
+```
+
+where `w_Hall,max = 1 / max(n_min, n_floor)` in 1D (`n / (n^2 + n_floor)` maximized over `[n_min, n_max]`
+in 2D/3D) and `D_iner = 1 + m_e w_Hall,max k_max^2` for 1D `:inertial` (`1` otherwise), choosing `n_sub`
+so each Strang half-step substep `Δt_sub = dt / n_sub` obeys `ω_B Δt_sub ≤ c_sub √3`. Throws `DomainError`
+if fields/moments are non-finite or require more than `max_nsub` substeps.
+"""
+function compute_faraday_nsub(
+        grid::PhaseGrid1D3V,
+        fields::HybridFields1D,
+        basis::GLLBasis,
+        dt::Real;
+        B0_arr::Union{Nothing, AbstractArray{<:Real, 3}} = nothing,
+        kwargs...
+    )
+    P = length(basis.ξ)
+    k_fac = 0.78 * P * (P - 1) + 0.85
+    kx = k_fac * Float64(grid.dx_inv)
+    b0_m = B0_arr === nothing ? 0.0 : sqrt(3.0) * Float64(maximum(abs, B0_arr))
+    bmag_max = hypot(abs(Float64(grid.Bx)), Float64(maximum(abs, fields.By)), Float64(maximum(abs, fields.Bz))) + b0_m
+    u_max = hypot(Float64(maximum(abs, fields.ux)), Float64(maximum(abs, fields.uy)), Float64(maximum(abs, fields.uz)))
+    return _faraday_nsub_from_rates(
+        1, dt, bmag_max, u_max, Float64(minimum(fields.n)), Float64(maximum(fields.n)),
+        kx, kx * kx, 0.0; kwargs...
+    )
+end
+
+function compute_faraday_nsub(
+        grid::PhaseGrid2D3V,
+        fields::HybridFields2D,
+        basis::GLLBasis,
+        dt::Real;
+        B0x::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+        B0y::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+        B0z::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+        kwargs...
+    )
+    P = length(basis.ξ)
+    k_fac = 0.78 * P * (P - 1) + 0.85
+    kx = k_fac * Float64(grid.dx_inv)
+    ky = k_fac * Float64(grid.dy_inv)
+    bx_m = Float64(maximum(abs, fields.Bx)) + (B0x === nothing ? 0.0 : Float64(maximum(abs, B0x)))
+    by_m = Float64(maximum(abs, fields.By)) + (B0y === nothing ? 0.0 : Float64(maximum(abs, B0y)))
+    bz_m = Float64(maximum(abs, fields.Bz)) + (B0z === nothing ? 0.0 : Float64(maximum(abs, B0z)))
+    bmag_max = hypot(bx_m, by_m, bz_m)
+    u_max = hypot(Float64(maximum(abs, fields.ux)), Float64(maximum(abs, fields.uy)), Float64(maximum(abs, fields.uz)))
+    return _faraday_nsub_from_rates(
+        2, dt, bmag_max, u_max, Float64(minimum(fields.n)), Float64(maximum(fields.n)),
+        kx + ky, kx * kx + ky * ky, abs(Float64(grid.ch)); kwargs...
+    )
+end
+
+function compute_faraday_nsub(
+        grid::PhaseGrid3D3V,
+        fields::HybridFields3D,
+        basis::GLLBasis,
+        dt::Real;
+        B0x::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
+        B0y::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
+        B0z::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
+        kwargs...
+    )
+    P = length(basis.ξ)
+    k_fac = 0.78 * P * (P - 1) + 0.85
+    kx = k_fac * Float64(grid.dx_inv)
+    ky = k_fac * Float64(grid.dy_inv)
+    kz = k_fac * Float64(grid.dz_inv)
+    bx_m = Float64(maximum(abs, fields.Bx)) + (B0x === nothing ? 0.0 : Float64(maximum(abs, B0x)))
+    by_m = Float64(maximum(abs, fields.By)) + (B0y === nothing ? 0.0 : Float64(maximum(abs, B0y)))
+    bz_m = Float64(maximum(abs, fields.Bz)) + (B0z === nothing ? 0.0 : Float64(maximum(abs, B0z)))
+    bmag_max = hypot(bx_m, by_m, bz_m)
+    u_max = hypot(Float64(maximum(abs, fields.ux)), Float64(maximum(abs, fields.uy)), Float64(maximum(abs, fields.uz)))
+    return _faraday_nsub_from_rates(
+        3, dt, bmag_max, u_max, Float64(minimum(fields.n)), Float64(maximum(fields.n)),
+        kx + ky + kz, kx * kx + ky * ky + kz * kz, abs(Float64(grid.ch)); kwargs...
+    )
 end
 
 """
@@ -854,7 +1016,7 @@ function _B_tot_buffers(fields, o)
 end
 
 _hybrid_step(pool::PhaseSpacePool1D3V, fields, basis, grid, n, o) =
-    _HybridStep(pool, fields, basis, grid, n, o, nothing, nothing)
+    _HybridStep(pool, fields, basis, grid, n, o, PostStage1D(o.bc), nothing)
 _hybrid_step(pool::PhaseSpacePool2D3V, fields, basis, grid, n, o) =
     _HybridStep(pool, fields, basis, grid, n, o, PostStage2D(o.obstacle, o.bcs, grid, basis), _B_tot_buffers(fields, o))
 _hybrid_step(pool::PhaseSpacePool3D3V, fields, basis, grid, n, o) =
@@ -879,7 +1041,7 @@ function _hs_halo_wait(h::_HS23, tok)
     return nothing
 end
 
-_hs_post!(::_HS1) = nothing
+_hs_post!(h::_HS1) = h.post(h.fields)
 _hs_post!(h::_HS23) = h.post(h.fields)
 
 function _hs_sync_B_tot!(h::_HS23)
@@ -974,8 +1136,9 @@ function _hs_faraday!(h::_HS1, τ, m)
     return solve_fields_subcycled!(
         h.fields, h.basis, h.grid.dx_inv, τ;
         n_sub = m, Te = o.Te, eta = o.eta, n_floor = o.n_floor, periodic = o.periodic,
-        work = o.work, electron_model = o.electron_model, gamma_e = _gamma_e(o),
-        electron_mass = o.electron_mass, nu_en = _nu_en(o), un = _un(o), u_bulk = _u_bulk(o)
+        post_stage_callback! = h.post, work = o.work, electron_model = o.electron_model,
+        gamma_e = _gamma_e(o), electron_mass = o.electron_mass, nu_en = _nu_en(o),
+        un = _un(o), u_bulk = _u_bulk(o)
     )
 end
 function _hs_faraday!(h::_HS2, τ, m)
@@ -1062,11 +1225,16 @@ struct _OwnMoments end
 # One Vlasov stage of Φ_A for every species: E from the moments of each `pool.f` (which
 # holds `S`) and the frozen B, then `D = c_base * B + c_src * S + c_dt * L(S)`, with
 # `D`, `S`, `B` naming pool registers.
-function _hs_vlasov_stage!(hs, moments!, ::Val{D}, ::Val{S}, ::Val{B}, c_base, c_src, c_dt) where {D, S, B}
+function _hs_vlasov_stage!(
+        hs, moments!, ::Val{D}, ::Val{S}, ::Val{B}, c_base, c_src, c_dt;
+        reuse_moments::Bool = false
+    ) where {D, S, B}
     h1 = first(hs)
     tok = _hs_halo_begin(h1)
-    foreach(_hs_boundaries!, hs)
-    @optional_timeit h1.o.timer "Moment Reductions" moments!(hs)
+    if !reuse_moments
+        foreach(_hs_boundaries!, hs)
+        @optional_timeit h1.o.timer "Moment Reductions" moments!(hs)
+    end
     @optional_timeit h1.o.timer "Field Solver (Ohm's Law)" _hs_ohm!(h1)
     _hs_halo_wait(h1, tok)
     _hs_post!(h1)
@@ -1084,9 +1252,9 @@ _hs_copy_all!(hs, ::Val{Dst}, ::Val{Src}) where {Dst, Src} =
 
 # Shu–Osher SSP-RK3.  Stages 2 and 3 write `pool.rhs` (the update must not run in
 # place) and copy back, because every hook reads `pool.f`.
-function _hs_vlasov_flow!(::Val{:ssprk3}, hs, moments!, Δt::FT) where {FT}
+function _hs_vlasov_flow!(::Val{:ssprk3}, hs, moments!, Δt::FT; reuse_first_moments::Bool = false) where {FT}
     _hs_copy_all!(hs, Val(:f0), Val(:f))
-    _hs_vlasov_stage!(hs, moments!, Val(:f), Val(:f0), Val(:f0), one(FT), zero(FT), Δt)
+    _hs_vlasov_stage!(hs, moments!, Val(:f), Val(:f0), Val(:f0), one(FT), zero(FT), Δt; reuse_moments = reuse_first_moments)
     _hs_limit_all!(hs, Val(:f))
     _hs_vlasov_stage!(hs, moments!, Val(:rhs), Val(:f), Val(:f0), FT(0.75), FT(0.25), FT(0.25) * Δt)
     _hs_copy_all!(hs, Val(:f), Val(:rhs))
@@ -1098,9 +1266,9 @@ function _hs_vlasov_flow!(::Val{:ssprk3}, hs, moments!, Δt::FT) where {FT}
 end
 
 # Two-register SSP-RK2 (Heun): only `pool.f` and `pool.f0` are touched.
-function _hs_vlasov_flow!(::Val{:lowstorage_rk2}, hs, moments!, Δt::FT) where {FT}
+function _hs_vlasov_flow!(::Val{:lowstorage_rk2}, hs, moments!, Δt::FT; reuse_first_moments::Bool = false) where {FT}
     _hs_copy_all!(hs, Val(:f0), Val(:f))
-    _hs_vlasov_stage!(hs, moments!, Val(:f), Val(:f0), Val(:f0), one(FT), zero(FT), Δt)
+    _hs_vlasov_stage!(hs, moments!, Val(:f), Val(:f0), Val(:f0), one(FT), zero(FT), Δt; reuse_moments = reuse_first_moments)
     _hs_limit_all!(hs, Val(:f))
     _hs_vlasov_stage!(hs, moments!, Val(:f0), Val(:f), Val(:f0), FT(0.5), FT(0.5), FT(0.5) * Δt)
     _hs_limit_all!(hs, Val(:f0))
@@ -1110,14 +1278,14 @@ end
 
 # 2nd-order projection-exponential ETD2RK Vlasov-BGK flow:
 # explicit DG-Vlasov with self-consistent E at each stage, exact exponential BGK projection.
-function _hs_vlasov_bgk_flow!(hs, moments!, dt::Real, op::BGKCollisionOperator)
+function _hs_vlasov_bgk_flow!(hs, moments!, dt::Real, op::BGKCollisionOperator; reuse_first_moments::Bool = false)
     h1 = first(hs)
     FT = eltype(h1.pool.f)
     Δt = FT(dt)
     z = op.nu * Float64(dt)
 
     _hs_copy_all!(hs, Val(:f0), Val(:f))
-    _hs_vlasov_stage!(hs, moments!, Val(:rhs), Val(:f), Val(:f0), one(FT), zero(FT), Δt)
+    _hs_vlasov_stage!(hs, moments!, Val(:rhs), Val(:f), Val(:f0), one(FT), zero(FT), Δt; reuse_moments = reuse_first_moments)
     @optional_timeit h1.o.timer "BGK Collisions" for h in hs
         bgk_etd2rk_stage1!(h.pool.f, h.pool.f0, h.pool.rhs, h.pool, h.basis, h.grid, h.n_active, z, op, h.o.work)
     end
@@ -1143,10 +1311,12 @@ end
 
 # Φ_B(τ): moments of the current f, then `m` subcycled Faraday/GLM substeps.  The
 # subcycler leaves E consistent with the updated B.
-function _hs_field_half_step!(hs, moments!, τ, m)
+function _hs_field_half_step!(hs, moments!, τ, m; reuse_moments::Bool = false)
     h1 = first(hs)
-    foreach(_hs_boundaries!, hs)
-    @optional_timeit h1.o.timer "Moment Reductions" moments!(hs)
+    if !reuse_moments
+        foreach(_hs_boundaries!, hs)
+        @optional_timeit h1.o.timer "Moment Reductions" moments!(hs)
+    end
     @optional_timeit h1.o.timer "Faraday Subcycling" _hs_faraday!(h1, τ, m)
     return nothing
 end
@@ -1181,11 +1351,15 @@ function _strang_hybrid_step!(scheme::Val, hs, moments!, dt::Real)
     # earlier single Φ_P(dt) at the end of the step was first order in the pressures.
     cgl = h1.o.electron_model === :cgl
     cgl && _hs_pressure_half_step!(hs, moments!, τ)
-    _hs_field_half_step!(hs, moments!, τ, n_half)
+    _hs_field_half_step!(hs, moments!, τ, n_half; reuse_moments = cgl)
     if bgk === nothing || bgk.nu == 0.0
-        _hs_vlasov_flow!(scheme, hs, moments!, eltype(h1.pool.f)(dt))
+        if scheme isa Union{Val{:ssprk3}, Val{:lowstorage_rk2}}
+            _hs_vlasov_flow!(scheme, hs, moments!, eltype(h1.pool.f)(dt); reuse_first_moments = true)
+        else
+            _hs_vlasov_flow!(scheme, hs, moments!, eltype(h1.pool.f)(dt))
+        end
     else
-        _hs_vlasov_bgk_flow!(hs, moments!, dt, bgk)
+        _hs_vlasov_bgk_flow!(hs, moments!, dt, bgk; reuse_first_moments = true)
     end
     _hs_field_half_step!(hs, moments!, τ, n_half)
     cgl && _hs_pressure_half_step!(hs, moments!, τ)

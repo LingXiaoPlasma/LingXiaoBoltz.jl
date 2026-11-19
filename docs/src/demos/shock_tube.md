@@ -1,135 +1,77 @@
-# Demo 3: 1D Collisionless Hybrid Shock Tube
+# Demo 3: Canonical 1D Shock Tubes — Sod (HD) & Brio–Wu (MHD)
 
-This tutorial demonstrates the simulation of a 1D3V collisionless hybrid Riemann shock tube in `LingXiaoDG.jl`. 
+This tutorial compares `LingXiaoDG.jl`'s 1D3V kinetic-ion / fluid-electron hybrid Vlasov–Maxwell solver against two classical Riemann benchmarks using the adiabatic indices of the original papers:
 
-Shock tube problems are fundamental tests for compressible fluid and plasma dynamics. In kinetic hybrid plasmas, the hydrodynamic discontinuity dissolves into kinetic dispersive shock structures, dispersive whistler precursor trains, ion reflection, and ambipolar potential jumps.
+1. **Sod Hydrodynamic Shock Tube** ([Sod, 1978](https://doi.org/10.1016/0021-9991(78)90023-2), $\gamma = 1.4$, $\mathbf{B} = \mathbf{0}$): An unmagnetized plasma expanding across an $8\times$ density and $10\times$ pressure jump on $x \in [-0.5, 0.5]$ to $t = 0.2$, compared against the **exact analytical 1D compressible Euler Riemann solution**.
+2. **Brio–Wu Coplanar MHD Shock Tube** ([Brio & Wu, 1988](https://doi.org/10.1016/0021-9991(88)90120-9), $\gamma = 2.0$, $B_x = 0.75$): A magnetized Riemann problem with tangential field reversal $B_y: +1 \to -1$ on a macro-scale domain $x \in [-L/2, L/2]$ ($L \gg d_i$) evolved to scaled time $t / L = 0.1$ with automatic whistler-CFL Faraday subcycling (`n_sub = :auto`), compared against a **converged 1D ideal-MHD reference**.
 
 ---
 
-## 1. Physical Formulation & Discontinuity Setup
+## 1. Physical Formulation & Initial Conditions
 
-We initialize a coplanar magnetic Riemann problem with background normal field $B_x = 0.75\,B_0$ over $x \in [-8.0, 8.0]\,d_i$.
-
-The initial discontinuity separates a high-density left state from a rarefied right state:
+Both benchmarks share the canonical Sod density and total pressure jumps across $x = 0$:
 
 - **Left State ($x < 0$):**
-  $$n_L = 1.0, \qquad B_{y,L} = 1.0\,B_0, \qquad v_{\text{th},L} = 0.4$$
+  $$n_L = 1.0, \qquad \mathbf{u}_L = \mathbf{0}, \qquad P_{\text{tot},L} = 1.0$$
 - **Right State ($x > 0$):**
-  $$n_R = 0.2, \qquad B_{y,R} = -0.5\,B_0, \qquad v_{\text{th},R} = 0.3$$
+  $$n_R = 0.125, \qquad \mathbf{u}_R = \mathbf{0}, \qquad P_{\text{tot},R} = 0.1$$
 
-Across the transition at $x = 0$, the discontinuity is smoothed with a narrow tanh profile of half-width $\delta = 0.5\,d_i$:
+In `LingXiaoDG.jl`, electrons obey the barotropic adiabatic fluid closure $P_e(n) = T_{e0}\,n^{\gamma_e}$ (`electron_model = :adiabatic`), while kinetic ions are initialized as a discrete-quadrature-normalized Maxwellian carrying the remaining thermal pressure $P_i(x, 0) = P_{\text{tot}}(x, 0) - P_e(x, 0)$ so that $\int f_i\,d^3\mathbf{v} = n(x, 0)$ to machine precision.
 
-$$n(x) = \frac{n_L + n_R}{2} - \frac{n_L - n_R}{2} \tanh\left(\frac{x}{\delta}\right)$$
+### Benchmark A: Unmagnetized Sod Shock Tube ($\gamma = 1.4$, $\mathbf{B} = \mathbf{0}$)
 
-$$B_y(x) = \frac{B_{y,L} + B_{y,R}}{2} - \frac{B_{y,L} - B_{y,R}}{2} \tanh\left(\frac{x}{\delta}\right)$$
+With $\mathbf{B} = \mathbf{0}$, magnetic forces and Hall currents vanish identically, leaving electrostatic ambipolar coupling through Generalized Ohm's law:
 
-As the discontinuity evolves, plasma flows from the high-pressure left state into the low-pressure right state, accelerating ions and inducing strong out-of-plane Hall electric fields $E_z = -\frac{1}{n} J_x B_y + \frac{1}{n} J_y B_x$.
+$$E_x = -\frac{1}{n}\frac{\partial P_e}{\partial x}, \qquad P_e = T_{e0}\,n^{1.4}.$$
+
+The exact Euler Riemann solution at $\gamma = 1.4$ features a leftward rarefaction fan, a rightward contact discontinuity at velocity $u_* = 0.9275$ with star pressure $P_* = 0.3031$ ($\rho_{*L} = 0.4263 \to \rho_{*R} = 0.2656$), and a rightward hydrodynamic shock at speed $S_R = 1.7522$. In the collisionless hybrid plasma, the acoustic rarefaction fan and bulk expansion plateau follow Euler hydrodynamics closely, whereas free-streaming kinetic ions smooth the contact jump and produce a laminar ion-acoustic dispersive front at the shock.
+
+### Benchmark B: Magnetized Brio–Wu Shock Tube ($\gamma = 2.0$, $B_x = 0.75$)
+
+Adding the normal field $B_x = 0.75$ and reversing the transverse field $B_{y,L} = +1.0 \to B_{y,R} = -1.0$ ($B_z(x,0) = 0$) produces the non-convex coplanar MHD Riemann problem of Brio & Wu (1988) with $\gamma = 2.0$. Ideal MHD corresponds to the macro-scale limit $d_i / L \to 0$. Evolving with reference length $L = 40\,d_i$ to $t = 0.1\,L$ (using `pad_factor = 1.75` buffer zones outside $[-L/2, L/2]$ so fast dispersive whistler precursors do not reflect back from the domain ends) places every wave at the same scaled coordinate $x / L \in [-0.5, 0.5]$ while resolving ion inertial ($d_i$) and Larmor ($\rho_i$) physics:
+
+1. **Five-wave MHD envelope:** Left-going fast rarefaction, slow compound wave (intermediate shock attached to a slow rarefaction where $B_y$ changes sign), contact discontinuity, right-going slow shock, and right-going fast rarefaction.
+2. **Hall-kinetic fine structure ($B_z \neq 0$):** Unlike ideal MHD (where coplanarity enforces $B_z \equiv 0$ for all time), the Hall electric field $E_y = +(J_z B_x)/n$ in Generalized Ohm's law breaks coplanarity via $\partial_t B_z = -\partial_x E_y$, generating out-of-plane Hall $B_z$ and dispersive whistler wave trains at steep current layers.
 
 ---
 
-## 2. Simulation Setup
+## 2. Simulation Setup & Automatic Whistler Subcycling
 
-We configure the 1D3V simulation with Neumann open boundary conditions:
+In the rarefied right state ($n_R = 0.125, |\mathbf{B}_R| = 1.25$), the Hall whistler frequency $\omega_w \propto (|\mathbf{B}| / n)\,k_{\max}^2$ is $10\times$ stiffer than in a unit-density plasma. Passing `n_sub = :auto` to `run_simulation!` invokes `compute_faraday_nsub` each step to choose an even SSP-RK3 Faraday subcycle count satisfying the whistler, resistive, and advective CFL bounds, while `PostStage1D` enforces open outflow field boundary conditions across every Faraday RK sub-stage:
 
 ```julia
 using LingXiaoDG
 using KernelAbstractions
 
-# 1. Initialize Simulation struct
-sim = Simulation(CPU();
-    dim = 1,
-    Nx = 32,
-    Nv = (8, 8, 4),
-    x_bounds = (-8.0, 8.0),
-    v_bounds = ((-2.5, 2.5), (-2.0, 2.0), (-1.5, 1.5)),
-    stepper = :ssp_rk3,
-    cfl = 0.35,
-    FT = Float64,
-    FTF = Float64,
-    qm = 1.0,
-    Bx = 0.75,
-    periodic_x = false
+include("examples/demo_shock_tube.jl")
+
+# 1. Unmagnetized Sod shock tube (γ = 1.4, B = 0) on x ∈ [-0.5, 0.5] to t = 0.2
+sod = run_sod_shock_tube(; Nx = 48, Nv = (18, 2, 2), t_end = 0.2, gamma_e = 1.4, Te0 = 0.85)
+
+# 2. Magnetized Brio–Wu shock tube (γ = 2.0, Bx = 0.75) on x / L ∈ [-0.5, 0.5] at t / L = 0.1
+briowu = run_briowu_shock_tube(;
+    L = 40.0, pad_factor = 1.75, Nx = 56, Nv = (6, 5, 5), t_scaled = 0.1, Bx = 0.75, gamma_e = 2.0, Te0 = 0.5
 )
-
-# 2. Set spatial fields along x
-grid, fields = sim.grid, sim.fields
-dx = grid.dx
-for i in 1:grid.Nx
-    x_cell = grid.xmin + (i - 0.5) * dx
-    s = 0.5 * (1.0 - tanh(x_cell / 0.5))
-    fields.By[i] = -0.5 + 1.5 * s
-    fields.Bz[i] = 0.0
-end
-
-# 3. Initialize ion distribution functions f(x, v)
-basis, pool, mgr = sim.basis, sim.pool, sim.mgr
-ξ, dv, vmin = basis.ξ, grid.dv, grid.vmin
-
-for b in 1:mgr.n_active
-    for α in 1:4
-        x = grid.xmin + (pool.block_coords[1, b] - 1) * dx + 0.5 * (ξ[α] + 1.0) * dx
-        s = 0.5 * (1.0 - tanh(x / 0.5))
-        n_local = 0.2 + 0.8 * s
-        vth_local = 0.3 + 0.1 * s
-
-        for δ in 1:4
-            vz = vmin[3] + (pool.block_coords[4, b] - 1) * dv[3] + 0.5 * (ξ[δ] + 1.0) * dv[3]
-            for γ in 1:4
-                vy = vmin[2] + (pool.block_coords[3, b] - 1) * dv[2] + 0.5 * (ξ[γ] + 1.0) * dv[2]
-                for β in 1:4
-                    vx = vmin[1] + (pool.block_coords[2, b] - 1) * dv[1] + 0.5 * (ξ[β] + 1.0) * dv[1]
-                    f_val = n_local * exp(-(vx^2 + vy^2 + vz^2) / (2.0 * vth_local^2)) / ((2π * vth_local^2)^1.5)
-                    pool.f[β, γ, δ, α, b] = f_val
-                end
-            end
-        end
-    end
-end
 ```
 
----
-
-## 3. Running Time Integration & TimerOutputs Profiling
-
-Advance the coupled shock tube using `run_simulation!`:
+Or run both benchmarks together via the unified entry point:
 
 ```julia
-# Run coupled hybrid simulation to t = 0.2
-run_simulation!(sim; tspan = (0.0, 0.2), dt = 0.005, verbose = false)
-
-# Display section profiling
-print_timer(stdout, sim.timer)
-```
-
-The resulting `TimerOutputs.jl` profile shows the distribution of computational work across RK3 sub-stages:
-
-```text
- ──────────────────────────────────────────────────────────────────────────────────
- Section                   ncalls    time    %tot     avg     alloc    %tot     avg
- ──────────────────────────────────────────────────────────────────────────────────
- Vlasov DG RHS                 80   311ms   44.8%  3.88ms   72.5KiB    2.3%    928B
- Positivity Limiter            80   209ms   30.1%  2.61ms   55.0KiB    1.8%    704B
- Moment Reductions            120   168ms   24.2%  1.40ms   99.4KiB    3.2%    848B
- Boundary Conditions          120  3.28ms    0.5%  27.4μs         ∅       ∅       ∅
- Faraday Subcycling            80  1.92ms    0.3%  24.0μs   2.54MiB   83.0% 32.5KiB
- Field Solver (Ohm's Law)     120   278μs    0.0%  2.31μs    304KiB    9.7% 2.53KiB
- ──────────────────────────────────────────────────────────────────────────────────
+res = run_demo_shock_tube()
 ```
 
 ---
 
-## 4. Visualizing Shock Dynamics with CairoMakie
+## 3. Comparison Against Analytical HD & Ideal-MHD Solutions
 
-We evaluate the macroscopic density $n(x)$, transverse magnetic field $B_y(x)$, and ion bulk velocity $u_x(x)$ across the tube:
+![Canonical 1D Shock Tubes: Sod HD and Brio-Wu MHD](../assets/figures/fig_demo_shock_tube.png)
 
-![1D Collisionless Hybrid Shock Tube](../assets/figures/fig_demo_shock_tube.png)
-
-*Figure 3: Hybrid shock tube evolution at $t = 0.2$. (a) Plasma density $n(x)/n_0$ showing rarefaction fan propagating leftward and compression wave moving rightward. (b) Transverse magnetic field $B_y(x)/B_0$ exhibiting rotational wave transitions. (c) Ion bulk flow velocity $u_x(x)/v_A$ accelerating toward the low-density downstream region.*
+*Figure 3: Canonical 1D shock tube comparisons. Top row (a–c): Unmagnetized hybrid Sod shock tube ($\gamma = 1.4$, $\mathbf{B} = \mathbf{0}$, $t = 0.2$) compared against the exact 1D Euler Riemann solution for density $n(x)$, bulk velocity $u_x(x)$, and normal stress $P_{xx}(x) = P_e + P_{i,xx}$. Bottom row (d–f): Magnetized hybrid Brio–Wu shock tube ($\gamma = 2.0$, $B_x = 0.75$, $L = 40\,d_i$, $t/L = 0.1$) compared in scaled coordinate $x/L$ against the 2400-cell ideal-MHD reference for density $n$, magnetic components $(B_y, B_z)$, and bulk velocity $u_x$.*
 
 ---
 
-## 5. Summary & Key Takeaways
+## 4. Summary & Key Takeaways
 
-1. **Nonlinear Shock Evolution:** Captures rapid acceleration of ions into the low-density region and formation of steep dispersive fronts.
-2. **Robust Positivity:** Density remains strictly positive ($n \ge 0.2$) across sharp gradients without spurious oscillations or negative overshoot.
-3. **Reproducibility:** Run directly with `julia examples/demo_shock_tube.jl`.
+1. **Hydrodynamic Limit ($\mathbf{B} = \mathbf{0}$, Sod 1978, $\gamma = 1.4$):** Reproduces the rarefaction fan, star-region flow velocity, and normal pressure jump with $L^1(n) \approx 0.03$, while displaying physical collisionless ion Landau smoothing across the contact discontinuity.
+2. **Magnetohydrodynamic Limit ($L \gg d_i$, Brio & Wu 1988, $\gamma = 2.0$):** Captures the fast rarefactions, slow compound density peak, and $B_y$ polarity reversal alongside kinetic Hall $B_z$ generation at $d_i$ scales.
+3. **Whistler-Safe Open-Boundary Stepping:** Combines `n_sub = :auto` (`compute_faraday_nsub`), sub-stage `PostStage1D` field boundary pinning, and `run_simulation!` `dt`-collapse / `max_steps` guards. Run directly with `julia --threads=auto --project=. examples/demo_shock_tube.jl`.

@@ -1134,6 +1134,7 @@ function solve_fields_subcycled!(
         n_floor::Real = 1.0e-4,
         periodic::Bool = true,
         B0_arr::Union{Nothing, AbstractArray{<:Real, 3}} = nothing,
+        post_stage_callback!::F = nothing,
         electron_model::Symbol = :isothermal,
         gamma_e::Real = 5 / 3,
         electron_mass::Real = 0.0,
@@ -1141,7 +1142,7 @@ function solve_fields_subcycled!(
         un::NTuple{3, Real} = (0.0, 0.0, 0.0),
         work::Union{Nothing, StepWorkspace} = nothing,
         u_bulk = nothing
-    ) where {FTF}
+    ) where {FTF, F}
     nu_en >= 0 || throw(ArgumentError("nu_en must be non-negative (got $nu_en)"))
     nu_en > 0 && !(electron_mass > 0.0) && throw(
         ArgumentError(
@@ -1170,9 +1171,9 @@ function solve_fields_subcycled!(
         snap = (By0, By0, Bz0, By0)
         rhs = (dBy, dBy, dBz, dBy)
         if _use_native_cpu(fields.Ex, fields.By)
-            subcycle_host!(fields, basis, dx_inv, dt_macro, n_sub, opts, snap, rhs, nothing)
+            subcycle_host!(fields, basis, dx_inv, dt_macro, n_sub, opts, snap, rhs, post_stage_callback!)
         else
-            subcycle_device!(fields, basis, dx_inv, dt_macro, n_sub, opts, snap, rhs, nothing)
+            subcycle_device!(fields, basis, dx_inv, dt_macro, n_sub, opts, snap, rhs, post_stage_callback!)
         end
         return nothing
     end
@@ -1204,6 +1205,7 @@ function solve_fields_subcycled!(
                 electron_mass = electron_mass, nu_en = nu_en, un = un,
                 dt_sub = dt_sub, J_prev = J_prev, u_bulk = u_bulk
             )
+            post_stage_callback! === nothing || post_stage_callback!(fields)
             faraday_rhs!(dBy, dBz, fields.Ez, fields.Ey, basis, dx_inv; periodic = periodic)
             inertial && _solve_inertial_helmholtz_1d!(
                 dBy, dBz, fields, basis, dx_inv, electron_mass, n_floor; periodic = periodic
@@ -1218,6 +1220,7 @@ function solve_fields_subcycled!(
                 @. fields.By = FTF(1 / 3) * By0 + FTF(2 / 3) * (fields.By + dt_sub * dBy)
                 @. fields.Bz = FTF(1 / 3) * Bz0 + FTF(2 / 3) * (fields.Bz + dt_sub * dBz)
             end
+            post_stage_callback! === nothing || post_stage_callback!(fields)
         end
     end
 
@@ -1234,6 +1237,7 @@ function solve_fields_subcycled!(
             dBy, dBz, fields, basis, dx_inv, electron_mass, n_floor; periodic = periodic
         )
     end
+    post_stage_callback! === nothing || post_stage_callback!(fields)
     return nothing
 end
 

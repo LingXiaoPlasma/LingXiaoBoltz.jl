@@ -16,7 +16,9 @@ using ..TimeIntegration: ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, ssp_rk2_low
     ssp_rk3_hybrid_step_2d!, ssp_rk2_lowstorage_hybrid_step_2d!,
     ssp_rk3_hybrid_step_3d!, ssp_rk2_lowstorage_hybrid_step_3d!,
     quasineutral_step!, quasineutral_step_2d!, quasineutral_step_3d!
-import ..TimeIntegration: compute_vlasov_dt
+import ..TimeIntegration: compute_vlasov_dt, compute_faraday_nsub
+using ..KernelsMoments: compute_moments!, compute_moments_2d!, compute_moments_3d!
+using ..Boundaries: BoundaryCondition1D
 using ..PoissonSolvers: PoissonSolver2D, PoissonSolver3D,
     QuasineutralSolver2D, QuasineutralSolver3D,
     ssp_rk2_lowstorage_poisson_step_2d!, ssp_rk2_lowstorage_poisson_step_3d!
@@ -25,7 +27,7 @@ using ..Workspace: StepWorkspace, create_step_workspace, validate_electron_model
 using ..ElectronClosure: initialize_electron_pressure!
 import ..IO: save_checkpoint, load_checkpoint, write_vtk_fields, write_vtk_vdf
 
-export Simulation, step!, run_simulation!,
+export Simulation, step!, run_simulation!, compute_faraday_nsub,
     AbstractCallback, VTKCallback, SummaryCallback,
     save_checkpoint, write_vtk_fields, write_vtk_vdf,
     reset_timer!, print_timer
@@ -783,12 +785,14 @@ function _step_1d!(
             kwargs...
         )
     elseif stepper === :lowstorage_rk2
+        per = _meta_bool(sim.metadata, "periodic_x", true)
         ssp_rk2_lowstorage_hybrid_step!(
             sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
             dt = actual_dt,
             n_sub = n_sub,
             use_limiter = apply_limiter,
             limiter_mode = limiter_mode,
+            periodic = per,
             bc = boundary_cond,
             timer = sim.timer,
             Te = Te,
@@ -802,12 +806,14 @@ function _step_1d!(
             kwargs...
         )
     elseif stepper === :ssprk3
+        per = _meta_bool(sim.metadata, "periodic_x", true)
         ssp_rk3_hybrid_step!(
             sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
             dt = actual_dt,
             n_sub = n_sub,
             use_limiter = apply_limiter,
             limiter_mode = limiter_mode,
+            periodic = per,
             bc = boundary_cond,
             timer = sim.timer,
             Te = Te,
@@ -855,23 +861,69 @@ function compute_vlasov_dt(
     return _cfl_dt(sim, c_cfl, E0, kwargs)
 end
 
+function _refresh_moments_if_empty!(sim::Simulation, nf::Real)
+    if Float64(maximum(sim.fields.n)) <= 0.0 && sim.mgr.n_active > 0
+        if sim.grid isa PhaseGrid3D3V
+            compute_moments_3d!(sim.fields, sim.pool, sim.basis, sim.grid, sim.mgr.n_active; n_floor = nf)
+        elseif sim.grid isa PhaseGrid2D3V
+            compute_moments_2d!(sim.fields, sim.pool, sim.basis, sim.grid, sim.mgr.n_active; n_floor = nf)
+        else
+            compute_moments!(sim.fields, sim.pool, sim.basis, sim.grid, sim.mgr.n_active; n_floor = nf)
+        end
+    end
+    return nothing
+end
+
 """
-    step!(sim::Simulation; dt=nothing, cfl=sim.cfl, n_sub=5, apply_limiter=true,
-          limiter_mode=sim.metadata["limiter_mode"], boundary_cond=nothing,
+    compute_faraday_nsub(sim::Simulation, dt = nothing; kwargs...)
+
+Compute an even SSP-RK3 Faraday subcycle count `n_sub` for `sim` over macro step `dt` (defaulting to
+`sim.dt > 0 ? sim.dt : compute_vlasov_dt(sim)`) satisfying the Hall-whistler, resistive/Pedersen-diffusion,
+motional, and Dedner-GLM CFL conditions. Refreshes ion moments first if `sim.fields.n` is uninitialized.
+"""
+function compute_faraday_nsub(
+        sim::Simulation,
+        dt::Union{Nothing, Real} = nothing;
+        electron_model::Symbol = _meta_sym(sim.metadata, "electron_model", :isothermal),
+        electron_mass::Real = _meta_float(sim.metadata, "electron_mass", 0.0),
+        nu_en::Real = _meta_float(sim.metadata, "nu_en", 0.0),
+        n_floor::Real = 1.0e-4,
+        kwargs...
+    )
+    dt_val = dt === nothing ? (sim.dt > 0 ? sim.dt : compute_vlasov_dt(sim)) : dt
+    _refresh_moments_if_empty!(sim, n_floor)
+    return compute_faraday_nsub(
+        sim.grid, sim.fields, sim.basis, dt_val;
+        electron_model = electron_model,
+        electron_mass = electron_mass,
+        nu_en = nu_en,
+        n_floor = n_floor,
+        kwargs...
+    )
+end
+
+"""
+    step!(sim::Simulation; dt=nothing, cfl=sim.cfl, n_sub=5, c_sub=0.6, min_nsub=2, max_nsub=100_000,
+          apply_limiter=true, limiter_mode=sim.metadata["limiter_mode"], boundary_cond=nothing,
           Te=sim.metadata["Te"], gamma_e=sim.metadata["gamma_e"],
           electron_model=sim.metadata["electron_model"],
           electron_mass=sim.metadata["electron_mass"],
           nu_en=sim.metadata["nu_en"], E0=nothing, un=sim.metadata["un"],
           collisions=sim.metadata["collisions"], kwargs...)
 
-Advance the simulation by one time step. Keyword overrides apply to this step without mutating
-`sim.metadata`; for `:quasineutral`, `qn_itmax` may also be passed in `kwargs...`.
+Advance the simulation by one time step. Pass `n_sub = :auto` to adapt the Faraday subcycle count
+to the instantaneous whistler/resistive/GLM CFL limit via [`compute_faraday_nsub`](@ref). Keyword
+overrides apply to this step without mutating `sim.metadata`; for `:quasineutral`, `qn_itmax` may
+also be passed in `kwargs...`.
 """
 function step!(
         sim::Simulation;
         dt = nothing,
         cfl = sim.cfl,
-        n_sub::Integer = 5,
+        n_sub::Union{Integer, Symbol} = 5,
+        c_sub::Real = 0.6,
+        min_nsub::Integer = 2,
+        max_nsub::Integer = 100_000,
         apply_limiter::Bool = true,
         limiter_mode::Symbol = _meta_sym(sim.metadata, "limiter_mode", :zhang_shu),
         boundary_cond = nothing,
@@ -905,6 +957,17 @@ function step!(
     collisions !== nothing && sim.stepper in (:lowstorage_rk2, :poisson_rk2) && throw(
         ArgumentError("stepper = :$(sim.stepper) does not support BGK collisions")
     )
+    if sim.grid isa PhaseGrid1D3V && boundary_cond isa BoundaryCondition1D
+        (boundary_cond.left !== :periodic || boundary_cond.right !== :periodic) &&
+            _meta_bool(sim.metadata, "periodic_x", true) && throw(
+            ArgumentError("non-periodic BoundaryCondition1D requires Simulation(...; periodic_x = false)")
+        )
+    end
+    if n_sub isa Integer
+        n_sub >= 1 || throw(ArgumentError("n_sub must be >= 1 (got $n_sub)"))
+    elseif n_sub !== :auto
+        throw(ArgumentError("n_sub must be a positive Integer or :auto (got $(repr(n_sub)))"))
+    end
 
     e0_explicit = E0 !== nothing
     if e0_explicit
@@ -926,12 +989,40 @@ function step!(
     if dt === nothing
         (isfinite(cfl) && cfl > 0.0) || throw(ArgumentError("cfl must be finite and > 0 (got $cfl)"))
         actual_dt = _cfl_dt(sim, cfl, e0_val, kwargs)
+        (isfinite(actual_dt) && actual_dt > zero(actual_dt)) || throw(
+            DomainError(actual_dt, "step!: computed CFL time step is non-positive or non-finite (fields may have diverged)")
+        )
     else
         (isfinite(dt) && dt >= 0.0) || throw(ArgumentError("dt must be finite and >= 0 (got $dt)"))
         actual_dt = dt
     end
     sim.dt = actual_dt
-    n_sub_int = Int(n_sub)
+    n_sub_int = if n_sub isa Integer
+        Int(n_sub)
+    elseif sim.stepper in (:ssprk3, :lowstorage_rk2)
+        nf = get(kwargs, :n_floor, 1.0e-4)
+        _refresh_moments_if_empty!(sim, nf)
+        if sim.grid isa PhaseGrid1D3V
+            compute_faraday_nsub(
+                sim.grid, sim.fields, sim.basis, actual_dt;
+                eta = get(kwargs, :eta, 0.0), n_floor = nf,
+                electron_model = electron_model, electron_mass = electron_mass, nu_en = nu_en,
+                c_sub = c_sub, min_nsub = min_nsub, max_nsub = max_nsub
+            )
+        else
+            compute_faraday_nsub(
+                sim.grid, sim.fields, sim.basis, actual_dt;
+                eta = get(kwargs, :eta, 0.0), n_floor = nf,
+                electron_model = electron_model, electron_mass = electron_mass, nu_en = nu_en,
+                c_sub = c_sub, min_nsub = min_nsub, max_nsub = max_nsub,
+                B0x = get(kwargs, :B0x, nothing),
+                B0y = get(kwargs, :B0y, nothing),
+                B0z = get(kwargs, :B0z, nothing)
+            )
+        end
+    else
+        1
+    end
 
     if sim.grid isa PhaseGrid3D3V
         _step_3d!(
@@ -1021,22 +1112,32 @@ function (cb::SummaryCallback)(sim::Simulation, t::Real, step::Int; force::Bool 
 end
 
 """
-    run_simulation!(sim::Simulation; tspan=(0.0, 1.0), dt=nothing, cfl=sim.cfl, callbacks=nothing, show_timer=true, verbose=true, kwargs...)
+    run_simulation!(sim::Simulation; tspan=(0.0, 1.0), dt=nothing, cfl=sim.cfl,
+                    max_steps=1_000_000, min_dt_ratio=1e-4, callbacks=nothing,
+                    show_timer=true, verbose=true, kwargs...)
 
 Trixi-style simulation driver advancing `sim` from `tspan[1]` to `tspan[2]`.
 Profiles all sub-stages with `sim.timer`, invokes callbacks, and prints a formatted `TimerOutputs` table.
+Throws `DomainError` if `sim.t` or `dt` becomes non-finite/non-positive, if the CFL step collapses
+below `min_dt_ratio * dt_init`, or if the step count exceeds `max_steps`.
 """
 function run_simulation!(
         sim::Simulation;
         tspan::Tuple{Real, Real} = (0.0, 1.0),
         dt = nothing,
         cfl::Real = sim.cfl,
+        max_steps::Integer = 1_000_000,
+        min_dt_ratio::Real = 1.0e-4,
         callbacks = nothing,
         show_timer::Bool = true,
         verbose::Bool = true,
         kwargs...
     )
     all(isfinite, tspan) || throw(ArgumentError("run_simulation! requires finite tspan (got $tspan)"))
+    max_steps >= 1 || throw(ArgumentError("run_simulation! requires max_steps >= 1 (got $max_steps)"))
+    (isfinite(min_dt_ratio) && 0.0 <= min_dt_ratio < 1.0) || throw(
+        ArgumentError("run_simulation! requires finite 0 <= min_dt_ratio < 1 (got $min_dt_ratio)")
+    )
     t_start, t_end = typeof(sim.t)(tspan[1]), typeof(sim.t)(tspan[2])
     sim.t = t_start
     cblist = callbacks === nothing ? AbstractCallback[] : (callbacks isa AbstractVector ? callbacks : [callbacks])
@@ -1062,11 +1163,60 @@ function run_simulation!(
         println("Starting simulation: t = $t_start to $t_end (stepper: $(sim.stepper))")
     end
 
-    while sim.t < t_end - eps(typeof(sim.t)) * 10
+    t_tol = max(eps(typeof(sim.t)) * 10, eps(max(abs(t_start), abs(t_end))) * 10)
+    steps_taken = 0
+    dt_init = 0.0
+    min_ratio_f = Float64(min_dt_ratio)
+    while sim.t < t_end - t_tol
+        steps_taken < max_steps || throw(
+            DomainError(
+                steps_taken,
+                "run_simulation!: exceeded max_steps = $max_steps at t = $(sim.t) (target t_end = $t_end)"
+            )
+        )
+        isfinite(sim.t) || throw(
+            DomainError(sim.t, "run_simulation!: simulation time became non-finite at step $(sim.step)")
+        )
         dt_cand = dt === nothing ? _cfl_dt(sim, cfl, e0_dt, kwargs) : dt
-        dt_step = min(dt_cand, t_end - sim.t)
+        (isfinite(dt_cand) && dt_cand > zero(dt_cand)) || throw(
+            DomainError(
+                dt_cand,
+                "run_simulation!: non-positive or non-finite time step at t = $(sim.t), step = $(sim.step) (fields or moments may have diverged)"
+            )
+        )
+        if dt === nothing
+            if dt_init == 0.0
+                dt_init = Float64(dt_cand)
+            elseif min_ratio_f > 0.0 && Float64(dt_cand) < dt_init * min_ratio_f
+                throw(
+                    DomainError(
+                        dt_cand,
+                        "run_simulation!: CFL dt collapsed below min_dt_ratio * dt_init ($(dt_cand) < $(dt_init * min_ratio_f)) at t = $(sim.t), step = $(sim.step)"
+                    )
+                )
+            end
+        end
+        rem = t_end - sim.t
+        taking_final = dt_cand >= rem
+        dt_step = taking_final ? rem : typeof(sim.t)(dt_cand)
+        (isfinite(dt_step) && dt_step > zero(dt_step)) || throw(
+            DomainError(dt_step, "run_simulation!: non-positive or non-finite remaining step at t = $(sim.t), step = $(sim.step)")
+        )
+        scale_t = max(abs(sim.t), abs(t_end))
+        if !taking_final && !(scale_t + dt_step > scale_t)
+            throw(
+                DomainError(
+                    dt_step,
+                    "run_simulation!: time step underflowed below floating-point precision of tspan at t = $(sim.t), step = $(sim.step)"
+                )
+            )
+        end
 
         step!(sim; dt = dt_step, kwargs...)
+        steps_taken += 1
+        if taking_final && sim.t < t_end
+            sim.t = t_end
+        end
 
         for cb in cblist
             @optional_timeit sim.timer "IO & Callbacks" cb(sim, sim.t, sim.step)

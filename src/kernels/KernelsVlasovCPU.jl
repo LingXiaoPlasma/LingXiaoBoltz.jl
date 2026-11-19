@@ -175,30 +175,66 @@ end
     return nothing
 end
 
-@_fma @inline function _block_moments!(
-        part, f, block_coords, basis_v, grid, b, ::Val{P}, ::Val{Pv}, ::Val{ND}
-    ) where {P, Pv, ND}
+@inline _se_linear(block_coords, n, b::Int, ::Val{1}) = @inbounds Int(block_coords[1, b]) - 1
+@inline _se_linear(block_coords, n, b::Int, ::Val{2}) =
+    @inbounds (Int(block_coords[1, b]) - 1) + size(n, 3) * (Int(block_coords[2, b]) - 1)
+@inline _se_linear(block_coords, n, b::Int, ::Val{3}) =
+    @inbounds (Int(block_coords[1, b]) - 1) + size(n, 4) * ((Int(block_coords[2, b]) - 1) + size(n, 5) * (Int(block_coords[3, b]) - 1))
+
+@_fma @inline function _block_moments_reduce!(
+        dst_buf, dst_base::Int, f, block_coords, basis_v, grid, b::Int,
+        ::Val{P}, vpv::Val{Pv}, ::Val{ND}, ::Val{ACCUM}
+    ) where {P, Pv, ND, ACCUM}
     FT = eltype(f)
     ξ = basis_v.ξ; w = basis_v.w; half = FT(0.5)
     @inbounds begin
         ivx = block_coords[ND + 1, b]
         ivy = block_coords[ND + 2, b]
         ivz = block_coords[ND + 3, b]
-        vx_v = SVector{Pv, FT}(ntuple(β -> grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * half), Val(Pv)))
-        vy_v = SVector{Pv, FT}(ntuple(γ -> grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * half), Val(Pv)))
-        vz_v = SVector{Pv, FT}(ntuple(δ -> grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * half), Val(Pv)))
-        sp_dims = ntuple(_ -> P, Val(ND))
-        o = 4 * prod(sp_dims) * (b - 1)
-        idx = 0
-        for sn in CartesianIndices(sp_dims)
+        vx_v = SVector{Pv, FT}(ntuple(β -> grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * half), vpv))
+        vy_v = SVector{Pv, FT}(ntuple(γ -> grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * half), vpv))
+        vz_v = SVector{Pv, FT}(ntuple(δ -> grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * half), vpv))
+        wv = SVector{Pv, FT}(ntuple(β -> w[β], vpv))
+
+        nsp = P^ND
+        stride_z = Pv * Pv
+        stride_v = Pv * stride_z
+        base_b = (b - 1) * nsp * stride_v
+
+        for idx in 0:(nsp - 1)
+            base_sn = base_b + idx * stride_v
             s0 = zero(FT); s1x = zero(FT); s1y = zero(FT); s1z = zero(FT)
-            for δ in 1:Pv, γ in 1:Pv, β in 1:Pv
-                m0 = f[β, γ, δ, sn, b] * (w[β] * w[γ] * w[δ])
-                s0 += m0; s1x = s1x + vx_v[β] * m0; s1y = s1y + vy_v[γ] * m0; s1z = s1z + vz_v[δ] * m0
+            for δ in 1:Pv
+                wd = w[δ]
+                vzd = vz_v[δ]
+                off_d = base_sn + (δ - 1) * stride_z
+                for γ in 1:Pv
+                    wg = w[γ]
+                    vyg = vy_v[γ]
+                    off_gd = off_d + (γ - 1) * Pv
+                    row = SVector{Pv, FT}(ntuple(β -> @inbounds(f[off_gd + β]), vpv))
+                    m0 = row .* ((wv .* wg) .* wd)
+                    for β in 1:Pv
+                        m = m0[β]
+                        s0 += m
+                        s1x = s1x + vx_v[β] * m
+                        s1y = s1y + vyg * m
+                        s1z = s1z + vzd * m
+                    end
+                end
             end
-            k = o + 4 * idx
-            part[k + 1] = s0; part[k + 2] = s1x; part[k + 3] = s1y; part[k + 4] = s1z
-            idx += 1
+            k = dst_base + 4 * idx
+            if ACCUM
+                dst_buf[k + 1] += s0
+                dst_buf[k + 2] += s1x
+                dst_buf[k + 3] += s1y
+                dst_buf[k + 4] += s1z
+            else
+                dst_buf[k + 1] = s0
+                dst_buf[k + 2] = s1x
+                dst_buf[k + 3] = s1y
+                dst_buf[k + 4] = s1z
+            end
         end
     end
     return nothing
@@ -211,27 +247,71 @@ function _cpu_moments!(
     ) where {FT, P, Pv, ND}
     n_active == 0 && return nothing
     FTF = eltype(n)
-    sp_dims = ntuple(_ -> P, Val(ND))
-    nsp = prod(sp_dims)
-    part = _moment_scratch(FT, 4 * nsp * n_active)
+    nsp = P^ND
+    n_sp_total = length(n)
     vp = Val(P)
     vpv = Val(Pv)
     vnd = Val(ND)
+
+    f_vec = vec(f)
+
+    # Fixed chunk count keeps the reduction deterministic and thread-count independent while
+    # keeping per-chunk spatial accumulators cache-resident (no 1+ MiB serial gather).
+    n_chunks = min(16, n_active)
+    chunk_stride = 4 * n_sp_total
+    if chunk_stride * n_chunks <= 65_536 && chunk_stride * n_chunks <= 4 * nsp * n_active
+        buf = _moment_scratch(FT, chunk_stride * n_chunks)
+        @_cpu_batch for c in 1:n_chunks
+            @inbounds begin
+                c_base = (c - 1) * chunk_stride
+                @simd for i in 1:chunk_stride
+                    buf[c_base + i] = zero(FT)
+                end
+                b_lo = ((c - 1) * n_active) ÷ n_chunks + 1
+                b_hi = (c * n_active) ÷ n_chunks
+                for b in b_lo:b_hi
+                    se_lin = _se_linear(block_coords, n, b, vnd)
+                    _block_moments_reduce!(
+                        buf, c_base + 4 * se_lin * nsp, f_vec, block_coords, basis_v, grid, b,
+                        vp, vpv, vnd, Val(true)
+                    )
+                end
+            end
+        end
+        @inbounds for i in 0:(n_sp_total - 1)
+            s0 = zero(FT); s1x = zero(FT); s1y = zero(FT); s1z = zero(FT)
+            off_i = 4 * i
+            for c in 0:(n_chunks - 1)
+                k = c * chunk_stride + off_i
+                s0 += buf[k + 1]
+                s1x += buf[k + 2]
+                s1y += buf[k + 3]
+                s1z += buf[k + 4]
+            end
+            dst = i + 1
+            n[dst] += FTF(s0 * vol_factor)
+            nux[dst] += FTF(s1x * vol_factor)
+            nuy[dst] += FTF(s1y * vol_factor)
+            nuz[dst] += FTF(s1z * vol_factor)
+        end
+        return nothing
+    end
+
+    part = _moment_scratch(FT, 4 * nsp * n_active)
     @_cpu_batch for b in 1:n_active
-        _block_moments!(part, f, block_coords, basis_v, grid, b, vp, vpv, vnd)
+        _block_moments_reduce!(part, 4 * nsp * (b - 1), f_vec, block_coords, basis_v, grid, b, vp, vpv, vnd, Val(false))
     end
     @inbounds for b in 1:n_active
-        se = ntuple(d -> Int(block_coords[d, b]), Val(ND))
+        se_lin = _se_linear(block_coords, n, b, vnd)
         o = 4 * nsp * (b - 1)
-        idx = 0
-        for sn in CartesianIndices(sp_dims)
+        dst_base = se_lin * nsp
+        for idx in 0:(nsp - 1)
             k = o + 4 * idx
-            dst = CartesianIndex(Tuple(sn)..., se...)
+            dst = dst_base + idx + 1
             n[dst] += FTF(part[k + 1] * vol_factor)
             nux[dst] += FTF(part[k + 2] * vol_factor)
             nuy[dst] += FTF(part[k + 3] * vol_factor)
             nuz[dst] += FTF(part[k + 4] * vol_factor)
-            idx += 1
         end
     end
     return nothing

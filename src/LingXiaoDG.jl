@@ -105,7 +105,7 @@ export PoissonSolver2D,
 
 include("physics/Boundaries.jl")
 using .Boundaries
-export BoundaryCondition1D, apply_boundary_conditions!,
+export BoundaryCondition1D, apply_boundary_conditions!, apply_boundary_conditions_fields!,
     AbstractBoundaryCondition, PeriodicBoundary, OutflowBoundary,
     ConductingWallBoundary, InflowBoundary,
     DomainBoundaries2D, DomainBoundaries3D,
@@ -127,7 +127,7 @@ export AbstractObstacle, SphericalObstacle, CylindricalObstacle, EllipsoidalObst
 
 include("numerics/TimeIntegration.jl")
 using .TimeIntegration
-export ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, compute_vlasov_dt,
+export ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, compute_vlasov_dt, compute_faraday_nsub,
     ssp_rk2_lowstorage_vlasov_step!, ssp_rk2_lowstorage_hybrid_step!,
     ssp_rk2_lowstorage_poisson_step!,
     ssp_rk3_hybrid_step_2d!, ssp_rk2_lowstorage_hybrid_step_2d!,

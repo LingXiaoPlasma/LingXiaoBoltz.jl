@@ -42,11 +42,11 @@ plot_demo_alfven_wave(res_alf, out_alf)
 println("  ✓ Successfully generated: ", out_alf)
 
 # ----------------------------------------------------------------------------
-# 3. Demonstration 3: 1D Collisionless Hybrid Shock Tube
+# 3. Demonstration 3: Canonical 1D Shock Tubes (Sod HD & Brio–Wu MHD)
 # ----------------------------------------------------------------------------
-println("\n[3/4] Running Demonstration 3: 1D Collisionless Hybrid Shock Tube...")
+println("\n[3/11] Running Demonstration 3: Sod (HD, γ = 1.4) & Brio–Wu (MHD, γ = 2.0) Shock Tubes...")
 include(joinpath(@__DIR__, "..", "examples", "demo_shock_tube.jl"))
-res_st = run_demo_shock_tube(t_end = 0.2, dt = 0.005)
+res_st = run_demo_shock_tube()
 out_st = joinpath(FIGURES_DIR, "fig_demo_shock_tube.png")
 println("  Rendering fig_demo_shock_tube.png with CairoMakie...")
 plot_demo_shock_tube(res_st, out_st)
@@ -168,36 +168,49 @@ println("="^75)
 # ----------------------------------------------------------------------------
 const FIGURE_SOURCES = Dict(
     "fig_demo_velocity_rotation" => (
-        ["examples/demo_velocity_rotation.jl"], "run_demo_velocity_rotation()"),
+        ["examples/demo_velocity_rotation.jl"], "run_demo_velocity_rotation()",
+    ),
     "fig_demo_alfven_wave" => (
-        ["examples/demo_alfven_wave.jl"], "run_demo_alfven_wave(t_end = 0.2, dt = 0.0035)"),
+        ["examples/demo_alfven_wave.jl"], "run_demo_alfven_wave(t_end = 0.2, dt = 0.0035)",
+    ),
     "fig_demo_shock_tube" => (
-        ["examples/demo_shock_tube.jl"], "run_demo_shock_tube(t_end = 0.2, dt = 0.005)"),
+        ["examples/demo_shock_tube.jl"], "run_demo_shock_tube()",
+    ),
     "fig_demo_obstacle_2d" => (
         ["examples/demo_flow_past_obstacle_2d.jl"],
-        "run_demo_flow_past_obstacle_2d(n_steps = 15, dt = 0.006, eta = 0.008, n_floor = 0.08, n_sub = 8)"),
+        "run_demo_flow_past_obstacle_2d(n_steps = 15, dt = 0.006, eta = 0.008, n_floor = 0.08, n_sub = 8)",
+    ),
     "fig_demo_landau_damping" => (
-        ["examples/demo_landau_damping.jl"], "run_demo_landau_damping()"),
+        ["examples/demo_landau_damping.jl"], "run_demo_landau_damping()",
+    ),
     "fig_demo_two_stream" => (
-        ["examples/demo_two_stream.jl"], "run_demo_two_stream()"),
+        ["examples/demo_two_stream.jl"], "run_demo_two_stream()",
+    ),
     "fig_gem_reconnection" => (
-        ["examples/gem_reconnection.jl"], "run_gem_reconnection(n_steps = 20, vtk_interval = 20)"),
+        ["examples/gem_reconnection.jl"], "run_gem_reconnection(n_steps = 20, vtk_interval = 20)",
+    ),
     "fig_bow_shock_2d" => (
-        ["examples/bow_shock.jl"], "run_bow_shock(n_steps = 10, vtk_interval = 10)"),
+        ["examples/bow_shock.jl"], "run_bow_shock(n_steps = 10, vtk_interval = 10)",
+    ),
     "fig_magnetosphere_2d" => (
         ["examples/magnetosphere_2d.jl"],
-        "run_magnetosphere_2d(n_steps = 30, Nx = 16, Ny = 12, Nv = (2, 2, 2), radius = 0.65, dipole_moment = 2.2, u_inflow = 1.4, B_imf = -0.4)"),
+        "run_magnetosphere_2d(n_steps = 30, Nx = 16, Ny = 12, Nv = (2, 2, 2), radius = 0.65, dipole_moment = 2.2, u_inflow = 1.4, B_imf = -0.4)",
+    ),
     "fig_mini_magnetosphere_3d" => (
-        ["examples/mini_magnetosphere_3d.jl"], "run_mini_magnetosphere_3d(n_steps = 10, vtk_interval = 10)"),
+        ["examples/mini_magnetosphere_3d.jl"], "run_mini_magnetosphere_3d(n_steps = 10, vtk_interval = 10)",
+    ),
     "fig_lunar_wake_3d" => (
-        ["examples/lunar_wake_3d.jl"], "run_lunar_wake_3d(n_steps = 10, vtk_interval = 10)"),
+        ["examples/lunar_wake_3d.jl"], "run_lunar_wake_3d(n_steps = 10, vtk_interval = 10)",
+    ),
 )
 
 println("\nRecording provenance in $(basename(FIGURE_MANIFEST)) ...")
 recorded = Dict{String, Any}()
 for name in sort(collect(keys(FIGURE_SOURCES)))
     sources, params = FIGURE_SOURCES[name]
-    record_figure!(recorded, name, vcat(sources, ["docs/plotting.jl", "docs/generate_figures.jl"]),
-        params)
+    record_figure!(
+        recorded, name, vcat(sources, ["docs/plotting.jl", "docs/generate_figures.jl"]),
+        params
+    )
 end
 write_manifest!(recorded; generated_by = "docs/generate_figures.jl")

@@ -571,11 +571,22 @@ end
 
 _closure_tag(electron_model, Te) = (electron_model === :pe || electron_model === :adiabatic) ? :pe : (Te > 0.0 ? :te : :none)
 
+const _MIN_FIELD_BATCH = 4096
+
 @inline function _host_copy4!(Y1, Y2, Y3, Y4, X1, X2, X3, X4, ::Val{NF}) where {NF}
     nf3 = NF >= 3
     nf4 = NF >= 4
-    @_cpu_batch for i in eachindex(Y1)
-        @inbounds begin
+    if length(Y1) >= _MIN_FIELD_BATCH
+        @_cpu_batch for i in eachindex(Y1)
+            @inbounds begin
+                Y1[i] = X1[i]
+                Y2[i] = X2[i]
+                nf3 && (Y3[i] = X3[i])
+                nf4 && (Y4[i] = X4[i])
+            end
+        end
+    else
+        @inbounds for i in eachindex(Y1)
             Y1[i] = X1[i]
             Y2[i] = X2[i]
             nf3 && (Y3[i] = X3[i])
@@ -586,8 +597,14 @@ _closure_tag(electron_model, Te) = (electron_model === :pe || electron_model ===
 end
 
 @inline function _host_rk_update!(X1, X2, X3, X4, Y1, Y2, Y3, Y4, D1, D2, D3, D4, dt::FTF, s::Val{S}, nf::Val{NF}) where {FTF, S, NF}
-    @_cpu_batch for i in eachindex(X1)
-        @inbounds _rk_update_at!(X1, X2, X3, X4, Y1, Y2, Y3, Y4, D1, D2, D3, D4, dt, s, nf, i)
+    if length(X1) >= _MIN_FIELD_BATCH
+        @_cpu_batch for i in eachindex(X1)
+            @inbounds _rk_update_at!(X1, X2, X3, X4, Y1, Y2, Y3, Y4, D1, D2, D3, D4, dt, s, nf, i)
+        end
+    else
+        @inbounds for i in eachindex(X1)
+            _rk_update_at!(X1, X2, X3, X4, Y1, Y2, Y3, Y4, D1, D2, D3, D4, dt, s, nf, i)
+        end
     end
     return nothing
 end
@@ -597,8 +614,17 @@ function _host_ohm_1d!(
         Bx_const::FTF, floor_val::FTF, Te_val::FTF, eta_val::FTF, hb0::Val{HB0}, cl::Val{CL}
     ) where {P, FTF, HB0, CL}
     p_nodes = P
-    @_cpu_batch for ix in axes(Ex, 2)
-        @inbounds for α in 1:p_nodes
+    if length(Ex) >= _MIN_FIELD_BATCH
+        @_cpu_batch for ix in axes(Ex, 2)
+            @inbounds for α in 1:p_nodes
+                _ohm_fused_1d_at!(
+                    Ex, Ey, Ez, n, ubx, uby, ubz, By, Bz, Pe, B0, basis, fx, periodic,
+                    Bx_const, floor_val, Te_val, eta_val, hb0, cl, α, ix
+                )
+            end
+        end
+    else
+        @inbounds for ix in axes(Ex, 2), α in 1:p_nodes
             _ohm_fused_1d_at!(
                 Ex, Ey, Ez, n, ubx, uby, ubz, By, Bz, Pe, B0, basis, fx, periodic,
                 Bx_const, floor_val, Te_val, eta_val, hb0, cl, α, ix
@@ -610,8 +636,14 @@ end
 
 function _host_faraday_1d!(dBy, dBz, Ez, Ey, basis::GLLBasis{P}, fx::FTF, periodic::Bool) where {P, FTF}
     p_nodes = P
-    @_cpu_batch for ix in axes(Ez, 2)
-        @inbounds for α in 1:p_nodes
+    if length(Ez) >= _MIN_FIELD_BATCH
+        @_cpu_batch for ix in axes(Ez, 2)
+            @inbounds for α in 1:p_nodes
+                _faraday_rhs_1d_at!(dBy, dBz, Ez, Ey, basis, fx, periodic, α, ix)
+            end
+        end
+    else
+        @inbounds for ix in axes(Ez, 2), α in 1:p_nodes
             _faraday_rhs_1d_at!(dBy, dBz, Ez, Ey, basis, fx, periodic, α, ix)
         end
     end
@@ -624,11 +656,20 @@ function _host_ohm_nd!(
         floor_val::FTF, Te_val::FTF, eta_val::FTF, hb0::Val{HB0}, cl::Val{CL}, nd::Val{ND}
     ) where {P, FTF, HB0, CL, ND}
     len = length(Ex)
-    @_cpu_batch for idx in 1:len
-        @inbounds _ohm_fused_nd_at!(
-            Ex, Ey, Ez, n, ubx, uby, ubz, Bx, By, Bz, B0x, B0y, B0z, Pe,
-            basis, fac, periodic, floor_val, Te_val, eta_val, hb0, cl, nd, CartesianIndices(Ex)[idx]
-        )
+    if len >= _MIN_FIELD_BATCH
+        @_cpu_batch for idx in 1:len
+            @inbounds _ohm_fused_nd_at!(
+                Ex, Ey, Ez, n, ubx, uby, ubz, Bx, By, Bz, B0x, B0y, B0z, Pe,
+                basis, fac, periodic, floor_val, Te_val, eta_val, hb0, cl, nd, CartesianIndices(Ex)[idx]
+            )
+        end
+    else
+        @inbounds for idx in 1:len
+            _ohm_fused_nd_at!(
+                Ex, Ey, Ez, n, ubx, uby, ubz, Bx, By, Bz, B0x, B0y, B0z, Pe,
+                basis, fac, periodic, floor_val, Te_val, eta_val, hb0, cl, nd, CartesianIndices(Ex)[idx]
+            )
+        end
     end
     return nothing
 end
@@ -638,11 +679,20 @@ function _host_faraday_glm_nd!(
         ch2::FTF, damping::FTF, nd::Val{ND}
     ) where {P, FTF, ND}
     len = length(Ex)
-    @_cpu_batch for idx in 1:len
-        @inbounds _faraday_glm_rhs_nd_at!(
-            dBx, dBy, dBz, dpsi, Ex, Ey, Ez, psi, Bx, By, Bz, basis, fac, periodic,
-            ch2, damping, nd, CartesianIndices(Ex)[idx]
-        )
+    if len >= _MIN_FIELD_BATCH
+        @_cpu_batch for idx in 1:len
+            @inbounds _faraday_glm_rhs_nd_at!(
+                dBx, dBy, dBz, dpsi, Ex, Ey, Ez, psi, Bx, By, Bz, basis, fac, periodic,
+                ch2, damping, nd, CartesianIndices(Ex)[idx]
+            )
+        end
+    else
+        @inbounds for idx in 1:len
+            _faraday_glm_rhs_nd_at!(
+                dBx, dBy, dBz, dpsi, Ex, Ey, Ez, psi, Bx, By, Bz, basis, fac, periodic,
+                ch2, damping, nd, CartesianIndices(Ex)[idx]
+            )
+        end
     end
     return nothing
 end
