@@ -297,4 +297,151 @@ using LingXiaoDG
         @test all(isfinite, sim2d.fields.Bz)
         @test sim2d.n_subcycles >= 2
     end
+
+    @testset "Scale-Selective DG Upwind Field Dissipation (upwind_fields)" begin
+        # 1. Validation: out-of-range upwind_floor or negative upwind_alpha_w throws ArgumentError
+        sim1 = Simulation(
+            backend; dim = 1, Nx = 8, Nv = 2,
+            x_bounds = (0.0, 2π), v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0)),
+            FT = FT, FTF = FT, Bx = 1.0, periodic_x = true
+        )
+        @test_throws ArgumentError solve_fields_subcycled!(sim1.fields, sim1.basis, sim1.grid.dx_inv, 0.01; upwind_fields = true, upwind_floor = -0.1)
+        @test_throws ArgumentError solve_fields_subcycled!(sim1.fields, sim1.basis, sim1.grid.dx_inv, 0.01; upwind_fields = true, upwind_floor = 1.5)
+        @test_throws ArgumentError solve_fields_subcycled!(sim1.fields, sim1.basis, sim1.grid.dx_inv, 0.01; upwind_fields = true, upwind_alpha_w = -0.1)
+        @test_throws ArgumentError compute_faraday_nsub(sim1.grid, sim1.fields, sim1.basis, 0.01; upwind_fields = true, upwind_alpha_w = -0.1)
+
+        # 2. Spectral selectivity: strongly damps grid-scale Nyquist mode while preserving resolved k=1 wave
+        #    orders of magnitude better than hyper-resistivity (FLEKS Table 3)
+        Nx = 16
+        L = 2π
+        g1, _, f1, _ = create_dense_grid_1d3v(
+            backend; Nx = Nx, Nv = (1, 1, 1),
+            x_bounds = (0.0, L), v_bounds = ((-1.0, 1.0), (-1.0, 1.0), (-1.0, 1.0)),
+            FT = FT, FTF = FT, Bx = 1.0, periodic_x = true
+        )
+        f1.n .= 1.0; f1.ux .= 0.0; f1.uy .= 0.0; f1.uz .= 0.0
+        en1(f) = sum(basis.w[α] * (f.By[α, ix]^2 + f.Bz[α, ix]^2) for ix in 1:Nx, α in 1:4)
+
+        # Resolved mode k = 1
+        for ix in 1:Nx, α in 1:4
+            x = (ix - 1) * g1.dx + 0.5 * (basis.ξ[α] + 1) * g1.dx
+            f1.By[α, ix] = 0.02 * cos(x)
+            f1.Bz[α, ix] = 0.02 * sin(x)
+        end
+        E0_res = en1(f1)
+        solve_fields_subcycled!(f1, basis, g1.dx_inv, 0.25; n_sub = 100, upwind_fields = true, periodic = true)
+        gamma_res = -0.5 * log(en1(f1) / E0_res) / 0.25
+        @test gamma_res < 1.0e-5
+
+        # Grid-scale Nyquist mode (highest Legendre mode alternating across elements)
+        for ix in 1:Nx, α in 1:4
+            sgn = isodd(ix) ? 1.0 : -1.0
+            f1.By[α, ix] = 0.02 * sgn * basis.modal_hi[α]
+            f1.Bz[α, ix] = 0.02 * (-sgn) * basis.modal_hi[α]
+        end
+        E0_nyq = en1(f1)
+        solve_fields_subcycled!(f1, basis, g1.dx_inv, 0.05; n_sub = 50, upwind_fields = true, periodic = true)
+        gamma_nyq = -0.5 * log(en1(f1) / E0_nyq) / 0.05
+        @test gamma_nyq > 3.0
+        @test gamma_nyq / max(gamma_res, 1.0e-12) > 1.0e5
+
+        # 3. 2D conservation (∫ B_1 dV = const), energy dissipation, static B_0 preservation, & CPU/KA parity
+        res2 = create_dense_grid_2d3v(
+            backend; Nx = 6, Ny = 6, Nv = (1, 1, 1),
+            x_bounds = (0.0, 2π), y_bounds = (0.0, 2π),
+            v_bounds = ((-1.0, 1.0), (-1.0, 1.0), (-1.0, 1.0)),
+            periodic_x = true, periodic_y = true, ch = 0.0, cp = 1.0
+        )
+        g2, f2 = res2.grid, res2.fields
+        work2 = create_step_workspace(backend, f2, res2.pool)
+        f2.n .= 1.0; f2.ux .= 0.0; f2.uy .= 0.0; f2.uz .= 0.0
+
+        # Static non-uniform B0 with B1 = 0 must remain strictly zero (no background diffusion)
+        B0x = zeros(FT, 4, 4, 6, 6)
+        B0y = zeros(FT, 4, 4, 6, 6)
+        B0z = zeros(FT, 4, 4, 6, 6)
+        for iy in 1:6, ix in 1:6, ay in 1:4, ax in 1:4
+            x = (ix - 1) * g2.dx + 0.5 * (basis.ξ[ax] + 1) * g2.dx
+            y = (iy - 1) * g2.dy + 0.5 * (basis.ξ[ay] + 1) * g2.dy
+            B0x[ax, ay, ix, iy] = 0.5 * cos(x) * sin(y)
+            B0y[ax, ay, ix, iy] = 1.0 + 0.3 * sin(2x)
+        end
+        fill!(f2.Bx, 0.0); fill!(f2.By, 0.0); fill!(f2.Bz, 0.0); fill!(f2.psi, 0.0)
+        solve_fields_subcycled_2d!(
+            f2, basis, g2, 0.02;
+            n_sub = 10, upwind_fields = true, B0x = B0x, B0y = B0y, B0z = B0z,
+            periodic = true, work = work2
+        )
+        @test maximum(abs, f2.Bx) == 0.0
+        @test maximum(abs, f2.By) == 0.0
+        @test maximum(abs, f2.Bz) == 0.0
+
+        # Non-uniform discontinuous B1: exact integral conservation, strict energy dissipation, bitwise host == KA
+        for iy in 1:6, ix in 1:6, ay in 1:4, ax in 1:4
+            f2.Bx[ax, ay, ix, iy] = 0.1 * (isodd(iy) ? 1.0 : -1.0) * basis.modal_hi[ay] + 0.2
+            f2.By[ax, ay, ix, iy] = 0.15 * (isodd(ix) ? 1.0 : -1.0) * basis.modal_hi[ax] - 0.1
+            f2.Bz[ax, ay, ix, iy] = 0.12 * basis.modal_hi[ax] * basis.modal_hi[ay] + 0.05
+        end
+        int2(A) = sum(basis.w[ax] * basis.w[ay] * A[ax, ay, ix, iy] for iy in 1:6, ix in 1:6, ay in 1:4, ax in 1:4)
+        fluct2(f) = sum(
+            basis.w[ax] * basis.w[ay] * (
+                (f.Bx[ax, ay, ix, iy] - 0.2)^2 + (f.By[ax, ay, ix, iy] + 0.1)^2 + (f.Bz[ax, ay, ix, iy] - 0.05)^2
+            ) for iy in 1:6, ix in 1:6, ay in 1:4, ax in 1:4
+        )
+        I_bx0, I_by0, I_bz0 = int2(f2.Bx), int2(f2.By), int2(f2.Bz)
+        E2_0 = fluct2(f2)
+
+        f2_ka = deepcopy(f2)
+        solve_fields_subcycled_2d!(f2, basis, g2, 0.05; n_sub = 20, upwind_fields = true, periodic = true, work = work2)
+        @test isapprox(int2(f2.Bx), I_bx0; atol = 1.0e-12)
+        @test isapprox(int2(f2.By), I_by0; atol = 1.0e-12)
+        @test isapprox(int2(f2.Bz), I_bz0; atol = 1.0e-12)
+        @test fluct2(f2) < 0.9 * E2_0
+
+        # Host vs KernelAbstractions device kernel parity (bitwise)
+        LingXiaoDG.KernelsVlasovCPU._FORCE_KA_CPU[] = true
+        try
+            solve_fields_subcycled_2d!(f2_ka, basis, g2, 0.05; n_sub = 20, upwind_fields = true, periodic = true, work = nothing)
+        finally
+            LingXiaoDG.KernelsVlasovCPU._FORCE_KA_CPU[] = false
+        end
+        @test isapprox(f2.Bx, f2_ka.Bx; rtol = 1.0e-13, atol = 1.0e-14)
+        @test isapprox(f2.By, f2_ka.By; rtol = 1.0e-13, atol = 1.0e-14)
+        @test isapprox(f2.Bz, f2_ka.Bz; rtol = 1.0e-13, atol = 1.0e-14)
+
+        # 4. Hyperbolic O(1/Δx) subcycling advantage over O(1/Δx^4) hyper-resistivity on fine grids
+        g_fine, _, f_fine, _ = create_dense_grid_1d3v(
+            backend; Nx = 128, Nv = (1, 1, 1),
+            x_bounds = (0.0, 2π), v_bounds = ((-1.0, 1.0), (-1.0, 1.0), (-1.0, 1.0)),
+            FT = FT, FTF = FT, Bx = 1.0, periodic_x = true
+        )
+        f_fine.n .= 1.0; f_fine.By .= 1.0
+        n_hyp_fine = compute_faraday_nsub(g_fine, f_fine, basis, 0.01; eta_h = 5.0e-4)
+        n_upw_fine = compute_faraday_nsub(g_fine, f_fine, basis, 0.01; upwind_fields = true)
+        @test n_upw_fine * 10 < n_hyp_fine
+
+        # 5. End-to-end Simulation + step! with upwind_fields = true in 2D and 3D (0 B host allocs)
+        sim2 = Simulation(
+            backend; dim = 2, Nx = 4, Ny = 4, Nv = (2, 2, 2),
+            x_bounds = (0.0, 2π), y_bounds = (0.0, 2π),
+            v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0)),
+            FT = FT, FTF = FT, periodic_x = true, periodic_y = true
+        )
+        sim2.pool.f .= 0.1; sim2.fields.By .= 1.0
+        step!(sim2; dt = 1.0e-3, n_sub = :auto, upwind_fields = true)
+        step!(sim2; dt = 1.0e-3, n_sub = 4, upwind_fields = true)
+        step!(sim2; dt = 1.0e-3, n_sub = 4, upwind_fields = true)
+        @test (@allocated step!(sim2; dt = 1.0e-3, n_sub = 4, upwind_fields = true)) == 0
+        @test all(isfinite, sim2.fields.By)
+
+        sim3 = Simulation(
+            backend; dim = 3, Nx = 2, Ny = 2, Nz = 2, Nv = (2, 2, 2),
+            x_bounds = (0.0, 2π), y_bounds = (0.0, 2π), z_bounds = (0.0, 2π),
+            v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0)),
+            FT = FT, FTF = FT, periodic_x = true, periodic_y = true, periodic_z = true
+        )
+        sim3.pool.f .= 0.1; sim3.fields.By .= 1.0
+        step!(sim3; dt = 1.0e-3, n_sub = :auto, upwind_fields = true)
+        @test all(isfinite, sim3.fields.By)
+    end
 end

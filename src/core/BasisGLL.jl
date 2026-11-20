@@ -27,6 +27,7 @@ struct GLLBasis{P, FT, M <: SMatrix{P, P, FT}}
     D::M
     D_weak::M
     M_int::M
+    modal_hi::SVector{P, FT}
 end
 
 """
@@ -61,6 +62,7 @@ function gll_basis(::Val{P}, ::Type{FT} = Float64) where {P, FT <: AbstractFloat
     end
 
     M_int_f64 = _nodal_antiderivative(nodes_f64)
+    modal_hi_f64 = _legendre_mode_hi(nodes_f64, weights_f64)
 
     ξ = SVector{P, FT}(nodes_f64)
     w = SVector{P, FT}(weights_f64)
@@ -68,8 +70,9 @@ function gll_basis(::Val{P}, ::Type{FT} = Float64) where {P, FT <: AbstractFloat
     D = SMatrix{P, P, FT, P * P}(D_f64)
     D_weak = SMatrix{P, P, FT, P * P}(Dw_f64)
     M_int = SMatrix{P, P, FT, P * P}(M_int_f64)
+    modal_hi = SVector{P, FT}(modal_hi_f64)
 
-    return GLLBasis{P, FT, typeof(D)}(ξ, w, w_inv, D, D_weak, M_int)
+    return GLLBasis{P, FT, typeof(D)}(ξ, w, w_inv, D, D_weak, M_int, modal_hi)
 end
 
 """
@@ -104,6 +107,42 @@ function _nodal_antiderivative(ξ::AbstractVector{Float64})
         M[α, β] = s
     end
     return M
+end
+
+"""
+    _legendre_mode_hi(ξ, w) -> Vector{Float64}
+
+Evaluate the highest-degree Legendre polynomial ``L_{P-1}(\\xi)`` at the `P` GLL nodes and
+normalize it in the discrete GLL quadrature norm (``\\sum_\\alpha w_\\alpha q_\\alpha^2 = 1``).
+Because GLL quadrature integrates polynomials up to degree ``2P - 3`` exactly, `q` is
+discretely mass-orthogonal to every polynomial of degree ``\\le P - 2``.
+"""
+function _legendre_mode_hi(ξ::AbstractVector{Float64}, w::AbstractVector{Float64})
+    P = length(ξ)
+    p = P - 1
+    v = Vector{Float64}(undef, P)
+    for i in 1:P
+        x = ξ[i]
+        p0 = 1.0
+        p1 = x
+        if p == 0
+            v[i] = p0
+        elseif p == 1
+            v[i] = p1
+        else
+            for k in 2:p
+                pk = ((2 * k - 1) * x * p1 - (k - 1) * p0) / k
+                p0, p1 = p1, pk
+            end
+            v[i] = p1
+        end
+    end
+    nrm2 = 0.0
+    for i in 1:P
+        nrm2 += w[i] * v[i]^2
+    end
+    inv_nrm = inv(sqrt(nrm2))
+    return v .* inv_nrm
 end
 
 """

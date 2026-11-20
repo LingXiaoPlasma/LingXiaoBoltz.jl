@@ -89,14 +89,14 @@ sources_hash = "9758e7d55be4e0b83e27561512a9f84ccc0d136bc9561c44336a35e208b0bc3c
 
 [figures.fig_demo_obstacle_2d]
 params = "run_demo_flow_past_obstacle_2d(n_steps = 15, dt = 0.006, eta = 0.008, n_floor = 0.08, n_sub = 8)"
-png_sha = "8e27da93350b9c7a9325662c784139fc5488c9b5b1ec13595f53991381230660"
+png_sha = "65107bf778f4e411d3751af7433e995c205a8a457a2ac2f8b2403c137ead823a"
 sources = ["examples/demo_flow_past_obstacle_2d.jl", "docs/plotting.jl", "docs/generate_figures.jl"]
-sources_hash = "91b0597d243133d5a42b5f1df832d92339cff259e68e82a5f53e8a2441c3aff3"
+sources_hash = "4cbb23502bb8f1a53c76e6599552e7b7eebfc4702adf079f0a8e2be06101ffc4"
 
     [figures.fig_demo_obstacle_2d.source_shas]
     "docs/generate_figures.jl" = "c4c09ce370a9ae6715bfbcb344d044e3e30d3fa72b5159a665cdb3e6b134fdb8"
     "docs/plotting.jl" = "7b8e53b1d448ab59a71c72519d1bd7231ef591b80847c7b5ce036e3285cd1f8f"
-    "examples/demo_flow_past_obstacle_2d.jl" = "31572051a42699c1bdafff1ccb7328eb620df032dda24d58e7e1b6ec82f7ab77"
+    "examples/demo_flow_past_obstacle_2d.jl" = "cf13813d733c580340821c6efc372b7a0c3f908ce467e6a0ced8e1586871b57f"
 
 [figures.fig_demo_pcai]
 params = "run_demo_pcai(n_steps = 4500)"

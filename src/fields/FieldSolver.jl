@@ -8,7 +8,7 @@ using ..Workspace: StepWorkspace, validate_electron_model, inertia_workspace!,
     cgl_workspace!, refresh_adiabatic_pressure!
 using ..FieldKernels: _sbp_at, sbp_derivative_device!, ohm_device_1d!, ohm_device_nd!,
     require_host_closure, require_host_arrays, subcycle_device!, subcycle_host!, foreach_node!,
-    foreach_linear!, _Conv
+    foreach_linear!, _Conv, add_upwind_faraday_1d!, add_upwind_faraday_nd!
 using ..KernelsVlasovCPU: _use_native_cpu
 using ..NeutralBGK: electron_mobility_tensor
 
@@ -1229,10 +1229,15 @@ end
 # ==============================================================================
 
 """
-    solve_fields_subcycled!(fields, basis, dx_inv, dt_macro; n_sub=5, Te=0.0, eta=0.0, n_floor=1e-4, periodic=true, B0_arr=nothing)
+    solve_fields_subcycled!(fields, basis, dx_inv, dt_macro; n_sub=5, Te=0.0, eta=0.0, eta_h=0.0,
+                            upwind_fields=false, upwind_floor=0.1, upwind_alpha_w=0.0,
+                            n_floor=1e-4, periodic=true, B0_arr=nothing)
 
 Subcycle Faraday's and Generalized Ohm's laws over macro step `dt_macro` using SSP-RK3 with `n_sub` steps.
 Ion moments (n, u) remain frozen during the subcycling.
+When `upwind_fields = true`, applies scale-selective DG upwind dissipation (transverse Rusanov
+interface jump + element-local Legendre highest-mode damping modulated by a Persson–Peraire
+smoothness sensor with floor `upwind_floor`, whistler-decoupled by default `upwind_alpha_w = 0`).
 """
 function solve_fields_subcycled!(
         fields::HybridFields1D{FTF},
@@ -1243,6 +1248,9 @@ function solve_fields_subcycled!(
         Te::Real = 0.0,
         eta::Real = 0.0,
         eta_h::Real = 0.0,
+        upwind_fields::Bool = false,
+        upwind_floor::Real = 0.1,
+        upwind_alpha_w::Real = 0.0,
         n_floor::Real = 1.0e-4,
         periodic::Bool = true,
         B0_arr::Union{Nothing, AbstractArray{<:Real, 3}} = nothing,
@@ -1256,6 +1264,10 @@ function solve_fields_subcycled!(
         u_bulk = nothing
     ) where {FTF, F}
     (isfinite(eta_h) && eta_h >= 0) || throw(ArgumentError("eta_h must be finite and non-negative (got $eta_h)"))
+    (isfinite(upwind_floor) && 0.0 <= upwind_floor <= 1.0) ||
+        throw(ArgumentError("upwind_floor must be finite and in [0, 1] (got $upwind_floor)"))
+    (isfinite(upwind_alpha_w) && upwind_alpha_w >= 0.0) ||
+        throw(ArgumentError("upwind_alpha_w must be finite and >= 0 (got $upwind_alpha_w)"))
     nu_en >= 0 || throw(ArgumentError("nu_en must be non-negative (got $nu_en)"))
     nu_en > 0 && !(electron_mass > 0.0) && throw(
         ArgumentError(
@@ -1279,7 +1291,7 @@ function solve_fields_subcycled!(
     if electron_model === :adiabatic
         refresh_adiabatic_pressure!(fields, Te, gamma_e)
     end
-    if electron_model in (:isothermal, :pe, :adiabatic) && nu_en == 0.0 && eta_h == 0.0
+    if electron_model in (:isothermal, :pe, :adiabatic) && nu_en == 0.0 && eta_h == 0.0 && !upwind_fields
         opts = (; Te, eta, n_floor, periodic, electron_model, B0_arr, u_bulk)
         snap = (By0, By0, Bz0, By0)
         rhs = (dBy, dBy, dBz, dBy)
@@ -1320,6 +1332,15 @@ function solve_fields_subcycled!(
             )
             post_stage_callback! === nothing || post_stage_callback!(fields)
             faraday_rhs!(dBy, dBz, fields.Ez, fields.Ey, basis, dx_inv; periodic = periodic)
+            if upwind_fields
+                add_upwind_faraday_1d!(
+                    dBy, dBz, fields, basis, dx_inv;
+                    periodic = periodic, Te = Te, gamma_e = gamma_e, n_floor = n_floor,
+                    electron_model = ohm_model, B0_arr = B0_arr, u_bulk = u_bulk,
+                    phi_floor = upwind_floor, alpha_w = upwind_alpha_w,
+                    use_host = _use_native_cpu(dBy, fields.By)
+                )
+            end
             inertial && _solve_inertial_helmholtz_1d!(
                 dBy, dBz, fields, basis, dx_inv, electron_mass, n_floor; periodic = periodic
             )
@@ -1366,6 +1387,9 @@ function _solve_fields_subcycled_nd!(
         Te::Real = 0.0,
         eta::Real = 0.0,
         eta_h::Real = 0.0,
+        upwind_fields::Bool = false,
+        upwind_floor::Real = 0.1,
+        upwind_alpha_w::Real = 0.0,
         n_floor::Real = 1.0e-4,
         periodic::Bool = true,
         B0x = nothing,
@@ -1381,6 +1405,10 @@ function _solve_fields_subcycled_nd!(
         u_bulk = nothing
     ) where {ND, FTF, F}
     (isfinite(eta_h) && eta_h >= 0) || throw(ArgumentError("eta_h must be finite and non-negative (got $eta_h)"))
+    (isfinite(upwind_floor) && 0.0 <= upwind_floor <= 1.0) ||
+        throw(ArgumentError("upwind_floor must be finite and in [0, 1] (got $upwind_floor)"))
+    (isfinite(upwind_alpha_w) && upwind_alpha_w >= 0.0) ||
+        throw(ArgumentError("upwind_alpha_w must be finite and >= 0 (got $upwind_alpha_w)"))
     nu_en >= 0 || throw(ArgumentError("nu_en must be non-negative (got $nu_en)"))
     nu_en > 0 && !(electron_mass > 0.0) && throw(
         ArgumentError(
@@ -1402,7 +1430,7 @@ function _solve_fields_subcycled_nd!(
     if electron_model === :adiabatic
         refresh_adiabatic_pressure!(fields, Te, gamma_e)
     end
-    if electron_model in (:isothermal, :pe, :adiabatic) && nu_en == 0.0 && eta_h == 0.0
+    if electron_model in (:isothermal, :pe, :adiabatic) && nu_en == 0.0 && eta_h == 0.0 && !upwind_fields
         opts = (; Te, eta, n_floor, periodic, electron_model, B0x, B0y, B0z, u_bulk)
         snap = (Bx0, By0, Bz0, psi0)
         rhs = (dBx, dBy, dBz, dpsi)
@@ -1450,6 +1478,15 @@ function _solve_fields_subcycled_nd!(
             )
             post_stage_callback! === nothing || post_stage_callback!(fields)
             _faraday_glm_rhs_nd!(dBx, dBy, dBz, dpsi, fields, basis, grid, periodic, work)
+            if upwind_fields
+                add_upwind_faraday_nd!(
+                    dBx, dBy, dBz, fields, basis, grid;
+                    periodic = periodic, Te = Te, gamma_e = gamma_e, n_floor = n_floor,
+                    electron_model = electron_model, B0x = B0x, B0y = B0y, B0z = B0z,
+                    u_bulk = u_bulk, phi_floor = upwind_floor, alpha_w = upwind_alpha_w,
+                    use_host = _use_native_cpu(dBx, fields.Bx)
+                )
+            end
             if s == 1
                 @. fields.Bx = Bx0 + dt_sub * dBx
                 @. fields.By = By0 + dt_sub * dBy
@@ -1482,9 +1519,13 @@ function _solve_fields_subcycled_nd!(
 end
 
 """
-    solve_fields_subcycled_2d!(fields, basis, grid, dt_macro; n_sub=5, Te=0.0, eta=0.0, n_floor=1e-4, periodic=true)
+    solve_fields_subcycled_2d!(fields, basis, grid, dt_macro; n_sub=5, Te=0.0, eta=0.0, eta_h=0.0,
+                               upwind_fields=false, upwind_floor=0.1, upwind_alpha_w=0.0,
+                               n_floor=1e-4, periodic=true)
 
 Subcycle 2D Faraday's law + GLM and Generalized Ohm's law over macro time step `dt_macro` using SSP-RK3.
+When `upwind_fields = true`, applies scale-selective DG upwind dissipation acting strictly on dynamic
+transverse magnetic components (preserving static `B0` and longitudinal components).
 """
 solve_fields_subcycled_2d!(
     fields::HybridFields2D{FTF}, basis::GLLBasis, grid::PhaseGrid2D3V, dt_macro::Real;
@@ -1495,9 +1536,13 @@ solve_fields_subcycled_2d!(
 ) where {FTF} = _solve_fields_subcycled_nd!(fields, basis, grid, dt_macro; B0x = B0x, B0y = B0y, B0z = B0z, kwargs...)
 
 """
-    solve_fields_subcycled_3d!(fields, basis, grid, dt_macro; n_sub=5, Te=0.0, eta=0.0, n_floor=1e-4, periodic=true, B0x=nothing, B0y=nothing, B0z=nothing)
+    solve_fields_subcycled_3d!(fields, basis, grid, dt_macro; n_sub=5, Te=0.0, eta=0.0, eta_h=0.0,
+                               upwind_fields=false, upwind_floor=0.1, upwind_alpha_w=0.0,
+                               n_floor=1e-4, periodic=true, B0x=nothing, B0y=nothing, B0z=nothing)
 
 Subcycle 3D Faraday's law + GLM and Generalized Ohm's law over macro time step `dt_macro` using SSP-RK3.
+When `upwind_fields = true`, applies scale-selective DG upwind dissipation acting strictly on dynamic
+transverse magnetic components (preserving static `B0` and longitudinal components).
 """
 solve_fields_subcycled_3d!(
     fields::HybridFields3D{FTF}, basis::GLLBasis, grid::PhaseGrid3D3V, dt_macro::Real;

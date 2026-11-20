@@ -1005,14 +1005,18 @@ function step!(
         if sim.grid isa PhaseGrid1D3V
             compute_faraday_nsub(
                 sim.grid, sim.fields, sim.basis, actual_dt;
-                eta = get(kwargs, :eta, 0.0), eta_h = get(kwargs, :eta_h, 0.0), n_floor = nf,
+                eta = get(kwargs, :eta, 0.0), eta_h = get(kwargs, :eta_h, 0.0),
+                upwind_fields = get(kwargs, :upwind_fields, false),
+                upwind_alpha_w = get(kwargs, :upwind_alpha_w, 0.0), n_floor = nf,
                 electron_model = electron_model, electron_mass = electron_mass, nu_en = nu_en,
                 c_sub = c_sub, min_nsub = min_nsub, max_nsub = max_nsub
             )
         else
             compute_faraday_nsub(
                 sim.grid, sim.fields, sim.basis, actual_dt;
-                eta = get(kwargs, :eta, 0.0), eta_h = get(kwargs, :eta_h, 0.0), n_floor = nf,
+                eta = get(kwargs, :eta, 0.0), eta_h = get(kwargs, :eta_h, 0.0),
+                upwind_fields = get(kwargs, :upwind_fields, false),
+                upwind_alpha_w = get(kwargs, :upwind_alpha_w, 0.0), n_floor = nf,
                 electron_model = electron_model, electron_mass = electron_mass, nu_en = nu_en,
                 c_sub = c_sub, min_nsub = min_nsub, max_nsub = max_nsub,
                 B0x = get(kwargs, :B0x, nothing),
