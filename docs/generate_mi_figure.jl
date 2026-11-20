@@ -1,0 +1,134 @@
+# docs/generate_mi_figure.jl — generate the 3D3V M-I coupling figure for the docs.
+#
+# Uses the memory-light demo in `examples/demo_ionosphere_coupling.jl` (~12 MiB RAM)
+# and merges `fig_ionosphere_coupling` into `docs/figures.toml` via `figure_manifest.jl`.
+#
+# Run: julia --project=docs/ docs/generate_mi_figure.jl
+
+using LingXiaoDG
+using CairoMakie
+
+include(joinpath(@__DIR__, "figure_manifest.jl"))
+
+module DemoIonosphere
+    include(joinpath(@__DIR__, "..", "examples", "demo_ionosphere_coupling.jl"))
+end
+
+function plot_ionosphere_coupling(res, outpath::AbstractString)
+    coupler = res.coupler
+    nt, np = coupler.n_theta, coupler.n_phi
+    dth = coupler.theta_max / nt
+    dph = 2 * pi / np
+
+    # Build periodic polar dial grid (r_dial = sin(θ_I) / sin(θ_max) ∈ [0, 1])
+    # x_dial = cos(φ) * r_dial (Sun at -x / left, Midnight at +x / right)
+    # y_dial = sin(φ) * r_dial (Dusk at +y / top, Dawn at -y / bottom)
+    alphas = [(i - 0.5) * dth for i in 1:nt]
+    phis = vcat([(j - 1) * dph for j in 1:np], [2 * pi])
+    r_max = sin(coupler.theta_max)
+
+    X = zeros(Float64, nt, np + 1)
+    Y = zeros(Float64, nt, np + 1)
+    Jpar_plot = zeros(Float64, nt, np + 1)
+    Phi_plot = zeros(Float64, nt, np + 1)
+
+    for j in 1:(np + 1)
+        j_src = j <= np ? j : 1
+        ph = phis[j]
+        cp, sp = cos(ph), sin(ph)
+        for i in 1:nt
+            rr = sin(alphas[i]) / r_max
+            X[i, j] = rr * cp
+            Y[i, j] = rr * sp
+            Jpar_plot[i, j] = coupler.Jpar_N[i, j_src]
+            Phi_plot[i, j] = coupler.Phi_N[i, j_src]
+        end
+    end
+
+    fig = Figure(; size = (1180, 920), fontsize = 17)
+    set2 = Makie.to_colormap(:Set2_8)
+
+    # Helper for polar dial guides
+    function add_polar_guides!(ax)
+        th_ring = range(0, 2 * pi; length = 200)
+        for frac in (0.33, 0.67, 1.0)
+            lines!(ax, frac .* cos.(th_ring), frac .* sin.(th_ring);
+                   color = (:gray45, frac == 1.0 ? 0.9 : 0.45),
+                   linestyle = frac == 1.0 ? :solid : :dash, linewidth = frac == 1.0 ? 1.4 : 0.9)
+        end
+        lines!(ax, [-1.0, 1.0], [0.0, 0.0]; color = (:gray45, 0.4), linestyle = :dot, linewidth = 0.9)
+        lines!(ax, [0.0, 0.0], [-1.0, 1.0]; color = (:gray45, 0.4), linestyle = :dot, linewidth = 0.9)
+        text!(ax, -1.07, 0.0; text = "Noon\n(Sun)", align = (:right, :center), fontsize = 14, color = :gray20)
+        text!(ax, 1.07, 0.0; text = "Midnight", align = (:left, :center), fontsize = 14, color = :gray20)
+        text!(ax, 0.0, 1.06; text = "Dusk (+y)", align = (:center, :bottom), fontsize = 14, color = :gray20)
+        text!(ax, 0.0, -1.06; text = "Dawn (-y)", align = (:center, :top), fontsize = 14, color = :gray20)
+        xlims!(ax, -1.58, 1.58)
+        ylims!(ax, -1.28, 1.28)
+        hidedecorations!(ax)
+        hidespines!(ax)
+    end
+
+    # (a) Northern Polar Dial: Mapped Field-Aligned Current J_∥,I
+    ax1 = Axis(fig[1, 1]; title = L"(a) Northern Ionosphere FAC $J_{\parallel,I}$ (Solar EUV)", aspect = DataAspect())
+    jlim = max(maximum(abs, Jpar_plot), 1.0e-6)
+    hm1 = surface!(ax1, X, Y, zeros(size(X)); color = Jpar_plot, colormap = Reverse(:RdBu),
+                   colorrange = (-jlim, jlim), shading = NoShading)
+    add_polar_guides!(ax1)
+    Colorbar(fig[1, 2], hm1; label = L"$J_{\parallel,I}$ (downward $> 0$)")
+
+    # (b) Northern Polar Dial: Ionospheric Potential Φ
+    ax2 = Axis(fig[1, 3]; title = L"(b) Northern Ionosphere Potential $\Phi$ (Convection)", aspect = DataAspect())
+    plim = max(maximum(abs, Phi_plot), 1.0e-6)
+    hm2 = surface!(ax2, X, Y, zeros(size(X)); color = Phi_plot, colormap = Reverse(:RdBu),
+                   colorrange = (-plim, plim), shading = NoShading)
+    add_polar_guides!(ax2)
+    Colorbar(fig[1, 4], hm2; label = L"$\Phi$ (normalized)")
+
+    # (c) Conductance Sweep: 1 / Σ_P scaling of CPCP and max|E_IB|
+    ax3 = Axis(fig[2, 1:2];
+        title = L"(c) Conductance Scaling: CPCP & $\max|E_{\mathrm{IB}}|$ vs. $\Sigma_P$",
+        xlabel = L"Pedersen Conductance $\Sigma_P$",
+        ylabel = "Amplitude (normalized)",
+        xscale = log10, yscale = log10
+    )
+    sigmas = [2.0, 10.0, 50.0]
+    cpcp_sweep = [res.sweep[i].cpcp_north for i in 1:3]
+    e_sweep = [res.sweep[i].max_E_ib for i in 1:3]
+    ref_line = cpcp_sweep[1] .* (sigmas[1] ./ sigmas)
+
+    scatterlines!(ax3, sigmas, cpcp_sweep; color = set2[1], linewidth = 2.4, markersize = 10, label = "CPCP (North)")
+    scatterlines!(ax3, sigmas, e_sweep; color = set2[2], linewidth = 2.4, markersize = 10, marker = :rect, label = L"$\max|E_{\mathrm{IB}}|$")
+    lines!(ax3, sigmas, ref_line; color = :black, linestyle = :dash, linewidth = 1.4, label = L"$\propto \Sigma_P^{-1}$ reference")
+    axislegend(ax3; position = :rt, framevisible = true, backgroundcolor = (:white, 0.78))
+
+    # (d) Coupled 3D3V Time Evolution
+    ax4 = Axis(fig[2, 3:4];
+        title = "(d) Coupled 3D3V Evolution (Solar EUV + Corotation)",
+        xlabel = L"Time $t$ ($\Omega_{ci}^{-1}$)",
+        ylabel = "Cross-Polar-Cap Potential (CPCP)"
+    )
+    n_steps = length(res.cpcp_history)
+    dt = res.sim.t / max(1, n_steps)
+    ts = [s * dt for s in 1:n_steps]
+    scatterlines!(ax4, ts, res.cpcp_history; color = set2[3], linewidth = 2.4, markersize = 9, label = "CPCP (North)")
+    axislegend(ax4; position = :rt, framevisible = true, backgroundcolor = (:white, 0.78))
+
+    mkpath(dirname(outpath))
+    save(outpath, fig; px_per_unit = 2)
+    return outpath
+end
+
+mkpath(FIGURES_DIR)
+out = joinpath(FIGURES_DIR, "fig_ionosphere_coupling.png")
+res = DemoIonosphere.run_demo_ionosphere_coupling(; n_steps = 6, dt = 0.005, verbose = true)
+plot_ionosphere_coupling(res, out)
+
+figures = Dict{String, Any}()
+record_figure!(
+    figures,
+    "fig_ionosphere_coupling",
+    ["examples/demo_ionosphere_coupling.jl", "docs/generate_mi_figure.jl"],
+    "run_demo_ionosphere_coupling(n_steps = 6, dt = 0.005)"
+)
+write_manifest!(figures; generated_by = "docs/generate_mi_figure.jl")
+println("✓ Saved ", relpath(out, REPO_ROOT))
