@@ -194,4 +194,107 @@ using LingXiaoDG
         @test maximum(abs, dBz .- exact_dBz) < 5.0e-3
         @test maximum(abs, dpsi .- exact_dpsi) < 5.0e-3
     end
+
+    @testset "Hyper-resistivity (eta_h): Analytical k^4 Decay, Energy Dissipation & step! Wiring" begin
+        # 1. Validation: negative or non-finite eta_h throws ArgumentError
+        sim1d = Simulation(
+            backend; dim = 1, Nx = 8, Nv = 2,
+            x_bounds = (0.0, 2π), v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0)),
+            FT = FT, FTF = FT, Bx = 0.0, periodic_x = true
+        )
+        @test_throws ArgumentError compute_ohm_electric_field!(sim1d.fields, sim1d.basis, sim1d.grid.dx_inv; eta_h = -1.0e-4)
+        @test_throws ArgumentError compute_ohm_electric_field!(sim1d.fields, sim1d.basis, sim1d.grid.dx_inv; eta_h = NaN)
+        @test_throws ArgumentError solve_fields_subcycled!(sim1d.fields, sim1d.basis, sim1d.grid.dx_inv, 0.01; eta_h = -1.0e-4)
+        @test_throws ArgumentError compute_faraday_nsub(sim1d.grid, sim1d.fields, sim1d.basis, 0.01; eta_h = -1.0e-4)
+
+        # 2. 1D analytical decay: ∂_t By = -eta_h ∂_x^4 By => |By(t)| / |By(0)| = exp(-eta_h k^4 t)
+        #    (n = 0 so Hall/motional terms vanish identically; tests exact sign & k^4 scaling)
+        Nx = 16
+        L = 2π
+        grid1, _, f1, _ = create_dense_grid_1d3v(
+            backend; Nx = Nx, Nv = (1, 1, 1),
+            x_bounds = (0.0, L), v_bounds = ((-1.0, 1.0), (-1.0, 1.0), (-1.0, 1.0)),
+            FT = FT, FTF = FT, Bx = 0.0, periodic_x = true
+        )
+        x1 = [grid1.xmin + (ix - 1) * grid1.dx + 0.5 * (basis.ξ[α] + 1) * grid1.dx for α in 1:4, ix in 1:Nx]
+        eta_h_1d = 2.0e-3
+        T_end = 0.05
+        for k in (1, 2)
+            fill!(f1.n, 0.0); fill!(f1.ux, 0.0); fill!(f1.uy, 0.0); fill!(f1.uz, 0.0)
+            @. f1.By = sin(k * x1 + 0.2)
+            @. f1.Bz = 0.7 * cos(k * x1 - 0.3)
+            init_By = copy(f1.By)
+            init_Bz = copy(f1.Bz)
+            solve_fields_subcycled!(
+                f1, basis, grid1.dx_inv, T_end;
+                n_sub = 40, eta = 0.0, eta_h = eta_h_1d, periodic = true
+            )
+            expected_factor = exp(-eta_h_1d * (k^4) * T_end)
+            @test maximum(abs, f1.By .- expected_factor .* init_By) < 5.0e-4
+            @test maximum(abs, f1.Bz .- expected_factor .* init_Bz) < 5.0e-4
+        end
+
+        # 3. 2D analytical oblique decay: ∂_t Bz = -eta_h (∂_x^2 + ∂_y^2)^2 Bz
+        #    with k = (kx, ky) = (1, 2) => γ = eta_h * (1^2 + 2^2)^2 = 25 * eta_h
+        #    (catches missing x or y Laplacian term, wrong sign, or swapped axes)
+        res2 = create_dense_grid_2d3v(
+            backend; Nx = 12, Ny = 12, Nv = (1, 1, 1),
+            x_bounds = (0.0, 2π), y_bounds = (0.0, 2π),
+            v_bounds = ((-1.0, 1.0), (-1.0, 1.0), (-1.0, 1.0)),
+            periodic_x = true, periodic_y = true, ch = 0.0, cp = 1.0
+        )
+        g2, f2 = res2.grid, res2.fields
+        work2 = create_step_workspace(backend, f2, res2.pool)
+        fill!(f2.n, 0.0); fill!(f2.ux, 0.0); fill!(f2.uy, 0.0); fill!(f2.uz, 0.0)
+        fill!(f2.Bx, 0.0); fill!(f2.By, 0.0); fill!(f2.psi, 0.0)
+        kx, ky = 1.0, 2.0
+        for iy in 1:12, ix in 1:12, ay in 1:4, ax in 1:4
+            x = (ix - 1) * g2.dx + 0.5 * (basis.ξ[ax] + 1) * g2.dx
+            y = (iy - 1) * g2.dy + 0.5 * (basis.ξ[ay] + 1) * g2.dy
+            f2.Bz[ax, ay, ix, iy] = sin(kx * x + ky * y + 0.15)
+        end
+        init_Bz2 = copy(f2.Bz)
+        eta_h_2d = 5.0e-4
+        solve_fields_subcycled_2d!(
+            f2, basis, g2, 0.04;
+            n_sub = 40, eta = 0.0, eta_h = eta_h_2d, periodic = true, work = work2
+        )
+        expected_2d = exp(-eta_h_2d * (kx^2 + ky^2)^2 * 0.04)
+        @test maximum(abs, f2.Bz .- expected_2d .* init_Bz2) < 5.0e-3
+
+        # Workspace vs allocating path bitwise agreement
+        f2_alloc = deepcopy(res2.fields)
+        f2_alloc.Bz .= init_Bz2
+        solve_fields_subcycled_2d!(
+            f2_alloc, basis, g2, 0.04;
+            n_sub = 40, eta = 0.0, eta_h = eta_h_2d, periodic = true, work = nothing
+        )
+        @test f2.Bz == f2_alloc.Bz
+        @test f2.Ex == f2_alloc.Ex
+        @test f2.Ey == f2_alloc.Ey
+
+        # 4. Auto subcycling accounts for eta_h * k_max^4 and step! wires eta_h end-to-end
+        sim2d = Simulation(
+            backend; dim = 2, Nx = 6, Ny = 6, Nv = (2, 2, 2),
+            x_bounds = (0.0, 2π), y_bounds = (0.0, 2π),
+            v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0)),
+            FT = FT, FTF = FT, periodic_x = true, periodic_y = true
+        )
+        sim2d.fields.n .= 1.0
+        sim2d.fields.By .= 1.0
+        n_no_h = compute_faraday_nsub(sim2d.grid, sim2d.fields, sim2d.basis, 0.01; eta_h = 0.0)
+        n_with_h = compute_faraday_nsub(sim2d.grid, sim2d.fields, sim2d.basis, 0.01; eta_h = 1.0e-2)
+        @test n_with_h > n_no_h
+
+        # End-to-end step! with eta_h > 0 and n_sub = :auto
+        sim2d.pool.f .= 0.1
+        for iy in 1:6, ix in 1:6, ay in 1:4, ax in 1:4
+            x = (ix - 1) * sim2d.grid.dx + 0.5 * (basis.ξ[ax] + 1) * sim2d.grid.dx
+            y = (iy - 1) * sim2d.grid.dy + 0.5 * (basis.ξ[ay] + 1) * sim2d.grid.dy
+            sim2d.fields.Bz[ax, ay, ix, iy] = 0.2 * sin(2x - y)
+        end
+        step!(sim2d; dt = 0.002, n_sub = :auto, eta_h = 5.0e-4)
+        @test all(isfinite, sim2d.fields.Bz)
+        @test sim2d.n_subcycles >= 2
+    end
 end

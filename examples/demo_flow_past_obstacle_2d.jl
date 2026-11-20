@@ -57,7 +57,7 @@ function setup_flow_past_obstacle_2d(;
         center = (xc, yc, 0.0),
         radius = radius,
         particle_bc = :absorbing,
-        field_bc = :dielectric,
+        field_bc = :insulating,
         FT = FT
     )
 
@@ -171,7 +171,7 @@ function setup_flow_past_obstacle_2d(;
 end
 
 """
-    run_demo_flow_past_obstacle_2d(; n_steps=15, dt=0.006, eta=0.008, n_floor=0.08, n_sub=8, kwargs...)
+    run_demo_flow_past_obstacle_2d(; n_steps=15, dt=0.006, eta=0.008, eta_h=5e-4, n_floor=0.08, n_sub=8, kwargs...)
 
 Execute the 2D lunar wake and wave formation demonstration and extract field maps.
 """
@@ -179,6 +179,7 @@ function run_demo_flow_past_obstacle_2d(;
         n_steps::Integer = example_steps(15),
         dt::Real = 0.006,
         eta::Real = 0.008,
+        eta_h::Real = 5.0e-4,
         n_floor::Real = 0.08,
         n_sub::Integer = 8,
         kwargs...
@@ -197,6 +198,7 @@ function run_demo_flow_past_obstacle_2d(;
             periodic = false,
             n_sub = n_sub,
             eta = eta,
+            eta_h = eta_h,
             n_floor = n_floor
         )
     end

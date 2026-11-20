@@ -464,11 +464,91 @@ end
 # Generalized Ohm's Law (1D / 2D / 3D)
 # ==============================================================================
 
+function _add_hyperresistivity_1d!(
+        Ey::AbstractMatrix{FTF},
+        Ez::AbstractMatrix{FTF},
+        dBy_dx::AbstractMatrix{FTF},
+        dBz_dx::AbstractMatrix{FTF},
+        basis::GLLBasis,
+        dx_inv::Real,
+        eta_h::Real;
+        periodic::Bool = true,
+        work::Union{Nothing, StepWorkspace} = nothing
+    ) where {FTF}
+    eta_h_val = FTF(eta_h)
+    tmp = work === nothing ? similar(dBy_dx) : work.d_extra[1]
+    lap = work === nothing ? similar(dBy_dx) : work.d_extra[2]
+
+    # Jy = -dBz_dx => E_hyper,y = -eta_h * ∂²Jy/∂x² = +eta_h * ∂²(dBz_dx)/∂x²
+    spatial_derivative_gll!(tmp, dBz_dx, basis, dx_inv; periodic = periodic)
+    spatial_derivative_gll!(lap, tmp, basis, dx_inv; periodic = periodic)
+    @. Ey += eta_h_val * lap
+
+    # Jz = dBy_dx => E_hyper,z = -eta_h * ∂²Jz/∂x² = -eta_h * ∂²(dBy_dx)/∂x²
+    spatial_derivative_gll!(tmp, dBy_dx, basis, dx_inv; periodic = periodic)
+    spatial_derivative_gll!(lap, tmp, basis, dx_inv; periodic = periodic)
+    @. Ez -= eta_h_val * lap
+    return nothing
+end
+
+function _add_hyperresistivity_nd!(
+        fields::HybridFields{ND, FTF},
+        dBz_dy, dBy_dz, dBx_dz, dBz_dx, dBy_dx, dBx_dy,
+        basis::GLLBasis,
+        invs,
+        eta_h::Real,
+        periodic::Bool,
+        nd::Val{ND},
+        work::Union{Nothing, StepWorkspace}
+    ) where {ND, FTF}
+    eta_h_val = FTF(eta_h)
+    if work === nothing
+        Jx = similar(fields.Ex)
+        Jy = similar(fields.Ey)
+        Jz = similar(fields.Ez)
+        tmp = similar(fields.Ex)
+        lap = similar(fields.Ex)
+    else
+        Jx = work.d_extra[7]
+        Jy = work.d_extra[8]
+        Jz = work.d_extra[9]
+        tmp = work.d_extra[10]
+        lap = work.d_extra[11]
+    end
+
+    if ND == 3
+        @. Jx = dBz_dy - dBy_dz
+        @. Jy = dBx_dz - dBz_dx
+    else
+        copyto!(Jx, dBz_dy)
+        @. Jy = -dBz_dx
+    end
+    @. Jz = dBy_dx - dBx_dy
+
+    for (Ec, Jc) in ((fields.Ex, Jx), (fields.Ey, Jy), (fields.Ez, Jz))
+        _spatial_derivative_gll_nd!(tmp, Jc, basis, invs[1], periodic, nd, Val(1))
+        _spatial_derivative_gll_nd!(lap, tmp, basis, invs[1], periodic, nd, Val(1))
+        @. Ec -= eta_h_val * lap
+
+        _spatial_derivative_gll_nd!(tmp, Jc, basis, invs[2], periodic, nd, Val(2))
+        _spatial_derivative_gll_nd!(lap, tmp, basis, invs[2], periodic, nd, Val(2))
+        @. Ec -= eta_h_val * lap
+
+        if ND == 3
+            _spatial_derivative_gll_nd!(tmp, Jc, basis, invs[3], periodic, nd, Val(3))
+            _spatial_derivative_gll_nd!(lap, tmp, basis, invs[3], periodic, nd, Val(3))
+            @. Ec -= eta_h_val * lap
+        end
+    end
+    return nothing
+end
+
 """
-    compute_ohm_electric_field!(fields, basis, dx_inv; Te=0.0, eta=0.0, n_floor=1e-4, periodic=true)
+    compute_ohm_electric_field!(fields, basis, dx_inv; Te=0.0, eta=0.0, eta_h=0.0, n_floor=1e-4, periodic=true)
 
 Compute electric field E = (Ex, Ey, Ez) from Generalized Ohm's Law:
-E = -u_i × B + (J × B) / n - ∇Pe / n + η J
+`E = -u_i × B + (J × B) / n - ∇Pe / n + η J - η_H ∇²J`
+where `η_H >= 0` is optional hyper-resistivity damping grid-scale whistlers as `-η_H ∇⁴B`.
 
 `electron_model` selects the electron pressure closure:
 - `:isothermal` (default) uses `Pe = n Te`, i.e. `-Te ∇n / n`;
@@ -485,6 +565,7 @@ function compute_ohm_electric_field!(
         dx_inv::Real;
         Te::Real = 0.0,
         eta::Real = 0.0,
+        eta_h::Real = 0.0,
         n_floor::Real = 1.0e-4,
         periodic::Bool = true,
         B0_arr::Union{Nothing, AbstractArray{<:Real, 3}} = nothing,
@@ -499,6 +580,9 @@ function compute_ohm_electric_field!(
         u_bulk = nothing
     ) where {FTF}
     validate_electron_model(electron_model)
+    (isfinite(eta_h) && eta_h >= 0) || throw(
+        ArgumentError("eta_h must be finite and non-negative (got $eta_h)")
+    )
     (isfinite(electron_mass) && electron_mass >= 0) || throw(
         ArgumentError("electron_mass must be finite and non-negative (got $electron_mass)")
     )
@@ -568,6 +652,10 @@ function compute_ohm_electric_field!(
         ohm_device_1d!(
             fields, (ubx, uby, ubz), dBy_dx, dBz_dx, dn_dx, B0_arr,
             floor_val, Te_val, eta_val, electron_model === :pe || electron_model === :adiabatic
+        )
+        eta_h > 0.0 && _add_hyperresistivity_1d!(
+            fields.Ey, fields.Ez, dBy_dx, dBz_dx, basis, dx_inv, eta_h;
+            periodic = periodic, work = work
         )
         return nothing
     end
@@ -651,6 +739,12 @@ function compute_ohm_electric_field!(
             end
         end
     end
+    if eta_h > 0.0
+        _add_hyperresistivity_1d!(
+            fields.Ey, fields.Ez, dBy_dx, dBz_dx, basis, dx_inv, eta_h;
+            periodic = periodic, work = work
+        )
+    end
     return nothing
 end
 
@@ -661,6 +755,7 @@ function _compute_ohm_nd!(
         nd::Val{ND};
         Te::Real = 0.0,
         eta::Real = 0.0,
+        eta_h::Real = 0.0,
         n_floor::Real = 1.0e-4,
         periodic::Bool = true,
         B0x = nothing,
@@ -677,6 +772,9 @@ function _compute_ohm_nd!(
         u_bulk = nothing
     ) where {ND, FTF}
     validate_electron_model(electron_model)
+    (isfinite(eta_h) && eta_h >= 0) || throw(
+        ArgumentError("eta_h must be finite and non-negative (got $eta_h)")
+    )
     (isfinite(electron_mass) && electron_mass >= 0) || throw(
         ArgumentError("electron_mass must be finite and non-negative (got $electron_mass)")
     )
@@ -786,6 +884,10 @@ function _compute_ohm_nd!(
             (dBz_dy, dBy_dz, dBx_dz, dBz_dx, dBy_dx, dBx_dy), (dn_dx, dn_dy, dn_dz),
             floor_val, Te_val, eta_val, electron_model === :pe || electron_model === :adiabatic, nd
         )
+        eta_h > 0.0 && _add_hyperresistivity_nd!(
+            fields, dBz_dy, dBy_dz, dBx_dz, dBz_dx, dBy_dx, dBx_dy,
+            basis, invs, eta_h, periodic, nd, work
+        )
         return nothing
     end
 
@@ -881,17 +983,25 @@ function _compute_ohm_nd!(
             end
         end
     end
+    if eta_h > 0.0
+        _add_hyperresistivity_nd!(
+            fields, dBz_dy, dBy_dz, dBx_dz, dBz_dx, dBy_dx, dBx_dy,
+            basis, invs, eta_h, periodic, nd, work
+        )
+    end
     return nothing
 end
 
 """
     compute_ohm_electric_field_2d!(fields, basis, dx_inv, dy_inv; Te=0.0, gamma_e=5/3,
-                                   eta=0.0, n_floor=1e-4, periodic=true, electron_model=:isothermal,
-                                   electron_mass=0.0, nu_en=0.0, un=(0,0,0), work=nothing)
+                                   eta=0.0, eta_h=0.0, n_floor=1e-4, periodic=true,
+                                   electron_model=:isothermal, electron_mass=0.0, nu_en=0.0,
+                                   un=(0,0,0), work=nothing)
 
 Compute 2D Generalized Ohm's Law:
-`E = - u_i × B + (J × B) / n - ∇P_e / n + η J - α_e (u_e - u_n)`
-with 2D curl `J = (∂Bz/∂y, -∂Bz/∂x, ∂By/∂x - ∂Bx/∂y)`, `α_e = m_e ν_en`, and smooth vacuum
+`E = - u_i × B + (J × B) / n - ∇P_e / n + η J - η_H ∇²J - α_e (u_e - u_n)`
+with 2D curl `J = (∂Bz/∂y, -∂Bz/∂x, ∂By/∂x - ∂Bx/∂y)`, `α_e = m_e ν_en`, optional
+hyper-resistivity `η_H >= 0` (damping grid-scale whistlers as `-η_H ∇⁴B`), and smooth vacuum
 regularization `w_hall = n / (n^2 + n_floor)` on Hall, pressure, and drag terms.
 """
 compute_ohm_electric_field_2d!(
@@ -900,14 +1010,15 @@ compute_ohm_electric_field_2d!(
 
 """
     compute_ohm_electric_field_3d!(fields, basis, dx_inv, dy_inv, dz_inv; Te=0.0, gamma_e=5/3,
-                                   eta=0.0, n_floor=1e-4, periodic=true, B0x=nothing, B0y=nothing,
-                                   B0z=nothing, electron_model=:isothermal, electron_mass=0.0,
-                                   nu_en=0.0, un=(0,0,0), work=nothing)
+                                   eta=0.0, eta_h=0.0, n_floor=1e-4, periodic=true, B0x=nothing,
+                                   B0y=nothing, B0z=nothing, electron_model=:isothermal,
+                                   electron_mass=0.0, nu_en=0.0, un=(0,0,0), work=nothing)
 
 Compute 3D Generalized Ohm's Law:
-`E = - u_i × B_tot + (J × B_tot) / n - ∇P_e / n + η J - α_e (u_e - u_n)`
-with 3D curl `J = (∂Bz/∂y - ∂By/∂z, ∂Bx/∂z - ∂Bz/∂x, ∂By/∂x - ∂Bx/∂y)`, `α_e = m_e ν_en`, and
-smooth vacuum regularization `w_hall = n / (n^2 + n_floor)` on Hall, pressure, and drag terms.
+`E = - u_i × B_tot + (J × B_tot) / n - ∇P_e / n + η J - η_H ∇²J - α_e (u_e - u_n)`
+with 3D curl `J = (∂Bz/∂y - ∂By/∂z, ∂Bx/∂z - ∂Bz/∂x, ∂By/∂x - ∂Bx/∂y)`, `α_e = m_e ν_en`,
+optional hyper-resistivity `η_H >= 0`, and smooth vacuum regularization
+`w_hall = n / (n^2 + n_floor)` on Hall, pressure, and drag terms.
 """
 compute_ohm_electric_field_3d!(
     fields::HybridFields3D{FTF}, basis::GLLBasis, dx_inv::Real, dy_inv::Real, dz_inv::Real; kwargs...
@@ -1131,6 +1242,7 @@ function solve_fields_subcycled!(
         n_sub::Int = 5,
         Te::Real = 0.0,
         eta::Real = 0.0,
+        eta_h::Real = 0.0,
         n_floor::Real = 1.0e-4,
         periodic::Bool = true,
         B0_arr::Union{Nothing, AbstractArray{<:Real, 3}} = nothing,
@@ -1143,6 +1255,7 @@ function solve_fields_subcycled!(
         work::Union{Nothing, StepWorkspace} = nothing,
         u_bulk = nothing
     ) where {FTF, F}
+    (isfinite(eta_h) && eta_h >= 0) || throw(ArgumentError("eta_h must be finite and non-negative (got $eta_h)"))
     nu_en >= 0 || throw(ArgumentError("nu_en must be non-negative (got $nu_en)"))
     nu_en > 0 && !(electron_mass > 0.0) && throw(
         ArgumentError(
@@ -1166,7 +1279,7 @@ function solve_fields_subcycled!(
     if electron_model === :adiabatic
         refresh_adiabatic_pressure!(fields, Te, gamma_e)
     end
-    if electron_model in (:isothermal, :pe, :adiabatic) && nu_en == 0.0
+    if electron_model in (:isothermal, :pe, :adiabatic) && nu_en == 0.0 && eta_h == 0.0
         opts = (; Te, eta, n_floor, periodic, electron_model, B0_arr, u_bulk)
         snap = (By0, By0, Bz0, By0)
         rhs = (dBy, dBy, dBz, dBy)
@@ -1200,7 +1313,7 @@ function solve_fields_subcycled!(
         for s in 1:3
             compute_ohm_electric_field!(
                 fields, basis, dx_inv;
-                Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, B0_arr = B0_arr,
+                Te = Te, eta = eta, eta_h = eta_h, n_floor = n_floor, periodic = periodic, B0_arr = B0_arr,
                 work = work, electron_model = ohm_model, gamma_e = gamma_e,
                 electron_mass = electron_mass, nu_en = nu_en, un = un,
                 dt_sub = dt_sub, J_prev = J_prev, u_bulk = u_bulk
@@ -1226,7 +1339,7 @@ function solve_fields_subcycled!(
 
     compute_ohm_electric_field!(
         fields, basis, dx_inv;
-        Te = Te, eta = eta, n_floor = n_floor, periodic = periodic, B0_arr = B0_arr,
+        Te = Te, eta = eta, eta_h = eta_h, n_floor = n_floor, periodic = periodic, B0_arr = B0_arr,
         work = work, electron_model = ohm_model, gamma_e = gamma_e,
         electron_mass = electron_mass, nu_en = nu_en, un = un,
         dt_sub = dt_sub, J_prev = J_prev, u_bulk = u_bulk
@@ -1252,6 +1365,7 @@ function _solve_fields_subcycled_nd!(
         n_sub::Int = 5,
         Te::Real = 0.0,
         eta::Real = 0.0,
+        eta_h::Real = 0.0,
         n_floor::Real = 1.0e-4,
         periodic::Bool = true,
         B0x = nothing,
@@ -1266,6 +1380,7 @@ function _solve_fields_subcycled_nd!(
         work::Union{Nothing, StepWorkspace} = nothing,
         u_bulk = nothing
     ) where {ND, FTF, F}
+    (isfinite(eta_h) && eta_h >= 0) || throw(ArgumentError("eta_h must be finite and non-negative (got $eta_h)"))
     nu_en >= 0 || throw(ArgumentError("nu_en must be non-negative (got $nu_en)"))
     nu_en > 0 && !(electron_mass > 0.0) && throw(
         ArgumentError(
@@ -1287,7 +1402,7 @@ function _solve_fields_subcycled_nd!(
     if electron_model === :adiabatic
         refresh_adiabatic_pressure!(fields, Te, gamma_e)
     end
-    if electron_model in (:isothermal, :pe, :adiabatic) && nu_en == 0.0
+    if electron_model in (:isothermal, :pe, :adiabatic) && nu_en == 0.0 && eta_h == 0.0
         opts = (; Te, eta, n_floor, periodic, electron_model, B0x, B0y, B0z, u_bulk)
         snap = (Bx0, By0, Bz0, psi0)
         rhs = (dBx, dBy, dBz, dpsi)
@@ -1328,7 +1443,7 @@ function _solve_fields_subcycled_nd!(
         for s in 1:3
             _compute_ohm_nd!(
                 fields, basis, invs, Val(ND);
-                Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
+                Te = Te, eta = eta, eta_h = eta_h, n_floor = n_floor, periodic = periodic,
                 B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model,
                 gamma_e = gamma_e, electron_mass = electron_mass, nu_en = nu_en, un = un,
                 dt_sub = dt_sub, J_prev = J_prev, u_bulk = u_bulk
@@ -1357,7 +1472,7 @@ function _solve_fields_subcycled_nd!(
 
     _compute_ohm_nd!(
         fields, basis, invs, Val(ND);
-        Te = Te, eta = eta, n_floor = n_floor, periodic = periodic,
+        Te = Te, eta = eta, eta_h = eta_h, n_floor = n_floor, periodic = periodic,
         B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model,
         gamma_e = gamma_e, electron_mass = electron_mass, nu_en = nu_en, un = un,
         dt_sub = dt_sub, J_prev = J_prev, u_bulk = u_bulk

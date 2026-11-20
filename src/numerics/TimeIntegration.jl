@@ -313,12 +313,13 @@ end
 function _faraday_nsub_from_rates(
         nd::Int, dt::Real, bmag_max::Float64, u_max::Float64, n_min_raw::Float64, n_max_raw::Float64,
         k1::Float64, k2::Float64, ch_eff::Float64;
-        eta::Real = 0.0, n_floor::Real = 1.0e-4,
+        eta::Real = 0.0, eta_h::Real = 0.0, n_floor::Real = 1.0e-4,
         electron_model::Symbol = :isothermal, electron_mass::Real = 0.0, nu_en::Real = 0.0,
         c_sub::Real = 0.6, min_nsub::Integer = 2, max_nsub::Integer = 100_000
     )
     (isfinite(dt) && dt >= 0.0) || throw(ArgumentError("dt must be finite and >= 0 (got $dt)"))
     (isfinite(eta) && eta >= 0.0) || throw(ArgumentError("eta must be finite and >= 0 (got $eta)"))
+    (isfinite(eta_h) && eta_h >= 0.0) || throw(ArgumentError("eta_h must be finite and >= 0 (got $eta_h)"))
     (isfinite(n_floor) && n_floor > 0.0) || throw(ArgumentError("n_floor must be finite and > 0 (got $n_floor)"))
     (isfinite(electron_mass) && electron_mass >= 0.0) ||
         throw(ArgumentError("electron_mass must be finite and >= 0 (got $electron_mass)"))
@@ -351,7 +352,7 @@ function _faraday_nsub_from_rates(
         (1.0 + (Float64(electron_mass) * inv_n_hall) * k2) : 1.0
 
     eta_eff = Float64(eta) + Float64(electron_mass) * Float64(nu_en) * inv_n_hall
-    omega_B = (bmag_max * inv_n_hall) * (k2 / denom_iner) + eta_eff * k2 + (u_max + ch_eff) * k1
+    omega_B = (bmag_max * inv_n_hall) * (k2 / denom_iner) + eta_eff * k2 + Float64(eta_h) * k2 * k2 + (u_max + ch_eff) * k1
     isfinite(omega_B) || throw(DomainError(omega_B, "compute_faraday_nsub: non-finite Faraday stiffness rate"))
 
     dt_f = Float64(dt)
@@ -373,16 +374,17 @@ function _faraday_nsub_from_rates(
 end
 
 """
-    compute_faraday_nsub(grid, fields, basis, dt; eta=0.0, n_floor=1e-4, electron_model=:isothermal,
-                         electron_mass=0.0, nu_en=0.0, c_sub=0.6, min_nsub=2, max_nsub=100_000, ...)
+    compute_faraday_nsub(grid, fields, basis, dt; eta=0.0, eta_h=0.0, n_floor=1e-4,
+                         electron_model=:isothermal, electron_mass=0.0, nu_en=0.0,
+                         c_sub=0.6, min_nsub=2, max_nsub=100_000, ...)
 
 Compute an even SSP-RK3 Faraday subcycle count `n_sub` over macro step `dt` that satisfies the
-Hall-whistler, resistive/Pedersen-diffusion, motional-advection, and Dedner-GLM CFL limits on
-`GLLBasis{P}`:
+Hall-whistler, resistive/Pedersen-diffusion, hyper-resistive (`η_H k_max^4`), motional-advection,
+and Dedner-GLM CFL limits on `GLLBasis{P}`:
 
 ```math
 \\omega_B = |\\mathbf{B}|_{\\max}\\,w_{\\mathrm{Hall},\\max}\\,\\frac{k_{\\max}^2}{D_{\\mathrm{iner}}}
-+ (\\eta + m_e \\nu_{en} w_{\\mathrm{Hall},\\max})\\,k_{\\max}^2 + (|\\mathbf{u}|_{\\max} + c_h)\\,\\sum_d k_{\\max,d},
++ (\\eta + m_e \\nu_{en} w_{\\mathrm{Hall},\\max})\\,k_{\\max}^2 + \\eta_H\\,k_{\\max}^4 + (|\\mathbf{u}|_{\\max} + c_h)\\,\\sum_d k_{\\max,d},
 ```
 
 where `w_Hall,max = 1 / max(n_min, n_floor)` in 1D (`n / (n^2 + n_floor)` maximized over `[n_min, n_max]`
@@ -588,6 +590,7 @@ function ssp_rk3_hybrid_step!(
         un::NTuple{3, Real} = (0.0, 0.0, 0.0),
         collisions::Union{Nothing, BGKCollisionOperator} = nothing,
         eta::Real = 0.0,
+        eta_h::Real = 0.0,
         n_floor::Real = 1.0e-4,
         use_limiter::Bool = true,
         limiter_mode::Symbol = :zhang_shu,
@@ -598,11 +601,11 @@ function ssp_rk3_hybrid_step!(
     ) where {FTF, FT}
     nu_en_f, un_f = _validate_en_params(nu_en, electron_mass, un)
     if collisions === nothing
-        o = (; n_sub, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = nothing, eta, n_floor, use_limiter, limiter_mode, periodic, bc, timer, work)
+        o = (; n_sub, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = nothing, eta, eta_h, n_floor, use_limiter, limiter_mode, periodic, bc, timer, work)
         return _strang_hybrid_step!(Val(:ssprk3), pool, fields, basis, grid, mgr.n_active, dt, o)
     else
         op = collisions::BGKCollisionOperator
-        o = (; n_sub, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = op, eta, n_floor, use_limiter, limiter_mode, periodic, bc, timer, work)
+        o = (; n_sub, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = op, eta, eta_h, n_floor, use_limiter, limiter_mode, periodic, bc, timer, work)
         return _strang_hybrid_step!(Val(:ssprk3), pool, fields, basis, grid, mgr.n_active, dt, o)
     end
 end
@@ -689,6 +692,7 @@ function ssp_rk2_lowstorage_hybrid_step!(
         un::NTuple{3, Real} = (0.0, 0.0, 0.0),
         collisions::Union{Nothing, BGKCollisionOperator} = nothing,
         eta::Real = 0.0,
+        eta_h::Real = 0.0,
         n_floor::Real = 1.0e-4,
         use_limiter::Bool = true,
         limiter_mode::Symbol = :zhang_shu,
@@ -699,11 +703,11 @@ function ssp_rk2_lowstorage_hybrid_step!(
     ) where {FTF, FT}
     nu_en_f, un_f = _validate_en_params(nu_en, electron_mass, un)
     if collisions === nothing
-        o = (; n_sub, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = nothing, eta, n_floor, use_limiter, limiter_mode, periodic, bc, timer, work)
+        o = (; n_sub, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = nothing, eta, eta_h, n_floor, use_limiter, limiter_mode, periodic, bc, timer, work)
         return _strang_hybrid_step!(Val(:lowstorage_rk2), pool, fields, basis, grid, mgr.n_active, dt, o)
     else
         op = collisions::BGKCollisionOperator
-        o = (; n_sub, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = op, eta, n_floor, use_limiter, limiter_mode, periodic, bc, timer, work)
+        o = (; n_sub, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = op, eta, eta_h, n_floor, use_limiter, limiter_mode, periodic, bc, timer, work)
         return _strang_hybrid_step!(Val(:lowstorage_rk2), pool, fields, basis, grid, mgr.n_active, dt, o)
     end
 end
@@ -793,6 +797,7 @@ function _hybrid_step_2d_n!(
         un::NTuple{3, Real} = (0.0, 0.0, 0.0),
         collisions::Union{Nothing, BGKCollisionOperator} = nothing,
         eta::Real = 0.0,
+        eta_h::Real = 0.0,
         n_floor::Real = 1.0e-4,
         periodic::Bool = true,
         B0x::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
@@ -811,7 +816,7 @@ function _hybrid_step_2d_n!(
     if collisions === nothing
         o = (;
             n_sub, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = nothing,
-            eta, n_floor, use_limiter, limiter_mode, periodic,
+            eta, eta_h, n_floor, use_limiter, limiter_mode, periodic,
             B0x, B0y, B0z, obstacle, bcs, halo_begin, halo_wait, timer, work,
         )
         return _strang_hybrid_step!(scheme, pool, fields, basis, grid, n_active, dt, o)
@@ -819,7 +824,7 @@ function _hybrid_step_2d_n!(
         op = collisions::BGKCollisionOperator
         o = (;
             n_sub, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = op,
-            eta, n_floor, use_limiter, limiter_mode, periodic,
+            eta, eta_h, n_floor, use_limiter, limiter_mode, periodic,
             B0x, B0y, B0z, obstacle, bcs, halo_begin, halo_wait, timer, work,
         )
         return _strang_hybrid_step!(scheme, pool, fields, basis, grid, n_active, dt, o)
@@ -886,6 +891,7 @@ function _hybrid_step_3d_n!(
         un::NTuple{3, Real} = (0.0, 0.0, 0.0),
         collisions::Union{Nothing, BGKCollisionOperator} = nothing,
         eta::Real = 0.0,
+        eta_h::Real = 0.0,
         n_floor::Real = 1.0e-4,
         periodic::Bool = true,
         B0x::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
@@ -904,7 +910,7 @@ function _hybrid_step_3d_n!(
     if collisions === nothing
         o = (;
             n_sub, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = nothing,
-            eta, n_floor, use_limiter, limiter_mode, periodic,
+            eta, eta_h, n_floor, use_limiter, limiter_mode, periodic,
             B0x, B0y, B0z, obstacle, bcs, halo_begin, halo_wait, timer, work,
         )
         return _strang_hybrid_step!(scheme, pool, fields, basis, grid, n_active, dt, o)
@@ -912,7 +918,7 @@ function _hybrid_step_3d_n!(
         op = collisions::BGKCollisionOperator
         o = (;
             n_sub, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = op,
-            eta, n_floor, use_limiter, limiter_mode, periodic,
+            eta, eta_h, n_floor, use_limiter, limiter_mode, periodic,
             B0x, B0y, B0z, obstacle, bcs, halo_begin, halo_wait, timer, work,
         )
         return _strang_hybrid_step!(scheme, pool, fields, basis, grid, n_active, dt, o)
@@ -1012,6 +1018,7 @@ const _HS23 = Union{_HS2, _HS3}
 @inline _qn_solver(o) = haskey(o, :qn_solver) ? o.qn_solver : nothing
 @inline _qn_itmax(o) = haskey(o, :qn_itmax) ? o.qn_itmax : 0
 @inline _B0_arr_1d(o) = haskey(o, :B0_arr) ? o.B0_arr : nothing
+@inline _eta_h(o) = haskey(o, :eta_h) ? o.eta_h : 0.0
 
 # Field used by the Vlasov force term: the evolved field itself, or B0 + B1 in a
 # scratch triple when a background field is split off.
@@ -1078,7 +1085,7 @@ function _hs_ohm!(h::_HS1)
     if o.electron_model === :inertial && o.electron_mass > 0.0
         compute_ohm_electric_field!(
             h.fields, h.basis, h.grid.dx_inv;
-            Te = o.Te, eta = o.eta, n_floor = o.n_floor, periodic = o.periodic, work = o.work,
+            Te = o.Te, eta = o.eta, eta_h = _eta_h(o), n_floor = o.n_floor, periodic = o.periodic, work = o.work,
             electron_model = :isothermal, gamma_e = _gamma_e(o),
             electron_mass = o.electron_mass, nu_en = _nu_en(o), un = _un(o),
             u_bulk = _u_bulk(o)
@@ -1093,7 +1100,7 @@ function _hs_ohm!(h::_HS1)
     end
     return compute_ohm_electric_field!(
         h.fields, h.basis, h.grid.dx_inv;
-        Te = o.Te, eta = o.eta, n_floor = o.n_floor, periodic = o.periodic, work = o.work,
+        Te = o.Te, eta = o.eta, eta_h = _eta_h(o), n_floor = o.n_floor, periodic = o.periodic, work = o.work,
         electron_model = o.electron_model, gamma_e = _gamma_e(o), electron_mass = o.electron_mass,
         nu_en = _nu_en(o), un = _un(o), u_bulk = _u_bulk(o)
     )
@@ -1111,7 +1118,7 @@ function _hs_ohm!(h::_HS2)
     end
     return compute_ohm_electric_field_2d!(
         h.fields, h.basis, h.grid.dx_inv, h.grid.dy_inv;
-        Te = o.Te, eta = o.eta, n_floor = o.n_floor, periodic = o.periodic,
+        Te = o.Te, eta = o.eta, eta_h = _eta_h(o), n_floor = o.n_floor, periodic = o.periodic,
         B0x = o.B0x, B0y = o.B0y, B0z = o.B0z, work = o.work,
         electron_model = o.electron_model, gamma_e = _gamma_e(o), electron_mass = o.electron_mass,
         nu_en = _nu_en(o), un = _un(o), u_bulk = _u_bulk(o)
@@ -1130,7 +1137,7 @@ function _hs_ohm!(h::_HS3)
     end
     return compute_ohm_electric_field_3d!(
         h.fields, h.basis, h.grid.dx_inv, h.grid.dy_inv, h.grid.dz_inv;
-        Te = o.Te, eta = o.eta, n_floor = o.n_floor, periodic = o.periodic,
+        Te = o.Te, eta = o.eta, eta_h = _eta_h(o), n_floor = o.n_floor, periodic = o.periodic,
         B0x = o.B0x, B0y = o.B0y, B0z = o.B0z, work = o.work,
         electron_model = o.electron_model, gamma_e = _gamma_e(o), electron_mass = o.electron_mass,
         nu_en = _nu_en(o), un = _un(o), u_bulk = _u_bulk(o)
@@ -1141,7 +1148,7 @@ function _hs_faraday!(h::_HS1, τ, m)
     o = h.o
     return solve_fields_subcycled!(
         h.fields, h.basis, h.grid.dx_inv, τ;
-        n_sub = m, Te = o.Te, eta = o.eta, n_floor = o.n_floor, periodic = o.periodic,
+        n_sub = m, Te = o.Te, eta = o.eta, eta_h = _eta_h(o), n_floor = o.n_floor, periodic = o.periodic,
         post_stage_callback! = h.post, work = o.work, electron_model = o.electron_model,
         gamma_e = _gamma_e(o), electron_mass = o.electron_mass, nu_en = _nu_en(o),
         un = _un(o), u_bulk = _u_bulk(o)
@@ -1151,7 +1158,7 @@ function _hs_faraday!(h::_HS2, τ, m)
     o = h.o
     return solve_fields_subcycled_2d!(
         h.fields, h.basis, h.grid, τ;
-        n_sub = m, Te = o.Te, eta = o.eta, n_floor = o.n_floor, periodic = o.periodic,
+        n_sub = m, Te = o.Te, eta = o.eta, eta_h = _eta_h(o), n_floor = o.n_floor, periodic = o.periodic,
         B0x = o.B0x, B0y = o.B0y, B0z = o.B0z, post_stage_callback! = h.post, work = o.work,
         electron_model = o.electron_model, gamma_e = _gamma_e(o),
         electron_mass = o.electron_mass, nu_en = _nu_en(o), un = _un(o), u_bulk = _u_bulk(o)
@@ -1161,7 +1168,7 @@ function _hs_faraday!(h::_HS3, τ, m)
     o = h.o
     return solve_fields_subcycled_3d!(
         h.fields, h.basis, h.grid, τ;
-        n_sub = m, Te = o.Te, eta = o.eta, n_floor = o.n_floor, periodic = o.periodic,
+        n_sub = m, Te = o.Te, eta = o.eta, eta_h = _eta_h(o), n_floor = o.n_floor, periodic = o.periodic,
         B0x = o.B0x, B0y = o.B0y, B0z = o.B0z, post_stage_callback! = h.post, work = o.work,
         electron_model = o.electron_model, gamma_e = _gamma_e(o),
         electron_mass = o.electron_mass, nu_en = _nu_en(o), un = _un(o), u_bulk = _u_bulk(o)
