@@ -486,6 +486,15 @@ function compute_faraday_nsub(
     )
 end
 
+@inline function _apply_1d_limiter!(f, basis, grid, n_active::Int, limiter_mode::Symbol)
+    if limiter_mode === :moment_preserving
+        return moment_preserving_limiter!(f, basis, n_active; dv = grid.dv)
+    elseif limiter_mode === :subcell
+        return subcell_limiter!(f, basis, n_active)
+    end
+    return zhang_shu_limiter!(f, basis, n_active)
+end
+
 """
     ssp_rk3_vlasov_step!(pool, fields, basis, grid, mgr; dt, use_limiter=true)
 
@@ -512,7 +521,6 @@ function ssp_rk3_vlasov_step!(
     backend = get_backend(pool.f)
     n_active = mgr.n_active
     Δt = FT(dt)
-    lim! = limiter_mode === :subcell ? subcell_limiter! : zhang_shu_limiter!
 
     if collisions !== nothing && collisions.nu > 0.0
         _require_rhs(pool)
@@ -540,7 +548,7 @@ function ssp_rk3_vlasov_step!(
             pool.f, pool.f0, pool.rhs, pool, basis, grid, n_active, z, op, work
         )
         if use_limiter && limiter_mode !== :none
-            @optional_timeit timer "Positivity Limiter" lim!(pool, basis, n_active)
+            @optional_timeit timer "Positivity Limiter" _apply_1d_limiter!(pool.f, basis, grid, n_active, limiter_mode)
         end
 
         if bc !== nothing
@@ -559,7 +567,7 @@ function ssp_rk3_vlasov_step!(
     @optional_timeit timer "Vlasov DG RHS" vlasov_dg_rhs!(pool, fields, basis, grid, n_active)
     pool.f .= pool.f0 .+ Δt .* pool.rhs
     if use_limiter && limiter_mode !== :none
-        @optional_timeit timer "Positivity Limiter" lim!(pool, basis, n_active)
+        @optional_timeit timer "Positivity Limiter" _apply_1d_limiter!(pool.f, basis, grid, n_active, limiter_mode)
     end
 
     # Stage 2
@@ -569,7 +577,7 @@ function ssp_rk3_vlasov_step!(
     @optional_timeit timer "Vlasov DG RHS" vlasov_dg_rhs!(pool, fields, basis, grid, n_active)
     pool.f .= FT(0.75) .* pool.f0 .+ FT(0.25) .* (pool.f .+ Δt .* pool.rhs)
     if use_limiter && limiter_mode !== :none
-        @optional_timeit timer "Positivity Limiter" lim!(pool, basis, n_active)
+        @optional_timeit timer "Positivity Limiter" _apply_1d_limiter!(pool.f, basis, grid, n_active, limiter_mode)
     end
 
     # Stage 3
@@ -579,7 +587,7 @@ function ssp_rk3_vlasov_step!(
     @optional_timeit timer "Vlasov DG RHS" vlasov_dg_rhs!(pool, fields, basis, grid, n_active)
     pool.f .= FT(1 / 3) .* pool.f0 .+ FT(2 / 3) .* (pool.f .+ Δt .* pool.rhs)
     if use_limiter && limiter_mode !== :none
-        @optional_timeit timer "Positivity Limiter" lim!(pool, basis, n_active)
+        @optional_timeit timer "Positivity Limiter" _apply_1d_limiter!(pool.f, basis, grid, n_active, limiter_mode)
     end
 
     if bc !== nothing
@@ -664,7 +672,6 @@ function ssp_rk2_lowstorage_vlasov_step!(
     backend = get_backend(pool.f)
     n_active = mgr.n_active
     Δt = FT(dt)
-    lim! = limiter_mode === :subcell ? subcell_limiter! : zhang_shu_limiter!
 
     copyto!(pool.f0, pool.f)
 
@@ -674,7 +681,7 @@ function ssp_rk2_lowstorage_vlasov_step!(
     end
     @optional_timeit timer "Vlasov DG RHS" vlasov_dg_stage_update!(pool.f, pool.f0, pool.f0, one(FT), zero(FT), Δt, pool, fields, basis, grid, n_active)
     if use_limiter && limiter_mode !== :none
-        @optional_timeit timer "Positivity Limiter" lim!(pool.f, basis, n_active)
+        @optional_timeit timer "Positivity Limiter" _apply_1d_limiter!(pool.f, basis, grid, n_active, limiter_mode)
     end
 
     # Stage 2: read f for stencils, read own nodes from f0, write f0
@@ -683,7 +690,7 @@ function ssp_rk2_lowstorage_vlasov_step!(
     end
     @optional_timeit timer "Vlasov DG RHS" vlasov_dg_stage_update!(pool.f0, pool.f, pool.f0, FT(0.5), FT(0.5), FT(0.5) * Δt, pool, fields, basis, grid, n_active)
     if use_limiter && limiter_mode !== :none
-        @optional_timeit timer "Positivity Limiter" lim!(pool.f0, basis, n_active)
+        @optional_timeit timer "Positivity Limiter" _apply_1d_limiter!(pool.f0, basis, grid, n_active, limiter_mode)
     end
 
     # Copy updated solution back to pool.f
@@ -773,7 +780,6 @@ function ssp_rk2_lowstorage_poisson_step!(
     backend = get_backend(pool.f)
     n_active = mgr.n_active
     Δt = FT(dt)
-    lim! = limiter_mode === :subcell ? subcell_limiter! : zhang_shu_limiter!
 
     copyto!(pool.f0, pool.f)
 
@@ -783,7 +789,7 @@ function ssp_rk2_lowstorage_poisson_step!(
 
     @optional_timeit timer "Vlasov DG RHS" vlasov_dg_stage_update!(pool.f, pool.f0, pool.f0, one(FT), zero(FT), Δt, pool, fields, basis, grid, n_active)
     if use_limiter && limiter_mode !== :none
-        @optional_timeit timer "Positivity Limiter" lim!(pool.f, basis, n_active)
+        @optional_timeit timer "Positivity Limiter" _apply_1d_limiter!(pool.f, basis, grid, n_active, limiter_mode)
     end
 
     # Stage 2:
@@ -792,7 +798,7 @@ function ssp_rk2_lowstorage_poisson_step!(
 
     @optional_timeit timer "Vlasov DG RHS" vlasov_dg_stage_update!(pool.f0, pool.f, pool.f0, FT(0.5), FT(0.5), FT(0.5) * Δt, pool, fields, basis, grid, n_active)
     if use_limiter && limiter_mode !== :none
-        @optional_timeit timer "Positivity Limiter" lim!(pool.f0, basis, n_active)
+        @optional_timeit timer "Positivity Limiter" _apply_1d_limiter!(pool.f0, basis, grid, n_active, limiter_mode)
     end
 
     copyto!(pool.f, pool.f0)
@@ -1281,26 +1287,52 @@ function _hs_update!(h::_HS3, dest, src, base, cb, cs, cdt)
     )
 end
 
-_hs_limiter!(h::_HS1, f) = _limiter_mode(h.o) === :subcell ? subcell_limiter!(f, h.basis, h.n_active) : zhang_shu_limiter!(f, h.basis, h.n_active)
+function _hs_limiter!(h::_HS1, f)
+    lm = _limiter_mode(h.o)
+    if lm === :moment_preserving
+        return moment_preserving_limiter!(f, h.basis, h.n_active; dv = h.grid.dv)
+    elseif lm === :subcell
+        return subcell_limiter!(f, h.basis, h.n_active)
+    end
+    return zhang_shu_limiter!(f, h.basis, h.n_active)
+end
 function _hs_limiter!(h::_HS2, f)
+    lm = _limiter_mode(h.o)
     obs = haskey(h.o, :obstacle) ? h.o.obstacle : nothing
     if obs === nothing
-        return _limiter_mode(h.o) === :subcell ? subcell_limiter_2d!(f, h.basis, h.n_active) : zhang_shu_limiter_2d!(f, h.basis, h.n_active)
+        if lm === :moment_preserving
+            return moment_preserving_limiter_2d!(f, h.basis, h.n_active; dv = h.grid.dv)
+        elseif lm === :subcell
+            return subcell_limiter_2d!(f, h.basis, h.n_active)
+        end
+        return zhang_shu_limiter_2d!(f, h.basis, h.n_active)
     end
     m = Obstacles._get_obstacle_spatial_mask(h.fields, obs, h.grid, h.basis, h.o.work)
-    return _limiter_mode(h.o) === :subcell ?
-        subcell_limiter_2d!(f, h.basis, h.n_active, m.ext_mask, m.cell_type, h.pool.block_coords) :
-        zhang_shu_limiter_2d!(f, h.basis, h.n_active, m.ext_mask, m.cell_type, h.pool.block_coords)
+    if lm === :moment_preserving
+        return moment_preserving_limiter_2d!(f, h.basis, h.n_active, m.ext_mask, m.cell_type, h.pool.block_coords; dv = h.grid.dv)
+    elseif lm === :subcell
+        return subcell_limiter_2d!(f, h.basis, h.n_active, m.ext_mask, m.cell_type, h.pool.block_coords)
+    end
+    return zhang_shu_limiter_2d!(f, h.basis, h.n_active, m.ext_mask, m.cell_type, h.pool.block_coords)
 end
 function _hs_limiter!(h::_HS3, f)
+    lm = _limiter_mode(h.o)
     obs = haskey(h.o, :obstacle) ? h.o.obstacle : nothing
     if obs === nothing
-        return _limiter_mode(h.o) === :subcell ? subcell_limiter_3d!(f, h.basis, h.n_active) : zhang_shu_limiter_3d!(f, h.basis, h.n_active)
+        if lm === :moment_preserving
+            return moment_preserving_limiter_3d!(f, h.basis, h.n_active; dv = h.grid.dv)
+        elseif lm === :subcell
+            return subcell_limiter_3d!(f, h.basis, h.n_active)
+        end
+        return zhang_shu_limiter_3d!(f, h.basis, h.n_active)
     end
     m = Obstacles._get_obstacle_spatial_mask(h.fields, obs, h.grid, h.basis, h.o.work)
-    return _limiter_mode(h.o) === :subcell ?
-        subcell_limiter_3d!(f, h.basis, h.n_active, m.ext_mask, m.cell_type, h.pool.block_coords) :
-        zhang_shu_limiter_3d!(f, h.basis, h.n_active, m.ext_mask, m.cell_type, h.pool.block_coords)
+    if lm === :moment_preserving
+        return moment_preserving_limiter_3d!(f, h.basis, h.n_active, m.ext_mask, m.cell_type, h.pool.block_coords; dv = h.grid.dv)
+    elseif lm === :subcell
+        return subcell_limiter_3d!(f, h.basis, h.n_active, m.ext_mask, m.cell_type, h.pool.block_coords)
+    end
+    return zhang_shu_limiter_3d!(f, h.basis, h.n_active, m.ext_mask, m.cell_type, h.pool.block_coords)
 end
 
 function _hs_limit!(h, f)

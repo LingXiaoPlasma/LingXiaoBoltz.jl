@@ -14,7 +14,9 @@ using ..TimerUtils: @optional_timeit, @_cpu_batch, @_fma
 using ..KernelsMoments: compute_moments_2d!, compute_moments_3d!
 using ..KernelsVlasov2D: vlasov_dg_stage_update_2d!
 using ..KernelsVlasov3D: vlasov_dg_stage_update_3d!
-using ..KernelsLimiter: zhang_shu_limiter_2d!, zhang_shu_limiter_3d!
+using ..KernelsLimiter: zhang_shu_limiter_2d!, zhang_shu_limiter_3d!,
+    subcell_limiter_2d!, subcell_limiter_3d!,
+    moment_preserving_limiter_2d!, moment_preserving_limiter_3d!
 using ..NeutralBGK: electron_mobility_tensor
 using ..Workspace: StepWorkspace, refresh_adiabatic_pressure!
 using ..FieldKernels: _sbp_at, require_host_arrays
@@ -812,6 +814,7 @@ function ssp_rk2_lowstorage_poisson_step_2d!(
         q::Real = grid.qm,
         n0::Real = 1.0,
         use_limiter::Bool = true,
+        limiter_mode::Symbol = :zhang_shu,
         timer::Union{Nothing, TimerOutput} = nothing,
         kwargs...
     ) where {P, FTF, FT}
@@ -826,8 +829,14 @@ function ssp_rk2_lowstorage_poisson_step_2d!(
     @optional_timeit timer "Poisson Solver" solve_poisson_2d!(fields, solver, basis, grid; q = q, n0 = n0)
 
     @optional_timeit timer "Vlasov DG RHS" vlasov_dg_stage_update_2d!(pool.f, pool.f0, pool.f0, one(FT), zero(FT), Δt, pool, fields, basis, grid, n_active)
-    if use_limiter
-        @optional_timeit timer "Positivity Limiter" zhang_shu_limiter_2d!(pool.f, basis, n_active)
+    if use_limiter && limiter_mode !== :none
+        @optional_timeit timer "Positivity Limiter" if limiter_mode === :moment_preserving
+            moment_preserving_limiter_2d!(pool.f, basis, n_active; dv = grid.dv)
+        elseif limiter_mode === :subcell
+            subcell_limiter_2d!(pool.f, basis, n_active)
+        else
+            zhang_shu_limiter_2d!(pool.f, basis, n_active)
+        end
     end
 
     # Stage 2:
@@ -835,8 +844,14 @@ function ssp_rk2_lowstorage_poisson_step_2d!(
     @optional_timeit timer "Poisson Solver" solve_poisson_2d!(fields, solver, basis, grid; q = q, n0 = n0)
 
     @optional_timeit timer "Vlasov DG RHS" vlasov_dg_stage_update_2d!(pool.f0, pool.f, pool.f0, FT(0.5), FT(0.5), FT(0.5) * Δt, pool, fields, basis, grid, n_active)
-    if use_limiter
-        @optional_timeit timer "Positivity Limiter" zhang_shu_limiter_2d!(pool.f0, basis, n_active)
+    if use_limiter && limiter_mode !== :none
+        @optional_timeit timer "Positivity Limiter" if limiter_mode === :moment_preserving
+            moment_preserving_limiter_2d!(pool.f0, basis, n_active; dv = grid.dv)
+        elseif limiter_mode === :subcell
+            subcell_limiter_2d!(pool.f0, basis, n_active)
+        else
+            zhang_shu_limiter_2d!(pool.f0, basis, n_active)
+        end
     end
 
     _copy_active!(pool.f, pool.f0, n_active)
@@ -865,6 +880,7 @@ function ssp_rk2_lowstorage_poisson_step_3d!(
         q::Real = grid.qm,
         n0::Real = 1.0,
         use_limiter::Bool = true,
+        limiter_mode::Symbol = :zhang_shu,
         timer::Union{Nothing, TimerOutput} = nothing,
         kwargs...
     ) where {P, FTF, FT}
@@ -879,8 +895,14 @@ function ssp_rk2_lowstorage_poisson_step_3d!(
     @optional_timeit timer "Poisson Solver" solve_poisson_3d!(fields, solver, basis, grid; q = q, n0 = n0)
 
     @optional_timeit timer "Vlasov DG RHS" vlasov_dg_stage_update_3d!(pool.f, pool.f0, pool.f0, one(FT), zero(FT), Δt, pool, fields, basis, grid, n_active)
-    if use_limiter
-        @optional_timeit timer "Positivity Limiter" zhang_shu_limiter_3d!(pool.f, basis, n_active)
+    if use_limiter && limiter_mode !== :none
+        @optional_timeit timer "Positivity Limiter" if limiter_mode === :moment_preserving
+            moment_preserving_limiter_3d!(pool.f, basis, n_active; dv = grid.dv)
+        elseif limiter_mode === :subcell
+            subcell_limiter_3d!(pool.f, basis, n_active)
+        else
+            zhang_shu_limiter_3d!(pool.f, basis, n_active)
+        end
     end
 
     # Stage 2:
@@ -888,8 +910,14 @@ function ssp_rk2_lowstorage_poisson_step_3d!(
     @optional_timeit timer "Poisson Solver" solve_poisson_3d!(fields, solver, basis, grid; q = q, n0 = n0)
 
     @optional_timeit timer "Vlasov DG RHS" vlasov_dg_stage_update_3d!(pool.f0, pool.f, pool.f0, FT(0.5), FT(0.5), FT(0.5) * Δt, pool, fields, basis, grid, n_active)
-    if use_limiter
-        @optional_timeit timer "Positivity Limiter" zhang_shu_limiter_3d!(pool.f0, basis, n_active)
+    if use_limiter && limiter_mode !== :none
+        @optional_timeit timer "Positivity Limiter" if limiter_mode === :moment_preserving
+            moment_preserving_limiter_3d!(pool.f0, basis, n_active; dv = grid.dv)
+        elseif limiter_mode === :subcell
+            subcell_limiter_3d!(pool.f0, basis, n_active)
+        else
+            zhang_shu_limiter_3d!(pool.f0, basis, n_active)
+        end
     end
 
     _copy_active!(pool.f, pool.f0, n_active)

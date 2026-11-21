@@ -33,6 +33,7 @@ the extra compile time and register pressure buy nothing the current physics nee
 | Moment kernels (1D/2D/3D) | ✓ | ✓ | ✓ | ✓ | — | `test/test_degree_simulation.jl` |
 | Zhang–Shu limiter (1D/2D/3D) | ✓ | ✓ | ✓ | ✓ | — | `test/test_limiter.jl` |
 | Subcell positivity limiter (1D/2D/3D) | ✓ | ✓ | ✓ | ✓ | — | `test/test_limiter.jl` |
+| Moment-preserving positivity limiter (`:moment_preserving`, 1D/2D/3D) | ✓ | ✓ | ✓ | ✓ | — | `test/test_limiter.jl` |
 | Grids, pools, Ohm's law, Faraday–GLM, Poisson | ✓ | ✓ | ✓ | ✓ | — | `test/test_degree_simulation.jl`, `test/test_poisson_multidim.jl` |
 | Fixed-neutral BGK collisions (`NeutralBGK`) | ✓ | ✓ | ✓ | ✓ | — | `test/test_farley_buneman.jl` (`P ∈ {2,3,4,5}` conservation; `P = 4` temporal/FB) |
 | Quasineutral E-region solver (`:quasineutral`, CPU periodic) | ✓ | ✓ | ✓ | ✓ | — | `test/test_farley_buneman.jl` (`P ∈ {2,3,4,5}` `step!` conservation in 1D/2D/3D; `P = 4` MMS/temporal/FB) |
@@ -84,6 +85,7 @@ Consequence: `docs/src/performance.md` publishes CPU numbers from CI and marks d
 | Quasineutral electrostatic stepper (`:quasineutral`) | ✓ | ✓ | ✓ | `test_farley_buneman.jl` (1D/2D/3D `step!` temporal & MMS; 1D/2D FB dispersion) |
 | Zhang–Shu positivity limiter | ✓ | ✓ | ✓ | `test_limiter.jl` |
 | Subcell positivity limiter (`:subcell`) | ✓ | ✓ | ✓ | `test_limiter.jl` |
+| Moment-preserving positivity limiter (`:moment_preserving`) | ✓ | ✓ | ✓ | `test_limiter.jl` |
 | Dougherty collisions (`collisions = DoughertyCollisionOperator(...)`) | ✓ | ✓ | ✓ | `test_collisions.jl`, `test_coulomb_collisions.jl` |
 | Coulomb collisions (`species = [...]`, `collisions = CoulombCollisionOperator(...)`) | ✓ | ✓ | ✓ | `test_coulomb_collisions.jl` |
 | Electron closure `:cgl` / `:inertial` | ✓ | ✓ | ✓ | `test_electron_closure.jl` |

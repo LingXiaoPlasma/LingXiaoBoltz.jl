@@ -57,7 +57,8 @@ export vlasov_dg_rhs_3d!, vlasov_dg_stage_update_3d!
 include("kernels/KernelsLimiter.jl")
 using .KernelsLimiter
 export zhang_shu_limiter!, zhang_shu_limiter_2d!, zhang_shu_limiter_3d!,
-    subcell_limiter!, subcell_limiter_2d!, subcell_limiter_3d!
+    subcell_limiter!, subcell_limiter_2d!, subcell_limiter_3d!,
+    moment_preserving_limiter!, moment_preserving_limiter_2d!, moment_preserving_limiter_3d!
 
 include("kernels/KernelsMoments.jl")
 using .KernelsMoments

@@ -301,8 +301,8 @@ function Simulation(
     )
     (ionosphere === nothing || ionosphere isa IonosphereCoupler) ||
         throw(ArgumentError("ionosphere must be nothing or an IonosphereCoupler (got $(typeof(ionosphere)))"))
-    limiter_mode in (:zhang_shu, :subcell, :none) ||
-        throw(ArgumentError("unknown limiter_mode = $(repr(limiter_mode)); expected :zhang_shu, :subcell, or :none"))
+    limiter_mode in (:zhang_shu, :subcell, :moment_preserving, :none) ||
+        throw(ArgumentError("unknown limiter_mode = $(repr(limiter_mode)); expected :zhang_shu, :subcell, :moment_preserving, or :none"))
     field_solver in (:explicit_rk3, :implicit_midpoint) ||
         throw(ArgumentError("unknown field_solver = $(repr(field_solver)); expected :explicit_rk3 or :implicit_midpoint"))
     field_solver === :implicit_midpoint && !(stepper in (:ssprk3, :lowstorage_rk2)) &&
@@ -1338,8 +1338,8 @@ function step!(
         throw(ArgumentError("unknown field_solver = $(repr(field_solver)); expected :explicit_rk3 or :implicit_midpoint"))
     field_solver === :implicit_midpoint && !(sim.stepper in (:ssprk3, :lowstorage_rk2)) &&
         throw(ArgumentError("field_solver = :implicit_midpoint requires stepper = :ssprk3 or :lowstorage_rk2 (got :$(sim.stepper))"))
-    limiter_mode in (:zhang_shu, :subcell, :none) || throw(
-        ArgumentError("unknown limiter_mode = $(repr(limiter_mode)); expected :zhang_shu, :subcell, or :none")
+    limiter_mode in (:zhang_shu, :subcell, :moment_preserving, :none) || throw(
+        ArgumentError("unknown limiter_mode = $(repr(limiter_mode)); expected :zhang_shu, :subcell, :moment_preserving, or :none")
     )
     isfinite(Te) || throw(ArgumentError("Te must be finite (got $Te)"))
     (isfinite(gamma_e) && gamma_e >= 1.0) || throw(ArgumentError("gamma_e must be finite and >= 1 (got $gamma_e)"))
