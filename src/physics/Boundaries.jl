@@ -500,7 +500,10 @@ function apply_domain_boundaries_2d!(
         return _bc_2d_device!(fields, pool, basis, grid, bcs, n_active)
     end
     Nx, Ny = size(fields.Bx, 3), size(fields.Bx, 4)
-    ξ = basis.ξ
+    Pv = size(pool.f, 1)
+    basis_v = Pv == P ? basis : gll_basis(Val(Pv), FT)
+    ξ = basis_v.ξ
+    wv = basis_v.w
     coords = pool.block_coords
 
     # 1. Update Electromagnetic Field Boundaries
@@ -516,21 +519,21 @@ function apply_domain_boundaries_2d!(
         Nvy = maximum(@view coords[4, 1:n_active])
         Nvz = maximum(@view coords[5, 1:n_active])
         qx = zero(FT)
-        for ivx in 1:Nvx, β in 1:P
+        for ivx in 1:Nvx, β in 1:Pv
             vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
-            qx += basis.w[β] * exp(-(vx - u0[1])^2 / vth2)
+            qx += wv[β] * exp(-(vx - u0[1])^2 / vth2)
         end
         qx *= FT(0.5) * grid.dv[1]
         qy = zero(FT)
-        for ivy in 1:Nvy, γ in 1:P
+        for ivy in 1:Nvy, γ in 1:Pv
             vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
-            qy += basis.w[γ] * exp(-(vy - u0[2])^2 / vth2)
+            qy += wv[γ] * exp(-(vy - u0[2])^2 / vth2)
         end
         qy *= FT(0.5) * grid.dv[2]
         qz = zero(FT)
-        for ivz in 1:Nvz, δ in 1:P
+        for ivz in 1:Nvz, δ in 1:Pv
             vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
-            qz += basis.w[δ] * exp(-(vz - u0[3])^2 / vth2)
+            qz += wv[δ] * exp(-(vz - u0[3])^2 / vth2)
         end
         qz *= FT(0.5) * grid.dv[3]
         q_prod = qx * qy * qz
@@ -548,21 +551,21 @@ function apply_domain_boundaries_2d!(
         Nvy = maximum(@view coords[4, 1:n_active])
         Nvz = maximum(@view coords[5, 1:n_active])
         qx = zero(FT)
-        for ivx in 1:Nvx, β in 1:P
+        for ivx in 1:Nvx, β in 1:Pv
             vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
-            qx += basis.w[β] * exp(-(vx - u0[1])^2 / vth2)
+            qx += wv[β] * exp(-(vx - u0[1])^2 / vth2)
         end
         qx *= FT(0.5) * grid.dv[1]
         qy = zero(FT)
-        for ivy in 1:Nvy, γ in 1:P
+        for ivy in 1:Nvy, γ in 1:Pv
             vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
-            qy += basis.w[γ] * exp(-(vy - u0[2])^2 / vth2)
+            qy += wv[γ] * exp(-(vy - u0[2])^2 / vth2)
         end
         qy *= FT(0.5) * grid.dv[2]
         qz = zero(FT)
-        for ivz in 1:Nvz, δ in 1:P
+        for ivz in 1:Nvz, δ in 1:Pv
             vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
-            qz += basis.w[δ] * exp(-(vz - u0[3])^2 / vth2)
+            qz += wv[δ] * exp(-(vz - u0[3])^2 / vth2)
         end
         qz *= FT(0.5) * grid.dv[3]
         q_prod = qx * qy * qz
@@ -589,7 +592,7 @@ function apply_domain_boundaries_2d!(
                 u0 = SVector{3, FT}(bcs.x_min.u0)
                 T0 = FT(bcs.x_min.T0)
                 vth2 = FT(2) * T0
-                for ay in 1:P, δ in 1:P, γ in 1:P, β in 1:P
+                for ay in 1:P, δ in 1:Pv, γ in 1:Pv, β in 1:Pv
                     vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
                     vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
                     vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
@@ -601,11 +604,11 @@ function apply_domain_boundaries_2d!(
                     end
                 end
             elseif bcs.x_min isa OutflowBoundary
-                for ay in 1:P, δ in 1:P, γ in 1:P, β in 1:P
+                for ay in 1:P, δ in 1:Pv, γ in 1:Pv, β in 1:Pv
                     pool.f_bc_x_left[β, γ, δ, ay, b] = pool.f[β, γ, δ, 1, ay, b]
                 end
             elseif bcs.x_min isa ConductingWallBoundary
-                for ay in 1:P, δ in 1:P, γ in 1:P, β in 1:P
+                for ay in 1:P, δ in 1:Pv, γ in 1:Pv, β in 1:Pv
                     vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
                     if vx > zero(FT)
                         s = (-vx - grid.vmin[1]) * grid.dv_inv[1]
@@ -615,7 +618,7 @@ function apply_domain_boundaries_2d!(
                             wts = _lagrange_weights(ξ, xi_loc)
                             b_t = 1 + Nx * ((iy - 1) + Ny * ((t_ivx - 1) + Nvx * ((ivy - 1) + Nvy * (ivz - 1))))
                             f_val = zero(FT)
-                            for k in 1:P
+                            for k in 1:Pv
                                 f_val += wts[k] * pool.f[k, γ, δ, 1, ay, b_t]
                             end
                             pool.f_bc_x_left[β, γ, δ, ay, b] = max(zero(FT), f_val)
@@ -635,7 +638,7 @@ function apply_domain_boundaries_2d!(
                 u0 = SVector{3, FT}(bcs.x_max.u0)
                 T0 = FT(bcs.x_max.T0)
                 vth2 = FT(2) * T0
-                for ay in 1:P, δ in 1:P, γ in 1:P, β in 1:P
+                for ay in 1:P, δ in 1:Pv, γ in 1:Pv, β in 1:Pv
                     vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
                     vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
                     vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
@@ -647,11 +650,11 @@ function apply_domain_boundaries_2d!(
                     end
                 end
             elseif bcs.x_max isa OutflowBoundary
-                for ay in 1:P, δ in 1:P, γ in 1:P, β in 1:P
+                for ay in 1:P, δ in 1:Pv, γ in 1:Pv, β in 1:Pv
                     pool.f_bc_x_right[β, γ, δ, ay, b] = pool.f[β, γ, δ, P, ay, b]
                 end
             elseif bcs.x_max isa ConductingWallBoundary
-                for ay in 1:P, δ in 1:P, γ in 1:P, β in 1:P
+                for ay in 1:P, δ in 1:Pv, γ in 1:Pv, β in 1:Pv
                     vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
                     if vx < zero(FT)
                         s = (-vx - grid.vmin[1]) * grid.dv_inv[1]
@@ -661,7 +664,7 @@ function apply_domain_boundaries_2d!(
                             wts = _lagrange_weights(ξ, xi_loc)
                             b_t = Nx + Nx * ((iy - 1) + Ny * ((t_ivx - 1) + Nvx * ((ivy - 1) + Nvy * (ivz - 1))))
                             f_val = zero(FT)
-                            for k in 1:P
+                            for k in 1:Pv
                                 f_val += wts[k] * pool.f[k, γ, δ, P, ay, b_t]
                             end
                             pool.f_bc_x_right[β, γ, δ, ay, b] = max(zero(FT), f_val)
@@ -678,11 +681,11 @@ function apply_domain_boundaries_2d!(
         # Bottom Y boundary face (iy == 1)
         if iy == 1 && !(bcs.y_min isa PeriodicBoundary)
             if bcs.y_min isa OutflowBoundary
-                for ax in 1:P, δ in 1:P, γ in 1:P, β in 1:P
+                for ax in 1:P, δ in 1:Pv, γ in 1:Pv, β in 1:Pv
                     pool.f_bc_y_left[β, γ, δ, ax, b] = pool.f[β, γ, δ, ax, 1, b]
                 end
             elseif bcs.y_min isa ConductingWallBoundary
-                for ax in 1:P, δ in 1:P, γ in 1:P, β in 1:P
+                for ax in 1:P, δ in 1:Pv, γ in 1:Pv, β in 1:Pv
                     vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
                     if vy > zero(FT)
                         s = (-vy - grid.vmin[2]) * grid.dv_inv[2]
@@ -692,7 +695,7 @@ function apply_domain_boundaries_2d!(
                             wts = _lagrange_weights(ξ, xi_loc)
                             b_t = ix + Nx * (0 + Ny * ((ivx - 1) + Nvx * ((t_ivy - 1) + Nvy * (ivz - 1))))
                             f_val = zero(FT)
-                            for k in 1:P
+                            for k in 1:Pv
                                 f_val += wts[k] * pool.f[β, k, δ, ax, 1, b_t]
                             end
                             pool.f_bc_y_left[β, γ, δ, ax, b] = max(zero(FT), f_val)
@@ -709,11 +712,11 @@ function apply_domain_boundaries_2d!(
         # Top Y boundary face (iy == Ny)
         if iy == Ny && !(bcs.y_max isa PeriodicBoundary)
             if bcs.y_max isa OutflowBoundary
-                for ax in 1:P, δ in 1:P, γ in 1:P, β in 1:P
+                for ax in 1:P, δ in 1:Pv, γ in 1:Pv, β in 1:Pv
                     pool.f_bc_y_right[β, γ, δ, ax, b] = pool.f[β, γ, δ, ax, P, b]
                 end
             elseif bcs.y_max isa ConductingWallBoundary
-                for ax in 1:P, δ in 1:P, γ in 1:P, β in 1:P
+                for ax in 1:P, δ in 1:Pv, γ in 1:Pv, β in 1:Pv
                     vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
                     if vy < zero(FT)
                         s = (-vy - grid.vmin[2]) * grid.dv_inv[2]
@@ -723,7 +726,7 @@ function apply_domain_boundaries_2d!(
                             wts = _lagrange_weights(ξ, xi_loc)
                             b_t = ix + Nx * ((Ny - 1) + Ny * ((ivx - 1) + Nvx * ((t_ivy - 1) + Nvy * (ivz - 1))))
                             f_val = zero(FT)
-                            for k in 1:P
+                            for k in 1:Pv
                                 f_val += wts[k] * pool.f[β, k, δ, ax, P, b_t]
                             end
                             pool.f_bc_y_right[β, γ, δ, ax, b] = max(zero(FT), f_val)
@@ -1668,12 +1671,13 @@ end
 
 @kernel function _bc_2d_ghost_kernel!(
         fxl, fxr, fyl, fyr, @Const(f), @Const(coords), codes, Nx::Int, Ny::Int,
-        Nvx::Int, Nvy::Int, vmin, dv, dv_inv, par_l, par_r, norm_l::FT, norm_r::FT, basis::GLLBasis{P, FT}
-    ) where {P, FT}
+        Nvx::Int, Nvy::Int, vmin, dv, dv_inv, par_l, par_r, norm_l::FT, norm_r::FT,
+        basis_v::GLLBasis{Pv, FT}, ::Val{P}
+    ) where {P, Pv, FT}
     vn, a, b = @index(Global, NTuple)
     @inbounds begin
-        ξ = basis.ξ
-        β = (vn - 1) % P + 1; γ = ((vn - 1) ÷ P) % P + 1; δ = (vn - 1) ÷ (P * P) + 1
+        ξ = basis_v.ξ
+        β = (vn - 1) % Pv + 1; γ = ((vn - 1) ÷ Pv) % Pv + 1; δ = (vn - 1) ÷ (Pv * Pv) + 1
         ix = Int(coords[1, b]); iy = Int(coords[2, b])
         ivx = Int(coords[3, b]); ivy = Int(coords[4, b]); ivz = Int(coords[5, b])
         # x faces (a = ay)
@@ -1701,7 +1705,7 @@ end
                         wts = _lagrange_weights(ξ, xi_loc)
                         b_t = 1 + Nx * ((iy - 1) + Ny * ((t_ivx - 1) + Nvx * ((ivy - 1) + Nvy * (ivz - 1))))
                         f_val = zero(FT)
-                        for k in 1:P
+                        for k in 1:Pv
                             f_val += wts[k] * f[k, γ, δ, 1, a, b_t]
                         end
                         fxl[β, γ, δ, a, b] = max(zero(FT), f_val)
@@ -1737,7 +1741,7 @@ end
                         wts = _lagrange_weights(ξ, xi_loc)
                         b_t = Nx + Nx * ((iy - 1) + Ny * ((t_ivx - 1) + Nvx * ((ivy - 1) + Nvy * (ivz - 1))))
                         f_val = zero(FT)
-                        for k in 1:P
+                        for k in 1:Pv
                             f_val += wts[k] * f[k, γ, δ, P, a, b_t]
                         end
                         fxr[β, γ, δ, a, b] = max(zero(FT), f_val)
@@ -1763,7 +1767,7 @@ end
                         wts = _lagrange_weights(ξ, xi_loc)
                         b_t = ix + Nx * (0 + Ny * ((ivx - 1) + Nvx * ((t_ivy - 1) + Nvy * (ivz - 1))))
                         f_val = zero(FT)
-                        for k in 1:P
+                        for k in 1:Pv
                             f_val += wts[k] * f[β, k, δ, a, 1, b_t]
                         end
                         fyl[β, γ, δ, a, b] = max(zero(FT), f_val)
@@ -1788,7 +1792,7 @@ end
                         wts = _lagrange_weights(ξ, xi_loc)
                         b_t = ix + Nx * ((Ny - 1) + Ny * ((ivx - 1) + Nvx * ((t_ivy - 1) + Nvy * (ivz - 1))))
                         f_val = zero(FT)
-                        for k in 1:P
+                        for k in 1:Pv
                             f_val += wts[k] * f[β, k, δ, a, P, b_t]
                         end
                         fyr[β, γ, δ, a, b] = max(zero(FT), f_val)
@@ -1804,23 +1808,23 @@ end
 end
 
 # Host-side inflow normalisation for the 2D x faces (the host loop's expression).
-function _inflow_norm_2d(bc::InflowBoundary, grid, basis::GLLBasis{P, FT}, Nvx, Nvy, Nvz) where {P, FT}
+function _inflow_norm_2d(bc::InflowBoundary, grid, basis::GLLBasis{Pv, FT}, Nvx, Nvy, Nvz) where {Pv, FT}
     ξ = basis.ξ
     n0 = FT(bc.n0); u0 = SVector{3, FT}(bc.u0); T0 = FT(bc.T0); vth2 = FT(2) * T0
     qx = zero(FT)
-    for ivx in 1:Nvx, β in 1:P
+    for ivx in 1:Nvx, β in 1:Pv
         vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
         qx += basis.w[β] * exp(-(vx - u0[1])^2 / vth2)
     end
     qx *= FT(0.5) * grid.dv[1]
     qy = zero(FT)
-    for ivy in 1:Nvy, γ in 1:P
+    for ivy in 1:Nvy, γ in 1:Pv
         vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
         qy += basis.w[γ] * exp(-(vy - u0[2])^2 / vth2)
     end
     qy *= FT(0.5) * grid.dv[2]
     qz = zero(FT)
-    for ivz in 1:Nvz, δ in 1:P
+    for ivz in 1:Nvz, δ in 1:Pv
         vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
         qz += basis.w[δ] * exp(-(vz - u0[3])^2 / vth2)
     end
@@ -1828,21 +1832,23 @@ function _inflow_norm_2d(bc::InflowBoundary, grid, basis::GLLBasis{P, FT}, Nvx, 
     q_prod = qx * qy * qz
     return q_prod > 1.0e-12 ? FT(n0 / q_prod) : FT(n0 / ((2 * π * T0)^1.5))
 end
-_inflow_norm_2d(_, grid, basis::GLLBasis{P, FT}, args...) where {P, FT} = zero(FT)
+_inflow_norm_2d(_, grid, basis::GLLBasis{Pv, FT}, args...) where {Pv, FT} = zero(FT)
 
 function _bc_2d_device!(fields, pool, basis::GLLBasis{P, FT}, grid, bcs, n_active) where {P, FT}
     _bc_2d_fields_device!(fields, bcs)
     codes = (_face_code(bcs.x_min), _face_code(bcs.x_max), _face_code(bcs.y_min), _face_code(bcs.y_max))
     all(==(0), codes) && return nothing
+    Pv = size(pool.f, 1)
+    basis_v = Pv == P ? basis : gll_basis(Val(Pv), FT)
     coords_h = Array(@view pool.block_coords[:, 1:n_active])
     Nvx = Int(maximum(@view coords_h[3, :])); Nvy = Int(maximum(@view coords_h[4, :])); Nvz = Int(maximum(@view coords_h[5, :]))
-    norm_l = _inflow_norm_2d(bcs.x_min, grid, basis, Nvx, Nvy, Nvz)
-    norm_r = _inflow_norm_2d(bcs.x_max, grid, basis, Nvx, Nvy, Nvz)
+    norm_l = _inflow_norm_2d(bcs.x_min, grid, basis_v, Nvx, Nvy, Nvz)
+    norm_r = _inflow_norm_2d(bcs.x_max, grid, basis_v, Nvx, Nvy, Nvz)
     Nx, Ny = size(fields.Bx, 3), size(fields.Bx, 4)
     _bc_2d_ghost_kernel!(get_backend(pool.f))(
         pool.f_bc_x_left, pool.f_bc_x_right, pool.f_bc_y_left, pool.f_bc_y_right, pool.f, pool.block_coords,
         codes, Nx, Ny, Nvx, Nvy, grid.vmin, grid.dv, grid.dv_inv, _inflow_par(bcs.x_min, FT), _inflow_par(bcs.x_max, FT),
-        norm_l, norm_r, basis; ndrange = (P^3, P, n_active)
+        norm_l, norm_r, basis_v, Val(P); ndrange = (Pv^3, P, n_active)
     )
     return nothing
 end

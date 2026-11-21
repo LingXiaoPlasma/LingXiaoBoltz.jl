@@ -369,6 +369,14 @@ function Simulation(
 
     basis = gll_basis(Val(P), FT)
     actual_dim = dim === nothing ? ((Nz !== nothing || z_bounds !== nothing) ? 3 : ((Ny !== nothing || y_bounds !== nothing) ? 2 : 1)) : dim
+    if Pv != P
+        actual_dim in (2, 3) || throw(
+            ArgumentError("decoupled velocity degree Pv = $Pv != P = $P is only supported in dim = 2 or 3 (got dim = $actual_dim)")
+        )
+        (2 <= Pv <= P) || throw(
+            ArgumentError("decoupled velocity degree requires 2 <= Pv <= P (got Pv = $Pv, P = $P)")
+        )
+    end
     if ionosphere !== nothing
         actual_dim == 3 || throw(ArgumentError("ionosphere coupling requires dim = 3 (got dim = $actual_dim)"))
         stepper in (:ssprk3, :lowstorage_rk2) || throw(
@@ -507,6 +515,7 @@ function Simulation(
                 periodic_v = periodic_v,
                 low_storage = low_storage,
                 P = P,
+                Pv = Pv,
                 electron_model = electron_model
             )
         else
@@ -528,6 +537,7 @@ function Simulation(
                 periodic_v = periodic_v,
                 low_storage = low_storage,
                 P = P,
+                Pv = Pv,
                 electron_model = electron_model
             )
         end
@@ -608,7 +618,7 @@ function Simulation(
                     x_bounds = x_bounds, y_bounds = actual_yb, v_bounds = v_bounds,
                     FT = FT, FTF = FTF, qm = sp_qm, ch = ch, cp = cp,
                     periodic_x = periodic_x, periodic_y = periodic_y, periodic_v = periodic_v,
-                    low_storage = low_storage, P = P, electron_model = electron_model
+                    low_storage = low_storage, P = P, Pv = Pv, electron_model = electron_model
                 )
                 pools[s] = res_s.pool
             else

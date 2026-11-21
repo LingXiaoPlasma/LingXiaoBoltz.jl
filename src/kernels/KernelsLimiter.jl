@@ -288,6 +288,19 @@ macro _limiter_2d_kernels(P)
                     cpu_limiter_2d!(f_array, basis, n_active, FT(eps_tiny))
                     return nothing
                 end
+                Pv = size(f_array, 1)
+                if Pv != $P
+                    if Pv == 2
+                        return zhang_shu_limiter_2d!(f_array, basis, gll_basis(Val(2), FT), n_active; eps_tiny = eps_tiny)
+                    elseif Pv == 3
+                        return zhang_shu_limiter_2d!(f_array, basis, gll_basis(Val(3), FT), n_active; eps_tiny = eps_tiny)
+                    elseif Pv == 4
+                        return zhang_shu_limiter_2d!(f_array, basis, gll_basis(Val(4), FT), n_active; eps_tiny = eps_tiny)
+                    elseif Pv == 5
+                        return zhang_shu_limiter_2d!(f_array, basis, gll_basis(Val(5), FT), n_active; eps_tiny = eps_tiny)
+                    end
+                    return _throw_unsupported_pv_lim(Pv)
+                end
                 backend = get_backend(f_array)
                 kernel! = $(kname)(backend, ($P, $P, $P, $P))
                 kernel!(f_array, basis, n_active, FT(eps_tiny); ndrange = ($P, $P, $P, $P * n_active))
@@ -305,9 +318,231 @@ macro _limiter_2d_kernels(P)
                     cpu_limiter_2d!(f_array, basis, n_active, FT(eps_tiny), ext_mask, cell_type, block_coords)
                     return nothing
                 end
+                Pv = size(f_array, 1)
+                if Pv != $P
+                    if Pv == 2
+                        return zhang_shu_limiter_2d!(f_array, basis, gll_basis(Val(2), FT), n_active, ext_mask, cell_type, block_coords; eps_tiny = eps_tiny)
+                    elseif Pv == 3
+                        return zhang_shu_limiter_2d!(f_array, basis, gll_basis(Val(3), FT), n_active, ext_mask, cell_type, block_coords; eps_tiny = eps_tiny)
+                    elseif Pv == 4
+                        return zhang_shu_limiter_2d!(f_array, basis, gll_basis(Val(4), FT), n_active, ext_mask, cell_type, block_coords; eps_tiny = eps_tiny)
+                    elseif Pv == 5
+                        return zhang_shu_limiter_2d!(f_array, basis, gll_basis(Val(5), FT), n_active, ext_mask, cell_type, block_coords; eps_tiny = eps_tiny)
+                    end
+                    return _throw_unsupported_pv_lim(Pv)
+                end
                 backend = get_backend(f_array)
                 kernel! = $(kname_m)(backend, ($P, $P, $P, $P))
                 kernel!(f_array, basis, n_active, FT(eps_tiny), ext_mask, cell_type, block_coords; ndrange = ($P, $P, $P, $P * n_active))
+                return nothing
+            end
+        end
+    )
+end
+
+macro _limiter_2d_pair_kernels(P, Pv)
+    (P isa Integer && Pv isa Integer) || error("@_limiter_2d_pair_kernels requires integer literals")
+    kname = Symbol("zhang_shu_limiter_2d_kernel_", P, "_", Pv)
+    kname_m = Symbol("zhang_shu_limiter_2d_masked_kernel_", P, "_", Pv)
+    inv_norm = 1.0 / (2.0^5)
+    return esc(
+        quote
+            @kernel unsafe_indices = true function $(kname)(
+                    f,
+                    @Const(basis::GLLBasis{$P, FT}),
+                    @Const(basis_v::GLLBasis{$Pv, FT}),
+                    n_active::Int,
+                    eps_tiny::FT
+                ) where {FT}
+                β, γ, δ, α_x = @index(Local, NTuple)
+                b = @index(Group, Linear)
+
+                w = basis.w
+                wv = basis_v.w
+                w_spatial_x = w[α_x]
+                w_vel = wv[β] * wv[γ] * wv[δ]
+
+                sh_w = @localmem FT ($Pv, $Pv, $Pv, $P)
+                sh_min = @localmem FT ($Pv, $Pv, $Pv, $P)
+
+                sum_y = zero(FT)
+                min_y = f[β, γ, δ, α_x, 1, b]
+                for α_y in 1:$P
+                    val = f[β, γ, δ, α_x, α_y, b]
+                    sum_y += val * (w_vel * w_spatial_x * w[α_y])
+                    min_y = min(min_y, val)
+                end
+
+                sh_w[β, γ, δ, α_x] = sum_y
+                sh_min[β, γ, δ, α_x] = min_y
+                @synchronize
+
+                if β == 1 && γ == 1 && δ == 1 && α_x == 1
+                    sum_total = zero(FT)
+                    f_min = sh_min[1, 1, 1, 1]
+                    for a in 1:$P, d in 1:$Pv, c in 1:$Pv, r in 1:$Pv
+                        sum_total += sh_w[r, c, d, a]
+                        f_min = min(f_min, sh_min[r, c, d, a])
+                    end
+                    f_bar = sum_total * FT($inv_norm)
+
+                    theta = one(FT)
+                    if f_min < zero(FT) && f_bar > zero(FT)
+                        theta = min(one(FT), f_bar / (f_bar - f_min + eps_tiny))
+                    elseif f_bar <= zero(FT)
+                        theta = zero(FT)
+                    end
+
+                    sh_w[1, 1, 1, 1] = theta
+                    sh_w[1, 1, 1, 2] = f_bar
+                end
+                @synchronize
+
+                theta = sh_w[1, 1, 1, 1]
+                f_bar = sh_w[1, 1, 1, 2]
+
+                for α_y in 1:$P
+                    val = f[β, γ, δ, α_x, α_y, b]
+                    @_fma f[β, γ, δ, α_x, α_y, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
+                end
+            end
+
+            @kernel unsafe_indices = true function $(kname_m)(
+                    f,
+                    @Const(basis::GLLBasis{$P, FT}),
+                    @Const(basis_v::GLLBasis{$Pv, FT}),
+                    n_active::Int,
+                    eps_tiny::FT,
+                    @Const(ext_mask),
+                    @Const(cell_type),
+                    @Const(block_coords)
+                ) where {FT}
+                β, γ, δ, α_x = @index(Local, NTuple)
+                b = @index(Group, Linear)
+
+                ix = Int(block_coords[1, b])
+                iy = Int(block_coords[2, b])
+                ct = cell_type[ix, iy]
+
+                sh_w = @localmem FT ($Pv, $Pv, $Pv, $P)
+                sh_wt = @localmem FT ($Pv, $Pv, $Pv, $P)
+                sh_min = @localmem FT ($Pv, $Pv, $Pv, $P)
+
+                if ct == Int8(2)
+                    w = basis.w
+                    wv = basis_v.w
+                    w_spatial_x = w[α_x]
+                    w_vel = wv[β] * wv[γ] * wv[δ]
+                    sum_y = zero(FT)
+                    min_y = f[β, γ, δ, α_x, 1, b]
+                    for α_y in 1:$P
+                        val = f[β, γ, δ, α_x, α_y, b]
+                        sum_y += val * (w_vel * w_spatial_x * w[α_y])
+                        min_y = min(min_y, val)
+                    end
+                    sh_w[β, γ, δ, α_x] = sum_y
+                    sh_min[β, γ, δ, α_x] = min_y
+                elseif ct == Int8(1)
+                    w = basis.w
+                    wv = basis_v.w
+                    w_spatial_x = w[α_x]
+                    w_vel = wv[β] * wv[γ] * wv[δ]
+                    sum_y = zero(FT)
+                    wt_y = zero(FT)
+                    min_y = typemax(FT)
+                    for α_y in 1:$P
+                        if ext_mask[α_x, α_y, ix, iy]
+                            wt = w_vel * w_spatial_x * w[α_y]
+                            val = f[β, γ, δ, α_x, α_y, b]
+                            sum_y += val * wt
+                            wt_y += wt
+                            min_y = min(min_y, val)
+                        end
+                    end
+                    sh_w[β, γ, δ, α_x] = sum_y
+                    sh_wt[β, γ, δ, α_x] = wt_y
+                    sh_min[β, γ, δ, α_x] = min_y
+                end
+                @synchronize
+
+                if ct != Int8(0) && β == 1 && γ == 1 && δ == 1 && α_x == 1
+                    sum_total = zero(FT)
+                    sum_w = zero(FT)
+                    f_min = ct == Int8(2) ? sh_min[1, 1, 1, 1] : typemax(FT)
+                    for a in 1:$P, d in 1:$Pv, c in 1:$Pv, r in 1:$Pv
+                        sum_total += sh_w[r, c, d, a]
+                        if ct == Int8(1)
+                            sum_w += sh_wt[r, c, d, a]
+                        end
+                        f_min = min(f_min, sh_min[r, c, d, a])
+                    end
+                    f_bar = ct == Int8(2) ? (sum_total * FT($inv_norm)) : (sum_w > zero(FT) ? (sum_total / sum_w) : zero(FT))
+
+                    theta = one(FT)
+                    if f_min < zero(FT) && f_bar > zero(FT)
+                        theta = min(one(FT), f_bar / (f_bar - f_min + eps_tiny))
+                    elseif f_bar <= zero(FT)
+                        theta = zero(FT)
+                    end
+
+                    sh_w[1, 1, 1, 1] = theta
+                    sh_w[1, 1, 1, 2] = f_bar
+                end
+                @synchronize
+
+                if ct == Int8(0)
+                    for α_y in 1:$P
+                        f[β, γ, δ, α_x, α_y, b] = zero(FT)
+                    end
+                elseif ct == Int8(2)
+                    theta = sh_w[1, 1, 1, 1]
+                    f_bar = sh_w[1, 1, 1, 2]
+                    for α_y in 1:$P
+                        val = f[β, γ, δ, α_x, α_y, b]
+                        @_fma f[β, γ, δ, α_x, α_y, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
+                    end
+                else
+                    theta = sh_w[1, 1, 1, 1]
+                    f_bar = sh_w[1, 1, 1, 2]
+                    for α_y in 1:$P
+                        if ext_mask[α_x, α_y, ix, iy]
+                            val = f[β, γ, δ, α_x, α_y, b]
+                            @_fma f[β, γ, δ, α_x, α_y, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
+                        else
+                            f[β, γ, δ, α_x, α_y, b] = zero(FT)
+                        end
+                    end
+                end
+            end
+
+            function zhang_shu_limiter_2d!(
+                    f_array::AbstractArray{FT, 6}, basis::GLLBasis{$P, FT}, basis_v::GLLBasis{$Pv, FT},
+                    n_active::Int; eps_tiny::Real = 1.0e-10
+                ) where {FT}
+                if _use_native_cpu(f_array)
+                    cpu_limiter_2d!(f_array, basis, n_active, FT(eps_tiny), basis_v)
+                    return nothing
+                end
+                backend = get_backend(f_array)
+                kernel! = $(kname)(backend, ($Pv, $Pv, $Pv, $P))
+                kernel!(f_array, basis, basis_v, n_active, FT(eps_tiny); ndrange = ($Pv, $Pv, $Pv, $P * n_active))
+                return nothing
+            end
+
+            function zhang_shu_limiter_2d!(
+                    f_array::AbstractArray{FT, 6}, basis::GLLBasis{$P, FT}, basis_v::GLLBasis{$Pv, FT},
+                    n_active::Int, ext_mask, cell_type, block_coords; eps_tiny::Real = 1.0e-10
+                ) where {FT}
+                if ext_mask === nothing
+                    return zhang_shu_limiter_2d!(f_array, basis, basis_v, n_active; eps_tiny = eps_tiny)
+                end
+                if _use_native_cpu(f_array, ext_mask, cell_type, block_coords)
+                    cpu_limiter_2d!(f_array, basis, n_active, FT(eps_tiny), basis_v, ext_mask, cell_type, block_coords)
+                    return nothing
+                end
+                backend = get_backend(f_array)
+                kernel! = $(kname_m)(backend, ($Pv, $Pv, $Pv, $P))
+                kernel!(f_array, basis, basis_v, n_active, FT(eps_tiny), ext_mask, cell_type, block_coords; ndrange = ($Pv, $Pv, $Pv, $P * n_active))
                 return nothing
             end
         end
@@ -775,6 +1010,25 @@ end
 @_limiter_2d_kernels 3
 @_limiter_2d_kernels 4
 @_limiter_2d_kernels 5
+
+@_limiter_2d_pair_kernels 3 2
+@_limiter_2d_pair_kernels 4 2
+@_limiter_2d_pair_kernels 4 3
+@_limiter_2d_pair_kernels 5 2
+@_limiter_2d_pair_kernels 5 3
+@_limiter_2d_pair_kernels 5 4
+
+zhang_shu_limiter_2d!(
+    f_array::AbstractArray{FT, 6}, basis::GLLBasis{P, FT}, ::GLLBasis{P, FT},
+    n_active::Int; eps_tiny::Real = 1.0e-10
+) where {P, FT} =
+    zhang_shu_limiter_2d!(f_array, basis, n_active; eps_tiny = eps_tiny)
+
+zhang_shu_limiter_2d!(
+    f_array::AbstractArray{FT, 6}, basis::GLLBasis{P, FT}, ::GLLBasis{P, FT},
+    n_active::Int, ext_mask, cell_type, block_coords; eps_tiny::Real = 1.0e-10
+) where {P, FT} =
+    zhang_shu_limiter_2d!(f_array, basis, n_active, ext_mask, cell_type, block_coords; eps_tiny = eps_tiny)
 
 @_limiter_3d_kernels 2
 @_limiter_3d_kernels 3
@@ -1290,18 +1544,63 @@ subcell_limiter!(f_array::AbstractArray{FT, 5}, basis::GLLBasis{P, FT}, n_active
     _subcell_limiter!(f_array, basis, basis, n_active, eps_tiny, Val(1))
 
 """
-    subcell_limiter_2d!(f_array_or_pool, basis, n_active; eps_tiny=1e-10)
+    subcell_limiter_2d!(f_array_or_pool, basis[, basis_v], n_active; eps_tiny=1e-10)
 
-Apply the two-stage GLL subcell positivity-preserving limiter in 2D3V.
+Apply the two-stage GLL subcell positivity-preserving limiter in 2D3V, supporting
+both equal-degree and decoupled `(Px, Pv)` velocity grids.
 """
-subcell_limiter_2d!(f_array::AbstractArray{FT, 6}, basis::GLLBasis{P, FT}, n_active::Int; eps_tiny::Real = 1.0e-10) where {P, FT} =
-    _subcell_limiter!(f_array, basis, basis, n_active, eps_tiny, Val(2))
+subcell_limiter_2d!(
+    f_array::AbstractArray{FT, 6}, basis::GLLBasis{P, FT}, basis_v::GLLBasis{Pv, FT},
+    n_active::Int; eps_tiny::Real = 1.0e-10
+) where {P, Pv, FT} =
+    _subcell_limiter!(f_array, basis, basis_v, n_active, eps_tiny, Val(2))
 
 subcell_limiter_2d!(
-    f_array::AbstractArray{FT, 6}, basis::GLLBasis{P, FT}, n_active::Int,
-    ext_mask, cell_type, block_coords; eps_tiny::Real = 1.0e-10
-) where {P, FT} =
-    _subcell_limiter!(f_array, basis, basis, n_active, eps_tiny, Val(2), ext_mask, cell_type, block_coords)
+    f_array::AbstractArray{FT, 6}, basis::GLLBasis{P, FT}, basis_v::GLLBasis{Pv, FT},
+    n_active::Int, ext_mask, cell_type, block_coords; eps_tiny::Real = 1.0e-10
+) where {P, Pv, FT} =
+    _subcell_limiter!(f_array, basis, basis_v, n_active, eps_tiny, Val(2), ext_mask, cell_type, block_coords)
+
+function subcell_limiter_2d!(
+        f_array::AbstractArray{FT, 6}, basis::GLLBasis{P, FT}, n_active::Int;
+        eps_tiny::Real = 1.0e-10
+    ) where {P, FT}
+    Pv = size(f_array, 1)
+    if Pv == P
+        return subcell_limiter_2d!(f_array, basis, basis, n_active; eps_tiny = eps_tiny)
+    elseif Pv == 2
+        return subcell_limiter_2d!(f_array, basis, gll_basis(Val(2), FT), n_active; eps_tiny = eps_tiny)
+    elseif Pv == 3
+        return subcell_limiter_2d!(f_array, basis, gll_basis(Val(3), FT), n_active; eps_tiny = eps_tiny)
+    elseif Pv == 4
+        return subcell_limiter_2d!(f_array, basis, gll_basis(Val(4), FT), n_active; eps_tiny = eps_tiny)
+    elseif Pv == 5
+        return subcell_limiter_2d!(f_array, basis, gll_basis(Val(5), FT), n_active; eps_tiny = eps_tiny)
+    end
+    return _throw_unsupported_pv_lim(Pv)
+end
+
+function subcell_limiter_2d!(
+        f_array::AbstractArray{FT, 6}, basis::GLLBasis{P, FT}, n_active::Int,
+        ext_mask, cell_type, block_coords; eps_tiny::Real = 1.0e-10
+    ) where {P, FT}
+    if ext_mask === nothing
+        return subcell_limiter_2d!(f_array, basis, n_active; eps_tiny = eps_tiny)
+    end
+    Pv = size(f_array, 1)
+    if Pv == P
+        return subcell_limiter_2d!(f_array, basis, basis, n_active, ext_mask, cell_type, block_coords; eps_tiny = eps_tiny)
+    elseif Pv == 2
+        return subcell_limiter_2d!(f_array, basis, gll_basis(Val(2), FT), n_active, ext_mask, cell_type, block_coords; eps_tiny = eps_tiny)
+    elseif Pv == 3
+        return subcell_limiter_2d!(f_array, basis, gll_basis(Val(3), FT), n_active, ext_mask, cell_type, block_coords; eps_tiny = eps_tiny)
+    elseif Pv == 4
+        return subcell_limiter_2d!(f_array, basis, gll_basis(Val(4), FT), n_active, ext_mask, cell_type, block_coords; eps_tiny = eps_tiny)
+    elseif Pv == 5
+        return subcell_limiter_2d!(f_array, basis, gll_basis(Val(5), FT), n_active, ext_mask, cell_type, block_coords; eps_tiny = eps_tiny)
+    end
+    return _throw_unsupported_pv_lim(Pv)
+end
 
 """
     subcell_limiter_3d!(f_array_or_pool, basis[, basis_v], n_active; eps_tiny=1e-10)

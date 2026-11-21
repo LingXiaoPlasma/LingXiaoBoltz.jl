@@ -91,7 +91,7 @@ Consequence: `docs/src/performance.md` publishes CPU numbers from CI and marks d
 | Magnetosphere–ionosphere coupling (`IonosphereCoupler`) | — | — | ✓ | `test_ionosphere_coupling.jl` |
 | Block-sparse velocity pool (`sparse = true`) | ✓ | ✓ | ✓ | `test_sparse.jl`, `test_lowstorage_rk.jl`, `test_io_simulation.jl` |
 | Dynamic velocity halo activation / pruning (`adapt_sparse = true`) | ✓ | ✓ | ✓ | `test_sparse.jl`, `test_3d3v_memory.jl` |
-| Decoupled velocity GLL degree `(Px, Pv)` | — | — | ✓ | `test_3d3v_memory.jl` |
+| Decoupled velocity GLL degree `(Px, Pv)` | — | ✓ | ✓ | `test_2d3v.jl`, `test_3d3v_memory.jl` |
 | Curvilinear mapping (`LingXiaoDG.Curvilinear`; 2D metric + x-advection, 3D metric only) | — | exp | exp | `test_curvilinear.jl` |
 | IMEX ARK steppers (`LingXiaoDG.IMEX`) | exp | exp | — | `test_imex.jl` |
 | CFL alleviation (LTS / Boris, `LingXiaoDG.CFLAlleviation`) | exp | exp | exp | `test_cfl_alleviation.jl`, `test_cfl_degree.jl` |

@@ -298,6 +298,7 @@ function apply_obstacle_particles_2d!(
     block_coords = pool.block_coords
     f = pool.f
     ξ = basis.ξ
+    Pv = size(f, 1)
     dx = (grid.dx)
     dy = (grid.dy)
 
@@ -315,16 +316,16 @@ function apply_obstacle_particles_2d!(
 
                 if is_inside_obstacle(obs, x, y, zero(FT))
                     if obs.particle_bc == :absorbing
-                        for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
+                        for δ in 1:Pv, γ in 1:Pv, β in 1:Pv
                             f[β, γ, δ, ax, ay, b] = zero(FT)
                         end
                     elseif obs.particle_bc == :specular
                         # At internal core nodes, absorbed to prevent accumulation
-                        for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
+                        for δ in 1:Pv, γ in 1:Pv, β in 1:Pv
                             f[β, γ, δ, ax, ay, b] = zero(FT)
                         end
                     elseif obs.particle_bc == :thermal
-                        for δ in 1:length(basis.ξ), γ in 1:length(basis.ξ), β in 1:length(basis.ξ)
+                        for δ in 1:Pv, γ in 1:Pv, β in 1:Pv
                             f[β, γ, δ, ax, ay, b] = zero(FT)
                         end
                     end

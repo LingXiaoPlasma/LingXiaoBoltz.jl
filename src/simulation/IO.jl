@@ -574,20 +574,21 @@ function write_vtk_vdf(
     Nby = ivy_max - ivy_min + 1
     Nbz = ivz_max - ivz_min + 1
 
-    ξ = basis.ξ
-    P = length(ξ)
-    s = P - 1
+    f_host = Array(pool.f)
+    Pv = size(f_host, 1)
+    Px = size(f_host, 4)
+    basis_v = Pv == length(basis.ξ) ? basis : gll_basis(Val(Pv), eltype(basis.ξ))
+    ξv = basis_v.ξ
+    s = Pv - 1
     Nvx_pts = 1 + s * Nbx
     Nvy_pts = 1 + s * Nby
     Nvz_pts = 1 + s * Nbz
 
-    vx_pts = _vtk_gll_coords_1d(grid.vmin[1], grid.dv[1], ivx_min, Nbx, ξ)
-    vy_pts = _vtk_gll_coords_1d(grid.vmin[2], grid.dv[2], ivy_min, Nby, ξ)
-    vz_pts = _vtk_gll_coords_1d(grid.vmin[3], grid.dv[3], ivz_min, Nbz, ξ)
+    vx_pts = _vtk_gll_coords_1d(grid.vmin[1], grid.dv[1], ivx_min, Nbx, ξv)
+    vy_pts = _vtk_gll_coords_1d(grid.vmin[2], grid.dv[2], ivy_min, Nby, ξv)
+    vz_pts = _vtk_gll_coords_1d(grid.vmin[3], grid.dv[3], ivz_min, Nbz, ξv)
 
     f_3d = zeros(Float64, Nvx_pts, Nvy_pts, Nvz_pts)
-    f_host = Array(pool.f)
-    Px = size(f_host, 4)
 
     for b in active_b
         ivx = coords[3, b]
@@ -598,11 +599,11 @@ function write_vtk_vdf(
         ky = ivy - ivy_min + 1
         kz = ivz - ivz_min + 1
 
-        for δ in 1:P
+        for δ in 1:Pv
             z_idx = _vtk_node_idx(kz, δ, s)
-            for γ in 1:P
+            for γ in 1:Pv
                 y_idx = _vtk_node_idx(ky, γ, s)
-                for β in 1:P
+                for β in 1:Pv
                     x_idx = _vtk_node_idx(kx, β, s)
                     val = sum(f_host[β, γ, δ, ax, ay, b] for ay in 1:Px, ax in 1:Px) / (Px * Px)
                     f_3d[x_idx, y_idx, z_idx] = max(f_3d[x_idx, y_idx, z_idx], Float64(val))

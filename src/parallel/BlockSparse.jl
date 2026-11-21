@@ -594,9 +594,11 @@ function create_sparse_grid_2d3v(
         periodic_v::Bool = false,
         low_storage::Bool = false,
         P::Int = 4,
+        Pv::Int = P,
         electron_model::Symbol = :isothermal
     )
     P >= 2 || throw(ArgumentError("P must be at least 2, got $P"))
+    Pv >= 2 || throw(ArgumentError("Pv must be at least 2, got $Pv"))
     nvx, nvy, nvz = Nv isa Integer ? (Int(Nv), Int(Nv), Int(Nv)) : (Int(Nv[1]), Int(Nv[2]), Int(Nv[3]))
     vb = v_bounds isa NTuple{2, Real} ? (v_bounds, v_bounds, v_bounds) : v_bounds
     mblocks = Int(max_blocks)
@@ -616,15 +618,15 @@ function create_sparse_grid_2d3v(
 
     grid = PhaseGrid2D3V{FT}(xmin, dx, dx_inv, ymin, dy, dy_inv, vmin, dv, dv_inv, FT(qm), FT(ch), FT(cp))
 
-    f = KernelAbstractions.zeros(backend, FT, P, P, P, P, P, mblocks)
-    f0 = KernelAbstractions.zeros(backend, FT, P, P, P, P, P, mblocks)
+    f = KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, P, P, mblocks)
+    f0 = KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, P, P, mblocks)
     rhs = low_storage ? KernelAbstractions.zeros(backend, FT, 0, 0, 0, 0, 0, 0) :
-        KernelAbstractions.zeros(backend, FT, P, P, P, P, P, mblocks)
+        KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, P, P, mblocks)
 
-    f_bc_x_left = KernelAbstractions.zeros(backend, FT, P, P, P, P, mblocks)
-    f_bc_x_right = KernelAbstractions.zeros(backend, FT, P, P, P, P, mblocks)
-    f_bc_y_left = KernelAbstractions.zeros(backend, FT, P, P, P, P, mblocks)
-    f_bc_y_right = KernelAbstractions.zeros(backend, FT, P, P, P, P, mblocks)
+    f_bc_x_left = KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, P, mblocks)
+    f_bc_x_right = KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, P, mblocks)
+    f_bc_y_left = KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, P, mblocks)
+    f_bc_y_right = KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, P, mblocks)
 
     block_coords = KernelAbstractions.zeros(backend, Int32, 5, mblocks)
     neighbors = KernelAbstractions.zeros(backend, Int32, 10, mblocks)
@@ -834,6 +836,7 @@ function activate_halo_blocks!(
 
     new_requests = Set{NTuple{5, Int32}}()
     spawn_val = Float64(f_spawn)
+    Pv = size(f_arr, 1)
 
     for b in 1:n_act
         ix = coords[1, b]
@@ -875,7 +878,7 @@ function activate_halo_blocks!(
         end
 
         # Velocity ±vx faces (5, 6)
-        if neighbors[5, b] == 0 && ivx < nvx && maximum(view(f_arr, P, :, :, :, :, b)) > spawn_val
+        if neighbors[5, b] == 0 && ivx < nvx && maximum(view(f_arr, Pv, :, :, :, :, b)) > spawn_val
             t = (ix, iy, ivx + Int32(1), ivy, ivz)
             t ∉ active_set && push!(new_requests, t)
         end
@@ -885,7 +888,7 @@ function activate_halo_blocks!(
         end
 
         # Velocity ±vy faces (7, 8)
-        if neighbors[7, b] == 0 && ivy < nvy && maximum(view(f_arr, :, P, :, :, :, b)) > spawn_val
+        if neighbors[7, b] == 0 && ivy < nvy && maximum(view(f_arr, :, Pv, :, :, :, b)) > spawn_val
             t = (ix, iy, ivx, ivy + Int32(1), ivz)
             t ∉ active_set && push!(new_requests, t)
         end
@@ -895,7 +898,7 @@ function activate_halo_blocks!(
         end
 
         # Velocity ±vz faces (9, 10)
-        if neighbors[9, b] == 0 && ivz < nvz && maximum(view(f_arr, :, :, P, :, :, b)) > spawn_val
+        if neighbors[9, b] == 0 && ivz < nvz && maximum(view(f_arr, :, :, Pv, :, :, b)) > spawn_val
             t = (ix, iy, ivx, ivy, ivz + Int32(1))
             t ∉ active_set && push!(new_requests, t)
         end
@@ -992,12 +995,16 @@ function prune_empty_blocks!(
 
     isempty(pruned_indices) && return (n_pruned = 0, pruned_mass = 0.0)
 
+    Pv = size(f_arr, 1)
+    FT = eltype(basis.w)
+    basis_v = Pv == P ? basis : gll_basis(Val(Pv), FT)
     w = basis.w
+    wv = basis_v.w
     jac = (grid.dx * 0.5) * (grid.dy * 0.5) * (grid.dv[1] * grid.dv[2] * grid.dv[3] * 0.125)
     pruned_mass = 0.0
     for b in pruned_indices
-        for ay in 1:P, ax in 1:P, δ in 1:P, γ in 1:P, β in 1:P
-            pruned_mass += f_arr[β, γ, δ, ax, ay, b] * (w[β] * w[γ] * w[δ] * w[ax] * w[ay]) * jac
+        for ay in 1:P, ax in 1:P, δ in 1:Pv, γ in 1:Pv, β in 1:Pv
+            pruned_mass += f_arr[β, γ, δ, ax, ay, b] * (wv[β] * wv[γ] * wv[δ] * w[ax] * w[ay]) * jac
         end
     end
 
@@ -1610,8 +1617,12 @@ function seed_maxwellian_blocks_2d!(
         periodic_v::Bool = false
     ) where {P, FT}
     nvx, nvy, nvz = Nv
-    ξ = basis.ξ
-    w = basis.w
+    Pv = size(pool.f, 1)
+    basis_v = Pv == P ? basis : gll_basis(Val(Pv), FT)
+    ξ = basis_v.ξ
+    w = basis_v.w
+    ξ_ref = basis.ξ
+    w_ref = basis.w
     norm_c = FT(n0 / ((2 * π * vth^2)^1.5))
     inv_2vth2 = FT(1 / (2 * vth^2))
     ux, uy, uz = FT(u0[1]), FT(u0[2]), FT(u0[3])
@@ -1620,11 +1631,11 @@ function seed_maxwellian_blocks_2d!(
     for ivz in 1:nvz, ivy in 1:nvy, ivx in 1:nvx
         f_avg = zero(FT)
         for δ in 1:P, γ in 1:P, β in 1:P
-            vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
-            vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
-            vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
+            vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ_ref[β] + one(FT)) * FT(0.5))
+            vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ_ref[γ] + one(FT)) * FT(0.5))
+            vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ_ref[δ] + one(FT)) * FT(0.5))
             val = norm_c * exp(-((vx - ux)^2 + (vy - uy)^2 + (vz - uz)^2) * inv_2vth2)
-            f_avg += val * (w[β] * w[γ] * w[δ]) * FT(0.125)
+            f_avg += val * (w_ref[β] * w_ref[γ] * w_ref[δ]) * FT(0.125)
         end
         if f_avg >= FT(f_thresh)
             push!(core_v, (ivx, ivy, ivz))
@@ -1648,7 +1659,7 @@ function seed_maxwellian_blocks_2d!(
     @assert n_req <= mgr.max_blocks "seed_maxwellian_blocks_2d! requires $n_req blocks, but max_blocks = $(mgr.max_blocks)"
 
     coords_h = zeros(Int32, 5, mgr.max_blocks)
-    f_h = zeros(FT, P, P, P, P, P, mgr.max_blocks)
+    f_h = zeros(FT, Pv, Pv, Pv, P, P, mgr.max_blocks)
     b = 0
     for ix in 1:Nx, iy in 1:Ny, (ivx, ivy, ivz) in v_list
         b += 1
@@ -1657,7 +1668,7 @@ function seed_maxwellian_blocks_2d!(
         coords_h[3, b] = Int32(ivx)
         coords_h[4, b] = Int32(ivy)
         coords_h[5, b] = Int32(ivz)
-        for ay in 1:P, ax in 1:P, δ in 1:P, γ in 1:P, β in 1:P
+        for ay in 1:P, ax in 1:P, δ in 1:Pv, γ in 1:Pv, β in 1:Pv
             vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
             vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
             vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))

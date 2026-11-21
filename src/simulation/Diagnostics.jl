@@ -45,9 +45,9 @@ const ManagerOrInt = Union{BlockManager, Integer}
 @inline _sweight(w, I::CartesianIndex{4}, ::Val{2}, sfac) = Float64(w[I[1]] * w[I[2]]) * sfac
 @inline _sweight(w, I::CartesianIndex{6}, ::Val{3}, sfac) = Float64(w[I[1]] * w[I[2]] * w[I[3]]) * sfac
 
-@inline _fweight(w, I::CartesianIndex{4}) = Float64(w[I[1]] * w[I[2]] * w[I[3]] * w[I[4]])
-@inline _fweight(w, I::CartesianIndex{5}) = Float64(w[I[1]] * w[I[2]] * w[I[3]] * w[I[4]] * w[I[5]])
-@inline _fweight(w, I::CartesianIndex{6}) = Float64(w[I[1]] * w[I[2]] * w[I[3]] * w[I[4]] * w[I[5]] * w[I[6]])
+@inline _fweight(wv, w, I::CartesianIndex{4}) = Float64(wv[I[1]] * wv[I[2]] * wv[I[3]] * w[I[4]])
+@inline _fweight(wv, w, I::CartesianIndex{5}) = Float64(wv[I[1]] * wv[I[2]] * wv[I[3]] * w[I[4]] * w[I[5]])
+@inline _fweight(wv, w, I::CartesianIndex{6}) = Float64(wv[I[1]] * wv[I[2]] * wv[I[3]] * w[I[4]] * w[I[5]] * w[I[6]])
 
 function _reduce_field_mass(n_arr, w, nd_val::Val{ND}, sfac::Float64) where {ND}
     len = length(n_arr)
@@ -74,7 +74,7 @@ function _reduce_field_mass(n_arr, w, nd_val::Val{ND}, sfac::Float64) where {ND}
     return total_mass
 end
 
-function _reduce_kinetic_mass(f_arr, w, dims_nod, n_act::Int, scale::Float64)
+function _reduce_kinetic_mass(f_arr, wv, w, dims_nod, n_act::Int, scale::Float64)
     total_mass = 0.0
     if f_arr isa Array && _try_enter_cpu_batch()
         try
@@ -82,7 +82,7 @@ function _reduce_kinetic_mass(f_arr, w, dims_nod, n_act::Int, scale::Float64)
                 (+, total_mass),
             ) for b in 1:n_act
                 @inbounds for nod in CartesianIndices(dims_nod)
-                    total_mass = @_fma(total_mass + Float64(f_arr[nod, b]) * (_fweight(w, nod) * scale))
+                    total_mass = @_fma(total_mass + Float64(f_arr[nod, b]) * (_fweight(wv, w, nod) * scale))
                 end
             end
         finally
@@ -91,7 +91,7 @@ function _reduce_kinetic_mass(f_arr, w, dims_nod, n_act::Int, scale::Float64)
     else
         @inbounds for b in 1:n_act
             for nod in CartesianIndices(dims_nod)
-                total_mass = @_fma(total_mass + Float64(f_arr[nod, b]) * (_fweight(w, nod) * scale))
+                total_mass = @_fma(total_mass + Float64(f_arr[nod, b]) * (_fweight(wv, w, nod) * scale))
             end
         end
     end
@@ -115,7 +115,10 @@ end
 Compute total mass by directly integrating the kinetic distribution function f in phase space:
 ∫∫ f d³v d^d x using high-order GLL tensor-product quadrature.
 """
-function compute_total_mass(pool::PhaseSpacePool{ND}, basis::GLLBasis, grid::PhaseGrid{ND}, mgr::ManagerOrInt) where {ND}
+@noinline _reduce_kinetic_mass_dyn(f_arr, basis::GLLBasis{P, FT}, Pv::Int, dims_nod, n_act::Int, scale::Float64) where {P, FT} =
+    _reduce_kinetic_mass(f_arr, gll_basis(Val(Pv), FT).w, basis.w, dims_nod, n_act, scale)::Float64
+
+function compute_total_mass(pool::PhaseSpacePool{ND}, basis::GLLBasis{P, FT}, grid::PhaseGrid{ND}, mgr::ManagerOrInt) where {ND, P, FT}
     w = basis.w
     sfac = _spatial_factor(grid)
     vol_factor = (Float64(grid.dv[1]) * Float64(grid.dv[2]) * Float64(grid.dv[3])) * 0.125
@@ -125,7 +128,18 @@ function compute_total_mass(pool::PhaseSpacePool{ND}, basis::GLLBasis, grid::Pha
     Pv = size(f_arr, 1)
     Px = size(f_arr, 4)
     dims_nod = ntuple(d -> d <= 3 ? Pv : Px, Val(3 + ND))
-    return _reduce_kinetic_mass(f_arr, w, dims_nod, n_act, scale)
+    if Pv == P
+        return _reduce_kinetic_mass(f_arr, w, w, dims_nod, n_act, scale)
+    elseif Pv == 2
+        return _reduce_kinetic_mass(f_arr, gll_basis(Val(2), FT).w, w, dims_nod, n_act, scale)
+    elseif Pv == 3
+        return _reduce_kinetic_mass(f_arr, gll_basis(Val(3), FT).w, w, dims_nod, n_act, scale)
+    elseif Pv == 4
+        return _reduce_kinetic_mass(f_arr, gll_basis(Val(4), FT).w, w, dims_nod, n_act, scale)
+    elseif Pv == 5
+        return _reduce_kinetic_mass(f_arr, gll_basis(Val(5), FT).w, w, dims_nod, n_act, scale)
+    end
+    return _reduce_kinetic_mass_dyn(f_arr, basis, Pv, dims_nod, n_act, scale)
 end
 
 compute_total_mass(sim::Simulation; from_kinetic::Bool = false) =
@@ -165,7 +179,7 @@ function _reduce_field_momentum(n_arr, ux_arr, uy_arr, uz_arr, w, nd_val::Val{ND
     return SVector{3, Float64}(Px, Py, Pz)
 end
 
-function _reduce_kinetic_momentum(f_arr, coords, w, ξ, grid, dims_nod, n_act::Int, vrow::Int, scale::Float64)
+function _reduce_kinetic_momentum(f_arr, coords, wv, w, ξv, grid, dims_nod, n_act::Int, vrow::Int, scale::Float64)
     Px, Py, Pz = 0.0, 0.0, 0.0
     vmin1, vmin2, vmin3 = Float64(grid.vmin[1]), Float64(grid.vmin[2]), Float64(grid.vmin[3])
     dv1, dv2, dv3 = Float64(grid.dv[1]), Float64(grid.dv[2]), Float64(grid.dv[3])
@@ -175,10 +189,10 @@ function _reduce_kinetic_momentum(f_arr, coords, w, ξ, grid, dims_nod, n_act::I
                 @inbounds begin
                     ivx, ivy, ivz = coords[vrow, b], coords[vrow + 1, b], coords[vrow + 2, b]
                     for nod in CartesianIndices(dims_nod)
-                        wf = Float64(f_arr[nod, b]) * (_fweight(w, nod) * scale)
-                        vx = vmin1 + dv1 * ((ivx - 1) + (Float64(ξ[nod[1]]) + 1.0) * 0.5)
-                        vy = vmin2 + dv2 * ((ivy - 1) + (Float64(ξ[nod[2]]) + 1.0) * 0.5)
-                        vz = vmin3 + dv3 * ((ivz - 1) + (Float64(ξ[nod[3]]) + 1.0) * 0.5)
+                        wf = Float64(f_arr[nod, b]) * (_fweight(wv, w, nod) * scale)
+                        vx = vmin1 + dv1 * ((ivx - 1) + (Float64(ξv[nod[1]]) + 1.0) * 0.5)
+                        vy = vmin2 + dv2 * ((ivy - 1) + (Float64(ξv[nod[2]]) + 1.0) * 0.5)
+                        vz = vmin3 + dv3 * ((ivz - 1) + (Float64(ξv[nod[3]]) + 1.0) * 0.5)
                         Px = @_fma(Px + wf * vx)
                         Py = @_fma(Py + wf * vy)
                         Pz = @_fma(Pz + wf * vz)
@@ -192,10 +206,10 @@ function _reduce_kinetic_momentum(f_arr, coords, w, ξ, grid, dims_nod, n_act::I
         @inbounds for b in 1:n_act
             ivx, ivy, ivz = coords[vrow, b], coords[vrow + 1, b], coords[vrow + 2, b]
             for nod in CartesianIndices(dims_nod)
-                wf = Float64(f_arr[nod, b]) * (_fweight(w, nod) * scale)
-                vx = vmin1 + dv1 * ((ivx - 1) + (Float64(ξ[nod[1]]) + 1.0) * 0.5)
-                vy = vmin2 + dv2 * ((ivy - 1) + (Float64(ξ[nod[2]]) + 1.0) * 0.5)
-                vz = vmin3 + dv3 * ((ivz - 1) + (Float64(ξ[nod[3]]) + 1.0) * 0.5)
+                wf = Float64(f_arr[nod, b]) * (_fweight(wv, w, nod) * scale)
+                vx = vmin1 + dv1 * ((ivx - 1) + (Float64(ξv[nod[1]]) + 1.0) * 0.5)
+                vy = vmin2 + dv2 * ((ivy - 1) + (Float64(ξv[nod[2]]) + 1.0) * 0.5)
+                vz = vmin3 + dv3 * ((ivz - 1) + (Float64(ξv[nod[3]]) + 1.0) * 0.5)
                 Px = @_fma(Px + wf * vx)
                 Py = @_fma(Py + wf * vy)
                 Pz = @_fma(Pz + wf * vz)
@@ -224,7 +238,12 @@ end
 Compute total plasma momentum directly by integrating v * f across phase space:
 P = ∫∫ v f d³v d^d x.
 """
-function compute_total_momentum(pool::PhaseSpacePool{ND}, basis::GLLBasis, grid::PhaseGrid{ND}, mgr::ManagerOrInt) where {ND}
+@noinline function _reduce_kinetic_momentum_dyn(f_arr, coords, basis::GLLBasis{P, FT}, Pv::Int, grid, dims_nod, n_act::Int, vrow::Int, scale::Float64) where {P, FT}
+    bv = gll_basis(Val(Pv), FT)
+    return _reduce_kinetic_momentum(f_arr, coords, bv.w, basis.w, bv.ξ, grid, dims_nod, n_act, vrow, scale)::SVector{3, Float64}
+end
+
+function compute_total_momentum(pool::PhaseSpacePool{ND}, basis::GLLBasis{P, FT}, grid::PhaseGrid{ND}, mgr::ManagerOrInt) where {ND, P, FT}
     sfac = _spatial_factor(grid)
     vol_factor = (Float64(grid.dv[1]) * Float64(grid.dv[2]) * Float64(grid.dv[3])) * 0.125
     scale = vol_factor * sfac
@@ -234,7 +253,26 @@ function compute_total_momentum(pool::PhaseSpacePool{ND}, basis::GLLBasis, grid:
     Pv = size(f_arr, 1)
     Psp = size(f_arr, 4)
     dims_nod = ntuple(d -> d <= 3 ? Pv : Psp, Val(3 + ND))
-    return _reduce_kinetic_momentum(f_arr, coords, basis.w, basis.ξ, grid, dims_nod, n_act, ND + 1, scale)
+    if Pv == P
+        return _reduce_kinetic_momentum(f_arr, coords, basis.w, basis.w, basis.ξ, grid, dims_nod, n_act, ND + 1, scale)
+    elseif Pv == 2
+        let bv = gll_basis(Val(2), FT)
+            return _reduce_kinetic_momentum(f_arr, coords, bv.w, basis.w, bv.ξ, grid, dims_nod, n_act, ND + 1, scale)
+        end
+    elseif Pv == 3
+        let bv = gll_basis(Val(3), FT)
+            return _reduce_kinetic_momentum(f_arr, coords, bv.w, basis.w, bv.ξ, grid, dims_nod, n_act, ND + 1, scale)
+        end
+    elseif Pv == 4
+        let bv = gll_basis(Val(4), FT)
+            return _reduce_kinetic_momentum(f_arr, coords, bv.w, basis.w, bv.ξ, grid, dims_nod, n_act, ND + 1, scale)
+        end
+    elseif Pv == 5
+        let bv = gll_basis(Val(5), FT)
+            return _reduce_kinetic_momentum(f_arr, coords, bv.w, basis.w, bv.ξ, grid, dims_nod, n_act, ND + 1, scale)
+        end
+    end
+    return _reduce_kinetic_momentum_dyn(f_arr, coords, basis, Pv, grid, dims_nod, n_act, ND + 1, scale)
 end
 
 compute_total_momentum(sim::Simulation; from_kinetic::Bool = false) =
@@ -316,7 +354,7 @@ function _reduce_energy_kinetic(f_arr, coords, w, ξ, grid::PhaseGrid{ND, FT}, d
                         vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[nod[2]] + 1) * 0.5)
                         vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[nod[3]] + 1) * 0.5)
                         v_sq = vx * vx + vy * vy + vz * vz
-                        E_kin = @_fma(E_kin + 0.5 * Float64(v_sq) * Float64(f_arr[nod, b]) * _fweight(w, nod) * scale)
+                        E_kin = @_fma(E_kin + 0.5 * Float64(v_sq) * Float64(f_arr[nod, b]) * _fweight(w, w, nod) * scale)
                     end
                 end
             end
@@ -331,7 +369,43 @@ function _reduce_energy_kinetic(f_arr, coords, w, ξ, grid::PhaseGrid{ND, FT}, d
                 vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[nod[2]] + 1) * 0.5)
                 vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[nod[3]] + 1) * 0.5)
                 v_sq = vx * vx + vy * vy + vz * vz
-                E_kin = @_fma(E_kin + 0.5 * Float64(v_sq) * Float64(f_arr[nod, b]) * _fweight(w, nod) * scale)
+                E_kin = @_fma(E_kin + 0.5 * Float64(v_sq) * Float64(f_arr[nod, b]) * _fweight(w, w, nod) * scale)
+            end
+        end
+    end
+    return E_kin
+end
+
+function _reduce_energy_kinetic(f_arr, coords, wv, w, ξv, grid::PhaseGrid{ND, FT}, dims_nod, n_act::Int, vrow::Int, scale::Float64) where {ND, FT}
+    E_kin = 0.0
+    if f_arr isa Array && _try_enter_cpu_batch()
+        try
+            Polyester.@batch reduction = (
+                (+, E_kin),
+            ) for b in 1:n_act
+                @inbounds begin
+                    ivx, ivy, ivz = coords[vrow, b], coords[vrow + 1, b], coords[vrow + 2, b]
+                    for nod in CartesianIndices(dims_nod)
+                        vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξv[nod[1]] + 1) * 0.5)
+                        vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξv[nod[2]] + 1) * 0.5)
+                        vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξv[nod[3]] + 1) * 0.5)
+                        v_sq = vx * vx + vy * vy + vz * vz
+                        E_kin = @_fma(E_kin + 0.5 * Float64(v_sq) * Float64(f_arr[nod, b]) * _fweight(wv, w, nod) * scale)
+                    end
+                end
+            end
+        finally
+            _exit_cpu_batch()
+        end
+    else
+        @inbounds for b in 1:n_act
+            ivx, ivy, ivz = coords[vrow, b], coords[vrow + 1, b], coords[vrow + 2, b]
+            for nod in CartesianIndices(dims_nod)
+                vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξv[nod[1]] + 1) * 0.5)
+                vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξv[nod[2]] + 1) * 0.5)
+                vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξv[nod[3]] + 1) * 0.5)
+                v_sq = vx * vx + vy * vy + vz * vz
+                E_kin = @_fma(E_kin + 0.5 * Float64(v_sq) * Float64(f_arr[nod, b]) * _fweight(wv, w, nod) * scale)
             end
         end
     end
@@ -356,17 +430,22 @@ degree of freedom, use `include_electric = false` when monitoring conservation.
 
 Returns NamedTuple: `(E_tot, E_kin, E_mag, E_elec, E_fluid, E_pe_par, E_pe_perp)`.
 """
+@noinline function _reduce_energy_kinetic_dyn(f_arr, coords, w, ::Type{FTB}, Pv::Int, grid, dims_nod, n_act::Int, vrow::Int, scale::Float64) where {FTB}
+    bv = gll_basis(Val(Pv), FTB)
+    return _reduce_energy_kinetic(f_arr, coords, bv.w, w, bv.ξ, grid, dims_nod, n_act, vrow, scale)::Float64
+end
+
 function _compute_energy_partition(
         fields::HybridFields{ND},
         pool::PhaseSpacePool{ND},
-        basis::GLLBasis,
+        basis::GLLBasis{P, FTB},
         grid::PhaseGrid{ND, FT},
         mgr::ManagerOrInt,
         Te::Float64,
         gamma_e::Float64,
         electron_model::Symbol,
         include_electric::Bool
-    ) where {ND, FT}
+    ) where {ND, P, FTB, FT}
     w = basis.w
     ξ = basis.ξ
     sfac = _spatial_factor(grid)
@@ -398,7 +477,27 @@ function _compute_energy_partition(
     Pv = size(f_arr, 1)
     Psp = size(f_arr, 4)
     dims_nod = ntuple(d -> d <= 3 ? Pv : Psp, Val(3 + ND))
-    E_kin = _reduce_energy_kinetic(f_arr, coords, w, ξ, grid, dims_nod, n_act, ND + 1, scale)
+    E_kin = if Pv == P
+        _reduce_energy_kinetic(f_arr, coords, w, ξ, grid, dims_nod, n_act, ND + 1, scale)
+    elseif Pv == 2
+        let bv = gll_basis(Val(2), FTB)
+            _reduce_energy_kinetic(f_arr, coords, bv.w, w, bv.ξ, grid, dims_nod, n_act, ND + 1, scale)
+        end
+    elseif Pv == 3
+        let bv = gll_basis(Val(3), FTB)
+            _reduce_energy_kinetic(f_arr, coords, bv.w, w, bv.ξ, grid, dims_nod, n_act, ND + 1, scale)
+        end
+    elseif Pv == 4
+        let bv = gll_basis(Val(4), FTB)
+            _reduce_energy_kinetic(f_arr, coords, bv.w, w, bv.ξ, grid, dims_nod, n_act, ND + 1, scale)
+        end
+    elseif Pv == 5
+        let bv = gll_basis(Val(5), FTB)
+            _reduce_energy_kinetic(f_arr, coords, bv.w, w, bv.ξ, grid, dims_nod, n_act, ND + 1, scale)
+        end
+    else
+        _reduce_energy_kinetic_dyn(f_arr, coords, w, FTB, Pv, grid, dims_nod, n_act, ND + 1, scale)
+    end
 
     E_fluid = has_cgl ? (E_pe_par + E_pe_perp) :
         use_pe ? (total_pe / (gamma_e - 1.0)) :
@@ -459,14 +558,14 @@ compute_total_energy(sim::Simulation; kwargs...) = compute_energy_partition(sim;
 # 4. Casimir Invariants & Kinetic Entropy
 # ==============================================================================
 
-function _reduce_casimir(f_arr, w, dims_nod, n_act::Int, scale::Float64, eps_val::Float64)
+function _reduce_casimir(f_arr, wv, w, dims_nod, n_act::Int, scale::Float64, eps_val::Float64)
     C2 = 0.0
     S_kin = 0.0
     if f_arr isa Array && _try_enter_cpu_batch()
         try
             Polyester.@batch reduction = ((+, C2), (+, S_kin)) for b in 1:n_act
                 @inbounds for nod in CartesianIndices(dims_nod)
-                    weight = _fweight(w, nod) * scale
+                    weight = _fweight(wv, w, nod) * scale
                     f_val = Float64(f_arr[nod, b])
                     C2 = @_fma(C2 + 0.5 * weight * (f_val * f_val))
                     if f_val > 0.0
@@ -480,7 +579,7 @@ function _reduce_casimir(f_arr, w, dims_nod, n_act::Int, scale::Float64, eps_val
     else
         @inbounds for b in 1:n_act
             for nod in CartesianIndices(dims_nod)
-                weight = _fweight(w, nod) * scale
+                weight = _fweight(wv, w, nod) * scale
                 f_val = Float64(f_arr[nod, b])
                 C2 = @_fma(C2 + 0.5 * weight * (f_val * f_val))
                 if f_val > 0.0
@@ -500,7 +599,10 @@ Compute kinetic Casimir invariants and entropy across the phase-space volume:
 - L2 Casimir norm: C2 = ½ ∫∫ f² d³v d^d x
 - Kinetic Entropy: S_kin = -∫∫ f ln(f + epsilon) d³v d^d x
 """
-function compute_casimir_invariants(pool::PhaseSpacePool{ND}, basis::GLLBasis, grid::PhaseGrid{ND}, mgr::ManagerOrInt; epsilon::Real = 1.0e-12) where {ND}
+@noinline _reduce_casimir_dyn(f_arr, basis::GLLBasis{P, FT}, Pv::Int, dims_nod, n_act::Int, scale::Float64, eps_val::Float64) where {P, FT} =
+    _reduce_casimir(f_arr, gll_basis(Val(Pv), FT).w, basis.w, dims_nod, n_act, scale, eps_val)::NamedTuple{(:C2, :entropy), Tuple{Float64, Float64}}
+
+function compute_casimir_invariants(pool::PhaseSpacePool{ND}, basis::GLLBasis{P, FT}, grid::PhaseGrid{ND}, mgr::ManagerOrInt; epsilon::Real = 1.0e-12) where {ND, P, FT}
     w = basis.w
     sfac = _spatial_factor(grid)
     vol_factor = (Float64(grid.dv[1]) * Float64(grid.dv[2]) * Float64(grid.dv[3])) * 0.125
@@ -512,7 +614,18 @@ function compute_casimir_invariants(pool::PhaseSpacePool{ND}, basis::GLLBasis, g
     Pv = size(f_arr, 1)
     Psp = size(f_arr, 4)
     dims_nod = ntuple(d -> d <= 3 ? Pv : Psp, Val(3 + ND))
-    return _reduce_casimir(f_arr, w, dims_nod, n_act, scale, eps_val)
+    if Pv == P
+        return _reduce_casimir(f_arr, w, w, dims_nod, n_act, scale, eps_val)
+    elseif Pv == 2
+        return _reduce_casimir(f_arr, gll_basis(Val(2), FT).w, w, dims_nod, n_act, scale, eps_val)
+    elseif Pv == 3
+        return _reduce_casimir(f_arr, gll_basis(Val(3), FT).w, w, dims_nod, n_act, scale, eps_val)
+    elseif Pv == 4
+        return _reduce_casimir(f_arr, gll_basis(Val(4), FT).w, w, dims_nod, n_act, scale, eps_val)
+    elseif Pv == 5
+        return _reduce_casimir(f_arr, gll_basis(Val(5), FT).w, w, dims_nod, n_act, scale, eps_val)
+    end
+    return _reduce_casimir_dyn(f_arr, basis, Pv, dims_nod, n_act, scale, eps_val)
 end
 
 compute_casimir_invariants(sim::Simulation; kwargs...) = compute_casimir_invariants(sim.pool, sim.basis, sim.grid, sim.mgr; kwargs...)

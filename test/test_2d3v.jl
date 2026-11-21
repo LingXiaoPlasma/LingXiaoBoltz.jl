@@ -144,4 +144,203 @@ using LingXiaoDG
         @test all(isapprox.(fields.uy, 0.0; atol = 1.0e-12))
         @test all(isapprox.(fields.uz, 0.0; atol = 1.0e-12))
     end
+
+    @testset "2D3V Decoupled Velocity Degree (Px, Pv)" begin
+        # 1. ArgumentError validation
+        @test_throws ArgumentError Simulation(backend; dim = 1, Nx = 4, Nv = 2, P = 4, Pv = 3)
+        @test_throws ArgumentError Simulation(backend; dim = 2, Nx = 2, Ny = 2, Nv = 2, P = 4, Pv = 5)
+        @test_throws ArgumentError Simulation(backend; dim = 2, Nx = 2, Ny = 2, Nv = 2, P = 4, Pv = 1)
+
+        # Helper to fill a non-uniform drifting Maxwellian for any (P, Pv)
+        function _fill_2d_maxwell!(sim::Simulation; u0 = (0.3, -0.2, 0.1), vth = 1.0, amp = 0.15)
+            P = size(sim.pool.f, 4)
+            Pv = size(sim.pool.f, 1)
+            FT = eltype(sim.pool.f)
+            bv = gll_basis(Val(Pv), FT)
+            ξx = sim.basis.ξ
+            ξv = bv.ξ
+            Lx = sim.grid.dx * size(sim.fields.n, 3)
+            Ly = sim.grid.dy * size(sim.fields.n, 4)
+            kx = 2π / Lx
+            ky = 2π / Ly
+            coords = sim.pool.block_coords
+            norm_c = 1.0 / (2π * vth^2)^1.5
+            for b in 1:sim.mgr.n_active
+                ix, iy = Int(coords[1, b]), Int(coords[2, b])
+                ivx, ivy, ivz = Int(coords[3, b]), Int(coords[4, b]), Int(coords[5, b])
+                for ay in 1:P, ax in 1:P
+                    x = sim.grid.xmin + sim.grid.dx * ((ix - 1) + (ξx[ax] + 1) * 0.5)
+                    y = sim.grid.ymin + sim.grid.dy * ((iy - 1) + (ξx[ay] + 1) * 0.5)
+                    n_loc = 1.0 + amp * sin(kx * x) * cos(ky * y)
+                    for δ in 1:Pv, γ in 1:Pv, β in 1:Pv
+                        vx = sim.grid.vmin[1] + sim.grid.dv[1] * ((ivx - 1) + (ξv[β] + 1) * 0.5)
+                        vy = sim.grid.vmin[2] + sim.grid.dv[2] * ((ivy - 1) + (ξv[γ] + 1) * 0.5)
+                        vz = sim.grid.vmin[3] + sim.grid.dv[3] * ((ivz - 1) + (ξv[δ] + 1) * 0.5)
+                        v2 = (vx - u0[1])^2 + (vy - u0[2])^2 + (vz - u0[3])^2
+                        sim.pool.f[β, γ, δ, ax, ay, b] = FT(n_loc * norm_c * exp(-v2 / (2 * vth^2)))
+                    end
+                end
+            end
+            copyto!(sim.pool.f0, sim.pool.f)
+            compute_moments_2d!(sim.fields, sim.pool, sim.basis, sim.grid, sim.mgr.n_active)
+            return nothing
+        end
+
+        # 2. Memory footprint, moments, diagnostics, and coupled step! for Pv ∈ {3, 2}
+        sim_ref = Simulation(
+            backend; dim = 2, Nx = 3, Ny = 3, Nv = (6, 6, 6),
+            x_bounds = (0.0, 2π), y_bounds = (0.0, 2π), v_bounds = (-4.5, 4.5),
+            P = 4, Pv = 4, periodic_v = true, stepper = :ssprk3, FT = Float64, FTF = Float64
+        )
+        _fill_2d_maxwell!(sim_ref)
+        M_ref = compute_total_mass(sim_ref)
+        P_ref = compute_total_momentum(sim_ref)
+        E_ref = compute_energy_partition(sim_ref)
+
+        for Pv in (3, 2)
+            sim = Simulation(
+                backend; dim = 2, Nx = 3, Ny = 3, Nv = (6, 6, 6),
+                x_bounds = (0.0, 2π), y_bounds = (0.0, 2π), v_bounds = (-4.5, 4.5),
+                P = 4, Pv = Pv, periodic_v = true, stepper = :ssprk3, FT = Float64, FTF = Float64
+            )
+            @test size(sim.pool.f) == (Pv, Pv, Pv, 4, 4, sim.mgr.n_active)
+            @test size(sim.pool.f_bc_x_left) == (Pv, Pv, Pv, 4, sim.mgr.n_active)
+            @test length(sim.pool.f) / length(sim_ref.pool.f) ≈ (Pv / 4)^3 atol = 1.0e-12
+
+            _fill_2d_maxwell!(sim)
+            M_f = compute_total_mass(sim; from_kinetic = false)
+            M_k = compute_total_mass(sim; from_kinetic = true)
+            @test isapprox(M_f, M_k; rtol = 1.0e-12)
+            @test isapprox(M_f, M_ref; rtol = Pv == 3 ? 5.0e-3 : 5.0e-2)
+
+            Pm_f = compute_total_momentum(sim; from_kinetic = false)
+            Pm_k = compute_total_momentum(sim; from_kinetic = true)
+            @test isapprox(Pm_f, Pm_k; rtol = 1.0e-12)
+
+            E_p = compute_energy_partition(sim)
+            @test isfinite(E_p.E_kin) && E_p.E_kin > 0.0
+            @test isapprox(E_p.E_kin, E_ref.E_kin; rtol = Pv == 3 ? 5.0e-3 : 8.0e-2)
+            cas = compute_casimir_invariants(sim)
+            @test isfinite(cas.C2) && cas.C2 > 0.0
+
+            # Coupled step! mass conservation on non-uniform state (limiter off)
+            sim.fields.Bx .= 0.8
+            sim.fields.By .= 0.2
+            sim.fields.Bz .= 0.5
+            M0 = compute_total_mass(sim)
+            for _ in 1:3
+                step!(sim; dt = 0.01, apply_limiter = false)
+            end
+            @test all(isfinite, sim.pool.f)
+            @test abs(compute_total_mass(sim) - M0) / M0 < 1.0e-11
+        end
+
+        # 3. Native CPU vs KA-CPU parity for stage update, moments, limiters, BCs, and obstacle
+        sim_cpu = Simulation(
+            backend; dim = 2, Nx = 3, Ny = 3, Nv = (3, 3, 3),
+            x_bounds = (0.0, 4.0), y_bounds = (0.0, 4.0), v_bounds = (-3.5, 3.5),
+            P = 4, Pv = 3, periodic_x = false, periodic_y = false, periodic_v = false,
+            stepper = :lowstorage_rk2, limiter_mode = :subcell, FT = Float64, FTF = Float64
+        )
+        _fill_2d_maxwell!(sim_cpu)
+        sim_cpu.fields.Bx .= 0.6
+        sim_cpu.fields.By .= -0.3
+        sim_cpu.fields.Bz .= 0.4
+        sim_cpu.fields.Ex .= 0.1
+        sim_cpu.fields.Ey .= -0.05
+        sim_cpu.fields.Ez .= 0.08
+        # Inject one small negative value so limiters actively engage
+        sim_cpu.pool.f[1, 1, 1, 1, 1, 1] = -1.0e-4
+        copyto!(sim_cpu.pool.f0, sim_cpu.pool.f)
+
+        sim_ka = deepcopy(sim_cpu)
+        bcs_2d = DomainBoundaries2D(
+            x_min = InflowBoundary(n0 = 1.0, u0 = (0.5, 0.0, 0.0), T0 = 0.5),
+            x_max = OutflowBoundary(),
+            y_min = ConductingWallBoundary(),
+            y_max = ConductingWallBoundary()
+        )
+        obs_2d = SphericalObstacle(center = (2.0, 2.0, 0.0), radius = 0.6, particle_bc = :absorbing)
+
+        apply_domain_boundaries_2d!(sim_cpu.fields, sim_cpu.pool, sim_cpu.basis, sim_cpu.grid, bcs_2d, sim_cpu.mgr.n_active)
+        apply_obstacle_particles_2d!(sim_cpu.pool, obs_2d, sim_cpu.grid, sim_cpu.basis, sim_cpu.mgr.n_active)
+        vlasov_dg_stage_update_2d!(
+            sim_cpu.pool.f0, sim_cpu.pool.f, sim_cpu.pool.f, 0.0, 1.0, 0.005,
+            sim_cpu.pool, sim_cpu.fields, sim_cpu.basis, sim_cpu.grid, sim_cpu.mgr.n_active
+        )
+        zhang_shu_limiter_2d!(sim_cpu.pool.f0, sim_cpu.basis, sim_cpu.mgr.n_active)
+        compute_moments_2d!(sim_cpu.fields, sim_cpu.pool, sim_cpu.basis, sim_cpu.grid, sim_cpu.mgr.n_active)
+
+        LingXiaoDG.KernelsVlasovCPU._FORCE_KA_CPU[] = true
+        try
+            apply_domain_boundaries_2d!(sim_ka.fields, sim_ka.pool, sim_ka.basis, sim_ka.grid, bcs_2d, sim_ka.mgr.n_active)
+            apply_obstacle_particles_2d!(sim_ka.pool, obs_2d, sim_ka.grid, sim_ka.basis, sim_ka.mgr.n_active)
+            vlasov_dg_stage_update_2d!(
+                sim_ka.pool.f0, sim_ka.pool.f, sim_ka.pool.f, 0.0, 1.0, 0.005,
+                sim_ka.pool, sim_ka.fields, sim_ka.basis, sim_ka.grid, sim_ka.mgr.n_active
+            )
+            zhang_shu_limiter_2d!(sim_ka.pool.f0, sim_ka.basis, sim_ka.mgr.n_active)
+            compute_moments_2d!(sim_ka.fields, sim_ka.pool, sim_ka.basis, sim_ka.grid, sim_ka.mgr.n_active)
+        finally
+            LingXiaoDG.KernelsVlasovCPU._FORCE_KA_CPU[] = false
+        end
+
+        @test isapprox(sim_cpu.pool.f_bc_x_left, sim_ka.pool.f_bc_x_left; atol = 1.0e-13, rtol = 1.0e-13)
+        @test isapprox(sim_cpu.pool.f_bc_y_left, sim_ka.pool.f_bc_y_left; atol = 1.0e-13, rtol = 1.0e-13)
+        @test isapprox(sim_cpu.pool.f0, sim_ka.pool.f0; atol = 1.0e-13, rtol = 1.0e-13)
+        @test isapprox(sim_cpu.fields.n, sim_ka.fields.n; atol = 1.0e-13, rtol = 1.0e-13)
+        @test minimum(sim_cpu.pool.f0) >= 0.0
+
+        # 4. Sparse 2D3V + dynamic adaptation + multi-species + checkpoint round-trip + 0 B alloc
+        sim_sp = Simulation(
+            backend; dim = 2, Nx = 2, Ny = 2, Nv = (4, 4, 4),
+            x_bounds = (0.0, 2π), y_bounds = (0.0, 2π), v_bounds = (-4.0, 4.0),
+            P = 4, Pv = 3, sparse = true, adapt_sparse = true, max_blocks = 2 * 2 * 64,
+            stepper = :lowstorage_rk2, FT = Float64, FTF = Float64
+        )
+        n_seeded = seed_maxwellian_blocks_2d!(
+            sim_sp.pool, sim_sp.mgr, sim_sp.basis, sim_sp.grid, 2, 2, (4, 4, 4);
+            vth = 0.8, f_thresh = 1.0e-4
+        )
+        @test n_seeded > 0 && n_seeded < 2 * 2 * 64
+        compute_moments_2d!(sim_sp.fields, sim_sp.pool, sim_sp.basis, sim_sp.grid, sim_sp.mgr.n_active)
+        step!(sim_sp; dt = 0.01, apply_limiter = true)
+        @test all(isfinite, sim_sp.pool.f[:, :, :, :, :, 1:sim_sp.mgr.n_active])
+
+        # Multi-species 2D3V with Pv = 3
+        sim_ms = Simulation(
+            backend; dim = 2, Nx = 2, Ny = 2, Nv = (3, 3, 3),
+            x_bounds = (0.0, 2π), y_bounds = (0.0, 2π), v_bounds = (-3.5, 3.5),
+            P = 4, Pv = 3, periodic_v = true, stepper = :lowstorage_rk2,
+            species = [IonSpecies(:H, 1.0, 1.0, 1.0), IonSpecies(:He, 0.5, 2.0, 4.0)],
+            FT = Float64, FTF = Float64
+        )
+        ms = species_state(sim_ms)
+        @test size(ms.pools[1].f) == (3, 3, 3, 4, 4, sim_ms.mgr.n_active)
+        @test size(ms.pools[2].f) == (3, 3, 3, 4, 4, sim_ms.mgr.n_active)
+        for s in 1:2
+            fill!(ms.pools[s].f, 1.0e-3)
+            copyto!(ms.pools[s].f0, ms.pools[s].f)
+        end
+        step!(sim_ms; dt = 0.01, apply_limiter = false)
+        @test all(isfinite, sim_ms.fields.n)
+
+        # Zero-allocation steady-state step! with P = 4, Pv = 3
+        sim_alloc = Simulation(
+            backend; dim = 2, Nx = 2, Ny = 2, Nv = (3, 3, 3),
+            x_bounds = (0.0, 2π), y_bounds = (0.0, 2π), v_bounds = (-3.5, 3.5),
+            P = 4, Pv = 3, periodic_v = true, stepper = :lowstorage_rk2,
+            limiter_mode = :subcell, FT = Float64, FTF = Float64
+        )
+        _fill_2d_maxwell!(sim_alloc)
+        step!(sim_alloc; dt = 0.005, apply_limiter = true)
+        @test (@allocated step!(sim_alloc; dt = 0.005, apply_limiter = true)) == 0
+
+        # Checkpoint round-trip
+        ckpt = joinpath(mktempdir(), "ckpt_2d_pv3.jld2")
+        save_checkpoint(ckpt, sim_alloc)
+        loaded = Simulation(load_checkpoint(ckpt), backend)
+        @test size(loaded.pool.f) == size(sim_alloc.pool.f)
+        @test loaded.pool.f == sim_alloc.pool.f
+    end
 end
