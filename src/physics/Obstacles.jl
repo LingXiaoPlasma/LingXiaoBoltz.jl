@@ -1,6 +1,6 @@
 module Obstacles
 
-using LinearAlgebra: dot
+using LinearAlgebra: dot, norm
 using StaticArrays
 using ..BasisGLL: GLLBasis
 using ..Grids: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V
@@ -352,7 +352,7 @@ Apply obstacle electrodynamic boundary conditions to 2D hybrid fields:
 """
 function apply_obstacle_fields_2d!(
         fields::HybridFields2D{FTF},
-        obs::AbstractObstacle{FT},
+        obs::AbstractObstacle,
         grid::PhaseGrid2D3V{FT},
         basis::GLLBasis;
         work::Union{Nothing, StepWorkspace} = nothing,
@@ -484,14 +484,18 @@ function apply_obstacle_fields_3d!(
         Ey::AbstractArray{FTF, 6},
         Ez::AbstractArray{FTF, 6},
         psi::AbstractArray{FTF, 6},
-        obs::AbstractObstacle{FT},
+        obs::AbstractObstacle,
         xmin::Real, ymin::Real, zmin::Real,
         dx::Real, dy::Real, dz::Real,
         basis::GLLBasis;
         work::Union{Nothing, StepWorkspace} = nothing,
         rtol::Union{Nothing, Real} = nothing,
         maxiter::Int = 500
-    ) where {FTF, FT}
+    ) where {FTF}
+    FT = promote_type(
+        typeof(float(xmin)), typeof(float(ymin)), typeof(float(zmin)),
+        typeof(float(dx)), typeof(float(dy)), typeof(float(dz))
+    )
     Nx = size(Bx, 4)
     Ny = size(Bx, 5)
     Nz = size(Bx, 6)
@@ -814,7 +818,7 @@ end
 
 function _build_insulating_cache(
         arr_proto::AbstractArray{FTF},
-        obs::AbstractObstacle{FT},
+        obs::AbstractObstacle,
         lo::NTuple{3, FT},
         h::NTuple{3, FT},
         ncells::NTuple{3, Int},
@@ -993,7 +997,7 @@ end
 
 function _get_insulating_cache(
         arr_proto::AbstractArray{FTF},
-        obs::AbstractObstacle{FT},
+        obs::AbstractObstacle,
         lo::NTuple{3, FT},
         h::NTuple{3, FT},
         ncells::NTuple{3, Int},
@@ -1388,24 +1392,48 @@ function _apply_stiffness_cg!(y, x, c::InsulatingObstacleCache{ND, P, FTF}, sign
     return nothing
 end
 
-@kernel function _pcg_scale_init_kernel!(z, u, inside, diag_buf)
-    I = @index(Global, Linear)
-    @inbounds z[I] = inside[I] ? zero(eltype(z)) : diag_buf[I] * u[I]
-end
-
-@kernel function _pcg_precond_init_kernel!(z, p, r, inside, diag_buf)
+@kernel function _pcg_scale_init_kernel!(z, r, p, u, inside, diag_buf)
     I = @index(Global, Linear)
     @inbounds begin
-        zi = inside[I] ? diag_buf[I] * r[I] : zero(eltype(z))
-        z[I] = zi
-        p[I] = zi
+        ui = u[I]
+        aui = abs(ui)
+        if inside[I]
+            z[I] = zero(eltype(z))
+            r[I] = aui
+            p[I] = zero(eltype(p))
+        else
+            z[I] = diag_buf[I] * ui
+            r[I] = zero(eltype(r))
+            p[I] = aui
+        end
     end
 end
 
-@kernel function _pcg_update_urz_kernel!(u, r, z, p, Ap, inside, diag_buf, alpha)
+@kernel function _pcg_zero_inside_kernel!(u, inside)
     I = @index(Global, Linear)
     @inbounds if inside[I]
-        u[I] += alpha * p[I]
+        u[I] = zero(eltype(u))
+    end
+end
+
+@kernel function _pcg_precond_init_kernel!(r, z, p, inside, diag_buf, inv_s)
+    I = @index(Global, Linear)
+    @inbounds if inside[I]
+        ri = inv_s * r[I]
+        r[I] = ri
+        zi = diag_buf[I] * ri
+        z[I] = zi
+        p[I] = zi
+    else
+        z[I] = zero(eltype(z))
+        p[I] = zero(eltype(p))
+    end
+end
+
+@kernel function _pcg_update_urz_kernel!(u, r, z, p, Ap, inside, diag_buf, u_step, alpha)
+    I = @index(Global, Linear)
+    @inbounds if inside[I]
+        u[I] += u_step * p[I]
         ri = r[I] - alpha * Ap[I]
         r[I] = ri
         z[I] = diag_buf[I] * ri
@@ -1430,68 +1458,135 @@ function _solve_insulating_component!(
     # 1. Gather exterior Dirichlet data & interior warm start
     _gather_dg_to_cg!(u, Ec, u_prev_c, c, nd)
 
-    # 2. Initial residual r = -K u on interior (0 outside)
-    _apply_stiffness_cg!(r, u, c, -one(FTF), nd)
-
-    # Boundary-data scale b_scale = ||diag_buf * u_B||_2
+    # Boundary-data scale b_scale = ||diag_buf * u_B||_2 and L_inf scales for warm-start check
+    u_in_max = zero(FTF)
+    u_bnd_max = zero(FTF)
     if native
         @inbounds for i in 1:n_tot
-            z[i] = inside[i] ? zero(FTF) : diag_buf[i] * u[i]
+            ui = u[i]
+            aui = abs(ui)
+            if inside[i]
+                z[i] = zero(FTF)
+                if aui > u_in_max || !isfinite(aui)
+                    u_in_max = aui
+                end
+            else
+                z[i] = diag_buf[i] * ui
+                if aui > u_bnd_max || !isfinite(aui)
+                    u_bnd_max = aui
+                end
+            end
         end
     else
-        _pcg_scale_init_kernel!(get_backend(u))(z, u, inside, diag_buf; ndrange = n_tot)
+        _pcg_scale_init_kernel!(get_backend(u))(z, r, p, u, inside, diag_buf; ndrange = n_tot)
+        u_in_max = maximum(r)
+        u_bnd_max = maximum(p)
     end
-    b_scale = sqrt(dot(z, z))
-    tol_abs = rtol * max(b_scale, FTF(1.0e-30))
-    r_norm = sqrt(dot(r, r))
+    b_scale = norm(z)
 
-    if r_norm > tol_abs
+    # Zero boundary data => exact harmonic extension is identically zero inside
+    if b_scale == zero(FTF)
         if native
             @inbounds for i in 1:n_tot
-                zi = inside[i] ? diag_buf[i] * r[i] : zero(FTF)
-                z[i] = zi
-                p[i] = zi
+                if inside[i]
+                    u[i] = zero(FTF)
+                end
             end
         else
-            _pcg_precond_init_kernel!(get_backend(u))(z, p, r, inside, diag_buf; ndrange = n_tot)
+            _pcg_zero_inside_kernel!(get_backend(u))(u, inside; ndrange = n_tot)
         end
-        rz = dot(r, z)
+        _scatter_cg_to_dg!(Ec, u, u_prev_c, c, nd)
+        return nothing
+    end
 
-        for _ in 1:maxiter
-            _apply_stiffness_cg!(Ap, p, c, one(FTF), nd)
-            pAp = dot(p, Ap)
-            pAp <= zero(FTF) && break
-            alpha = rz / pAp
+    # 2. Initial residual r = -K u on interior (0 outside)
+    _apply_stiffness_cg!(r, u, c, -one(FTF), nd)
+    r_norm = norm(r)
+    tol_abs = rtol * b_scale
+
+    if r_norm > tol_abs || !isfinite(r_norm) || !isfinite(u_in_max)
+        # Discard stale warm start if worse than zero interior or if it would suffer
+        # O(eps * ||u_prev||) mantissa cancellation relative to tol_abs
+        if r_norm > FTF(2) * b_scale || u_in_max > FTF(2) * u_bnd_max ||
+                tol_abs <= FTF(16) * eps(FTF) * r_norm || !isfinite(r_norm) || !isfinite(u_in_max)
+            if native
+                @inbounds for i in 1:n_tot
+                    if inside[i]
+                        u[i] = zero(FTF)
+                    end
+                end
+            else
+                _pcg_zero_inside_kernel!(get_backend(u))(u, inside; ndrange = n_tot)
+            end
+            _apply_stiffness_cg!(r, u, c, -one(FTF), nd)
+            r_norm = norm(r)
+        end
+
+        if r_norm > tol_abs
+            # Scale-normalize residual & search vectors by inv_s = inv(s) so PCG inner products
+            # stay O(1) regardless of physical field magnitude E_ext (prevents O(E^2) underflow)
+            s = max(r_norm, floatmin(FTF))
+            inv_s = inv(s)
+            tol_rel = tol_abs * inv_s
 
             if native
                 @inbounds for i in 1:n_tot
                     if inside[i]
-                        u[i] += alpha * p[i]
-                        ri = r[i] - alpha * Ap[i]
+                        ri = inv_s * r[i]
                         r[i] = ri
-                        z[i] = diag_buf[i] * ri
+                        zi = diag_buf[i] * ri
+                        z[i] = zi
+                        p[i] = zi
+                    else
+                        z[i] = zero(FTF)
+                        p[i] = zero(FTF)
                     end
                 end
             else
-                _pcg_update_urz_kernel!(get_backend(u))(u, r, z, p, Ap, inside, diag_buf, alpha; ndrange = n_tot)
+                _pcg_precond_init_kernel!(get_backend(u))(r, z, p, inside, diag_buf, inv_s; ndrange = n_tot)
             end
+            rz = dot(r, z)
 
-            r_norm = sqrt(dot(r, r))
-            r_norm <= tol_abs && break
+            if rz > floatmin(FTF) && isfinite(rz)
+                for _ in 1:maxiter
+                    _apply_stiffness_cg!(Ap, p, c, one(FTF), nd)
+                    pAp = dot(p, Ap)
+                    (!(pAp > floatmin(FTF)) || !isfinite(pAp)) && break
+                    alpha = rz / pAp
+                    u_step = alpha * s
 
-            rz_new = dot(r, z)
-            rz <= zero(FTF) && break
-            beta = rz_new / rz
-            if native
-                @inbounds for i in 1:n_tot
-                    if inside[i]
-                        p[i] = z[i] + beta * p[i]
+                    if native
+                        @inbounds for i in 1:n_tot
+                            if inside[i]
+                                u[i] += u_step * p[i]
+                                ri = r[i] - alpha * Ap[i]
+                                r[i] = ri
+                                z[i] = diag_buf[i] * ri
+                            end
+                        end
+                    else
+                        _pcg_update_urz_kernel!(get_backend(u))(
+                            u, r, z, p, Ap, inside, diag_buf, u_step, alpha; ndrange = n_tot
+                        )
                     end
+
+                    norm(r) <= tol_rel && break
+
+                    rz_new = dot(r, z)
+                    (!(rz_new > floatmin(FTF)) || !isfinite(rz_new)) && break
+                    beta = rz_new / rz
+                    if native
+                        @inbounds for i in 1:n_tot
+                            if inside[i]
+                                p[i] = z[i] + beta * p[i]
+                            end
+                        end
+                    else
+                        _pcg_update_p_kernel!(get_backend(u))(p, z, inside, beta; ndrange = n_tot)
+                    end
+                    rz = rz_new
                 end
-            else
-                _pcg_update_p_kernel!(get_backend(u))(p, z, inside, beta; ndrange = n_tot)
             end
-            rz = rz_new
         end
     end
 
@@ -1523,7 +1618,7 @@ function _apply_insulating_fields_nd!(
         Ex::AbstractArray{FTF},
         Ey::AbstractArray{FTF},
         Ez::AbstractArray{FTF},
-        obs::AbstractObstacle{FT},
+        obs::AbstractObstacle,
         lo::NTuple{3, FT},
         h::NTuple{3, FT},
         ncells::NTuple{3, Int},
@@ -1545,6 +1640,163 @@ function _apply_insulating_fields_nd!(
     c = _get_insulating_cache(Ex, obs, lo, h, ncells, basis, work, nd)
     _solve_insulating_with_cache!(Ex, Ey, Ez, c, rtol_val, maxiter, nd)
     return nothing
+end
+
+# ==============================================================================
+# Cached spatial exterior / cut-cell mask for mask-aware positivity limiters
+# ==============================================================================
+
+struct ObstacleSpatialMask{ND, P, FT, Obs, MaskArr, TypeArr}
+    obs::Obs
+    lo::NTuple{3, FT}
+    h::NTuple{3, FT}
+    ncells::NTuple{3, Int}
+    ext_mask::MaskArr
+    cell_type::TypeArr
+end
+
+@inline function _cpu_mask_type(::Type{Obs}, ::Type{FT}, ::Val{P}, ::Val{ND}) where {Obs, FT, P, ND}
+    return ObstacleSpatialMask{ND, P, FT, Obs, Array{Bool, 2 * ND}, Array{Int8, ND}}
+end
+
+function _mask_matches(
+        m::ObstacleSpatialMask{ND, P, FT},
+        obs, lo::NTuple{3, FT}, h::NTuple{3, FT}, ncells::NTuple{3, Int},
+        ::GLLBasis{P}, ::Val{ND}, arr_proto
+    ) where {ND, P, FT}
+    return m.obs == obs && m.lo == lo && m.h == h && m.ncells == ncells &&
+        typeof(get_backend(m.ext_mask)) == typeof(get_backend(arr_proto))
+end
+_mask_matches(::Any, obs, lo, h, ncells, basis, nd, arr_proto) = false
+
+function _build_obstacle_spatial_mask(
+        arr_proto::AbstractArray,
+        obs::AbstractObstacle{FTO},
+        lo::NTuple{3, FT},
+        h::NTuple{3, FT},
+        ncells::NTuple{3, Int},
+        basis::GLLBasis{P},
+        ::Val{ND}
+    ) where {ND, P, FTO, FT}
+    backend = get_backend(arr_proto)
+    ξ = basis.ξ
+    Nx, Ny, Nz = ncells
+    if ND == 2
+        ext_h = Array{Bool, 4}(undef, P, P, Nx, Ny)
+        ct_h = Array{Int8, 2}(undef, Nx, Ny)
+        @inbounds for iy in 1:Ny
+            yc = lo[2] + (iy - 1) * h[2]
+            for ix in 1:Nx
+                xc = lo[1] + (ix - 1) * h[1]
+                n_ext = 0
+                for ay in 1:P
+                    y = yc + FT(0.5) * (ξ[ay] + one(FT)) * h[2]
+                    for ax in 1:P
+                        x = xc + FT(0.5) * (ξ[ax] + one(FT)) * h[1]
+                        is_ext = !is_inside_obstacle(obs, x, y, zero(FT))
+                        ext_h[ax, ay, ix, iy] = is_ext
+                        n_ext += is_ext ? 1 : 0
+                    end
+                end
+                ct_h[ix, iy] = n_ext == 0 ? Int8(0) : (n_ext == P * P ? Int8(2) : Int8(1))
+            end
+        end
+    else
+        ext_h = Array{Bool, 6}(undef, P, P, P, Nx, Ny, Nz)
+        ct_h = Array{Int8, 3}(undef, Nx, Ny, Nz)
+        @inbounds for iz in 1:Nz
+            zc = lo[3] + (iz - 1) * h[3]
+            for iy in 1:Ny
+                yc = lo[2] + (iy - 1) * h[2]
+                for ix in 1:Nx
+                    xc = lo[1] + (ix - 1) * h[1]
+                    n_ext = 0
+                    for az in 1:P
+                        z = zc + FT(0.5) * (ξ[az] + one(FT)) * h[3]
+                        for ay in 1:P
+                            y = yc + FT(0.5) * (ξ[ay] + one(FT)) * h[2]
+                            for ax in 1:P
+                                x = xc + FT(0.5) * (ξ[ax] + one(FT)) * h[1]
+                                is_ext = !is_inside_obstacle(obs, x, y, z)
+                                ext_h[ax, ay, az, ix, iy, iz] = is_ext
+                                n_ext += is_ext ? 1 : 0
+                            end
+                        end
+                    end
+                    ct_h[ix, iy, iz] = n_ext == 0 ? Int8(0) : (n_ext == P * P * P ? Int8(2) : Int8(1))
+                end
+            end
+        end
+    end
+
+    if backend isa CPU
+        return ObstacleSpatialMask{ND, P, FT, typeof(obs), typeof(ext_h), typeof(ct_h)}(
+            obs, lo, h, ncells, ext_h, ct_h
+        )
+    end
+    ext_d = KernelAbstractions.allocate(backend, Bool, size(ext_h)...)
+    copyto!(ext_d, ext_h)
+    ct_d = KernelAbstractions.allocate(backend, Int8, size(ct_h)...)
+    copyto!(ct_d, ct_h)
+    return ObstacleSpatialMask{ND, P, FT, typeof(obs), typeof(ext_d), typeof(ct_d)}(
+        obs, lo, h, ncells, ext_d, ct_d
+    )
+end
+
+function _get_obstacle_spatial_mask(
+        fields::HybridFields2D, obs::AbstractObstacle, grid::PhaseGrid2D3V{FT},
+        basis::GLLBasis{P}, work::Union{Nothing, StepWorkspace}
+    ) where {P, FT}
+    lo = (grid.xmin, grid.ymin, zero(FT))
+    h = (grid.dx, grid.dy, one(FT))
+    ncells = (size(fields.Bx, 3), size(fields.Bx, 4), 1)
+    proto = fields.Bx
+    if work !== nothing
+        if proto isa Array
+            M = _cpu_mask_type(typeof(obs), FT, Val(P), Val(2))
+            raw = work.obstacle_mask
+            if raw isa M && raw.obs == obs && raw.lo == lo && raw.h == h && raw.ncells == ncells
+                return raw
+            end
+        else
+            raw = work.obstacle_mask
+            if _mask_matches(raw, obs, lo, h, ncells, basis, Val(2), proto)
+                return raw
+            end
+        end
+        m_new = _build_obstacle_spatial_mask(proto, obs, lo, h, ncells, basis, Val(2))
+        work.obstacle_mask = m_new
+        return m_new
+    end
+    return _build_obstacle_spatial_mask(proto, obs, lo, h, ncells, basis, Val(2))
+end
+
+function _get_obstacle_spatial_mask(
+        fields::HybridFields3D, obs::AbstractObstacle, grid::PhaseGrid3D3V{FT},
+        basis::GLLBasis{P}, work::Union{Nothing, StepWorkspace}
+    ) where {P, FT}
+    lo = (grid.xmin, grid.ymin, grid.zmin)
+    h = (grid.dx, grid.dy, grid.dz)
+    ncells = (size(fields.Bx, 4), size(fields.Bx, 5), size(fields.Bx, 6))
+    proto = fields.Bx
+    if work !== nothing
+        if proto isa Array
+            M = _cpu_mask_type(typeof(obs), FT, Val(P), Val(3))
+            raw = work.obstacle_mask
+            if raw isa M && raw.obs == obs && raw.lo == lo && raw.h == h && raw.ncells == ncells
+                return raw
+            end
+        else
+            raw = work.obstacle_mask
+            if _mask_matches(raw, obs, lo, h, ncells, basis, Val(3), proto)
+                return raw
+            end
+        end
+        m_new = _build_obstacle_spatial_mask(proto, obs, lo, h, ncells, basis, Val(3))
+        work.obstacle_mask = m_new
+        return m_new
+    end
+    return _build_obstacle_spatial_mask(proto, obs, lo, h, ncells, basis, Val(3))
 end
 
 end # module Obstacles

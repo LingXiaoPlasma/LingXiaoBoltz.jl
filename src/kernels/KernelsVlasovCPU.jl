@@ -348,6 +348,81 @@ function cpu_limiter_2d!(f::Array{FT, 6}, basis::GLLBasis{P, FT}, n_active::Int,
     return nothing
 end
 
+@inline function _zero_block_2d!(f::Array{FT, 6}, b::Int, ::Val{P}) where {FT, P}
+    @inbounds for i in CartesianIndices(ntuple(_ -> P, Val(5)))
+        f[i, b] = zero(FT)
+    end
+    return nothing
+end
+
+function cpu_limiter_2d!(
+        f::Array{FT, 6}, basis::GLLBasis{P, FT}, n_active::Int, eps_tiny::FT,
+        ext_mask::Array{Bool, 4}, cell_type::Array{Int8, 2}, block_coords::AbstractMatrix{<:Integer}
+    ) where {FT, P}
+    vp = Val(P)
+    @_cpu_batch for b in 1:n_active
+        @inbounds ix = Int(block_coords[1, b])
+        @inbounds iy = Int(block_coords[2, b])
+        @inbounds ct = cell_type[ix, iy]
+        if ct == Int8(2)
+            _limit_block_2d!(f, basis, b, eps_tiny, vp)
+        elseif ct == Int8(0)
+            _zero_block_2d!(f, b, vp)
+        else
+            _limit_block_2d_masked!(f, basis, b, eps_tiny, vp, ext_mask, ix, iy)
+        end
+    end
+    return nothing
+end
+
+@_fma @inline function _limit_block_2d_masked!(f, basis, b, eps_tiny::FT, ::Val{P}, ext_mask, ix::Int, iy::Int) where {FT, P}
+    w = basis.w
+    @inbounds begin
+        sum_total = zero(FT)
+        sum_w = zero(FT)
+        f_min = typemax(FT)
+        for a in 1:P, d in 1:P, c in 1:P, r in 1:P
+            w_vel = w[r] * w[c] * w[d]
+            w_spatial_x = w[a]
+            s_y = zero(FT)
+            w_y = zero(FT)
+            m_y = typemax(FT)
+            for ay in 1:P
+                if ext_mask[a, ay, ix, iy]
+                    wt = w_vel * w_spatial_x * w[ay]
+                    val = f[r, c, d, a, ay, b]
+                    s_y += val * wt
+                    w_y += wt
+                    m_y = min(m_y, val)
+                end
+            end
+            sum_total += s_y
+            sum_w += w_y
+            f_min = min(f_min, m_y)
+        end
+        f_bar = sum_w > zero(FT) ? (sum_total / sum_w) : zero(FT)
+        theta = one(FT)
+        if f_min < zero(FT) && f_bar > zero(FT)
+            theta = min(one(FT), f_bar / (f_bar - f_min + eps_tiny))
+        elseif f_bar <= zero(FT)
+            theta = zero(FT)
+        end
+        for ay in 1:P, a in 1:P
+            if ext_mask[a, ay, ix, iy]
+                for d in 1:P, c in 1:P, r in 1:P
+                    val = f[r, c, d, a, ay, b]
+                    f[r, c, d, a, ay, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
+                end
+            else
+                for d in 1:P, c in 1:P, r in 1:P
+                    f[r, c, d, a, ay, b] = zero(FT)
+                end
+            end
+        end
+    end
+    return nothing
+end
+
 @_fma @inline function _limit_block_2d!(f, basis, b, eps_tiny::FT, ::Val{P}) where {FT, P}
     w = basis.w
     @inbounds begin
@@ -653,6 +728,106 @@ function cpu_limiter_3d!(f::Array{FT, 7}, basis::GLLBasis{P, FT}, n_active::Int,
         return cpu_limiter_3d!(f, basis, n_active, eps_tiny, gll_basis(Val(5), FT))
     end
     return _throw_unsupported_pv(pv)
+end
+
+@inline function _zero_block_3d!(f::Array{FT, 7}, b::Int, ::Val{P}, ::Val{Pv}) where {FT, P, Pv}
+    @inbounds for i in CartesianIndices((Pv, Pv, Pv, P, P, P))
+        f[i, b] = zero(FT)
+    end
+    return nothing
+end
+
+function cpu_limiter_3d!(
+        f::Array{FT, 7}, basis::GLLBasis{P, FT}, n_active::Int, eps_tiny::FT,
+        basis_v::GLLBasis{Pv, FT}, ext_mask::Array{Bool, 6}, cell_type::Array{Int8, 3},
+        block_coords::AbstractMatrix{<:Integer}
+    ) where {FT, P, Pv}
+    vp = Val(P)
+    vpv = Val(Pv)
+    @_cpu_batch for b in 1:n_active
+        @inbounds ix = Int(block_coords[1, b])
+        @inbounds iy = Int(block_coords[2, b])
+        @inbounds iz = Int(block_coords[3, b])
+        @inbounds ct = cell_type[ix, iy, iz]
+        if ct == Int8(2)
+            _limit_block_3d!(f, basis, basis_v, b, eps_tiny, vp, vpv)
+        elseif ct == Int8(0)
+            _zero_block_3d!(f, b, vp, vpv)
+        else
+            _limit_block_3d_masked!(f, basis, basis_v, b, eps_tiny, vp, vpv, ext_mask, ix, iy, iz)
+        end
+    end
+    return nothing
+end
+
+function cpu_limiter_3d!(
+        f::Array{FT, 7}, basis::GLLBasis{P, FT}, n_active::Int, eps_tiny::FT,
+        ext_mask::Array{Bool, 6}, cell_type::Array{Int8, 3}, block_coords::AbstractMatrix{<:Integer}
+    ) where {FT, P}
+    pv = size(f, 1)
+    if pv == P
+        return cpu_limiter_3d!(f, basis, n_active, eps_tiny, basis, ext_mask, cell_type, block_coords)
+    elseif pv == 2
+        return cpu_limiter_3d!(f, basis, n_active, eps_tiny, gll_basis(Val(2), FT), ext_mask, cell_type, block_coords)
+    elseif pv == 3
+        return cpu_limiter_3d!(f, basis, n_active, eps_tiny, gll_basis(Val(3), FT), ext_mask, cell_type, block_coords)
+    elseif pv == 4
+        return cpu_limiter_3d!(f, basis, n_active, eps_tiny, gll_basis(Val(4), FT), ext_mask, cell_type, block_coords)
+    elseif pv == 5
+        return cpu_limiter_3d!(f, basis, n_active, eps_tiny, gll_basis(Val(5), FT), ext_mask, cell_type, block_coords)
+    end
+    return _throw_unsupported_pv(pv)
+end
+
+@_fma @inline function _limit_block_3d_masked!(
+        f, basis, basis_v, b, eps_tiny::FT, ::Val{P}, ::Val{Pv},
+        ext_mask, ix::Int, iy::Int, iz::Int
+    ) where {FT, P, Pv}
+    w = basis.w
+    wv = basis_v.w
+    @inbounds begin
+        sum_total = zero(FT)
+        sum_w = zero(FT)
+        f_min = typemax(FT)
+        for a in 1:P, d in 1:Pv, c in 1:Pv, r in 1:Pv
+            w_vel = wv[r] * wv[c] * wv[d]
+            s_yz = zero(FT)
+            w_yz = zero(FT)
+            m_yz = typemax(FT)
+            for az in 1:P, ay in 1:P
+                if ext_mask[a, ay, az, ix, iy, iz]
+                    wt = w_vel * w[a] * w[ay] * w[az]
+                    val = f[r, c, d, a, ay, az, b]
+                    s_yz += val * wt
+                    w_yz += wt
+                    m_yz = min(m_yz, val)
+                end
+            end
+            sum_total += s_yz
+            sum_w += w_yz
+            f_min = min(f_min, m_yz)
+        end
+        f_bar = sum_w > zero(FT) ? (sum_total / sum_w) : zero(FT)
+        theta = one(FT)
+        if f_min < zero(FT) && f_bar > zero(FT)
+            theta = min(one(FT), f_bar / (f_bar - f_min + eps_tiny))
+        elseif f_bar <= zero(FT)
+            theta = zero(FT)
+        end
+        for az in 1:P, ay in 1:P, a in 1:P
+            if ext_mask[a, ay, az, ix, iy, iz]
+                for d in 1:Pv, c in 1:Pv, r in 1:Pv
+                    val = f[r, c, d, a, ay, az, b]
+                    f[r, c, d, a, ay, az, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
+                end
+            else
+                for d in 1:Pv, c in 1:Pv, r in 1:Pv
+                    f[r, c, d, a, ay, az, b] = zero(FT)
+                end
+            end
+        end
+    end
+    return nothing
 end
 
 @_fma @inline function _limit_block_3d!(f, basis, basis_v, b, eps_tiny::FT, ::Val{P}, ::Val{Pv}) where {FT, P, Pv}

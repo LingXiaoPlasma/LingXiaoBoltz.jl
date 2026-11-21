@@ -112,6 +112,30 @@ end
         zhang_shu_limiter_2d!(f_host, sim_l.basis, size(f_host, 6))
         @test f_host == f_ka
     end
+
+    # 2D Masked Zhang-Shu & Subcell limiters: bitwise KA vs native CPU for all P.
+    obs2 = SphericalObstacle(; center = (0.5, 0.5, 0.0), radius = 0.35, field_bc = :insulating)
+    for P in (2, 3, 4, 5)
+        sim_m = _random_2d(P; seed = 61 + P)
+        mask2 = LingXiaoDG.Obstacles._get_obstacle_spatial_mask(sim_m.fields, obs2, sim_m.grid, sim_m.basis, sim_m.work)
+        f_orig = copy(sim_m.pool.f)
+        f_orig[:, :, :, :, :, 1] .-= 0.95
+        f_orig[:, :, :, :, :, 2] .-= 1.15
+        f_orig[:, :, :, 1, 1, :] .-= 0.95
+        n_act = size(f_orig, 6)
+        for lim! in (zhang_shu_limiter_2d!, subcell_limiter_2d!)
+            f_ka, f_host = copy(f_orig), copy(f_orig)
+            _K2._FORCE_KA_CPU[] = true
+            try
+                lim!(f_ka, sim_m.basis, n_act, mask2.ext_mask, mask2.cell_type, sim_m.pool.block_coords)
+            finally
+                _K2._FORCE_KA_CPU[] = false
+            end
+            lim!(f_host, sim_m.basis, n_act, mask2.ext_mask, mask2.cell_type, sim_m.pool.block_coords)
+            @test f_host == f_ka
+            @test minimum(f_host) >= 0
+        end
+    end
 end
 
 # ------------------------------------------------------------------------------
@@ -188,6 +212,35 @@ end
         _with_ka(() -> zhang_shu_limiter_3d!(b, sim.basis, n), false)
         @test a == b
         @test minimum(b) >= 0
+    end
+
+    # 3D Masked Zhang-Shu & Subcell limiters (including Pv != P): bitwise KA vs native CPU.
+    obs3 = SphericalObstacle(; center = (0.5, 0.5, 0.5), radius = 0.35, field_bc = :insulating)
+    for (P, Pv) in ((2, 2), (3, 3), (4, 4), (5, 5), (4, 2))
+        sim = Simulation(
+            CPU(); dim = 3, Nx = 2, Ny = 2, Nz = 2, Nv = (2, 1, 2), P = P, Pv = Pv,
+            x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), z_bounds = (0.0, 1.0),
+            v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0))
+        )
+        rng = Xoshiro(71 + P + 10 * Pv)
+        sim.pool.f .= 1 .+ 0.2 .* rand(rng, size(sim.pool.f)...)
+        sim.pool.f .-= 1.15 .* (rand(Xoshiro(81 + P), size(sim.pool.f)...) .< 0.15)
+        mask3 = LingXiaoDG.Obstacles._get_obstacle_spatial_mask(sim.fields, obs3, sim.grid, sim.basis, sim.work)
+        n = size(sim.pool.f, 7)
+        for lim! in (zhang_shu_limiter_3d!, subcell_limiter_3d!)
+            a, b = copy(sim.pool.f), copy(sim.pool.f)
+            _with_ka(() -> lim!(a, sim.basis, n, mask3.ext_mask, mask3.cell_type, sim.pool.block_coords), true)
+            _with_ka(() -> lim!(b, sim.basis, n, mask3.ext_mask, mask3.cell_type, sim.pool.block_coords), false)
+            @test a == b
+            @test minimum(b) >= 0
+        end
+        if P == Pv
+            a7, b7 = copy(sim.pool.f), copy(sim.pool.f)
+            _with_ka(() -> zhang_shu_limiter_3d!(a7, sim.basis, sim.basis, n, mask3.ext_mask, mask3.cell_type, sim.pool.block_coords), true)
+            _with_ka(() -> zhang_shu_limiter_3d!(b7, sim.basis, sim.basis, n, mask3.ext_mask, mask3.cell_type, sim.pool.block_coords), false)
+            @test a7 == b7
+            @test minimum(b7) >= 0
+        end
     end
 end
 

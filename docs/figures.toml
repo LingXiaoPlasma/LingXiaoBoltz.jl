@@ -89,7 +89,7 @@ sources_hash = "9758e7d55be4e0b83e27561512a9f84ccc0d136bc9561c44336a35e208b0bc3c
 
 [figures.fig_demo_obstacle_2d]
 params = "run_demo_flow_past_obstacle_2d(n_steps = 15, dt = 0.006, eta = 0.008, n_floor = 0.08, n_sub = 8)"
-png_sha = "65107bf778f4e411d3751af7433e995c205a8a457a2ac2f8b2403c137ead823a"
+png_sha = "9a182fbcbc77d356fc5fe6ee63d3983b122a48f76e61ddd8cda793c64b019412"
 sources = ["examples/demo_flow_past_obstacle_2d.jl", "docs/plotting.jl", "docs/generate_figures.jl"]
 sources_hash = "4cbb23502bb8f1a53c76e6599552e7b7eebfc4702adf079f0a8e2be06101ffc4"
 

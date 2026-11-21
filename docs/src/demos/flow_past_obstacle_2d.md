@@ -18,7 +18,7 @@ $$\Omega_{\text{Moon}} = \left\{ (x, y) \;\middle|\; \sqrt{(x - x_c)^2 + (y - y_
 - **Inflow Boundary ($x = x_{\min}$):** Fixed upstream solar wind conditions ($n_0 = 1.0$, $u_x = 1.5\,v_A$, $B_y = 1.0\,B_0$, $E_z = -u_x B_y = -1.5$). A shifted Maxwellian distribution is injected with exact discrete GLL quadrature normalization to prevent artificial boundary jumps.
 - **Outflow Boundary ($x = x_{\max}$):** Zero-gradient open boundary allowing ambient solar wind and the downstream wake to exit without reflections.
 - **Transverse Lateral Boundaries ($y = y_{\min}, y = y_{\max}$):** Open outflow boundaries parallel to the flow. These match the uniform ambient solar wind while allowing oblique lunar Mach cone acoustic refilling waves to exit the domain freely without artificial cavity reflections.
-- **Lunar Obstacle Surface:** Absorbing boundary condition ($f = 0$) modeling unmagnetized regolith ion absorption, combined with dielectric electromagnetic permeability.
+- **Lunar Obstacle Surface:** Absorbing boundary condition ($f = 0$) modeling unmagnetized regolith ion absorption, combined with an insulating electromagnetic core ($\nabla^2 \mathbf{E} = 0$, `field_bc = :insulating`).
 
 ---
 

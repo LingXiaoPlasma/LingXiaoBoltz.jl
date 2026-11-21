@@ -1226,8 +1226,26 @@ _hs_update!(h::_HS3, dest, src, base, cb, cs, cdt) = vlasov_dg_stage_update_3d!(
 )
 
 _hs_limiter!(h::_HS1, f) = _limiter_mode(h.o) === :subcell ? subcell_limiter!(f, h.basis, h.n_active) : zhang_shu_limiter!(f, h.basis, h.n_active)
-_hs_limiter!(h::_HS2, f) = _limiter_mode(h.o) === :subcell ? subcell_limiter_2d!(f, h.basis, h.n_active) : zhang_shu_limiter_2d!(f, h.basis, h.n_active)
-_hs_limiter!(h::_HS3, f) = _limiter_mode(h.o) === :subcell ? subcell_limiter_3d!(f, h.basis, h.n_active) : zhang_shu_limiter_3d!(f, h.basis, h.n_active)
+function _hs_limiter!(h::_HS2, f)
+    obs = haskey(h.o, :obstacle) ? h.o.obstacle : nothing
+    if obs === nothing
+        return _limiter_mode(h.o) === :subcell ? subcell_limiter_2d!(f, h.basis, h.n_active) : zhang_shu_limiter_2d!(f, h.basis, h.n_active)
+    end
+    m = Obstacles._get_obstacle_spatial_mask(h.fields, obs, h.grid, h.basis, h.o.work)
+    return _limiter_mode(h.o) === :subcell ?
+        subcell_limiter_2d!(f, h.basis, h.n_active, m.ext_mask, m.cell_type, h.pool.block_coords) :
+        zhang_shu_limiter_2d!(f, h.basis, h.n_active, m.ext_mask, m.cell_type, h.pool.block_coords)
+end
+function _hs_limiter!(h::_HS3, f)
+    obs = haskey(h.o, :obstacle) ? h.o.obstacle : nothing
+    if obs === nothing
+        return _limiter_mode(h.o) === :subcell ? subcell_limiter_3d!(f, h.basis, h.n_active) : zhang_shu_limiter_3d!(f, h.basis, h.n_active)
+    end
+    m = Obstacles._get_obstacle_spatial_mask(h.fields, obs, h.grid, h.basis, h.o.work)
+    return _limiter_mode(h.o) === :subcell ?
+        subcell_limiter_3d!(f, h.basis, h.n_active, m.ext_mask, m.cell_type, h.pool.block_coords) :
+        zhang_shu_limiter_3d!(f, h.basis, h.n_active, m.ext_mask, m.cell_type, h.pool.block_coords)
+end
 
 function _hs_limit!(h, f)
     if h.o.use_limiter && _limiter_mode(h.o) !== :none
