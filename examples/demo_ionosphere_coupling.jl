@@ -227,8 +227,10 @@ function run_demo_ionosphere_coupling(;
         ph_deg = rad2deg(_m1_phase(c.Phi_N))
         push!(sweep_results, (; label, cpcp_north = cpcp.cpcp_north, cpcp_south = cpcp.cpcp_south, max_E_ib = emax, phase_deg = ph_deg))
         if verbose
-            @printf("  %-30s| %8.4f | %8.4f |  %8.4f | %+8.2f\n",
-                    label, cpcp.cpcp_north, cpcp.cpcp_south, emax, ph_deg)
+            @printf(
+                "  %-30s| %8.4f | %8.4f |  %8.4f | %+8.2f\n",
+                label, cpcp.cpcp_north, cpcp.cpcp_south, emax, ph_deg
+            )
         end
     end
 
@@ -238,8 +240,10 @@ function run_demo_ionosphere_coupling(;
     mem_mib = (Base.summarysize(sim2.pool) + Base.summarysize(sim2.fields) + Base.summarysize(sim2.work)) / (1024.0^2)
 
     if verbose
-        @printf("\n[Part 2] Coupled 3D3V Evolution (%d steps, dt = %.4f, RAM = %.2f MiB)\n",
-                n_steps, dt, mem_mib)
+        @printf(
+            "\n[Part 2] Coupled 3D3V Evolution (%d steps, dt = %.4f, RAM = %.2f MiB)\n",
+            n_steps, dt, mem_mib
+        )
         println("  Step |    t    |  CPCP_N  |  CPCP_S  | max|J_∥| | max|E_IB| | max|u_E|")
         println("  " * "-"^68)
     end
@@ -263,14 +267,18 @@ function run_demo_ionosphere_coupling(;
         umax = maximum(norm, coupler.cache.u_ib)
         push!(cpcp_history, cpcp.cpcp_north)
         if verbose
-            @printf("  %4d | %7.4f | %8.4f | %8.4f | %8.4f |  %8.4f | %8.4f\n",
-                    s, sim2.t, cpcp.cpcp_north, cpcp.cpcp_south, jmax, emax, umax)
+            @printf(
+                "  %4d | %7.4f | %8.4f | %8.4f | %8.4f |  %8.4f | %8.4f\n",
+                s, sim2.t, cpcp.cpcp_north, cpcp.cpcp_south, jmax, emax, umax
+            )
         end
     end
     elapsed = time() - t0
     if verbose
-        @printf("\nCompleted %d coupled M-I steps in %.2f s (%.1f ms/step).\n",
-                n_steps, elapsed, 1000.0 * elapsed / max(1, n_steps))
+        @printf(
+            "\nCompleted %d coupled M-I steps in %.2f s (%.1f ms/step).\n",
+            n_steps, elapsed, 1000.0 * elapsed / max(1, n_steps)
+        )
     end
 
     return (;
@@ -278,7 +286,7 @@ function run_demo_ionosphere_coupling(;
         coupler = coupler,
         sweep = sweep_results,
         cpcp_history = cpcp_history,
-        mem_mib = mem_mib
+        mem_mib = mem_mib,
     )
 end
 

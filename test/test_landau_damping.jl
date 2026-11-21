@@ -6,7 +6,7 @@ include(joinpath(@__DIR__, "..", "examples", "demo_landau_damping.jl"))
 # Linear Landau damping at k = 0.5, theory γ = -0.1533. The limiter is off so that a step above
 # the stability limit fails loudly instead of being clipped into a wrong rate.
 @testset "Landau damping rate" begin
-    sim = setup_landau_damping(; alpha = 1e-3, Nx = 12, Nv = (24, 1, 1))
+    sim = setup_landau_damping(; alpha = 1.0e-3, Nx = 12, Nv = (24, 1, 1))
     dt = compute_vlasov_dt(sim.grid, sim.fields, sim.basis; c_cfl = sim.cfl)
     w = sim.basis.w
     energy() = sum(w[a] * sim.fields.Ex[a, i]^2 for i in axes(sim.fields.Ex, 2), a in 1:4)

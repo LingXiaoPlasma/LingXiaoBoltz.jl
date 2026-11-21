@@ -67,8 +67,10 @@ name the file that changed instead of dumping the whole list.
 """
 function figure_entry(; sources::Vector{String}, params::AbstractString)
     shas = Dict{String, String}(rel => source_sha(repo_path(rel)) for rel in sources)
-    return (; sources, source_shas = shas, sources_hash = sources_hash(sources), params,
-        png_sha = "missing")
+    return (;
+        sources, source_shas = shas, sources_hash = sources_hash(sources), params,
+        png_sha = "missing",
+    )
 end
 
 """
@@ -77,8 +79,10 @@ end
 The parsed manifest, or an empty skeleton when the file does not exist yet.
 """
 function read_manifest()
-    isfile(FIGURE_MANIFEST) || return Dict{String, Any}("meta" => Dict{String, Any}(),
-        "figures" => Dict{String, Any}())
+    isfile(FIGURE_MANIFEST) || return Dict{String, Any}(
+        "meta" => Dict{String, Any}(),
+        "figures" => Dict{String, Any}()
+    )
     data = TOML.parsefile(FIGURE_MANIFEST)
     haskey(data, "figures") || (data["figures"] = Dict{String, Any}())
     haskey(data, "meta") || (data["meta"] = Dict{String, Any}())
@@ -90,8 +94,10 @@ end
 
 Add or replace one entry, computing the PNG hash from the file on disk. Returns the entry.
 """
-function record_figure!(figures::AbstractDict, name::AbstractString, sources::Vector{String},
-        params::AbstractString)
+function record_figure!(
+        figures::AbstractDict, name::AbstractString, sources::Vector{String},
+        params::AbstractString
+    )
     entry = figure_entry(; sources, params)
     png = joinpath(FIGURES_DIR, name * ".png")
     entry = merge(entry, (; png_sha = file_sha(png)))
@@ -116,7 +122,9 @@ function write_manifest!(figures::AbstractDict; generated_by::AbstractString)
     open(FIGURE_MANIFEST, "w") do io
         TOML.print(io, data; sorted = true)
     end
-    println("  manifest updated: ", relpath(FIGURE_MANIFEST, REPO_ROOT),
-            " (", length(data["figures"]), " figures)")
+    println(
+        "  manifest updated: ", relpath(FIGURE_MANIFEST, REPO_ROOT),
+        " (", length(data["figures"]), " figures)"
+    )
     return FIGURE_MANIFEST
 end

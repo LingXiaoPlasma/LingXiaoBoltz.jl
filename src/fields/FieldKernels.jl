@@ -160,11 +160,20 @@ Device evaluation of the 1D generalized Ohm's law (isothermal or `:pe` closure).
 function ohm_device_1d!(fields, ub, dBy_dx, dBz_dx, dn_dx, B0_arr, floor_val::FTF, Te_val::FTF, eta_val::FTF, pe::Bool) where {FTF}
     backend = get_backend(fields.Ex)
     B0 = B0_arr === nothing ? fields.n : B0_arr
-    _ohm_1d_kernel!(backend)(
-        fields.Ex, fields.Ey, fields.Ez, fields.n, ub[1], ub[2], ub[3], fields.By, fields.Bz,
-        dBy_dx, dBz_dx, dn_dx, B0, FTF(fields.Bx), floor_val, Te_val, eta_val,
-        Val(B0_arr !== nothing), Val(pe); ndrange = size(fields.Ex)
-    )
+    hb0 = B0_arr === nothing ? Val(false) : Val(true)
+    if pe
+        _ohm_1d_kernel!(backend)(
+            fields.Ex, fields.Ey, fields.Ez, fields.n, ub[1], ub[2], ub[3], fields.By, fields.Bz,
+            dBy_dx, dBz_dx, dn_dx, B0, FTF(fields.Bx), floor_val, Te_val, eta_val,
+            hb0, Val(true); ndrange = size(fields.Ex)
+        )
+    else
+        _ohm_1d_kernel!(backend)(
+            fields.Ex, fields.Ey, fields.Ez, fields.n, ub[1], ub[2], ub[3], fields.By, fields.Bz,
+            dBy_dx, dBz_dx, dn_dx, B0, FTF(fields.Bx), floor_val, Te_val, eta_val,
+            hb0, Val(false); ndrange = size(fields.Ex)
+        )
+    end
     return nothing
 end
 
@@ -237,15 +246,26 @@ Device evaluation of the 2D/3D generalized Ohm's law (isothermal or `:pe` closur
 """
 function ohm_device_nd!(fields, ub, B0, d, dn, floor_val::FTF, Te_val::FTF, eta_val::FTF, pe::Bool, nd::Val{ND}) where {FTF, ND}
     backend = get_backend(fields.Ex)
-    hb0 = B0[1] !== nothing || B0[2] !== nothing || B0[3] !== nothing
     z = fields.n
-    b0(i) = B0[i] === nothing ? z : B0[i]
-    _ohm_nd_kernel!(backend)(
-        fields.Ex, fields.Ey, fields.Ez, fields.n, ub[1], ub[2], ub[3],
-        fields.Bx, fields.By, fields.Bz, b0(1), b0(2), b0(3),
-        d[1], d[2], d[3], d[4], d[5], d[6], dn[1], dn[2], dn[3],
-        floor_val, Te_val, eta_val, Val(hb0), Val(pe), nd; ndrange = size(fields.Ex)
-    )
+    b0_1 = B0[1] === nothing ? z : B0[1]
+    b0_2 = B0[2] === nothing ? z : B0[2]
+    b0_3 = B0[3] === nothing ? z : B0[3]
+    hb0 = (B0[1] === nothing && B0[2] === nothing && B0[3] === nothing) ? Val(false) : Val(true)
+    if pe
+        _ohm_nd_kernel!(backend)(
+            fields.Ex, fields.Ey, fields.Ez, fields.n, ub[1], ub[2], ub[3],
+            fields.Bx, fields.By, fields.Bz, b0_1, b0_2, b0_3,
+            d[1], d[2], d[3], d[4], d[5], d[6], dn[1], dn[2], dn[3],
+            floor_val, Te_val, eta_val, hb0, Val(true), nd; ndrange = size(fields.Ex)
+        )
+    else
+        _ohm_nd_kernel!(backend)(
+            fields.Ex, fields.Ey, fields.Ez, fields.n, ub[1], ub[2], ub[3],
+            fields.Bx, fields.By, fields.Bz, b0_1, b0_2, b0_3,
+            d[1], d[2], d[3], d[4], d[5], d[6], dn[1], dn[2], dn[3],
+            floor_val, Te_val, eta_val, hb0, Val(false), nd; ndrange = size(fields.Ex)
+        )
+    end
     return nothing
 end
 

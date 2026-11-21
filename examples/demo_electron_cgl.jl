@@ -25,8 +25,10 @@ Evaluate the spatial profile of the discrete parallel CGL mirror force `b·(∇�
 the exact analytic mirror force `- (P_par - P_perp) b·∇ln B` on an `N × 1` spatial grid,
 along with the magnetic field magnitude `|B(x)|/B0` and relative L² error.
 """
-function mirror_force_profile(N; P::Integer = 4, B0 = 1.0, B1 = 0.4, L = 1.0,
-                              Ppar = 1.0, Pperp = 0.5)
+function mirror_force_profile(
+        N; P::Integer = 4, B0 = 1.0, B1 = 0.4, L = 1.0,
+        Ppar = 1.0, Pperp = 0.5
+    )
     sim = Simulation(
         CPU();
         dim = 2, Nx = N, Ny = 1, Nv = (2, 2, 2),
@@ -57,8 +59,10 @@ function mirror_force_profile(N; P::Integer = 4, B0 = 1.0, B1 = 0.4, L = 1.0,
     Ppx = similar(fields.Bx)
     Ppy = similar(fields.Bx)
     Ppz = similar(fields.Bx)
-    cgl_pressure_divergence_2d!(Ppx, Ppy, Ppz, fields, basis, grid.dx_inv, grid.dy_inv;
-                                periodic = true, work = sim.work)
+    cgl_pressure_divergence_2d!(
+        Ppx, Ppy, Ppz, fields, basis, grid.dx_inv, grid.dy_inv;
+        periodic = true, work = sim.work
+    )
 
     xs = Float64[]
     Bmags = Float64[]
@@ -111,7 +115,7 @@ function main()
     for (i, N) in enumerate(resolutions)
         err = mirror_force_relative_error(N)
         push!(errors, err)
-        ratio = i == 1 ? "—" : string(round(errors[i-1] / err; digits = 2), "×")
+        ratio = i == 1 ? "—" : string(round(errors[i - 1] / err; digits = 2), "×")
         println(rpad(N, 6), rpad(round(err; sigdigits = 3), 18), ratio)
     end
 
@@ -121,7 +125,7 @@ function main()
         println("a wrong tensor divergence would give an O(1) residual.")
         @assert errors[end] < errors[1] "mirror-force error did not decrease under refinement"
     end
-    @assert errors[1] < 0.02 "mirror-force error exceeds the 2 % gate at the coarsest resolution"
+    return @assert errors[1] < 0.02 "mirror-force error exceeds the 2 % gate at the coarsest resolution"
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__

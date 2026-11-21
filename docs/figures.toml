@@ -14,45 +14,45 @@ sources_hash = "054b17b4bdbbc9f7709aba653b340cf2146e2ab908d89ade81cbe856e0dbd006
 params = "mirror_force_profile(N) for N in (8, 16, 32, 64)"
 png_sha = "8f0baee2bf8e25789596ac03b695cd20afbe13aed1fdab2c720c0a9814b75c65"
 sources = ["examples/demo_electron_cgl.jl", "docs/plotting_capabilities.jl", "docs/generate_capability_figures.jl"]
-sources_hash = "5802a804b2a7cf723347be7b376bb8a2642d8b48b252686cfd60b4ebb1bf5e79"
+sources_hash = "e57eb679a76fc89e72278bfbffa949d117a92611020ff17da329c8c110633ec3"
 
     [figures.fig_cgl_mirror_force.source_shas]
     "docs/generate_capability_figures.jl" = "e841c07c43633296e9c16060006e4bc982ddf2725065208ce5bd95175d8ba5c0"
-    "docs/plotting_capabilities.jl" = "b4aaf711311a0c41f8fbecdeddac317eb8581746135fef022b7c82d5b281ba8f"
-    "examples/demo_electron_cgl.jl" = "ad613392af0a1cef2e62fdd4469d9b20873ea90d8a70ebcc7879c9641d95e3c4"
+    "docs/plotting_capabilities.jl" = "9ed72ac54dc6577025a731fc21a4c403805f5883ba6dc2812c8257a3d174f58f"
+    "examples/demo_electron_cgl.jl" = "cf657f654ee888a4126467ace599e1881c5c38af7bca75f770fcd03631de1f2e"
 
 [figures.fig_coulomb_relaxation]
 params = "relaxation_trace(nsteps = 200)"
 png_sha = "5446de5f216bb9e72949f9353cbd264e5b6504480f8681cdd025a36c930117ba"
 sources = ["examples/demo_coulomb_relaxation.jl", "docs/plotting_capabilities.jl", "docs/generate_capability_figures.jl"]
-sources_hash = "452af7b1914a720ee411b08e6b35fc48d24bc0584459b0288372e43e9eec776b"
+sources_hash = "c373b5f5c21be723894dd45946b72c956561df9ecec3ecf5c9e942d15bec4037"
 
     [figures.fig_coulomb_relaxation.source_shas]
     "docs/generate_capability_figures.jl" = "e841c07c43633296e9c16060006e4bc982ddf2725065208ce5bd95175d8ba5c0"
-    "docs/plotting_capabilities.jl" = "b4aaf711311a0c41f8fbecdeddac317eb8581746135fef022b7c82d5b281ba8f"
+    "docs/plotting_capabilities.jl" = "9ed72ac54dc6577025a731fc21a4c403805f5883ba6dc2812c8257a3d174f58f"
     "examples/demo_coulomb_relaxation.jl" = "45b16ff05c84f013ec6f0c71227248cc479567af5f260c0d84f3989403d87fc7"
 
 [figures.fig_curvilinear_gcl]
 params = "verify_gcl_metric_invariants_2d + verify_freestream_curvilinear_2d for P = 3, 4, 5"
 png_sha = "c95c9c4384f29daa6ec4f71dceef810842cd2d7a0df13a85093eceae4d765f96"
 sources = ["src/numerics/Curvilinear.jl", "docs/plotting_capabilities.jl", "docs/generate_capability_figures.jl"]
-sources_hash = "e13497d16e284447e1deedb517e4c2e9534057b8dbc5df33d68e0845a94b8f89"
+sources_hash = "ece684f94ee2c04d39415c9a1db1a9c0bb8666c7a9ff715fadbd27eec2034d37"
 
     [figures.fig_curvilinear_gcl.source_shas]
     "docs/generate_capability_figures.jl" = "e841c07c43633296e9c16060006e4bc982ddf2725065208ce5bd95175d8ba5c0"
-    "docs/plotting_capabilities.jl" = "b4aaf711311a0c41f8fbecdeddac317eb8581746135fef022b7c82d5b281ba8f"
+    "docs/plotting_capabilities.jl" = "9ed72ac54dc6577025a731fc21a4c403805f5883ba6dc2812c8257a3d174f58f"
     "src/numerics/Curvilinear.jl" = "7e51119b29855bbb402261949b0a376da3fe6de8037f73d583709f2a1be4fb5b"
 
 [figures.fig_degree_sweep]
 params = "measure_degree(P) for P in (3, 4, 5)"
 png_sha = "8a3a6da7950cb200d1413cf116c26f5d95d12915be21268cea6562f409fa6bb9"
 sources = ["examples/demo_degree.jl", "docs/plotting_capabilities.jl", "docs/generate_capability_figures.jl"]
-sources_hash = "6bcf6fe806f290e14928ec292ddc465608167d715dd1f9d728f79d1771094154"
+sources_hash = "c4bf68335a045f5e1d2155ecbf904ede5df815f4e39d05b8f6ee63ded5088502"
 
     [figures.fig_degree_sweep.source_shas]
     "docs/generate_capability_figures.jl" = "e841c07c43633296e9c16060006e4bc982ddf2725065208ce5bd95175d8ba5c0"
-    "docs/plotting_capabilities.jl" = "b4aaf711311a0c41f8fbecdeddac317eb8581746135fef022b7c82d5b281ba8f"
-    "examples/demo_degree.jl" = "31b195291580b2d1289313fce0bc62f352a054524f156077ee32badc6e8b984a"
+    "docs/plotting_capabilities.jl" = "9ed72ac54dc6577025a731fc21a4c403805f5883ba6dc2812c8257a3d174f58f"
+    "examples/demo_degree.jl" = "76e58ac5cb84ed2ac671e5e3f1432cd7826d15565f2153e84159f2014ccf6722"
 
 [figures.fig_demo_alfven_wave]
 params = "run_demo_alfven_wave(t_end = 0.2, dt = 0.0035)"
@@ -157,11 +157,11 @@ sources_hash = "1d5f5586c7264cb49f34d2715104bb6df43f70ef30f07e61cfa609990070d28f
 params = "run_demo_ionosphere_coupling(n_steps = 6, dt = 0.005)"
 png_sha = "f7d2c29f69b5325010cea4667defa66cd0538b73122c4f2c72d55600b6e6ce65"
 sources = ["examples/demo_ionosphere_coupling.jl", "docs/generate_mi_figure.jl"]
-sources_hash = "33fff6d088be67332bba10899fa49d035a2884fc8c67cbf8e841bebaf40668b4"
+sources_hash = "f4d214a20df176449a7c011f6d198dd2e42b8dac0437fc196dca111b35f00073"
 
     [figures.fig_ionosphere_coupling.source_shas]
-    "docs/generate_mi_figure.jl" = "27f8b9ff08571431e747609ff9590e97c589248d7eaa6ac0f80c0f9c6ffa52ae"
-    "examples/demo_ionosphere_coupling.jl" = "cce13e2a37a837fa82a403d5fe1903e2487e603042fee7db3a83146c4c47941e"
+    "docs/generate_mi_figure.jl" = "49fe0ebed61295cc688ee89ea223fefb451c6cb7ab147bc6b6f86afd597c2f97"
+    "examples/demo_ionosphere_coupling.jl" = "66af9e36893a66a85ad81c9d33c2240ce15396875efedb14578c0340b3528a6f"
 
 [figures.fig_lunar_wake_3d]
 params = "run_lunar_wake_3d(n_steps = 10, vtk_interval = 10)"
@@ -200,11 +200,11 @@ sources_hash = "c149aa32dc242ab59ca8fc868c836a775713d4a53b44e80dafea5be57de1dcc8
 params = "multispecies_velocity_study()"
 png_sha = "2559fa518872902834b8cb9746ef0b8a4de5b39d086de1ba38ef4d1721fb4ef1"
 sources = ["examples/demo_multispecies_3d.jl", "docs/plotting_capabilities.jl", "docs/generate_capability_figures.jl"]
-sources_hash = "6e8afc9c819dec245bb5d9370402c3e5395046e91313a1500893d218b8949cee"
+sources_hash = "0ff348022fe4fbf97ae63af59f0da1fa8155bf0b54af0bc0c19b76d8342267e7"
 
     [figures.fig_multispecies_velocities.source_shas]
     "docs/generate_capability_figures.jl" = "e841c07c43633296e9c16060006e4bc982ddf2725065208ce5bd95175d8ba5c0"
-    "docs/plotting_capabilities.jl" = "b4aaf711311a0c41f8fbecdeddac317eb8581746135fef022b7c82d5b281ba8f"
+    "docs/plotting_capabilities.jl" = "9ed72ac54dc6577025a731fc21a4c403805f5883ba6dc2812c8257a3d174f58f"
     "examples/demo_multispecies_3d.jl" = "4a94d89716020be90a4a0aa653990b5c158a41d2dd8ac83d17343beae2c3ca01"
 [meta]
 fingerprints_sha = "ba17a0cc29683a3724fd77c69bdedbe973758307bb122c45c81b86e273815437"

@@ -304,8 +304,8 @@ PhaseSpacePool2D3V(
     f_bc_x_left::A5, f_bc_x_right::A5, f_bc_y_left::A5, f_bc_y_right::A5
 ) where {A6 <: AbstractArray{<:AbstractFloat, 6}, AI <: AbstractMatrix{Int32}, A5 <: AbstractArray{<:AbstractFloat, 5}} =
     PhaseSpacePool{2, A6, AI, A5, NTuple{4, A5}}(
-        f, f0, rhs, block_coords, neighbors, f_bc_x_left, f_bc_x_right, f_bc_y_left, f_bc_y_right
-    )
+    f, f0, rhs, block_coords, neighbors, f_bc_x_left, f_bc_x_right, f_bc_y_left, f_bc_y_right
+)
 
 function PhaseSpacePool{3, A7, AI, A6, NTuple{6, A6}}(
         f::A7, f0::A7, rhs::A7, block_coords::AI, neighbors::AI,
@@ -324,9 +324,9 @@ PhaseSpacePool3D3V(
     f_bc_z_left::A6, f_bc_z_right::A6
 ) where {A7 <: AbstractArray{<:AbstractFloat, 7}, AI <: AbstractMatrix{Int32}, A6 <: AbstractArray{<:AbstractFloat, 6}} =
     PhaseSpacePool{3, A7, AI, A6, NTuple{6, A6}}(
-        f, f0, rhs, block_coords, neighbors,
-        f_bc_x_left, f_bc_x_right, f_bc_y_left, f_bc_y_right, f_bc_z_left, f_bc_z_right
-    )
+    f, f0, rhs, block_coords, neighbors,
+    f_bc_x_left, f_bc_x_right, f_bc_y_left, f_bc_y_right, f_bc_z_left, f_bc_z_right
+)
 
 @inline function Base.getproperty(p::PhaseSpacePool{ND}, s::Symbol) where {ND}
     if ND == 1

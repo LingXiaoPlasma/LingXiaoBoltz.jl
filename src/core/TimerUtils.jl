@@ -88,8 +88,8 @@ dispatches via `FastBroadcast.@.. thread=true`; on single-threaded or nested cal
 `FastBroadcast.@.. thread=false`; on non-`Array` device buffers falls back to `@.`.
 """
 macro _fast_bcast!(dst, assign_expr)
-    fb_true = Expr(:macrocall, GlobalRef(FastBroadcast, Symbol("@..")), __source__, :(thread=true), assign_expr)
-    fb_false = Expr(:macrocall, GlobalRef(FastBroadcast, Symbol("@..")), __source__, :(thread=false), assign_expr)
+    fb_true = Expr(:macrocall, GlobalRef(FastBroadcast, Symbol("@..")), __source__, :(thread = true), assign_expr)
+    fb_false = Expr(:macrocall, GlobalRef(FastBroadcast, Symbol("@..")), __source__, :(thread = false), assign_expr)
     return quote
         if $(esc(dst)) isa Array
             if $_try_enter_cpu_batch()

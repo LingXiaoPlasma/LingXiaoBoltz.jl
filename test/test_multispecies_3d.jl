@@ -419,7 +419,7 @@ end
             for ix in 1:4, ax in 1:3
                 x = sim.grid.xmin + (ix - 1 + 0.5 * (ξ[ax] + 1)) * sim.grid.dx
                 sim.fields.By[ax, ix] = 0.15 * cos(x)
-                sim.fields.Bz[ax, ix] = 0.10 * sin(x)
+                sim.fields.Bz[ax, ix] = 0.1 * sin(x)
             end
             _fill_ms_maxwell!(ms.pools[1], sim.grid, sim.basis, 3, 1, 0.8, (0.2, 0.05, 0.0), 0.5)
             _fill_ms_maxwell!(ms.pools[2], sim.grid, sim.basis, 3, 1, 0.1, (-0.1, 0.1, 0.0), 0.6)

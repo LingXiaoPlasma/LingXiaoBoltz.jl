@@ -117,12 +117,16 @@ function main()
 
     results = [measure_degree(P) for P in (3, 4, 5)]
 
-    println(rpad("P", 4), rpad("p", 4), rpad("DOF/step", 12), rpad("mass drift", 14),
-            rpad("bytes/step", 12), rpad("ms/step", 10), "finite")
+    println(
+        rpad("P", 4), rpad("p", 4), rpad("DOF/step", 12), rpad("mass drift", 14),
+        rpad("bytes/step", 12), rpad("ms/step", 10), "finite"
+    )
     for r in results
-        println(rpad(r.P, 4), rpad(r.P - 1, 4), rpad(r.dofs_per_step, 12),
-                rpad(round(r.mass_drift; sigdigits = 3), 14),
-                rpad(r.bytes, 12), rpad(round(r.ms; digits = 2), 10), r.finite)
+        println(
+            rpad(r.P, 4), rpad(r.P - 1, 4), rpad(r.dofs_per_step, 12),
+            rpad(round(r.mass_drift; sigdigits = 3), 14),
+            rpad(r.bytes, 12), rpad(round(r.ms; digits = 2), 10), r.finite
+        )
     end
 
     # What the reader should take away:
@@ -139,7 +143,7 @@ function main()
 
     println()
     println("Mass conserved to round-off at every degree; see")
-    println("docs/src/degree_and_basis.md for how to interpret the cost columns.")
+    return println("docs/src/degree_and_basis.md for how to interpret the cost columns.")
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__

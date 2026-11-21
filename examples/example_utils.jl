@@ -53,5 +53,5 @@ function print_header(title)
     println()
     println("="^72)
     println(title)
-    println("="^72)
+    return println("="^72)
 end

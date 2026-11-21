@@ -530,21 +530,21 @@ function plot_multispecies_velocities(data, output_png::String)
         align = (:right, :top), fontsize = 11.5, color = SET2[4]
     )
     text!(
-        ax1, uc + 0.10, 0.84;
+        ax1, uc + 0.1, 0.84;
         text = L"u_c = %$(round(uc; digits = 3))",
         align = (:left, :top), fontsize = 13.5, font = :bold, color = SET2[3]
     )
     text!(
-        ax1, uc + 0.10, 0.77;
+        ax1, uc + 0.1, 0.77;
         text = L"(charge-weighted: $J \times B / e n_e$)",
         align = (:left, :top), fontsize = 11.5, color = SET2[3]
     )
     lines!(
-        ax1, [um + 0.02, uc - 0.02], [0.60, 0.60];
+        ax1, [um + 0.02, uc - 0.02], [0.6, 0.6];
         color = :black, linewidth = 2.4
     )
     scatter!(
-        ax1, [um + 0.03, uc - 0.03], [0.60, 0.60];
+        ax1, [um + 0.03, uc - 0.03], [0.6, 0.6];
         color = :black, marker = [:ltriangle, :rtriangle], markersize = 10
     )
     text!(

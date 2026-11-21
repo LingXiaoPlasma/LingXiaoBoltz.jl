@@ -127,7 +127,9 @@ function reorder_and_compact_blocks!(
 
     # Sort active indices by (ix, ivx, ivy, ivz)
     coords_host = Array(pool.block_coords)
-    sort!(active_indices, by = b -> (coords_host[1, b], coords_host[2, b], coords_host[3, b], coords_host[4, b]))
+    let ch = coords_host
+        sort!(active_indices, by = b -> (ch[1, b], ch[2, b], ch[3, b], ch[4, b]))
+    end
 
     # Compaction: reorder arrays if active_indices is not already 1:N_new
     if active_indices != collect(1:N_new)
@@ -694,9 +696,13 @@ function reorder_and_compact_blocks!(
     end
 
     coords_host = Array(pool.block_coords)
-    sort!(active_indices, by = b -> (
-        coords_host[1, b], coords_host[2, b], coords_host[3, b], coords_host[4, b], coords_host[5, b]
-    ))
+    let ch = coords_host
+        sort!(
+            active_indices, by = b -> (
+                ch[1, b], ch[2, b], ch[3, b], ch[4, b], ch[5, b],
+            )
+        )
+    end
 
     if active_indices != collect(1:N_new)
         f_arr = Array(pool.f)
@@ -1173,10 +1179,14 @@ function reorder_and_compact_blocks!(
     end
 
     coords_host = Array(pool.block_coords)
-    sort!(active_indices, by = b -> (
-        coords_host[1, b], coords_host[2, b], coords_host[3, b],
-        coords_host[4, b], coords_host[5, b], coords_host[6, b]
-    ))
+    let ch = coords_host
+        sort!(
+            active_indices, by = b -> (
+                ch[1, b], ch[2, b], ch[3, b],
+                ch[4, b], ch[5, b], ch[6, b],
+            )
+        )
+    end
 
     if active_indices != collect(1:N_new)
         f_arr = Array(pool.f)
@@ -1207,10 +1217,12 @@ function reorder_and_compact_blocks!(
     coord_map = Dict{NTuple{6, Int32}, Int32}()
     sizehint!(coord_map, N_new)
     for b in 1:N_new
-        coord_map[(
-            coords_host[1, b], coords_host[2, b], coords_host[3, b],
-            coords_host[4, b], coords_host[5, b], coords_host[6, b]
-        )] = Int32(b)
+        coord_map[
+            (
+                coords_host[1, b], coords_host[2, b], coords_host[3, b],
+                coords_host[4, b], coords_host[5, b], coords_host[6, b],
+            ),
+        ] = Int32(b)
     end
 
     neighbors_h = zeros(Int32, 12, mgr.max_blocks)
@@ -1379,10 +1391,12 @@ function activate_halo_blocks!(
     active_set = Set{NTuple{6, Int32}}()
     sizehint!(active_set, n_act)
     for b in 1:n_act
-        push!(active_set, (
-            coords[1, b], coords[2, b], coords[3, b],
-            coords[4, b], coords[5, b], coords[6, b]
-        ))
+        push!(
+            active_set, (
+                coords[1, b], coords[2, b], coords[3, b],
+                coords[4, b], coords[5, b], coords[6, b],
+            )
+        )
     end
 
     new_requests = Set{NTuple{6, Int32}}()

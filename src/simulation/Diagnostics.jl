@@ -297,7 +297,7 @@ function _reduce_energy_fields(
     if n_arr isa Array && _try_enter_cpu_batch()
         try
             Polyester.@batch reduction = (
-                (+, E_mag), (+, E_elec), (+, total_mass), (+, total_pe), (+, E_pe_par), (+, E_pe_perp)
+                (+, E_mag), (+, E_elec), (+, total_mass), (+, total_pe), (+, E_pe_par), (+, E_pe_perp),
             ) for idx in 1:len
                 @inbounds begin
                     I = CartesianIndices(n_arr)[idx]

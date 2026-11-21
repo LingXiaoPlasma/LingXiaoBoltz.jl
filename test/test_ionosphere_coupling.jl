@@ -493,11 +493,15 @@ using LingXiaoDG
             pool.f .= 0.02
 
             # Advance 2 steps with apply_limiter = false to verify clean M-I dynamics
-            dt1 = step!(sim; dt = 0.005, n_sub = 4, eta = 0.02, n_floor = 0.05, periodic = false,
-                        apply_limiter = false, B0x = B0x, B0y = B0y, B0z = B0z, boundary_cond = bcs)
+            dt1 = step!(
+                sim; dt = 0.005, n_sub = 4, eta = 0.02, n_floor = 0.05, periodic = false,
+                apply_limiter = false, B0x = B0x, B0y = B0y, B0z = B0z, boundary_cond = bcs
+            )
             phi_step1 = copy(coupler.Phi_N)
-            dt2 = step!(sim; dt = 0.005, n_sub = 4, eta = 0.02, n_floor = 0.05, periodic = false,
-                        apply_limiter = false, B0x = B0x, B0y = B0y, B0z = B0z, boundary_cond = bcs)
+            dt2 = step!(
+                sim; dt = 0.005, n_sub = 4, eta = 0.02, n_floor = 0.05, periodic = false,
+                apply_limiter = false, B0x = B0x, B0y = B0y, B0z = B0z, boundary_cond = bcs
+            )
 
             @test dt1 == 0.005 && dt2 == 0.005
             @test sim.step == 2

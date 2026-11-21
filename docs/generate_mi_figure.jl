@@ -52,9 +52,11 @@ function plot_ionosphere_coupling(res, outpath::AbstractString)
     function add_polar_guides!(ax)
         th_ring = range(0, 2 * pi; length = 200)
         for frac in (0.33, 0.67, 1.0)
-            lines!(ax, frac .* cos.(th_ring), frac .* sin.(th_ring);
-                   color = (:gray45, frac == 1.0 ? 0.9 : 0.45),
-                   linestyle = frac == 1.0 ? :solid : :dash, linewidth = frac == 1.0 ? 1.4 : 0.9)
+            lines!(
+                ax, frac .* cos.(th_ring), frac .* sin.(th_ring);
+                color = (:gray45, frac == 1.0 ? 0.9 : 0.45),
+                linestyle = frac == 1.0 ? :solid : :dash, linewidth = frac == 1.0 ? 1.4 : 0.9
+            )
         end
         lines!(ax, [-1.0, 1.0], [0.0, 0.0]; color = (:gray45, 0.4), linestyle = :dot, linewidth = 0.9)
         lines!(ax, [0.0, 0.0], [-1.0, 1.0]; color = (:gray45, 0.4), linestyle = :dot, linewidth = 0.9)
@@ -65,27 +67,32 @@ function plot_ionosphere_coupling(res, outpath::AbstractString)
         xlims!(ax, -1.58, 1.58)
         ylims!(ax, -1.28, 1.28)
         hidedecorations!(ax)
-        hidespines!(ax)
+        return hidespines!(ax)
     end
 
     # (a) Northern Polar Dial: Mapped Field-Aligned Current J_∥,I
     ax1 = Axis(fig[1, 1]; title = L"(a) Northern Ionosphere FAC $J_{\parallel,I}$ (Solar EUV)", aspect = DataAspect())
     jlim = max(maximum(abs, Jpar_plot), 1.0e-6)
-    hm1 = surface!(ax1, X, Y, zeros(size(X)); color = Jpar_plot, colormap = Reverse(:RdBu),
-                   colorrange = (-jlim, jlim), shading = NoShading)
+    hm1 = surface!(
+        ax1, X, Y, zeros(size(X)); color = Jpar_plot, colormap = Reverse(:RdBu),
+        colorrange = (-jlim, jlim), shading = NoShading
+    )
     add_polar_guides!(ax1)
     Colorbar(fig[1, 2], hm1; label = L"$J_{\parallel,I}$ (downward $> 0$)")
 
     # (b) Northern Polar Dial: Ionospheric Potential Φ
     ax2 = Axis(fig[1, 3]; title = L"(b) Northern Ionosphere Potential $\Phi$ (Convection)", aspect = DataAspect())
     plim = max(maximum(abs, Phi_plot), 1.0e-6)
-    hm2 = surface!(ax2, X, Y, zeros(size(X)); color = Phi_plot, colormap = Reverse(:RdBu),
-                   colorrange = (-plim, plim), shading = NoShading)
+    hm2 = surface!(
+        ax2, X, Y, zeros(size(X)); color = Phi_plot, colormap = Reverse(:RdBu),
+        colorrange = (-plim, plim), shading = NoShading
+    )
     add_polar_guides!(ax2)
     Colorbar(fig[1, 4], hm2; label = L"$\Phi$ (normalized)")
 
     # (c) Conductance Sweep: 1 / Σ_P scaling of CPCP and max|E_IB|
-    ax3 = Axis(fig[2, 1:2];
+    ax3 = Axis(
+        fig[2, 1:2];
         title = L"(c) Conductance Scaling: CPCP & $\max|E_{\mathrm{IB}}|$ vs. $\Sigma_P$",
         xlabel = L"Pedersen Conductance $\Sigma_P$",
         ylabel = "Amplitude (normalized)",
@@ -102,7 +109,8 @@ function plot_ionosphere_coupling(res, outpath::AbstractString)
     axislegend(ax3; position = :rt, framevisible = true, backgroundcolor = (:white, 0.78))
 
     # (d) Coupled 3D3V Time Evolution
-    ax4 = Axis(fig[2, 3:4];
+    ax4 = Axis(
+        fig[2, 3:4];
         title = "(d) Coupled 3D3V Evolution (Solar EUV + Corotation)",
         xlabel = L"Time $t$ ($\Omega_{ci}^{-1}$)",
         ylabel = "Cross-Polar-Cap Potential (CPCP)"

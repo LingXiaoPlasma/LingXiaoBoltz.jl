@@ -64,12 +64,16 @@ function run_serial()
         step!(sim; dt = 1.0e-4)
     end
     mass1 = compute_total_mass(sim.fields, sim.basis, sim.grid)
-    @printf("local elements: %d x %d x %d\n", size(sim.fields.n, 3), size(sim.fields.n, 4),
-        size(sim.fields.n, 5))
-    @printf("mass: %.12e -> %.12e  (drift %.2e)\n", mass0, mass1,
-        abs(mass1 - mass0) / abs(mass0))
+    @printf(
+        "local elements: %d x %d x %d\n", size(sim.fields.n, 3), size(sim.fields.n, 4),
+        size(sim.fields.n, 5)
+    )
+    @printf(
+        "mass: %.12e -> %.12e  (drift %.2e)\n", mass0, mass1,
+        abs(mass1 - mass0) / abs(mass0)
+    )
     println()
-    println("Install MPI.jl and rerun under `mpiexec -n 2` to exercise the exchange.")
+    return println("Install MPI.jl and rerun under `mpiexec -n 2` to exercise the exchange.")
 end
 
 function run_distributed()
@@ -107,8 +111,12 @@ function run_distributed()
         @printf("global elements : %d x %d x %d\n", global_Nx, NY, NZ)
         @printf("halo exchange   : 6 faces, neighbour table %s\n", string(part.neighbors))
     end
-    println(@sprintf("rank %d: local x-range %s, mass drift %.2e",
-        rank, string(part.ix_range), drift))
+    println(
+        @sprintf(
+            "rank %d: local x-range %s, mass drift %.2e",
+            rank, string(part.ix_range), drift
+        )
+    )
     MPI.Barrier(comm)
     rank == 0 && @printf("global mass (reduced over ranks): %.12e\n", global_mass)
 
@@ -120,11 +128,11 @@ function run_distributed()
     println()
     println("The serial path (`partition = nothing`) is bitwise unchanged by this code;")
     println("see docs/src/distributed_mpi.md for the exchange semantics and the measured")
-    println("halo share.")
+    return println("halo share.")
 end
 
 function main()
-    if HAS_MPI
+    return if HAS_MPI
         run_distributed()
     else
         run_serial()

@@ -11,8 +11,8 @@
 # ==============================================================================
 
 using LingXiaoDG
+using LingXiaoDG.Grids: KernelAbstractions
 using LingXiaoDG.CFLAlleviation, LingXiaoDG.Collisions, LingXiaoDG.Curvilinear, LingXiaoDG.IMEX
-using KernelAbstractions
 using JET
 
 # Entry points that must remain inference-clean. Each is called through a
