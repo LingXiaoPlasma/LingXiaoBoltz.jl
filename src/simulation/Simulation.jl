@@ -201,6 +201,7 @@ function Simulation(
         collisions = nothing,
         ionosphere = nothing,
         species = nothing,
+        field_solver::Symbol = :explicit_rk3,
         limiter_mode::Symbol = :zhang_shu,
         adapt_sparse::Bool = false,
         adapt_interval::Int = 1,
@@ -217,6 +218,10 @@ function Simulation(
         throw(ArgumentError("ionosphere must be nothing or an IonosphereCoupler (got $(typeof(ionosphere)))"))
     limiter_mode in (:zhang_shu, :subcell, :none) ||
         throw(ArgumentError("unknown limiter_mode = $(repr(limiter_mode)); expected :zhang_shu, :subcell, or :none"))
+    field_solver in (:explicit_rk3, :implicit_midpoint) ||
+        throw(ArgumentError("unknown field_solver = $(repr(field_solver)); expected :explicit_rk3 or :implicit_midpoint"))
+    field_solver === :implicit_midpoint && !(stepper in (:ssprk3, :lowstorage_rk2)) &&
+        throw(ArgumentError("field_solver = :implicit_midpoint requires stepper = :ssprk3 or :lowstorage_rk2 (got :$stepper)"))
     species_vec = if species === nothing
         nothing
     else
@@ -556,6 +561,7 @@ function Simulation(
         "ionosphere" => ionosphere,
         "multispecies" => ms_state,
         "multispecies_ws" => ms_ws,
+        "field_solver" => field_solver,
         "limiter_mode" => limiter_mode,
         "periodic_x" => Bool(periodic_x),
         "periodic_y" => Bool(periodic_y),
@@ -709,7 +715,7 @@ end
 end
 
 function _step_3d!(
-        sim::Simulation, actual_dt, n_sub, apply_limiter, limiter_mode,
+        sim::Simulation, actual_dt, n_sub, field_solver, apply_limiter, limiter_mode,
         boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass,
         nu_en, E0, un, collisions, ionosphere;
         kwargs...
@@ -766,6 +772,7 @@ function _step_3d!(
             sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
             dt = actual_dt,
             n_sub = n_sub,
+            field_solver = field_solver,
             use_limiter = apply_limiter,
             limiter_mode = limiter_mode,
             bcs = boundary_cond,
@@ -795,6 +802,7 @@ function _step_3d!(
             sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
             dt = actual_dt,
             n_sub = n_sub,
+            field_solver = field_solver,
             use_limiter = apply_limiter,
             limiter_mode = limiter_mode,
             bcs = boundary_cond,
@@ -820,7 +828,7 @@ function _step_3d!(
 end
 
 function _step_2d!(
-        sim::Simulation, actual_dt, n_sub, apply_limiter, limiter_mode,
+        sim::Simulation, actual_dt, n_sub, field_solver, apply_limiter, limiter_mode,
         boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass,
         nu_en, E0, un, collisions;
         kwargs...
@@ -870,6 +878,7 @@ function _step_2d!(
             sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
             dt = actual_dt,
             n_sub = n_sub,
+            field_solver = field_solver,
             bcs = boundary_cond,
             halo_begin = halo_begin,
             halo_wait = halo_wait,
@@ -896,6 +905,7 @@ function _step_2d!(
             sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
             dt = actual_dt,
             n_sub = n_sub,
+            field_solver = field_solver,
             bcs = boundary_cond,
             halo_begin = halo_begin,
             halo_wait = halo_wait,
@@ -919,7 +929,7 @@ function _step_2d!(
 end
 
 function _step_1d!(
-        sim::Simulation, actual_dt, n_sub, apply_limiter, limiter_mode,
+        sim::Simulation, actual_dt, n_sub, field_solver, apply_limiter, limiter_mode,
         boundary_cond, Te, gamma_e, electron_model, electron_mass,
         nu_en, E0, e0_explicit::Bool, un, collisions;
         kwargs...
@@ -987,6 +997,7 @@ function _step_1d!(
             sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
             dt = actual_dt,
             n_sub = n_sub,
+            field_solver = field_solver,
             use_limiter = apply_limiter,
             limiter_mode = limiter_mode,
             periodic = per,
@@ -1008,6 +1019,7 @@ function _step_1d!(
             sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
             dt = actual_dt,
             n_sub = n_sub,
+            field_solver = field_solver,
             use_limiter = apply_limiter,
             limiter_mode = limiter_mode,
             periodic = per,
@@ -1271,10 +1283,15 @@ function step!(
         un::Tuple{Real, Real, Real} = _meta_ntuple3(sim.metadata, "un", (0.0, 0.0, 0.0)),
         collisions = _meta_bgk(sim.metadata, "collisions"),
         ionosphere = _meta_ionosphere(sim.metadata, "ionosphere"),
+        field_solver::Symbol = _meta_sym(sim.metadata, "field_solver", :explicit_rk3),
         adapt_sparse::Bool = _meta_bool(sim.metadata, "adapt_sparse", false),
         kwargs...
     )
     validate_electron_model(electron_model)
+    field_solver in (:explicit_rk3, :implicit_midpoint) ||
+        throw(ArgumentError("unknown field_solver = $(repr(field_solver)); expected :explicit_rk3 or :implicit_midpoint"))
+    field_solver === :implicit_midpoint && !(sim.stepper in (:ssprk3, :lowstorage_rk2)) &&
+        throw(ArgumentError("field_solver = :implicit_midpoint requires stepper = :ssprk3 or :lowstorage_rk2 (got :$(sim.stepper))"))
     limiter_mode in (:zhang_shu, :subcell, :none) || throw(
         ArgumentError("unknown limiter_mode = $(repr(limiter_mode)); expected :zhang_shu, :subcell, or :none")
     )
@@ -1348,6 +1365,8 @@ function step!(
     sim.dt = actual_dt
     n_sub_int = if n_sub isa Integer
         Int(n_sub)
+    elseif field_solver === :implicit_midpoint
+        1
     elseif sim.stepper in (:ssprk3, :lowstorage_rk2)
         nf = get(kwargs, :n_floor, 1.0e-4)
         _refresh_moments_if_empty!(sim, nf)
@@ -1410,7 +1429,7 @@ function step!(
             )
             step_multispecies_3d!(
                 ms, sim.fields, sim.basis, sim.grid, actual_dt;
-                N_sub_fields = n_sub_int, gamma_e = gamma_e, T_e = Te,
+                N_sub_fields = n_sub_int, field_solver = field_solver, gamma_e = gamma_e, T_e = Te,
                 eta = eta_val, eta_h = eta_h_val,
                 electron_model = electron_model, electron_mass = electron_mass,
                 nu_en = nu_en, un = un, n_floor = nf_val,
@@ -1428,7 +1447,7 @@ function step!(
             )
             step_multispecies_2d!(
                 ms, sim.fields, sim.basis, sim.grid, actual_dt;
-                N_sub_fields = n_sub_int, gamma_e = gamma_e, T_e = Te,
+                N_sub_fields = n_sub_int, field_solver = field_solver, gamma_e = gamma_e, T_e = Te,
                 eta = eta_val, eta_h = eta_h_val,
                 electron_model = electron_model, electron_mass = electron_mass,
                 nu_en = nu_en, un = un, n_floor = nf_val,
@@ -1443,7 +1462,7 @@ function step!(
             per_1d = _meta_bool(sim.metadata, "periodic_x", true)
             step_multispecies_1d!(
                 ms, sim.fields, sim.basis, sim.grid, actual_dt;
-                N_sub_fields = n_sub_int, gamma_e = gamma_e, T_e = Te,
+                N_sub_fields = n_sub_int, field_solver = field_solver, gamma_e = gamma_e, T_e = Te,
                 eta = eta_val, eta_h = eta_h_val,
                 electron_model = electron_model, electron_mass = electron_mass,
                 nu_en = nu_en, un = un, n_floor = nf_val,
@@ -1455,21 +1474,21 @@ function step!(
         end
     elseif sim.grid isa PhaseGrid3D3V
         _step_3d!(
-            sim, actual_dt, n_sub_int, apply_limiter, limiter_mode,
+            sim, actual_dt, n_sub_int, field_solver, apply_limiter, limiter_mode,
             boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass,
             nu_en, e0_val, un, collisions, ionosphere;
             kwargs...
         )
     elseif sim.grid isa PhaseGrid2D3V
         _step_2d!(
-            sim, actual_dt, n_sub_int, apply_limiter, limiter_mode,
+            sim, actual_dt, n_sub_int, field_solver, apply_limiter, limiter_mode,
             boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass,
             nu_en, e0_val, un, collisions;
             kwargs...
         )
     else
         _step_1d!(
-            sim, actual_dt, n_sub_int, apply_limiter, limiter_mode,
+            sim, actual_dt, n_sub_int, field_solver, apply_limiter, limiter_mode,
             boundary_cond, Te, gamma_e, electron_model, electron_mass,
             nu_en, e0_val, e0_explicit, un, collisions;
             kwargs...

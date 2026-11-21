@@ -76,6 +76,7 @@ Consequence: `docs/src/performance.md` publishes CPU numbers from CI and marks d
 | :--- | :---: | :---: | :---: | :--- |
 | Nodal GLL DG advection | ✓ | ✓ | ✓ | `test_freestream.jl`, `test_convergence.jl`, `test_3d3v.jl` |
 | Generalized Ohm's law + Dedner GLM | ✓ | ✓ | ✓ | `test_fields.jl`, `test_2d3v.jl`, `test_3d3v.jl` |
+| Implicit Hall–Faraday solver (`field_solver = :implicit_midpoint`, CPU) | ✓ | ✓ | ✓ | `test_fields.jl`, `test_temporal_convergence.jl` |
 | Background field splitting $\mathbf B_0+\mathbf B_1$ | ✓ | ✓ | ✓ | `test_field_splitting.jl` |
 | Poisson solver | ✓ | ✓ | ✓ | `test_poisson_multidim.jl` |
 | Fixed-neutral BGK collisions (`BGKCollisionOperator`, ETD2RK) | ✓ | ✓ | ✓ | `test_farley_buneman.jl` (stiff 1D/2D/3D `step!` & temporal convergence) |

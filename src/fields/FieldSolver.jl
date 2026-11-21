@@ -1,6 +1,8 @@
 module FieldSolver
 
 using KernelAbstractions
+using Krylov: gmres
+using LinearAlgebra: LinearAlgebra, mul!, norm
 using MuladdMacro: @muladd
 using ..BasisGLL
 using ..Grids
@@ -1248,12 +1250,241 @@ end
 # Subcycled Faraday + Ohm Time Advancement (1D / 2D / 3D)
 # ==============================================================================
 
+# ==============================================================================
+# Matrix-Free Newton–Krylov Implicit Midpoint Hall–Faraday–GLM Solver
+# ==============================================================================
+
+struct _FaradayJFNKOp{F, FT}
+    n::Int
+    eval_rhs!::F
+    y_mid::Vector{FT}
+    r_mid::Vector{FT}
+    y_pert::Vector{FT}
+    r_pert::Vector{FT}
+    half_dt::FT
+    norm_y::FT
+end
+
+Base.size(op::_FaradayJFNKOp) = (op.n, op.n)
+Base.size(op::_FaradayJFNKOp, d::Int) = (d == 1 || d == 2) ? op.n : 1
+Base.eltype(::_FaradayJFNKOp{F, FT}) where {F, FT} = FT
+
+function LinearAlgebra.mul!(w::AbstractVector{FT}, op::_FaradayJFNKOp{F, FT}, v::AbstractVector{FT}) where {F, FT}
+    nv = norm(v)
+    if nv == zero(FT)
+        fill!(w, zero(FT))
+        return w
+    end
+    eps_fd = sqrt(eps(FT)) * (one(FT) + op.norm_y) / nv
+    inv_eps = op.half_dt / eps_fd
+    y_mid = op.y_mid
+    y_pert = op.y_pert
+    @inbounds for i in 1:op.n
+        y_pert[i] = y_mid[i] + eps_fd * v[i]
+    end
+    op.eval_rhs!(op.r_pert, y_pert)
+    r_mid = op.r_mid
+    r_pert = op.r_pert
+    @inbounds for i in 1:op.n
+        w[i] = v[i] - inv_eps * (r_pert[i] - r_mid[i])
+    end
+    return w
+end
+
+function _implicit_midpoint_jfnk!(
+        eval_rhs!, y0::Vector{FT}, dt_sub::FT;
+        newton_max::Int = 8,
+        newton_rtol::Real = 1.0e-10,
+        newton_atol::Real = 1.0e-12,
+        gmres_rtol::Real = 1.0e-8
+    ) where {FT}
+    n = length(y0)
+    half_dt = FT(0.5) * dt_sub
+    y_mid = copy(y0)
+    r_mid = similar(y0)
+    y_pert = similar(y0)
+    r_pert = similar(y0)
+    neg_g = similar(y0)
+
+    norm_y0 = norm(y0)
+    g0_norm = zero(FT)
+    rtol_f = FT(newton_rtol)
+    atol_f = FT(newton_atol)
+    g_rtol_f = FT(gmres_rtol)
+    itmax_gmres = min(n, 200)
+    mem_gmres = min(n, 40)
+
+    for iter in 1:newton_max
+        eval_rhs!(r_mid, y_mid)
+        @inbounds for i in 1:n
+            neg_g[i] = -(y_mid[i] - y0[i] - half_dt * r_mid[i])
+        end
+        gnorm = norm(neg_g)
+        if iter == 1
+            g0_norm = gnorm
+        end
+        tol = atol_f + rtol_f * max(norm_y0, g0_norm, one(FT))
+        if gnorm <= tol
+            break
+        end
+        op = _FaradayJFNKOp(n, eval_rhs!, y_mid, r_mid, y_pert, r_pert, half_dt, norm(y_mid))
+        dy, _ = gmres(op, neg_g; atol = FT(1.0e-14), rtol = g_rtol_f, itmax = itmax_gmres, memory = mem_gmres)
+        @inbounds for i in 1:n
+            y_mid[i] += dy[i]
+        end
+    end
+
+    # y_new = 2 * y_mid - y0 (overwrite y0 in-place)
+    @inbounds for i in 1:n
+        y0[i] = FT(2) * y_mid[i] - y0[i]
+    end
+    return y0
+end
+
+function _solve_fields_implicit_1d!(
+        fields::HybridFields1D{FTF}, basis::GLLBasis, dx_inv::Real, dt_macro::Real,
+        n_sub::Int, dBy, dBz;
+        Te, eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, n_floor, periodic,
+        B0_arr, post_stage_callback!, electron_model, gamma_e, electron_mass, nu_en, un,
+        work, u_bulk
+    ) where {FTF}
+    require_host_arrays("solve_fields_subcycled! (field_solver = :implicit_midpoint)", fields.By, fields.Bz, fields.Ex)
+    dt_sub = FTF(dt_macro / n_sub)
+    inertial = electron_model === :inertial && electron_mass > 0.0
+    ohm_model = inertial ? :isothermal : electron_model
+    n1 = length(fields.By)
+    y0 = Vector{FTF}(undef, 2 * n1)
+
+    eval_rhs! = function (r::Vector{FTF}, y::Vector{FTF})
+        copyto!(fields.By, 1, y, 1, n1)
+        copyto!(fields.Bz, 1, y, n1 + 1, n1)
+        compute_ohm_electric_field!(
+            fields, basis, dx_inv;
+            Te = Te, eta = eta, eta_h = eta_h, n_floor = n_floor, periodic = periodic, B0_arr = B0_arr,
+            work = work, electron_model = ohm_model, gamma_e = gamma_e,
+            electron_mass = electron_mass, nu_en = nu_en, un = un,
+            dt_sub = dt_sub, J_prev = nothing, u_bulk = u_bulk
+        )
+        post_stage_callback! === nothing || post_stage_callback!(fields)
+        faraday_rhs!(dBy, dBz, fields.Ez, fields.Ey, basis, dx_inv; periodic = periodic)
+        if upwind_fields
+            add_upwind_faraday_1d!(
+                dBy, dBz, fields, basis, dx_inv;
+                periodic = periodic, Te = Te, gamma_e = gamma_e, n_floor = n_floor,
+                electron_model = ohm_model, B0_arr = B0_arr, u_bulk = u_bulk,
+                phi_floor = upwind_floor, alpha_w = upwind_alpha_w, use_host = true
+            )
+        end
+        inertial && _solve_inertial_helmholtz_1d!(
+            dBy, dBz, fields, basis, dx_inv, electron_mass, n_floor; periodic = periodic
+        )
+        copyto!(r, 1, dBy, 1, n1)
+        copyto!(r, n1 + 1, dBz, 1, n1)
+        return r
+    end
+
+    for _ in 1:n_sub
+        copyto!(y0, 1, fields.By, 1, n1)
+        copyto!(y0, n1 + 1, fields.Bz, 1, n1)
+        _implicit_midpoint_jfnk!(eval_rhs!, y0, dt_sub)
+        copyto!(fields.By, 1, y0, 1, n1)
+        copyto!(fields.Bz, 1, y0, n1 + 1, n1)
+        post_stage_callback! === nothing || post_stage_callback!(fields)
+    end
+
+    compute_ohm_electric_field!(
+        fields, basis, dx_inv;
+        Te = Te, eta = eta, eta_h = eta_h, n_floor = n_floor, periodic = periodic, B0_arr = B0_arr,
+        work = work, electron_model = ohm_model, gamma_e = gamma_e,
+        electron_mass = electron_mass, nu_en = nu_en, un = un,
+        dt_sub = dt_sub, J_prev = nothing, u_bulk = u_bulk
+    )
+    if inertial
+        faraday_rhs!(dBy, dBz, fields.Ez, fields.Ey, basis, dx_inv; periodic = periodic)
+        _solve_inertial_helmholtz_1d!(
+            dBy, dBz, fields, basis, dx_inv, electron_mass, n_floor; periodic = periodic
+        )
+    end
+    post_stage_callback! === nothing || post_stage_callback!(fields)
+    return nothing
+end
+
+function _solve_fields_implicit_nd!(
+        fields::HybridFields{ND, FTF}, basis::GLLBasis, grid::PhaseGrid{ND}, dt_macro::Real,
+        n_sub::Int, dBx, dBy, dBz, dpsi, per;
+        Te, eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, n_floor,
+        B0x, B0y, B0z, post_stage_callback!, electron_model, gamma_e, electron_mass, nu_en, un,
+        work, u_bulk
+    ) where {ND, FTF}
+    require_host_arrays("solve_fields_subcycled! (field_solver = :implicit_midpoint)", fields.Bx, fields.By, fields.Bz, fields.psi)
+    dt_sub = FTF(dt_macro / n_sub)
+    invs = ND == 3 ? (grid.dx_inv, grid.dy_inv, grid.dz_inv) : (grid.dx_inv, grid.dy_inv)
+    n1 = length(fields.Bx)
+    y0 = Vector{FTF}(undef, 4 * n1)
+
+    eval_rhs! = function (r::Vector{FTF}, y::Vector{FTF})
+        copyto!(fields.Bx, 1, y, 1, n1)
+        copyto!(fields.By, 1, y, n1 + 1, n1)
+        copyto!(fields.Bz, 1, y, 2 * n1 + 1, n1)
+        copyto!(fields.psi, 1, y, 3 * n1 + 1, n1)
+        _compute_ohm_nd!(
+            fields, basis, invs, Val(ND);
+            Te = Te, eta = eta, eta_h = eta_h, n_floor = n_floor, periodic = per,
+            B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model,
+            gamma_e = gamma_e, electron_mass = electron_mass, nu_en = nu_en, un = un,
+            dt_sub = dt_sub, J_prev = nothing, u_bulk = u_bulk
+        )
+        post_stage_callback! === nothing || post_stage_callback!(fields)
+        _faraday_glm_rhs_nd!(dBx, dBy, dBz, dpsi, fields, basis, grid, per, work)
+        if upwind_fields
+            add_upwind_faraday_nd!(
+                dBx, dBy, dBz, fields, basis, grid;
+                periodic = per, Te = Te, gamma_e = gamma_e, n_floor = n_floor,
+                electron_model = electron_model, B0x = B0x, B0y = B0y, B0z = B0z,
+                u_bulk = u_bulk, phi_floor = upwind_floor, alpha_w = upwind_alpha_w,
+                use_host = true
+            )
+        end
+        copyto!(r, 1, dBx, 1, n1)
+        copyto!(r, n1 + 1, dBy, 1, n1)
+        copyto!(r, 2 * n1 + 1, dBz, 1, n1)
+        copyto!(r, 3 * n1 + 1, dpsi, 1, n1)
+        return r
+    end
+
+    for _ in 1:n_sub
+        copyto!(y0, 1, fields.Bx, 1, n1)
+        copyto!(y0, n1 + 1, fields.By, 1, n1)
+        copyto!(y0, 2 * n1 + 1, fields.Bz, 1, n1)
+        copyto!(y0, 3 * n1 + 1, fields.psi, 1, n1)
+        _implicit_midpoint_jfnk!(eval_rhs!, y0, dt_sub)
+        copyto!(fields.Bx, 1, y0, 1, n1)
+        copyto!(fields.By, 1, y0, n1 + 1, n1)
+        copyto!(fields.Bz, 1, y0, 2 * n1 + 1, n1)
+        copyto!(fields.psi, 1, y0, 3 * n1 + 1, n1)
+        post_stage_callback! === nothing || post_stage_callback!(fields)
+    end
+
+    _compute_ohm_nd!(
+        fields, basis, invs, Val(ND);
+        Te = Te, eta = eta, eta_h = eta_h, n_floor = n_floor, periodic = per,
+        B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model,
+        gamma_e = gamma_e, electron_mass = electron_mass, nu_en = nu_en, un = un,
+        dt_sub = dt_sub, J_prev = nothing, u_bulk = u_bulk
+    )
+    post_stage_callback! === nothing || post_stage_callback!(fields)
+    return nothing
+end
+
 """
-    solve_fields_subcycled!(fields, basis, dx_inv, dt_macro; n_sub=5, Te=0.0, eta=0.0, eta_h=0.0,
+    solve_fields_subcycled!(fields, basis, dx_inv, dt_macro; n_sub=5, field_solver=:explicit_rk3,
+                            Te=0.0, eta=0.0, eta_h=0.0,
                             upwind_fields=true, upwind_floor=0.1, upwind_alpha_w=0.0,
                             n_floor=1e-4, periodic=true, B0_arr=nothing)
 
-Subcycle Faraday's and Generalized Ohm's laws over macro step `dt_macro` using SSP-RK3 with `n_sub` steps.
+Subcycle Faraday's and Generalized Ohm's laws over macro step `dt_macro` using either explicit
+SSP-RK3 (`field_solver = :explicit_rk3`, default) or A-stable 2nd-order matrix-free Newton–Krylov
+implicit midpoint (`field_solver = :implicit_midpoint`) with `n_sub` steps.
 Ion moments (n, u) remain frozen during the subcycling.
 When `upwind_fields = true` (default), applies scale-selective DG upwind dissipation (transverse Rusanov
 interface jump + element-local Legendre highest-mode damping modulated by a Persson–Peraire
@@ -1265,6 +1496,7 @@ function solve_fields_subcycled!(
         dx_inv::Real,
         dt_macro::Real;
         n_sub::Int = 5,
+        field_solver::Symbol = :explicit_rk3,
         Te::Real = 0.0,
         eta::Real = 0.0,
         eta_h::Real = 0.0,
@@ -1283,6 +1515,8 @@ function solve_fields_subcycled!(
         work::Union{Nothing, StepWorkspace} = nothing,
         u_bulk = nothing
     ) where {FTF, F}
+    field_solver in (:explicit_rk3, :implicit_midpoint) ||
+        throw(ArgumentError("unknown field_solver = $(repr(field_solver)); expected :explicit_rk3 or :implicit_midpoint"))
     (isfinite(eta_h) && eta_h >= 0) || throw(ArgumentError("eta_h must be finite and non-negative (got $eta_h)"))
     (isfinite(upwind_floor) && 0.0 <= upwind_floor <= 1.0) ||
         throw(ArgumentError("upwind_floor must be finite and in [0, 1] (got $upwind_floor)"))
@@ -1310,6 +1544,18 @@ function solve_fields_subcycled!(
 
     if electron_model === :adiabatic
         refresh_adiabatic_pressure!(fields, Te, gamma_e)
+    end
+    if field_solver === :implicit_midpoint
+        return _solve_fields_implicit_1d!(
+            fields, basis, dx_inv, dt_macro, n_sub, dBy, dBz;
+            Te = Te, eta = eta, eta_h = eta_h, upwind_fields = upwind_fields,
+            upwind_floor = upwind_floor, upwind_alpha_w = upwind_alpha_w,
+            n_floor = n_floor, periodic = periodic, B0_arr = B0_arr,
+            post_stage_callback! = post_stage_callback!,
+            electron_model = electron_model, gamma_e = gamma_e,
+            electron_mass = electron_mass, nu_en = nu_en, un = un,
+            work = work, u_bulk = u_bulk
+        )
     end
     if electron_model in (:isothermal, :pe, :adiabatic) && nu_en == 0.0 && eta_h == 0.0 && !upwind_fields
         opts = (; Te, eta, n_floor, periodic, electron_model, B0_arr, u_bulk)
@@ -1404,6 +1650,7 @@ function _solve_fields_subcycled_nd!(
         grid::PhaseGrid{ND},
         dt_macro::Real;
         n_sub::Int = 5,
+        field_solver::Symbol = :explicit_rk3,
         Te::Real = 0.0,
         eta::Real = 0.0,
         eta_h::Real = 0.0,
@@ -1424,6 +1671,8 @@ function _solve_fields_subcycled_nd!(
         work::Union{Nothing, StepWorkspace} = nothing,
         u_bulk = nothing
     ) where {ND, FTF, F}
+    field_solver in (:explicit_rk3, :implicit_midpoint) ||
+        throw(ArgumentError("unknown field_solver = $(repr(field_solver)); expected :explicit_rk3 or :implicit_midpoint"))
     (isfinite(eta_h) && eta_h >= 0) || throw(ArgumentError("eta_h must be finite and non-negative (got $eta_h)"))
     (isfinite(upwind_floor) && 0.0 <= upwind_floor <= 1.0) ||
         throw(ArgumentError("upwind_floor must be finite and in [0, 1] (got $upwind_floor)"))
@@ -1451,6 +1700,18 @@ function _solve_fields_subcycled_nd!(
         refresh_adiabatic_pressure!(fields, Te, gamma_e)
     end
     per = _norm_periodic(periodic, Val(ND))
+    if field_solver === :implicit_midpoint
+        return _solve_fields_implicit_nd!(
+            fields, basis, grid, dt_macro, n_sub, dBx, dBy, dBz, dpsi, per;
+            Te = Te, eta = eta, eta_h = eta_h, upwind_fields = upwind_fields,
+            upwind_floor = upwind_floor, upwind_alpha_w = upwind_alpha_w,
+            n_floor = n_floor, B0x = B0x, B0y = B0y, B0z = B0z,
+            post_stage_callback! = post_stage_callback!,
+            electron_model = electron_model, gamma_e = gamma_e,
+            electron_mass = electron_mass, nu_en = nu_en, un = un,
+            work = work, u_bulk = u_bulk
+        )
+    end
     if electron_model in (:isothermal, :pe, :adiabatic) && nu_en == 0.0 && eta_h == 0.0 && !upwind_fields
         opts = (; Te, eta, n_floor, periodic = per, electron_model, B0x, B0y, B0z, u_bulk)
         snap = (Bx0, By0, Bz0, psi0)

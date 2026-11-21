@@ -566,6 +566,7 @@ function step_multispecies_1d!(
         grid::PhaseGrid1D3V{FT},
         dt::Real;
         N_sub_fields::Int = 4,
+        field_solver::Symbol = :explicit_rk3,
         gamma_e::Real = 5 / 3,
         T_e::Real = 0.5,
         eta::Real = 0.0,
@@ -589,7 +590,7 @@ function step_multispecies_1d!(
     ) where {P, FT}
     mws = ws === nothing ? create_multispecies_workspace(fields) : ws
     opts = (;
-        n_sub = N_sub_fields, Te = FT(T_e), gamma_e = FT(gamma_e),
+        n_sub = N_sub_fields, field_solver = field_solver, Te = FT(T_e), gamma_e = FT(gamma_e),
         electron_model = electron_model, electron_mass = Float64(electron_mass),
         nu_en = Float64(nu_en), un = (Float64(un[1]), Float64(un[2]), Float64(un[3])),
         eta = FT(eta), eta_h = FT(eta_h), upwind_fields = upwind_fields,
@@ -642,6 +643,7 @@ function step_multispecies_2d!(
         grid::PhaseGrid2D3V{FT},
         dt::Real;
         N_sub_fields::Int = 4,
+        field_solver::Symbol = :explicit_rk3,
         gamma_e::Real = 5 / 3,
         T_e::Real = 0.5,
         eta::Real = 0.0,
@@ -671,7 +673,7 @@ function step_multispecies_2d!(
     ) where {P, FT}
     mws = ws === nothing ? create_multispecies_workspace(fields) : ws
     opts = (;
-        n_sub = N_sub_fields, Te = FT(T_e), gamma_e = FT(gamma_e),
+        n_sub = N_sub_fields, field_solver = field_solver, Te = FT(T_e), gamma_e = FT(gamma_e),
         electron_model = electron_model, electron_mass = Float64(electron_mass),
         nu_en = Float64(nu_en), un = (Float64(un[1]), Float64(un[2]), Float64(un[3])),
         eta = FT(eta), eta_h = FT(eta_h), upwind_fields = upwind_fields,
@@ -727,6 +729,7 @@ function step_multispecies_3d!(
         grid::PhaseGrid3D3V{FT},
         dt::Real;
         N_sub_fields::Int = 4,
+        field_solver::Symbol = :explicit_rk3,
         gamma_e::Real = 5 / 3,
         T_e::Real = 0.5,
         eta::Real = 0.0,
@@ -756,7 +759,7 @@ function step_multispecies_3d!(
     ) where {P, FT}
     mws = ws === nothing ? create_multispecies_workspace(fields) : ws
     opts = (;
-        n_sub = N_sub_fields, Te = FT(T_e), gamma_e = FT(gamma_e),
+        n_sub = N_sub_fields, field_solver = field_solver, Te = FT(T_e), gamma_e = FT(gamma_e),
         electron_model = electron_model, electron_mass = Float64(electron_mass),
         nu_en = Float64(nu_en), un = (Float64(un[1]), Float64(un[2]), Float64(un[3])),
         eta = FT(eta), eta_h = FT(eta_h), upwind_fields = upwind_fields,

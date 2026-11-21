@@ -444,4 +444,141 @@ using LingXiaoDG
         step!(sim3; dt = 1.0e-3, n_sub = :auto, upwind_fields = true)
         @test all(isfinite, sim3.fields.By)
     end
+
+    @testset "Implicit Midpoint Hall–Faraday Solver (field_solver = :implicit_midpoint)" begin
+        # 1. Argument validation
+        @test_throws ArgumentError Simulation(backend; dim = 1, Nx = 4, Nv = 2, field_solver = :bogus)
+        @test_throws ArgumentError Simulation(backend; dim = 1, Nx = 4, Nv = 2, stepper = :poisson_rk2, field_solver = :implicit_midpoint)
+
+        # 2. Stiff 1D Hall–Whistler super-CFL stability, exact dispersion, & fault sensitivity
+        # B0 = 5.0, n = 0.05 => B0/n = 100, k = 1 => ω_w = 100 rad/s.
+        # At dt = 0.02 (ω_w * dt = 2.0, explicit CFL exceeded by >20x):
+        #   - explicit SSP-RK3 with n_sub = 1 MUST blow up (fault sensitivity);
+        #   - implicit midpoint with n_sub = 1 stays unconditionally stable & accurate!
+        Nx = 8
+        g_w, _, f_exp_fail, _ = create_dense_grid_1d3v(
+            backend; Nx = Nx, Nv = (1, 1, 1),
+            x_bounds = (0.0, 2π), v_bounds = ((-1.0, 1.0), (-1.0, 1.0), (-1.0, 1.0)),
+            FT = FT, FTF = FT, Bx = 5.0, periodic_x = true
+        )
+        f_exp_fail.n .= 0.05; f_exp_fail.ux .= 0.0; f_exp_fail.uy .= 0.0; f_exp_fail.uz .= 0.0
+        for ix in 1:Nx, α in 1:4
+            x = (ix - 1) * g_w.dx + 0.5 * (basis.ξ[α] + 1) * g_w.dx
+            f_exp_fail.By[α, ix] = 1.0e-3 * cos(x)
+            f_exp_fail.Bz[α, ix] = 1.0e-3 * sin(x)
+        end
+        f_imp = deepcopy(f_exp_fail)
+        f_ref = deepcopy(f_exp_fail)
+
+        # Fault check: explicit RK3 with n_sub = 2 diverges wildly over 10 steps of dt = 0.005
+        for _ in 1:10
+            solve_fields_subcycled!(f_exp_fail, basis, g_w.dx_inv, 0.005; n_sub = 2, field_solver = :explicit_rk3, upwind_fields = false)
+        end
+        @test !all(isfinite, f_exp_fail.By) || maximum(abs, f_exp_fail.By) > 10.0
+
+        # Implicit midpoint with n_sub = 2 stays bounded, preserves energy, and matches high-n_sub explicit ref
+        en_w(f) = sum(basis.w[α] * (f.By[α, ix]^2 + f.Bz[α, ix]^2) for ix in 1:Nx, α in 1:4)
+        E0_w = en_w(f_imp)
+        for _ in 1:10
+            solve_fields_subcycled!(f_imp, basis, g_w.dx_inv, 0.005; n_sub = 2, field_solver = :implicit_midpoint, upwind_fields = false)
+            solve_fields_subcycled!(f_ref, basis, g_w.dx_inv, 0.005; n_sub = 200, field_solver = :explicit_rk3, upwind_fields = false)
+        end
+        @test all(isfinite, f_imp.By)
+        # Crank-Nicolson / implicit midpoint is non-dissipative (|R(iωΔt)| = 1) for linear whistlers
+        @test isapprox(en_w(f_imp), E0_w; rtol = 1.0e-5)
+        @test maximum(abs.(f_imp.By .- f_ref.By)) / maximum(abs, f_ref.By) < 0.05
+
+        # 3. Stiff 2D resistive + Hall–Faraday stability & accuracy (n_sub = 1 vs n_sub = 200)
+        res2 = create_dense_grid_2d3v(
+            backend; Nx = 4, Ny = 4, Nv = (1, 1, 1),
+            x_bounds = (0.0, 2π), y_bounds = (0.0, 2π),
+            v_bounds = ((-1.0, 1.0), (-1.0, 1.0), (-1.0, 1.0)),
+            periodic_x = true, periodic_y = true, ch = 1.0, cp = 0.5
+        )
+        g2, f2_imp = res2.grid, res2.fields
+        f2_imp.n .= 0.05; f2_imp.ux .= 0.0; f2_imp.uy .= 0.0; f2_imp.uz .= 0.0
+        for iy in 1:4, ix in 1:4, ay in 1:4, ax in 1:4
+            x = (ix - 1) * g2.dx + 0.5 * (basis.ξ[ax] + 1) * g2.dx
+            y = (iy - 1) * g2.dy + 0.5 * (basis.ξ[ay] + 1) * g2.dy
+            f2_imp.Bx[ax, ay, ix, iy] = 3.0
+            f2_imp.By[ax, ay, ix, iy] = 0.02 * cos(x)
+            f2_imp.Bz[ax, ay, ix, iy] = 0.02 * sin(x) * cos(y)
+        end
+        f2_ref = deepcopy(f2_imp)
+        f2_fail = deepcopy(f2_imp)
+        for _ in 1:5
+            solve_fields_subcycled_2d!(f2_fail, basis, g2, 0.005; n_sub = 1, eta = 0.5, field_solver = :explicit_rk3, upwind_fields = false)
+            solve_fields_subcycled_2d!(f2_imp, basis, g2, 0.005; n_sub = 1, eta = 0.5, field_solver = :implicit_midpoint, upwind_fields = false)
+            solve_fields_subcycled_2d!(f2_ref, basis, g2, 0.005; n_sub = 200, eta = 0.5, field_solver = :explicit_rk3, upwind_fields = false)
+        end
+        @test !all(isfinite, f2_fail.Bz) || maximum(abs, f2_fail.Bz) > 1.0
+        @test all(isfinite, f2_imp.Bz)
+        @test maximum(abs.(f2_imp.Bz .- f2_ref.Bz)) / maximum(abs, f2_ref.Bz) < 0.05
+
+        # 4. Coupled 1D3V 2nd-order temporal convergence via Simulation / step! (limiter off)
+        function run_imp_1d(dt_val)
+            sim = Simulation(
+                backend; dim = 1, Nx = 4, Nv = (3, 3, 3),
+                x_bounds = (0.0, 2π), v_bounds = ((-4.0, 4.0), (-4.0, 4.0), (-4.0, 4.0)),
+                P = 3, Bx = 1.0, Te = 0.5, stepper = :lowstorage_rk2,
+                field_solver = :implicit_midpoint
+            )
+            ξ = sim.basis.ξ
+            for ix in 1:4, ax in 1:3
+                x = sim.grid.xmin + (ix - 1 + 0.5 * (ξ[ax] + 1)) * sim.grid.dx
+                sim.fields.By[ax, ix] = 0.12 * cos(x)
+                sim.fields.Bz[ax, ix] = 0.08 * sin(x)
+            end
+            norm_M = 1.0 / (2π * 0.5)^1.5
+            for b in 1:sim.mgr.n_active
+                ivx, ivy, ivz = sim.pool.block_coords[2, b], sim.pool.block_coords[3, b], sim.pool.block_coords[4, b]
+                for ax in 1:3, δ in 1:3, γ in 1:3, β in 1:3
+                    vx = sim.grid.vmin[1] + sim.grid.dv[1] * (ivx - 1 + 0.5 * (ξ[β] + 1))
+                    vy = sim.grid.vmin[2] + sim.grid.dv[2] * (ivy - 1 + 0.5 * (ξ[γ] + 1))
+                    vz = sim.grid.vmin[3] + sim.grid.dv[3] * (ivz - 1 + 0.5 * (ξ[δ] + 1))
+                    sim.pool.f[β, γ, δ, ax, b] = norm_M * exp(-((vx - 0.15)^2 + vy^2 + vz^2))
+                end
+            end
+            n_steps = round(Int, 0.04 / dt_val)
+            for _ in 1:n_steps
+                step!(sim; dt = dt_val, n_sub = :auto, apply_limiter = false, upwind_fields = false)
+            end
+            @test sim.n_subcycles == 1
+            return copy(sim.pool.f), copy(sim.fields.By)
+        end
+
+        f_ref_1d, By_ref_1d = run_imp_1d(0.0025)
+        f_c_1d, By_c_1d = run_imp_1d(0.02)
+        f_f_1d, By_f_1d = run_imp_1d(0.01)
+        order_f_1d = log2(maximum(abs.(f_c_1d .- f_ref_1d)) / maximum(abs.(f_f_1d .- f_ref_1d)))
+        order_By_1d = log2(maximum(abs.(By_c_1d .- By_ref_1d)) / maximum(abs.(By_f_1d .- By_ref_1d)))
+        @test order_f_1d >= 1.8
+        @test order_By_1d >= 1.8
+
+        # 5. Coupled 3D3V Simulation / step! with field_solver = :implicit_midpoint vs explicit ref
+        sim3_imp = Simulation(
+            backend; dim = 3, Nx = 2, Ny = 2, Nz = 2, Nv = (2, 2, 2),
+            x_bounds = (0.0, 2π), y_bounds = (0.0, 2π), z_bounds = (0.0, 2π),
+            v_bounds = ((-3.0, 3.0), (-3.0, 3.0), (-3.0, 3.0)),
+            P = 3, Te = 0.2, stepper = :lowstorage_rk2, field_solver = :implicit_midpoint
+        )
+        sim3_exp = Simulation(
+            backend; dim = 3, Nx = 2, Ny = 2, Nz = 2, Nv = (2, 2, 2),
+            x_bounds = (0.0, 2π), y_bounds = (0.0, 2π), z_bounds = (0.0, 2π),
+            v_bounds = ((-3.0, 3.0), (-3.0, 3.0), (-3.0, 3.0)),
+            P = 3, Te = 0.2, stepper = :lowstorage_rk2, field_solver = :explicit_rk3
+        )
+        sim3_imp.pool.f .= 0.05; sim3_exp.pool.f .= 0.05
+        sim3_imp.fields.Bx .= 1.0; sim3_exp.fields.Bx .= 1.0
+        for iz in 1:2, iy in 1:2, ix in 1:2, az in 1:3, ay in 1:3, ax in 1:3
+            x = (ix - 1 + 0.5 * (sim3_imp.basis.ξ[ax] + 1)) * sim3_imp.grid.dx
+            sim3_imp.fields.By[ax, ay, az, ix, iy, iz] = 0.05 * cos(x)
+            sim3_exp.fields.By[ax, ay, az, ix, iy, iz] = 0.05 * cos(x)
+        end
+        step!(sim3_imp; dt = 1.0e-3, n_sub = :auto, apply_limiter = false, upwind_fields = false)
+        step!(sim3_exp; dt = 1.0e-3, n_sub = 20, apply_limiter = false, upwind_fields = false)
+        @test sim3_imp.n_subcycles == 1
+        @test all(isfinite, sim3_imp.fields.By)
+        @test isapprox(sim3_imp.fields.By, sim3_exp.fields.By; rtol = 1.0e-4, atol = 1.0e-6)
+    end
 end

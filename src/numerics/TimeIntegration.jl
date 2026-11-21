@@ -605,6 +605,7 @@ function ssp_rk3_hybrid_step!(
         mgr::BlockManager;
         dt::Real,
         n_sub::Int = 5,
+        field_solver::Symbol = :explicit_rk3,
         Te::Real = 0.0,
         electron_model::Symbol = :isothermal,
         gamma_e::Real = 5 / 3,
@@ -627,11 +628,11 @@ function ssp_rk3_hybrid_step!(
     ) where {FTF, FT}
     nu_en_f, un_f = _validate_en_params(nu_en, electron_mass, un)
     if collisions === nothing
-        o = (; n_sub, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = nothing, eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, n_floor, use_limiter, limiter_mode, periodic, bc, timer, work)
+        o = (; n_sub, field_solver, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = nothing, eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, n_floor, use_limiter, limiter_mode, periodic, bc, timer, work)
         return _strang_hybrid_step!(Val(:ssprk3), pool, fields, basis, grid, mgr.n_active, dt, o)
     else
         op = collisions::BGKCollisionOperator
-        o = (; n_sub, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = op, eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, n_floor, use_limiter, limiter_mode, periodic, bc, timer, work)
+        o = (; n_sub, field_solver, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = op, eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, n_floor, use_limiter, limiter_mode, periodic, bc, timer, work)
         return _strang_hybrid_step!(Val(:ssprk3), pool, fields, basis, grid, mgr.n_active, dt, o)
     end
 end
@@ -710,6 +711,7 @@ function ssp_rk2_lowstorage_hybrid_step!(
         mgr::BlockManager;
         dt::Real,
         n_sub::Int = 5,
+        field_solver::Symbol = :explicit_rk3,
         Te::Real = 0.0,
         electron_model::Symbol = :isothermal,
         gamma_e::Real = 5 / 3,
@@ -732,11 +734,11 @@ function ssp_rk2_lowstorage_hybrid_step!(
     ) where {FTF, FT}
     nu_en_f, un_f = _validate_en_params(nu_en, electron_mass, un)
     if collisions === nothing
-        o = (; n_sub, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = nothing, eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, n_floor, use_limiter, limiter_mode, periodic, bc, timer, work)
+        o = (; n_sub, field_solver, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = nothing, eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, n_floor, use_limiter, limiter_mode, periodic, bc, timer, work)
         return _strang_hybrid_step!(Val(:lowstorage_rk2), pool, fields, basis, grid, mgr.n_active, dt, o)
     else
         op = collisions::BGKCollisionOperator
-        o = (; n_sub, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = op, eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, n_floor, use_limiter, limiter_mode, periodic, bc, timer, work)
+        o = (; n_sub, field_solver, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = op, eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, n_floor, use_limiter, limiter_mode, periodic, bc, timer, work)
         return _strang_hybrid_step!(Val(:lowstorage_rk2), pool, fields, basis, grid, mgr.n_active, dt, o)
     end
 end
@@ -818,6 +820,7 @@ function _hybrid_step_2d_n!(
         n_active::Int;
         dt::Real,
         n_sub::Int = 5,
+        field_solver::Symbol = :explicit_rk3,
         Te::Real = 0.0,
         electron_model::Symbol = :isothermal,
         gamma_e::Real = 5 / 3,
@@ -848,7 +851,7 @@ function _hybrid_step_2d_n!(
     per = periodic isa Bool ? (periodic, periodic) : periodic
     if collisions === nothing
         o = (;
-            n_sub, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = nothing,
+            n_sub, field_solver, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = nothing,
             eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, n_floor, use_limiter, limiter_mode, periodic = per,
             B0x, B0y, B0z, obstacle, bcs, halo_begin, halo_wait, timer, work,
         )
@@ -856,7 +859,7 @@ function _hybrid_step_2d_n!(
     else
         op = collisions::BGKCollisionOperator
         o = (;
-            n_sub, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = op,
+            n_sub, field_solver, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = op,
             eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, n_floor, use_limiter, limiter_mode, periodic = per,
             B0x, B0y, B0z, obstacle, bcs, halo_begin, halo_wait, timer, work,
         )
@@ -916,6 +919,7 @@ function _hybrid_step_3d_n!(
         n_active::Int;
         dt::Real,
         n_sub::Int = 5,
+        field_solver::Symbol = :explicit_rk3,
         Te::Real = 0.0,
         electron_model::Symbol = :isothermal,
         gamma_e::Real = 5 / 3,
@@ -960,7 +964,7 @@ function _hybrid_step_3d_n!(
     per = periodic isa Bool ? (periodic, periodic, periodic) : periodic
     if collisions === nothing
         o = (;
-            n_sub, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = nothing,
+            n_sub, field_solver, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = nothing,
             eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, n_floor, use_limiter, limiter_mode, periodic = per,
             B0x, B0y, B0z, obstacle, ionosphere, t = Float64(t), bcs, halo_begin, halo_wait, timer, work,
         )
@@ -968,7 +972,7 @@ function _hybrid_step_3d_n!(
     else
         op = collisions::BGKCollisionOperator
         o = (;
-            n_sub, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = op,
+            n_sub, field_solver, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = op,
             eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, n_floor, use_limiter, limiter_mode, periodic = per,
             B0x, B0y, B0z, obstacle, ionosphere, t = Float64(t), bcs, halo_begin, halo_wait, timer, work,
         )
@@ -1075,6 +1079,7 @@ const _HS23 = Union{_HS2, _HS3}
 @inline _upwind_fields(o) = haskey(o, :upwind_fields) ? o.upwind_fields : true
 @inline _upwind_floor(o) = haskey(o, :upwind_floor) ? o.upwind_floor : 0.1
 @inline _upwind_alpha_w(o) = haskey(o, :upwind_alpha_w) ? o.upwind_alpha_w : 0.0
+@inline _field_solver(o) = haskey(o, :field_solver) ? o.field_solver : :explicit_rk3
 
 # Field used by the Vlasov force term: the evolved field itself, or B0 + B1 in a
 # scratch triple when a background field is split off.
@@ -1204,7 +1209,7 @@ function _hs_faraday!(h::_HS1, τ, m)
     o = h.o
     return solve_fields_subcycled!(
         h.fields, h.basis, h.grid.dx_inv, τ;
-        n_sub = m, Te = o.Te, eta = o.eta, eta_h = _eta_h(o),
+        n_sub = m, field_solver = _field_solver(o), Te = o.Te, eta = o.eta, eta_h = _eta_h(o),
         upwind_fields = _upwind_fields(o), upwind_floor = _upwind_floor(o),
         upwind_alpha_w = _upwind_alpha_w(o), n_floor = o.n_floor, periodic = o.periodic,
         post_stage_callback! = h.post, work = o.work, electron_model = o.electron_model,
@@ -1216,7 +1221,7 @@ function _hs_faraday!(h::_HS2, τ, m)
     o = h.o
     return solve_fields_subcycled_2d!(
         h.fields, h.basis, h.grid, τ;
-        n_sub = m, Te = o.Te, eta = o.eta, eta_h = _eta_h(o),
+        n_sub = m, field_solver = _field_solver(o), Te = o.Te, eta = o.eta, eta_h = _eta_h(o),
         upwind_fields = _upwind_fields(o), upwind_floor = _upwind_floor(o),
         upwind_alpha_w = _upwind_alpha_w(o), n_floor = o.n_floor, periodic = o.periodic,
         B0x = o.B0x, B0y = o.B0y, B0z = o.B0z, post_stage_callback! = h.post, work = o.work,
@@ -1228,7 +1233,7 @@ function _hs_faraday!(h::_HS3, τ, m)
     o = h.o
     return solve_fields_subcycled_3d!(
         h.fields, h.basis, h.grid, τ;
-        n_sub = m, Te = o.Te, eta = o.eta, eta_h = _eta_h(o),
+        n_sub = m, field_solver = _field_solver(o), Te = o.Te, eta = o.eta, eta_h = _eta_h(o),
         upwind_fields = _upwind_fields(o), upwind_floor = _upwind_floor(o),
         upwind_alpha_w = _upwind_alpha_w(o), n_floor = o.n_floor, periodic = o.periodic,
         B0x = o.B0x, B0y = o.B0y, B0z = o.B0z, post_stage_callback! = h.post, work = o.work,
