@@ -1,6 +1,6 @@
 # Distributed MPI
 
-`LingXiaoDG.jl` decomposes a 3D spatial domain over MPI ranks through `MPI.jl`, which is a **weak
+`LingXiaoDG.jl` decomposes a 2D or 3D spatial domain over MPI ranks through `MPI.jl`, which is a **weak
 dependency**: loading `MPI` activates the extension `LingXiaoDGMPIExt`, and not loading it leaves
 every distributed code path a compile-time no-op. The serial result is bitwise unchanged either way.
 
@@ -29,17 +29,21 @@ development workflow: get the physics right on one process, then decompose.
 
 ## 2. Partitioning
 
-A partition is a static, even Cartesian block. It stores the **local** element ranges and the
-six-neighbour table ordered `(x-, x+, y-, y+, z-, z+)`, with `-1` marking a physical face.
+A partition is a static, even Cartesian block (`DomainPartition2D` or `DomainPartition3D`). It stores
+the **local** element ranges and the neighbor table ordered `(x-, x+, y-, y+)` in 2D or
+`(x-, x+, y-, y+, z-, z+)` in 3D, with `-1` marking a physical face.
 
 ```julia
-part = create_domain_partition_3d(rank, nranks, 1, 1, global_Nx, NY, NZ)
+part2d = create_domain_partition_2d(rank, nranks, 1, global_Nx, NY)
+part   = create_domain_partition_3d(rank, nranks, 1, 1, global_Nx, NY, NZ)
 part.ix_range        # 1:2 on rank 0 of 2, 3:4 on rank 1 of 2, ...
-part.neighbors       # six entries, -1 = physical face
+part.neighbors       # six entries in 3D (four in 2D), -1 = physical face
 ```
 
+`create_domain_partition_2d(rank, Px, Py, Nx, Ny; periodic_x, periodic_y)` and
 `create_domain_partition_3d(rank, Px, Py, Pz, Nx, Ny, Nz; periodic_x, periodic_y, periodic_z)`
-decomposes the *global* grid into `Px × Py × Pz` blocks; `rank` indexes them in column-major order.
+decompose the *global* grid into `Px × Py` or `Px × Py × Pz` blocks; `rank` indexes them in
+column-major order.
 
 Passing the partition to `Simulation` allocates **only the local subdomain**:
 
@@ -53,7 +57,7 @@ sim = Simulation(
     P = 4,
     partition = part          # local allocation + shifted origin
 )
-size(sim.fields.n, 3)         # == length(part.ix_range), not global_Nx
+size(sim.fields.n, 4)         # == length(part.ix_range), not global_Nx
 ```
 
 The element size `dx` stays the **global** one and `grid.xmin` is shifted to the local subdomain
