@@ -18,7 +18,7 @@ export VelocityShells, classify_velocity_shells,
     vlasov_dg_stage_update_subset!, vlasov_dg_stage_update_subset_2d!,
     lts_vlasov_step_1d!, lts_hybrid_step_1d!,
     lts_vlasov_step_2d!, lts_hybrid_step_2d!,
-    boris_rotation_step_1d!, boris_strang_step_1d!,
+    boris_rotation_step_1d!, boris_strang_step_1d!, boris_hybrid_step_1d!,
     boris_rotation_step_2d!, boris_strang_step_2d!,
     boris_rotation_step_3d!
 
@@ -618,13 +618,26 @@ function lts_hybrid_step_1d!(
         shells::VelocityShells;
         dt::Real,
         n_sub::Int = 5,
+        field_solver::Symbol = :explicit_rk3,
         Te::Real = 0.0,
+        gamma_e::Real = 5 / 3,
+        electron_model::Symbol = :isothermal,
+        electron_mass::Real = 0.0,
+        nu_en::Real = 0.0,
+        un::NTuple{3, Real} = (0.0, 0.0, 0.0),
         eta::Real = 0.0,
+        eta_h::Real = 0.0,
+        n_floor::Real = 1.0e-4,
+        use_limiter::Bool = false,
+        limiter_mode::Symbol = :zhang_shu,
+        periodic::Bool = true,
+        timer = nothing,
         work::Union{Nothing, StepWorkspace} = nothing
     ) where {FT}
     o = (;
-        n_sub, Te, electron_model = :isothermal, electron_mass = 0.0, eta, n_floor = 1.0e-4,
-        use_limiter = false, periodic = true, bc = nothing, timer = nothing, work = work, shells,
+        n_sub, field_solver, Te, gamma_e, electron_model, electron_mass,
+        nu_en = Float64(nu_en), un = (Float64(un[1]), Float64(un[2]), Float64(un[3])),
+        eta, eta_h, n_floor, use_limiter, limiter_mode, periodic, bc = nothing, timer, work = work, shells,
     )
     return _strang_hybrid_step!(Val(:lts), pool, fields, basis, grid, mgr.n_active, dt, o)
 end
@@ -977,16 +990,29 @@ function lts_hybrid_step_2d!(
         shells::VelocityShells;
         dt::Real,
         n_sub::Int = 5,
+        field_solver::Symbol = :explicit_rk3,
         Te::Real = 0.0,
+        gamma_e::Real = 5 / 3,
+        electron_model::Symbol = :isothermal,
+        electron_mass::Real = 0.0,
+        nu_en::Real = 0.0,
+        un::NTuple{3, Real} = (0.0, 0.0, 0.0),
         eta::Real = 0.0,
-        periodic::Bool = true,
+        eta_h::Real = 0.0,
+        n_floor::Real = 1.0e-4,
+        use_limiter::Bool = false,
+        limiter_mode::Symbol = :zhang_shu,
+        periodic = true,
+        timer = nothing,
         work::Union{Nothing, StepWorkspace} = nothing
     ) where {FT}
     o = (;
-        n_sub, Te, electron_model = :isothermal, electron_mass = 0.0, eta, n_floor = 1.0e-4,
-        use_limiter = false, periodic, B0x = nothing, B0y = nothing, B0z = nothing,
+        n_sub, field_solver, Te, gamma_e, electron_model, electron_mass,
+        nu_en = Float64(nu_en), un = (Float64(un[1]), Float64(un[2]), Float64(un[3])),
+        eta, eta_h, n_floor, use_limiter, limiter_mode, periodic,
+        B0x = nothing, B0y = nothing, B0z = nothing,
         obstacle = nothing, bcs = nothing, halo_begin = nothing, halo_wait = nothing,
-        timer = nothing, work = work, shells,
+        timer, work = work, shells,
     )
     return _strang_hybrid_step!(Val(:lts), pool, fields, basis, grid, mgr.n_active, dt, o)
 end
@@ -1644,6 +1670,65 @@ function boris_strang_step_1d!(
     )
 
     return nothing
+end
+
+function _hs_vlasov_flow!(::Val{:boris_strang}, hs, moments!, Δt)
+    h = only(hs)
+    n_act = h.n_active
+    FT = typeof(Δt)
+    _copy_active!(h.pool.f0, h.pool.f, n_act)
+    vlasov_dg_advection_es_stage_update!(
+        h.pool.f, h.pool.f0, h.pool.f0, one(FT), zero(FT), FT(0.5) * Δt,
+        h.pool, h.fields, h.basis, h.grid, n_act
+    )
+    _copy_active!(h.pool.f0, h.pool.f, n_act)
+    boris_rotation_step_1d!(h.pool.f, h.pool.f0, h.pool, h.fields, h.basis, h.grid, h.o.mgr, Δt)
+    _hs_refresh_E!(h, moments!, h.pool.f)
+    _copy_active!(h.pool.f0, h.pool.f, n_act)
+    vlasov_dg_advection_es_stage_update!(
+        h.pool.f, h.pool.f0, h.pool.f0, one(FT), zero(FT), FT(0.5) * Δt,
+        h.pool, h.fields, h.basis, h.grid, n_act
+    )
+    return nothing
+end
+
+"""
+    boris_hybrid_step_1d!(pool, fields, basis, grid, mgr; dt, n_sub=5, Te=0.0, eta=0.0, ...)
+
+Self-consistent 1D3V hybrid step coupling subcycled Faraday/Ohm half-steps around
+the Strang-split Boris velocity-rotation Vlasov flow (`Adv+ES(dt/2) → BorisRot(dt) → Adv+ES(dt/2)`),
+avoiding `v × B` double counting and relaxing the gyro-frequency CFL limit.
+"""
+function boris_hybrid_step_1d!(
+        pool::PhaseSpacePool1D3V,
+        fields::HybridFields1D,
+        basis::GLLBasis,
+        grid::PhaseGrid1D3V{FT},
+        mgr::BlockManager;
+        dt::Real,
+        n_sub::Int = 5,
+        field_solver::Symbol = :explicit_rk3,
+        Te::Real = 0.0,
+        gamma_e::Real = 5 / 3,
+        electron_model::Symbol = :isothermal,
+        electron_mass::Real = 0.0,
+        nu_en::Real = 0.0,
+        un::NTuple{3, Real} = (0.0, 0.0, 0.0),
+        eta::Real = 0.0,
+        eta_h::Real = 0.0,
+        n_floor::Real = 1.0e-4,
+        use_limiter::Bool = false,
+        limiter_mode::Symbol = :zhang_shu,
+        periodic::Bool = true,
+        timer = nothing,
+        work::Union{Nothing, StepWorkspace} = nothing
+    ) where {FT}
+    o = (;
+        n_sub, field_solver, Te, gamma_e, electron_model, electron_mass,
+        nu_en = Float64(nu_en), un = (Float64(un[1]), Float64(un[2]), Float64(un[3])),
+        eta, eta_h, n_floor, use_limiter, limiter_mode, periodic, bc = nothing, timer, work = work, mgr,
+    )
+    return _strang_hybrid_step!(Val(:boris_strang), pool, fields, basis, grid, mgr.n_active, dt, o)
 end
 
 @inline function _cpu_boris_block_2d!(

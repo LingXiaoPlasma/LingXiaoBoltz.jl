@@ -152,4 +152,86 @@ using LingXiaoDG.CFLAlleviation
         @test all(isfinite, pool.f)
         @test maximum(abs, pool.f) < 10.0 # Bounded and stable
     end
+
+    @testset "Simulation / step! Integration (:lts and :boris_strang)" begin
+        # 1. ArgumentError validation guards
+        @test_throws ArgumentError Simulation(CPU(); dim = 3, Nx = 2, Ny = 2, Nz = 2, Nv = (2, 2, 2), stepper = :lts)
+        @test_throws ArgumentError Simulation(CPU(); dim = 1, Nx = 2, Nv = (2, 2, 2), r_core = -1.0, stepper = :lts)
+        @test_throws ArgumentError Simulation(CPU(); dim = 1, Nx = 2, Nv = (2, 2, 2), sparse = true, stepper = :lts)
+        @test_throws ArgumentError Simulation(CPU(); dim = 2, Nx = 2, Ny = 2, Nv = (2, 2, 2), stepper = :boris_strang)
+        @test_throws ArgumentError Simulation(CPU(); dim = 1, Nx = 2, Nv = (2, 2, 2), sparse = true, stepper = :boris_strang)
+
+        # 2. 1D3V :lts via Simulation / step!
+        sim_lts1 = Simulation(
+            CPU(); dim = 1, Nx = 4, Nv = (4, 4, 4),
+            x_bounds = (0.0, 2π), v_bounds = ((-4.0, 4.0), (-4.0, 4.0), (-4.0, 4.0)),
+            Bx = 1.0, Te = 0.5, stepper = :lts, r_core = 2.0
+        )
+        @test sim_lts1.config.shells isa VelocityShells
+        @test !isempty(sim_lts1.config.shells.core_blocks)
+        @test !isempty(sim_lts1.config.shells.tail_blocks)
+        c1 = Array(sim_lts1.pool.block_coords)
+        for b in 1:sim_lts1.mgr.n_active
+            ix, ivx, ivy, ivz = c1[1, b], c1[2, b], c1[3, b], c1[4, b]
+            for α in 1:4, δ in 1:4, γ in 1:4, β in 1:4
+                x = sim_lts1.grid.xmin + sim_lts1.grid.dx * (ix - 1 + 0.5 * (sim_lts1.basis.ξ[α] + 1.0))
+                vx = sim_lts1.grid.vmin[1] + sim_lts1.grid.dv[1] * (ivx - 1 + 0.5 * (sim_lts1.basis.ξ[β] + 1.0))
+                vy = sim_lts1.grid.vmin[2] + sim_lts1.grid.dv[2] * (ivy - 1 + 0.5 * (sim_lts1.basis.ξ[γ] + 1.0))
+                vz = sim_lts1.grid.vmin[3] + sim_lts1.grid.dv[3] * (ivz - 1 + 0.5 * (sim_lts1.basis.ξ[δ] + 1.0))
+                sim_lts1.pool.f[β, γ, δ, α, b] = (1.0 + 0.05 * sin(x)) * exp(-0.5 * (vx^2 + vy^2 + vz^2))
+            end
+        end
+        m0_lts1 = compute_total_mass(sim_lts1.pool, sim_lts1.basis, sim_lts1.grid, sim_lts1.mgr)
+        step!(sim_lts1; dt = 0.02, n_sub = 2, apply_limiter = false)
+        m1_lts1 = compute_total_mass(sim_lts1.pool, sim_lts1.basis, sim_lts1.grid, sim_lts1.mgr)
+        @test sim_lts1.step == 1
+        @test all(isfinite, sim_lts1.pool.f)
+        @test isapprox(m1_lts1, m0_lts1; rtol = 1.0e-4)
+
+        # 3. 2D3V :lts via Simulation / step!
+        sim_lts2 = Simulation(
+            CPU(); dim = 2, Nx = 2, Ny = 2, Nv = (2, 2, 2),
+            x_bounds = (0.0, 2π), y_bounds = (0.0, 2π),
+            v_bounds = ((-3.0, 3.0), (-3.0, 3.0), (-3.0, 3.0)),
+            Bx = 1.0, Te = 0.5, stepper = :lts, r_core = 1.5
+        )
+        @test sim_lts2.config.shells isa VelocityShells
+        c2 = Array(sim_lts2.pool.block_coords)
+        for b in 1:sim_lts2.mgr.n_active
+            ix, iy, ivx, ivy, ivz = c2[1, b], c2[2, b], c2[3, b], c2[4, b], c2[5, b]
+            for αy in 1:4, αx in 1:4, δ in 1:4, γ in 1:4, β in 1:4
+                x = sim_lts2.grid.xmin + sim_lts2.grid.dx * (ix - 1 + 0.5 * (sim_lts2.basis.ξ[αx] + 1.0))
+                vx = sim_lts2.grid.vmin[1] + sim_lts2.grid.dv[1] * (ivx - 1 + 0.5 * (sim_lts2.basis.ξ[β] + 1.0))
+                vy = sim_lts2.grid.vmin[2] + sim_lts2.grid.dv[2] * (ivy - 1 + 0.5 * (sim_lts2.basis.ξ[γ] + 1.0))
+                vz = sim_lts2.grid.vmin[3] + sim_lts2.grid.dv[3] * (ivz - 1 + 0.5 * (sim_lts2.basis.ξ[δ] + 1.0))
+                sim_lts2.pool.f[β, γ, δ, αx, αy, b] = (1.0 + 0.05 * cos(x)) * exp(-0.5 * (vx^2 + vy^2 + vz^2))
+            end
+        end
+        step!(sim_lts2; dt = 0.02, n_sub = 2, apply_limiter = false)
+        @test sim_lts2.step == 1
+        @test all(isfinite, sim_lts2.pool.f)
+
+        # 4. 1D3V :boris_strang via Simulation / step!
+        sim_b = Simulation(
+            CPU(); dim = 1, Nx = 4, Nv = (3, 3, 3),
+            x_bounds = (0.0, 2π), v_bounds = ((-3.0, 3.0), (-3.0, 3.0), (-3.0, 3.0)),
+            Bx = 2.0, Te = 0.2, stepper = :boris_strang
+        )
+        cb = Array(sim_b.pool.block_coords)
+        for b in 1:sim_b.mgr.n_active
+            ix, ivx, ivy, ivz = cb[1, b], cb[2, b], cb[3, b], cb[4, b]
+            for α in 1:4, δ in 1:4, γ in 1:4, β in 1:4
+                x = sim_b.grid.xmin + sim_b.grid.dx * (ix - 1 + 0.5 * (sim_b.basis.ξ[α] + 1.0))
+                vx = sim_b.grid.vmin[1] + sim_b.grid.dv[1] * (ivx - 1 + 0.5 * (sim_b.basis.ξ[β] + 1.0))
+                vy = sim_b.grid.vmin[2] + sim_b.grid.dv[2] * (ivy - 1 + 0.5 * (sim_b.basis.ξ[γ] + 1.0))
+                vz = sim_b.grid.vmin[3] + sim_b.grid.dv[3] * (ivz - 1 + 0.5 * (sim_b.basis.ξ[δ] + 1.0))
+                sim_b.pool.f[β, γ, δ, α, b] = (1.0 + 0.05 * cos(x)) * exp(-2.0 * (vx^2 + (vy - 0.8)^2 + vz^2))
+            end
+        end
+        step!(sim_b; dt = 0.1, n_sub = 4, apply_limiter = false)
+        step!(sim_b; dt = 0.1, n_sub = 4, apply_limiter = false)
+        @test sim_b.step == 2
+        @test all(isfinite, sim_b.pool.f)
+        @test all(isfinite, sim_b.fields.By)
+    end
 end

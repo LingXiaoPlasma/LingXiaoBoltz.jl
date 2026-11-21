@@ -177,9 +177,7 @@ end
     @testset "Experimental (b) and internal symbols are not exported" begin
         top_exports = Set(exported_names())
         for submod in (
-                LingXiaoDG.CFLAlleviation,
                 LingXiaoDG.Curvilinear,
-                LingXiaoDG.IMEX,
             )
             sub_exports = [n for n in names(submod) if Base.isexported(submod, n) && n !== nameof(submod)]
             @test isempty(intersect(top_exports, sub_exports))

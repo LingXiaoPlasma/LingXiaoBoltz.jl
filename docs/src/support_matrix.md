@@ -42,8 +42,8 @@ the extra compile time and register pressure buy nothing the current physics nee
 | Magnetosphere–ionosphere coupling (`IonosphereCoupler`, 3D3V CPU) | ✓ | ✓ | ✓ | ✓ | — | `test/test_ionosphere_coupling.jl` |
 | Diagnostics, IO, VTK writers | ✓ | ✓ | ✓ | ✓ | — | `test/test_diagnostics.jl`, `test/test_io_simulation.jl` |
 | Collisions (`DoughertyCollisionOperator`, `CoulombCollisionOperator` via `Simulation`) | ✓ | ✓ | ✓ | ✓ | — | `test/test_collisions.jl`, `test/test_coulomb_collisions.jl` |
-| IMEX ARK steppers (`LingXiaoDG.IMEX`) | — | exp | exp | exp | — | `test/test_imex_degree.jl` |
-| CFL alleviation (`LingXiaoDG.CFLAlleviation`) | exp | exp | exp | exp | — | `test/test_cfl_degree.jl` |
+| IMEX ARK steppers (`stepper = :imex_ark2`, `LingXiaoDG.IMEX`) | — | ✓ | ✓ | ✓ | — | `test/test_imex.jl`, `test/test_imex_degree.jl` |
+| CFL alleviation (`stepper = :lts`, `:boris_strang`, `LingXiaoDG.CFLAlleviation`) | ✓ | ✓ | ✓ | ✓ | — | `test/test_cfl_alleviation.jl`, `test/test_cfl_degree.jl` |
 | Curvilinear metrics and GCL (`LingXiaoDG.Curvilinear`) | — | exp | exp | exp | — | `test/test_curvilinear_degree.jl` |
 | Multi-species ions (`species = [...]` in `Simulation` / `step!`) | ✓ | ✓ | ✓ | ✓ | — | `test/test_multispecies_3d.jl`, `test/test_parity_multispecies.jl`, `test/test_temporal_convergence.jl` |
 | Precompile workload (`PrecompileWorkload.jl`) | — | — | exp | — | — | `test/test_precompile.jl` |
@@ -95,8 +95,8 @@ Consequence: `docs/src/performance.md` publishes CPU numbers from CI and marks d
 | Dynamic velocity halo activation / pruning (`adapt_sparse = true`) | ✓ | ✓ | ✓ | `test_sparse.jl`, `test_3d3v_memory.jl` |
 | Decoupled velocity GLL degree `(Px, Pv)` | — | ✓ | ✓ | `test_2d3v.jl`, `test_3d3v_memory.jl` |
 | Curvilinear mapping (`LingXiaoDG.Curvilinear`; 2D metric + x-advection, 3D metric only) | — | exp | exp | `test_curvilinear.jl` |
-| IMEX ARK steppers (`LingXiaoDG.IMEX`) | exp | exp | — | `test_imex.jl` |
-| CFL alleviation (LTS / Boris, `LingXiaoDG.CFLAlleviation`) | exp | exp | exp | `test_cfl_alleviation.jl`, `test_cfl_degree.jl` |
+| IMEX ARK steppers (`stepper = :imex_ark2`) | ✓ | ✓ | — | `test_imex.jl`, `test_imex_degree.jl` |
+| CFL alleviation (`stepper = :lts` in 1D/2D; `:boris_strang` in 1D; standalone 3D Boris rotation) | ✓ | ✓ | exp | `test_cfl_alleviation.jl`, `test_cfl_degree.jl` |
 | Multi-species ions (`species = [...]`) | ✓ | ✓ | ✓ | `test_multispecies_3d.jl`, `test_parity_multispecies.jl`, `test_temporal_convergence.jl` |
 
 ### 3.2 Electron models
@@ -188,11 +188,10 @@ This section consolidates the architectural, physical, numerical, and backend bo
 - **Dynamic block-sparse adaptation (`adapt_sparse = true`):** Constructing `Simulation(...; sparse = true, adapt_sparse = true, adapt_interval = 1, f_spawn = 1e-6, f_prune = 1e-8)` automatically activates adjacent halo blocks before `step!` and prunes empty blocks after `step!`, tracking pruned mass in `sim.metadata["pruned_mass"]` (single-rank CPU/host-staged; not yet supported with distributed MPI `partition`). Dropping blocks below $f_{\text{prune}}$ truncates tenuous suprathermal tails unless thresholds are tuned below the beam density.
 - **6D Eulerian scaling:** Full 3D3V simulations discretize six dimensions directly; even with `Float32` distributions, `:lowstorage_rk2`, block sparsity, and `Pv = 2`, memory capacity limits spatial and velocity grid counts relative to particle-in-cell methods (see [Performance](performance.md) §3).
 
-### 6.3 Standalone experimental submodules (`exp`)
+### 6.3 Standalone experimental submodules (`exp`) and stepper scope
 
-The following capabilities live in standalone submodules, are not re-exported from top-level `LingXiaoDG`, and cannot yet be driven through `Simulation` / `step!`:
-
-- **IMEX, LTS & Boris integrators (`LingXiaoDG.IMEX`, `LingXiaoDG.CFLAlleviation`):** `imex_ark2_*` supports 1D3V and 2D3V only (`P ∈ {3,4,5}`, no 3D3V IMEX); `lts_*` velocity-shell stepping supports 1D3V and 2D3V without positivity limiters; Boris rotation is a standalone velocity-space operator.
+- **Curvilinear mapping (`LingXiaoDG.Curvilinear`):** Standalone 2D/3D metric/GCL kernels and 2D spatial advection only (not re-exported from top-level `LingXiaoDG` and unwired from `Simulation` / `step!`).
+- **IMEX, LTS & Boris steppers (`:imex_ark2`, `:lts`, `:boris_strang`):** Wired into `Simulation` / `step!` on dense single-species grids (`low_storage = false`, `Pv == P`, no `BGKCollisionOperator`, no distributed `partition`). `:imex_ark2` supports 1D3V/2D3V with `P ∈ {3,4,5}`; `:lts` supports 1D3V/2D3V; `:boris_strang` supports 1D3V (3D Boris rotation remains standalone in `LingXiaoDG.CFLAlleviation`).
 
 ### 6.4 Compute backends, MPI & I/O
 

@@ -341,4 +341,66 @@ using LingXiaoDG.IMEX
         @test res20.explicit_unstable == true
         @test res20.max_f < 5.0
     end
+
+    @testset "Simulation / step! Integration (:imex_ark2)" begin
+        # 1. ArgumentError validation guards
+        @test_throws ArgumentError Simulation(CPU(); dim = 1, Nx = 2, Nv = (1, 1, 1), P = 2, stepper = :imex_ark2)
+        @test_throws ArgumentError Simulation(CPU(); dim = 3, Nx = 2, Ny = 2, Nz = 2, Nv = (1, 1, 1), stepper = :imex_ark2)
+        @test_throws ArgumentError Simulation(CPU(); dim = 2, Nx = 2, Ny = 2, Nv = (1, 1, 1), P = 4, Pv = 2, stepper = :imex_ark2)
+        @test_throws ArgumentError Simulation(CPU(); dim = 1, Nx = 2, Nv = (1, 1, 1), sparse = true, stepper = :imex_ark2)
+        @test_throws ArgumentError Simulation(CPU(); dim = 1, Nx = 2, Nv = (1, 1, 1), low_storage = true, stepper = :imex_ark2)
+
+        # 2. 1D3V end-to-end Simulation / step! with non-uniform wave + strong B
+        sim1 = Simulation(
+            CPU(); dim = 1, Nx = 4, Nv = (2, 2, 2),
+            x_bounds = (0.0, 2π), v_bounds = ((-3.0, 3.0), (-3.0, 3.0), (-3.0, 3.0)),
+            Bx = 5.0, Te = 0.5, stepper = :imex_ark2
+        )
+        @test sim1.config.imex_ws isa IMEXWorkspace
+        coords1 = Array(sim1.pool.block_coords)
+        for b in 1:sim1.mgr.n_active
+            ix, ivx, ivy, ivz = coords1[1, b], coords1[2, b], coords1[3, b], coords1[4, b]
+            for α in 1:4, δ in 1:4, γ in 1:4, β in 1:4
+                x = sim1.grid.xmin + sim1.grid.dx * (ix - 1 + 0.5 * (sim1.basis.ξ[α] + 1.0))
+                vx = sim1.grid.vmin[1] + sim1.grid.dv[1] * (ivx - 1 + 0.5 * (sim1.basis.ξ[β] + 1.0))
+                vy = sim1.grid.vmin[2] + sim1.grid.dv[2] * (ivy - 1 + 0.5 * (sim1.basis.ξ[γ] + 1.0))
+                vz = sim1.grid.vmin[3] + sim1.grid.dv[3] * (ivz - 1 + 0.5 * (sim1.basis.ξ[δ] + 1.0))
+                sim1.pool.f[β, γ, δ, α, b] = (1.0 + 0.05 * cos(x)) * exp(-(vx^2 + (vy - 0.2)^2 + vz^2))
+            end
+        end
+        sim1.fields.By .= 0.2
+        m0_1d = compute_total_mass(sim1.pool, sim1.basis, sim1.grid, sim1.mgr)
+        step!(sim1; dt = 0.05, n_sub = 4, apply_limiter = false)
+        step!(sim1; dt = 0.05, n_sub = 4, apply_limiter = false)
+        m1_1d = compute_total_mass(sim1.pool, sim1.basis, sim1.grid, sim1.mgr)
+        @test sim1.step == 2
+        @test all(isfinite, sim1.pool.f)
+        @test all(isfinite, sim1.fields.By)
+        @test isapprox(m1_1d, m0_1d; rtol = 1.0e-2)
+
+        # 3. 2D3V end-to-end Simulation / step! with non-uniform density perturbation
+        sim2 = Simulation(
+            CPU(); dim = 2, Nx = 2, Ny = 2, Nv = (1, 1, 1),
+            x_bounds = (0.0, 2π), y_bounds = (0.0, 2π),
+            v_bounds = ((-3.0, 3.0), (-3.0, 3.0), (-3.0, 3.0)),
+            Bx = 2.0, Te = 0.5, stepper = :imex_ark2
+        )
+        @test sim2.config.imex_ws isa IMEXWorkspace
+        coords2 = Array(sim2.pool.block_coords)
+        for b in 1:sim2.mgr.n_active
+            ix, iy, ivx, ivy, ivz = coords2[1, b], coords2[2, b], coords2[3, b], coords2[4, b], coords2[5, b]
+            for αy in 1:4, αx in 1:4, δ in 1:4, γ in 1:4, β in 1:4
+                x = sim2.grid.xmin + sim2.grid.dx * (ix - 1 + 0.5 * (sim2.basis.ξ[αx] + 1.0))
+                y = sim2.grid.ymin + sim2.grid.dy * (iy - 1 + 0.5 * (sim2.basis.ξ[αy] + 1.0))
+                vx = sim2.grid.vmin[1] + sim2.grid.dv[1] * (ivx - 1 + 0.5 * (sim2.basis.ξ[β] + 1.0))
+                vy = sim2.grid.vmin[2] + sim2.grid.dv[2] * (ivy - 1 + 0.5 * (sim2.basis.ξ[γ] + 1.0))
+                vz = sim2.grid.vmin[3] + sim2.grid.dv[3] * (ivz - 1 + 0.5 * (sim2.basis.ξ[δ] + 1.0))
+                sim2.pool.f[β, γ, δ, αx, αy, b] = (1.0 + 0.05 * cos(x) * cos(y)) * exp(-(vx^2 + vy^2 + vz^2))
+            end
+        end
+        step!(sim2; dt = 0.02, n_sub = 2, apply_limiter = false)
+        @test sim2.step == 1
+        @test all(isfinite, sim2.pool.f)
+        @test all(isfinite, sim2.fields.Bz)
+    end
 end

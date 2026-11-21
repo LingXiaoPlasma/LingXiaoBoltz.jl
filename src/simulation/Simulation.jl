@@ -18,6 +18,10 @@ using ..TimeIntegration: ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, ssp_rk2_low
     ssp_rk3_hybrid_step_3d!, ssp_rk2_lowstorage_hybrid_step_3d!,
     quasineutral_step!, quasineutral_step_2d!, quasineutral_step_3d!
 import ..TimeIntegration: compute_vlasov_dt, compute_faraday_nsub
+using ..IMEX: IMEXWorkspace, create_imex_workspace,
+    imex_ark2_hybrid_step_1d!, imex_ark2_hybrid_step_2d!
+using ..CFLAlleviation: VelocityShells, classify_velocity_shells,
+    lts_hybrid_step_1d!, lts_hybrid_step_2d!, boris_hybrid_step_1d!
 using ..KernelsMoments: compute_moments!, compute_moments_2d!, compute_moments_3d!
 using ..Boundaries: BoundaryCondition1D
 using ..PoissonSolvers: PoissonSolver2D, PoissonSolver3D,
@@ -49,7 +53,7 @@ lookups on the `step!` hot path. Stores electron closure parameters, background 
 collision/ionosphere/multi-species operators, field solver & limiter modes, periodicity,
 block-sparse adaptation thresholds, and distributed partition metadata.
 """
-Base.@kwdef struct SimulationConfig{Coll, Iono, MS, MSWS, CWS, Part}
+Base.@kwdef struct SimulationConfig{Coll, Iono, MS, MSWS, CWS, IMEXWS, SH, Part}
     Te::Float64 = 0.0
     gamma_e::Float64 = 5 / 3
     electron_model::Symbol = :isothermal
@@ -62,6 +66,8 @@ Base.@kwdef struct SimulationConfig{Coll, Iono, MS, MSWS, CWS, Part}
     multispecies::MS = nothing
     multispecies_ws::MSWS = nothing
     coulomb_ws::CWS = nothing
+    imex_ws::IMEXWS = nothing
+    shells::SH = nothing
     field_solver::Symbol = :explicit_rk3
     limiter_mode::Symbol = :zhang_shu
     periodic::NTuple{3, Bool} = (true, true, true)
@@ -90,6 +96,8 @@ function _config_from_metadata(d::Dict{String, Any})
         multispecies = get(d, "multispecies", nothing),
         multispecies_ws = get(d, "multispecies_ws", nothing),
         coulomb_ws = get(d, "coulomb_ws", nothing),
+        imex_ws = get(d, "imex_ws", nothing),
+        shells = get(d, "shells", nothing),
         field_solver = Symbol(get(d, "field_solver", :explicit_rk3)),
         limiter_mode = Symbol(get(d, "limiter_mode", :zhang_shu)),
         periodic = (
@@ -229,7 +237,10 @@ end
 Construct a high-level `Simulation` object for 1D3V, 2D3V, or 3D3V dense or block-sparse grids.
 `stepper` selects `:ssprk3` (3-register SSP-RK3), `:lowstorage_rk2` (2-register SSP-RK2),
 `:poisson_rk2` (2-register electrostatic Vlasov–Poisson in 1D/2D/3D), `:quasineutral`
-(periodic 1D/2D/3D electrostatic quasineutrality), or `:vlasov_rk3` (1D frozen-field Vlasov).
+(periodic 1D/2D/3D electrostatic quasineutrality), `:vlasov_rk3` (1D frozen-field Vlasov),
+`:imex_ark2` (1D/2D IMEX-ARK2 with implicit velocity-space Lorentz gyro-rotation, `P >= 3`),
+`:lts` (1D/2D velocity-shell local time-stepping with `r_core`), or `:boris_strang` (1D
+Strang-split exact Boris gyro-rotation).
 `Bx` defaults to `1.0` in 1D and `0.0` in 2D/3D unless passed explicitly.
 
 `electron_model` selects the electron pressure closure (`:isothermal`, `:adiabatic`, `:pe`,
@@ -284,11 +295,12 @@ function Simulation(
         adapt_interval::Int = 1,
         f_spawn::Real = 1.0e-6,
         f_prune::Real = 1.0e-8,
+        r_core::Real = 1.5,
         partition = nothing
     )
     validate_electron_model(electron_model)
-    stepper in (:ssprk3, :lowstorage_rk2, :poisson_rk2, :vlasov_rk3, :quasineutral) ||
-        throw(ArgumentError("unknown stepper = $(repr(stepper)); expected :ssprk3, :lowstorage_rk2, :poisson_rk2, :vlasov_rk3, or :quasineutral"))
+    stepper in (:ssprk3, :lowstorage_rk2, :poisson_rk2, :vlasov_rk3, :quasineutral, :imex_ark2, :lts, :boris_strang) ||
+        throw(ArgumentError("unknown stepper = $(repr(stepper)); expected :ssprk3, :lowstorage_rk2, :poisson_rk2, :vlasov_rk3, :quasineutral, :imex_ark2, :lts, or :boris_strang"))
     (
         collisions === nothing ||
             collisions isa BGKCollisionOperator ||
@@ -305,8 +317,8 @@ function Simulation(
         throw(ArgumentError("unknown limiter_mode = $(repr(limiter_mode)); expected :zhang_shu, :subcell, :moment_preserving, or :none"))
     field_solver in (:explicit_rk3, :implicit_midpoint) ||
         throw(ArgumentError("unknown field_solver = $(repr(field_solver)); expected :explicit_rk3 or :implicit_midpoint"))
-    field_solver === :implicit_midpoint && !(stepper in (:ssprk3, :lowstorage_rk2)) &&
-        throw(ArgumentError("field_solver = :implicit_midpoint requires stepper = :ssprk3 or :lowstorage_rk2 (got :$stepper)"))
+    field_solver === :implicit_midpoint && !(stepper in (:ssprk3, :lowstorage_rk2, :imex_ark2, :lts, :boris_strang)) &&
+        throw(ArgumentError("field_solver = :implicit_midpoint requires stepper in (:ssprk3, :lowstorage_rk2, :imex_ark2, :lts, :boris_strang) (got :$stepper)"))
     species_vec = if species === nothing
         collisions isa CoulombCollisionOperator && throw(
             ArgumentError("CoulombCollisionOperator requires multi-species Simulation(...; species = [...])")
@@ -385,6 +397,50 @@ function Simulation(
     end
     stepper === :vlasov_rk3 && actual_dim != 1 &&
         throw(ArgumentError("stepper = :vlasov_rk3 is currently supported only in dim = 1 (got dim = $actual_dim)"))
+    if stepper === :imex_ark2
+        actual_dim in (1, 2) ||
+            throw(ArgumentError("stepper = :imex_ark2 is supported in dim = 1 or 2 (got dim = $actual_dim)"))
+        P >= 3 ||
+            throw(ArgumentError("stepper = :imex_ark2 requires P >= 3 (got P = $P)"))
+        Pv == P ||
+            throw(ArgumentError("stepper = :imex_ark2 requires Pv == P (got Pv = $Pv, P = $P)"))
+        !sparse ||
+            throw(ArgumentError("stepper = :imex_ark2 requires dense grids (sparse = false)"))
+        !low_storage ||
+            throw(ArgumentError("stepper = :imex_ark2 requires low_storage = false"))
+        !(collisions isa BGKCollisionOperator) ||
+            throw(ArgumentError("stepper = :imex_ark2 does not support BGKCollisionOperator"))
+        partition === nothing ||
+            throw(ArgumentError("stepper = :imex_ark2 does not support distributed partition"))
+    elseif stepper === :lts
+        actual_dim in (1, 2) ||
+            throw(ArgumentError("stepper = :lts is supported in dim = 1 or 2 (got dim = $actual_dim)"))
+        Pv == P ||
+            throw(ArgumentError("stepper = :lts requires Pv == P (got Pv = $Pv, P = $P)"))
+        !sparse ||
+            throw(ArgumentError("stepper = :lts requires dense grids (sparse = false)"))
+        !low_storage ||
+            throw(ArgumentError("stepper = :lts requires low_storage = false"))
+        !(collisions isa BGKCollisionOperator) ||
+            throw(ArgumentError("stepper = :lts does not support BGKCollisionOperator"))
+        partition === nothing ||
+            throw(ArgumentError("stepper = :lts does not support distributed partition"))
+        (isfinite(Float64(r_core)) && Float64(r_core) > 0.0) ||
+            throw(ArgumentError("r_core must be finite and > 0 (got $r_core)"))
+    elseif stepper === :boris_strang
+        actual_dim == 1 ||
+            throw(ArgumentError("stepper = :boris_strang is currently supported only in dim = 1 (got dim = $actual_dim)"))
+        Pv == P ||
+            throw(ArgumentError("stepper = :boris_strang requires Pv == P (got Pv = $Pv, P = $P)"))
+        !sparse ||
+            throw(ArgumentError("stepper = :boris_strang requires dense grids (sparse = false)"))
+        !low_storage ||
+            throw(ArgumentError("stepper = :boris_strang requires low_storage = false"))
+        !(collisions isa BGKCollisionOperator) ||
+            throw(ArgumentError("stepper = :boris_strang does not support BGKCollisionOperator"))
+        partition === nothing ||
+            throw(ArgumentError("stepper = :boris_strang does not support distributed partition"))
+    end
     if stepper === :quasineutral
         low_storage && throw(ArgumentError("stepper = :quasineutral requires low_storage = false"))
         (nu_en_f > 0.0 && electron_mass > 0.0) ||
@@ -644,6 +700,8 @@ function Simulation(
     end
     coulomb_ws = (ms_state !== nothing && collisions isa CoulombCollisionOperator) ?
         create_coulomb_workspace(ms_state) : nothing
+    imex_ws = stepper === :imex_ark2 ? create_imex_workspace(pool, fields, basis) : nothing
+    shells = stepper === :lts ? classify_velocity_shells(grid, pool, mgr; r_core = r_core) : nothing
 
     initialize_electron_pressure!(fields, Te; gamma_e = gamma_e, electron_model = electron_model)
     if any(!iszero, e0_f)
@@ -665,6 +723,8 @@ function Simulation(
         multispecies = ms_state,
         multispecies_ws = ms_ws,
         coulomb_ws = coulomb_ws,
+        imex_ws = imex_ws,
+        shells = shells,
         field_solver = field_solver,
         limiter_mode = limiter_mode,
         periodic = (Bool(periodic_x), Bool(periodic_y), Bool(periodic_z)),
@@ -689,6 +749,8 @@ function Simulation(
         "ionosphere" => ionosphere,
         "multispecies" => ms_state,
         "multispecies_ws" => ms_ws,
+        "imex_ws" => imex_ws,
+        "shells" => shells,
         "field_solver" => field_solver,
         "limiter_mode" => limiter_mode,
         "periodic_x" => Bool(periodic_x),
@@ -795,6 +857,7 @@ function _step_3d!(
             sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr, solver;
             dt = actual_dt,
             use_limiter = apply_limiter,
+            limiter_mode = limiter_mode,
             timer = sim.timer,
             kwargs...
         )
@@ -896,6 +959,7 @@ function _step_2d!(
             sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr, solver;
             dt = actual_dt,
             use_limiter = apply_limiter,
+            limiter_mode = limiter_mode,
             timer = sim.timer,
             kwargs...
         )
@@ -969,6 +1033,45 @@ function _step_2d!(
             collisions = collisions,
             work = sim.work,
             periodic = per_2d,
+            kwargs...
+        )
+    elseif stepper === :imex_ark2
+        per_2d = (sim.config.periodic[1], sim.config.periodic[2])
+        imex_ark2_hybrid_step_2d!(
+            sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
+            dt = actual_dt,
+            n_sub = n_sub,
+            field_solver = field_solver,
+            use_limiter = apply_limiter,
+            limiter_mode = limiter_mode,
+            Te = Te,
+            gamma_e = gamma_e,
+            electron_model = electron_model,
+            electron_mass = electron_mass,
+            nu_en = nu_en,
+            un = un,
+            periodic = per_2d,
+            ws = sim.config.imex_ws,
+            timer = sim.timer,
+            kwargs...
+        )
+    elseif stepper === :lts
+        per_2d = (sim.config.periodic[1], sim.config.periodic[2])
+        lts_hybrid_step_2d!(
+            sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr, sim.config.shells;
+            dt = actual_dt,
+            n_sub = n_sub,
+            field_solver = field_solver,
+            use_limiter = apply_limiter,
+            limiter_mode = limiter_mode,
+            Te = Te,
+            gamma_e = gamma_e,
+            electron_model = electron_model,
+            electron_mass = electron_mass,
+            nu_en = nu_en,
+            un = un,
+            periodic = per_2d,
+            timer = sim.timer,
             kwargs...
         )
     else
@@ -1081,6 +1184,64 @@ function _step_1d!(
             un = un,
             collisions = collisions,
             work = sim.work,
+            kwargs...
+        )
+    elseif stepper === :imex_ark2
+        per = sim.config.periodic[1]
+        imex_ark2_hybrid_step_1d!(
+            sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
+            dt = actual_dt,
+            n_sub = n_sub,
+            field_solver = field_solver,
+            use_limiter = apply_limiter,
+            limiter_mode = limiter_mode,
+            periodic = per,
+            Te = Te,
+            gamma_e = gamma_e,
+            electron_model = electron_model,
+            electron_mass = electron_mass,
+            nu_en = nu_en,
+            un = un,
+            ws = sim.config.imex_ws,
+            timer = sim.timer,
+            kwargs...
+        )
+    elseif stepper === :lts
+        per = sim.config.periodic[1]
+        lts_hybrid_step_1d!(
+            sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr, sim.config.shells;
+            dt = actual_dt,
+            n_sub = n_sub,
+            field_solver = field_solver,
+            use_limiter = apply_limiter,
+            limiter_mode = limiter_mode,
+            periodic = per,
+            Te = Te,
+            gamma_e = gamma_e,
+            electron_model = electron_model,
+            electron_mass = electron_mass,
+            nu_en = nu_en,
+            un = un,
+            timer = sim.timer,
+            kwargs...
+        )
+    elseif stepper === :boris_strang
+        per = sim.config.periodic[1]
+        boris_hybrid_step_1d!(
+            sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
+            dt = actual_dt,
+            n_sub = n_sub,
+            field_solver = field_solver,
+            use_limiter = apply_limiter,
+            limiter_mode = limiter_mode,
+            periodic = per,
+            Te = Te,
+            gamma_e = gamma_e,
+            electron_model = electron_model,
+            electron_mass = electron_mass,
+            nu_en = nu_en,
+            un = un,
+            timer = sim.timer,
             kwargs...
         )
     else

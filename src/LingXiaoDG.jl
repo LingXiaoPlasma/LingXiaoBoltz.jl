@@ -143,6 +143,25 @@ export ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, compute_vlasov_dt, compute_fa
 
 include("numerics/CFLAlleviation.jl")
 using .CFLAlleviation
+export VelocityShells, classify_velocity_shells,
+    lts_vlasov_step_1d!, lts_hybrid_step_1d!,
+    lts_vlasov_step_2d!, lts_hybrid_step_2d!,
+    boris_rotation_step_1d!, boris_strang_step_1d!, boris_hybrid_step_1d!,
+    boris_rotation_step_2d!, boris_strang_step_2d!,
+    boris_rotation_step_3d!
+
+include("numerics/IMEX.jl")
+using .IMEX
+export ARKTableau,
+    IMEXWorkspace,
+    create_imex_workspace,
+    ars222,
+    ars443,
+    imex_ark2_vlasov_step_1d!,
+    imex_ark2_hybrid_step_1d!,
+    imex_ark3_vlasov_step_1d!,
+    imex_ark2_vlasov_step_2d!,
+    imex_ark2_hybrid_step_2d!
 
 include("parallel/BlockSparse.jl")
 using .BlockSparse
@@ -214,9 +233,6 @@ export DomainPartition3D, create_domain_partition_3d,
 
 include("numerics/Curvilinear.jl")
 using .Curvilinear
-
-include("numerics/IMEX.jl")
-using .IMEX
 
 include("simulation/PrecompileWorkload.jl")
 

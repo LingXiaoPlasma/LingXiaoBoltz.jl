@@ -8,7 +8,6 @@ using Krylov: GmresWorkspace, gmres!
 using ..BasisGLL: GLLBasis, gll_basis4
 using ..Grids: PhaseGrid1D3V, HybridFields1D, PhaseSpacePool1D3V, BlockManager, create_dense_grid_1d3v
 using ..Grids: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V, create_dense_grid_2d3v
-using ..Diagnostics: compute_total_mass
 using ..TimeIntegration: ssp_rk3_vlasov_step!, _strang_hybrid_step!, _hs_refresh_E!, _hs_limit!
 using ..FieldKernels: foreach_node!, _Conv
 using ..TimerUtils: @_cpu_batch, @_fma, _host_array
@@ -1752,18 +1751,30 @@ function imex_ark2_hybrid_step_1d!(
         mgr::BlockManager;
         dt::Real,
         n_sub::Int = 5,
+        field_solver::Symbol = :explicit_rk3,
         Te::Real = 0.0,
+        gamma_e::Real = 5 / 3,
+        electron_model::Symbol = :isothermal,
+        electron_mass::Real = 0.0,
+        nu_en::Real = 0.0,
+        un::NTuple{3, Real} = (0.0, 0.0, 0.0),
         eta::Real = 0.0,
+        eta_h::Real = 0.0,
+        n_floor::Real = 1.0e-4,
+        periodic::Bool = true,
         tableau::ARKTableau{FT} = ars222(FT = FT),
         use_limiter::Bool = true,
+        limiter_mode::Symbol = :zhang_shu,
+        timer = nothing,
         work::Union{Nothing, StepWorkspace} = nothing,
         ws::Union{Nothing, IMEXWorkspace} = nothing
     ) where {P, FT}
     work_eff = ws !== nothing ? ws.step_work : work
     o = (;
-        n_sub, Te, electron_model = :isothermal, electron_mass = 0.0, eta, n_floor = 1.0e-4,
-        use_limiter, periodic = true, bc = nothing,
-        timer = nothing, work = work_eff, mgr, tableau, imex_ws = ws,
+        n_sub, field_solver, Te, gamma_e, electron_model, electron_mass,
+        nu_en = Float64(nu_en), un = (Float64(un[1]), Float64(un[2]), Float64(un[3])),
+        eta, eta_h, n_floor, use_limiter, limiter_mode, periodic, bc = nothing,
+        timer, work = work_eff, mgr, tableau, imex_ws = ws,
     )
     return _strang_hybrid_step!(Val(:imex_ars222), pool, fields, basis, grid, mgr.n_active, dt, o)
 end
@@ -1922,19 +1933,32 @@ function imex_ark2_hybrid_step_2d!(
         mgr::BlockManager;
         dt::Real,
         n_sub::Int = 5,
+        field_solver::Symbol = :explicit_rk3,
         Te::Real = 0.0,
+        gamma_e::Real = 5 / 3,
+        electron_model::Symbol = :isothermal,
+        electron_mass::Real = 0.0,
+        nu_en::Real = 0.0,
+        un::NTuple{3, Real} = (0.0, 0.0, 0.0),
         eta::Real = 0.0,
+        eta_h::Real = 0.0,
+        n_floor::Real = 1.0e-4,
+        periodic = true,
         tableau::ARKTableau{FT} = ars222(FT = FT),
         use_limiter::Bool = true,
+        limiter_mode::Symbol = :zhang_shu,
+        timer = nothing,
         work::Union{Nothing, StepWorkspace} = nothing,
         ws::Union{Nothing, IMEXWorkspace} = nothing
     ) where {P, FT}
     work_eff = ws !== nothing ? ws.step_work : work
     o = (;
-        n_sub, Te, electron_model = :isothermal, electron_mass = 0.0, eta, n_floor = 1.0e-4,
-        use_limiter, periodic = true, B0x = nothing, B0y = nothing, B0z = nothing,
+        n_sub, field_solver, Te, gamma_e, electron_model, electron_mass,
+        nu_en = Float64(nu_en), un = (Float64(un[1]), Float64(un[2]), Float64(un[3])),
+        eta, eta_h, n_floor, use_limiter, limiter_mode, periodic,
+        B0x = nothing, B0y = nothing, B0z = nothing,
         obstacle = nothing, bcs = nothing, halo_begin = nothing, halo_wait = nothing,
-        timer = nothing, work = work_eff, mgr, tableau, imex_ws = ws,
+        timer, work = work_eff, mgr, tableau, imex_ws = ws,
     )
     return _strang_hybrid_step!(Val(:imex_ars222), pool, fields, basis, grid, mgr.n_active, dt, o)
 end
@@ -1981,14 +2005,25 @@ function verify_imex_super_cfl_stability_1d(super_cfl_factor::Real = 10.0)
 
     f_orig = copy(pool.f)
 
+    # Local GLL quadrature mass helper (avoids circular dependency on Diagnostics)
+    function _imex_total_mass_1d(p, b, g, m)
+        P_loc = length(b.w)
+        vol = (0.5 * g.dx) * (0.5 * g.dv[1]) * (0.5 * g.dv[2]) * (0.5 * g.dv[3])
+        s = 0.0
+        @inbounds for blk in 1:m.n_active, α in 1:P_loc, δ in 1:P_loc, γ in 1:P_loc, β in 1:P_loc
+            s += p.f[β, γ, δ, α, blk] * b.w[β] * b.w[γ] * b.w[δ] * b.w[α]
+        end
+        return s * vol
+    end
+
     # 1. Spatial streaming mass conservation test (B = 0, E = 0)
     fields_zero = deepcopy(fields)
     fields_zero.By .= 0.0; fields_zero.Bz .= 0.0; fields_zero.Ex .= 0.0; fields_zero.Ey .= 0.0; fields_zero.Ez .= 0.0
     grid_zero = PhaseGrid1D3V(grid.xmin, grid.dx, grid.dx_inv, grid.vmin, grid.dv, grid.dv_inv, grid.qm, 0.0)
     imex_ark2_vlasov_step_1d!(pool, fields_zero, basis, grid_zero, mgr; dt = 0.05)
-    mass_stream = compute_total_mass(pool, basis, grid_zero, mgr)
+    mass_stream = _imex_total_mass_1d(pool, basis, grid_zero, mgr)
     copyto!(pool.f, f_orig)
-    mass_orig = compute_total_mass(pool, basis, grid, mgr)
+    mass_orig = _imex_total_mass_1d(pool, basis, grid, mgr)
     spatial_mass_err = abs(mass_stream - mass_orig) / mass_orig
 
     # 2. Super-CFL IMEX step
