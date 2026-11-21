@@ -1,5 +1,7 @@
 module DistributedDomain
 
+using ..TimerUtils: @_cpu_batch
+
 export DomainPartition3D, create_domain_partition_3d,
     GhostExchange, create_ghost_exchange, pack_ghost_elements!, unpack_ghost_elements!,
     DistributedHaloExchange, halo_exchange!, mpi_ghost_exchange!,
@@ -135,8 +137,8 @@ function create_ghost_exchange(
     f = pool.f
     dim = ndims(f) - 4
     1 <= dim <= 3 || throw(ArgumentError("unsupported pool rank $(ndims(f))"))
-    P = size(f, 1)
-    nb = size(f, ndims(f))
+    Pv = size(f, 1)
+    Px = size(f, 4)
     # The ghost plane keeps the three velocity-node dimensions, the `dim - 1` transverse
     # spatial node dimensions and the block index — the same layout as `f_bc_*`.  Only the
     # blocks touching a face are exchanged, so each buffer is sized by that count rather
@@ -155,50 +157,211 @@ function create_ghost_exchange(
         end
         changed && copyto!(pool.neighbors, neigh_h)
     end
-    mk(nf) = zeros(eltype(f), ntuple(_ -> P, 3 + dim - 1)..., nf)
+    face_dims = dim == 1 ? (Pv, Pv, Pv) :
+        dim == 2 ? (Pv, Pv, Pv, Px) :
+        (Pv, Pv, Pv, Px, Px)
+    mk(nf) = zeros(eltype(f), face_dims..., nf)
     send = [mk(length(blocks[i])) for i in 1:(2 * dim)]
     recv = [mk(length(blocks[i])) for i in 1:(2 * dim)]
     return GhostExchange(dim, nbr, send, recv, blocks)
 end
 
-"""
-    pack_ghost_elements!(ex, pool)
-
-Copy the interior trace planes of `pool.f` into the send buffers.
-"""
-function pack_ghost_elements!(ex::GhostExchange, pool)
-    f = pool.f
-    nf = ndims(f)
-    for i in 1:(2 * ex.dim)
-        isempty(ex.blocks[i]) && continue
-        ax = (i + 1) ÷ 2            # face i belongs to spatial axis ax
-        pos = 3 + ax                # node index of axis ax inside f
-        plane = isodd(i) ? 1 : size(f, pos)
-        dest = ex.send[i]
-        nd = ndims(dest)
-        # Slot k carries the k-th boundary block of this face.
-        for (k, b) in enumerate(ex.blocks[i])
-            copyto!(selectdim(dest, nd, k), selectdim(selectdim(f, nf, b), pos, plane))
+@inline function _pack_face_1d!(
+        dest::Array{FT, 4}, f::Array{FT, 5}, blocks::Vector{Int}, plane::Int
+    ) where {FT}
+    nf = length(blocks)
+    Pv1, Pv2, Pv3 = size(f, 1), size(f, 2), size(f, 3)
+    n_vel = Pv1 * Pv2 * Pv3
+    @_cpu_batch for k in 1:nf
+        @inbounds b = blocks[k]
+        src_off = ((b - 1) * size(f, 4) + (plane - 1)) * n_vel
+        dst_off = (k - 1) * n_vel
+        @inbounds @simd for idx in 1:n_vel
+            dest[dst_off + idx] = f[src_off + idx]
         end
     end
     return nothing
 end
 
-# NOTE: packing only the blocks touching each face (`ex.blocks`) cuts the pack volume
-# by 4x, but the ghost planes of *interior* blocks then keep their previous contents, while
-# `test/test_mpi_ghost.jl` currently checks every block.  Switching pack and unpack to
-# boundary-only requires updating those assertions to inspect boundary blocks only (which is
-# all the DG surface fluxes read).
+@inline function _pack_face_2d!(
+        dest::Array{FT, 5}, f::Array{FT, 6}, blocks::Vector{Int}, ax::Int, plane::Int
+    ) where {FT}
+    nf = length(blocks)
+    Pv1, Pv2, Pv3, Px, Py = size(f, 1), size(f, 2), size(f, 3), size(f, 4), size(f, 5)
+    n_vel = Pv1 * Pv2 * Pv3
+    if ax == 2
+        # ±y face: (Pv1, Pv2, Pv3, Px) slice is contiguous
+        n_slice = n_vel * Px
+        stride_b = n_slice * Py
+        @_cpu_batch for k in 1:nf
+            @inbounds b = blocks[k]
+            src_off = (b - 1) * stride_b + (plane - 1) * n_slice
+            dst_off = (k - 1) * n_slice
+            @inbounds @simd for idx in 1:n_slice
+                dest[dst_off + idx] = f[src_off + idx]
+            end
+        end
+    else
+        # ±x face: contiguous (Pv1, Pv2, Pv3) velocity fibers for each ay
+        stride_y = n_vel * Px
+        stride_b = stride_y * Py
+        @_cpu_batch for k in 1:nf
+            @inbounds b = blocks[k]
+            base_src = (b - 1) * stride_b + (plane - 1) * n_vel
+            base_dst = (k - 1) * n_vel * Py
+            for ay in 0:(Py - 1)
+                so = base_src + ay * stride_y
+                doff = base_dst + ay * n_vel
+                @inbounds @simd for idx in 1:n_vel
+                    dest[doff + idx] = f[so + idx]
+                end
+            end
+        end
+    end
+    return nothing
+end
 
-@inline _ghost_planes(::Val{1}, pool) = (pool.f_bc_left, pool.f_bc_right)
-@inline _ghost_planes(::Val{2}, pool) = (
-    pool.f_bc_x_left, pool.f_bc_x_right, pool.f_bc_y_left, pool.f_bc_y_right,
-)
-@inline _ghost_planes(::Val{3}, pool) = (
-    pool.f_bc_x_left, pool.f_bc_x_right,
-    pool.f_bc_y_left, pool.f_bc_y_right,
-    pool.f_bc_z_left, pool.f_bc_z_right,
-)
+@inline function _pack_face_3d!(
+        dest::Array{FT, 6}, f::Array{FT, 7}, blocks::Vector{Int}, ax::Int, plane::Int
+    ) where {FT}
+    nf = length(blocks)
+    Pv1, Pv2, Pv3, Px, Py, Pz = size(f, 1), size(f, 2), size(f, 3), size(f, 4), size(f, 5), size(f, 6)
+    n_vel = Pv1 * Pv2 * Pv3
+    if ax == 3
+        # ±z face: entire (Pv1, Pv2, Pv3, Px, Py) plane is contiguous
+        n_plane = n_vel * Px * Py
+        stride_b = n_plane * Pz
+        @_cpu_batch for k in 1:nf
+            @inbounds b = blocks[k]
+            src_off = (b - 1) * stride_b + (plane - 1) * n_plane
+            dst_off = (k - 1) * n_plane
+            @inbounds @simd for idx in 1:n_plane
+                dest[dst_off + idx] = f[src_off + idx]
+            end
+        end
+    elseif ax == 2
+        # ±y face: for each az, (Pv1, Pv2, Pv3, Px) slice is contiguous
+        n_x = n_vel * Px
+        stride_z = n_x * Py
+        stride_b = stride_z * Pz
+        dst_stride_b = n_x * Pz
+        @_cpu_batch for k in 1:nf
+            @inbounds b = blocks[k]
+            base_src = (b - 1) * stride_b + (plane - 1) * n_x
+            base_dst = (k - 1) * dst_stride_b
+            for az in 0:(Pz - 1)
+                so = base_src + az * stride_z
+                doff = base_dst + az * n_x
+                @inbounds @simd for idx in 1:n_x
+                    dest[doff + idx] = f[so + idx]
+                end
+            end
+        end
+    else
+        # ±x face: for each (az, ay), (Pv1, Pv2, Pv3) velocity fiber is contiguous
+        stride_y = n_vel * Px
+        stride_z = stride_y * Py
+        stride_b = stride_z * Pz
+        dst_stride_b = n_vel * Py * Pz
+        @_cpu_batch for k in 1:nf
+            @inbounds b = blocks[k]
+            base_src = (b - 1) * stride_b + (plane - 1) * n_vel
+            base_dst = (k - 1) * dst_stride_b
+            doff = base_dst
+            for az in 0:(Pz - 1)
+                so_z = base_src + az * stride_z
+                for ay in 0:(Py - 1)
+                    so = so_z + ay * stride_y
+                    @inbounds @simd for idx in 1:n_vel
+                        dest[doff + idx] = f[so + idx]
+                    end
+                    doff += n_vel
+                end
+            end
+        end
+    end
+    return nothing
+end
+
+"""
+    pack_ghost_elements!(ex, pool)
+
+Copy the interior trace planes of `pool.f` into the send buffers for every active neighbor face
+(`ex.nbr[i] >= 0`). On host `Array`s, uses threaded contiguous velocity-fiber kernels.
+"""
+function pack_ghost_elements!(ex::GhostExchange, pool)
+    f = pool.f
+    nf = ndims(f)
+    for i in 1:(2 * ex.dim)
+        (ex.nbr[i] >= 0 && !isempty(ex.blocks[i])) || continue
+        ax = (i + 1) ÷ 2            # face i belongs to spatial axis ax
+        pos = 3 + ax                # node index of axis ax inside f
+        plane = isodd(i) ? 1 : size(f, pos)
+        dest = ex.send[i]
+        if f isa Array && dest isa Array
+            if ex.dim == 3
+                _pack_face_3d!(dest, f, ex.blocks[i], ax, plane)
+            elseif ex.dim == 2
+                _pack_face_2d!(dest, f, ex.blocks[i], ax, plane)
+            else
+                _pack_face_1d!(dest, f, ex.blocks[i], plane)
+            end
+        else
+            nd = ndims(dest)
+            for (k, b) in enumerate(ex.blocks[i])
+                copyto!(selectdim(dest, nd, k), selectdim(selectdim(f, nf, b), pos, plane))
+            end
+        end
+    end
+    return nothing
+end
+
+@inline function _unpack_blocks_host!(
+        dst::Array{FT}, src::Array{FT}, blocks::Vector{Int}, compact::Bool
+    ) where {FT}
+    nf = length(blocks)
+    nf == 0 && return nothing
+    n_elem_per_block = length(src) ÷ nf
+    if compact
+        # Compact 3D3V ghost buffers share the exact contiguous layout of `src` on 1:nf.
+        @_cpu_batch for k in 1:nf
+            off = (k - 1) * n_elem_per_block
+            @inbounds @simd for idx in 1:n_elem_per_block
+                dst[off + idx] = src[off + idx]
+            end
+        end
+    else
+        @_cpu_batch for k in 1:nf
+            @inbounds b = blocks[k]
+            src_off = (k - 1) * n_elem_per_block
+            dst_off = (b - 1) * n_elem_per_block
+            @inbounds @simd for idx in 1:n_elem_per_block
+                dst[dst_off + idx] = src[src_off + idx]
+            end
+        end
+    end
+    return nothing
+end
+
+function _unpack_planes!(planes::Tuple, ex::GhostExchange, n_pool_blocks::Int)
+    for i in 1:length(planes)
+        (ex.nbr[i] >= 0 && !isempty(ex.blocks[i])) || continue
+        dst = planes[i]
+        src = ex.recv[i]
+        nd_dst = ndims(dst)
+        compact = size(dst, nd_dst) < n_pool_blocks || ex.dim == 3
+        if dst isa Array && src isa Array
+            _unpack_blocks_host!(dst, src, ex.blocks[i], compact)
+        else
+            nd_src = ndims(src)
+            for (k, b) in enumerate(ex.blocks[i])
+                dst_idx = compact ? k : b
+                copyto!(selectdim(dst, nd_dst, dst_idx), selectdim(src, nd_src, k))
+            end
+        end
+    end
+    return nothing
+end
 
 """
     unpack_ghost_elements!(pool, ex)
@@ -207,22 +370,23 @@ Write the received neighbour traces into the ghost planes of `pool`.  A face wit
 neighbour (`nbr == -1`) keeps whatever the physical boundary conditions produced.
 """
 function unpack_ghost_elements!(pool, ex::GhostExchange)
-    planes = _ghost_planes(Val(ex.dim), pool)
     n_pool_blocks = size(pool.f, ndims(pool.f))
-    for i in 1:(2 * ex.dim)
-        (ex.nbr[i] >= 0 && !isempty(ex.blocks[i])) || continue
-        dst = planes[i]
-        src = ex.recv[i]
-        nd_dst = ndims(dst)
-        nd_src = ndims(src)
-        compact = size(dst, nd_dst) < n_pool_blocks || ex.dim == 3
-        # Slot k of the buffer holds the sender's k-th boundary block, so it belongs in this
-        # rank's k-th boundary block. For compact 3D3V boundary-only ghost buffers, `dst` is
-        # indexed directly by slot `k`.
-        for (k, b) in enumerate(ex.blocks[i])
-            dst_idx = compact ? k : b
-            copyto!(selectdim(dst, nd_dst, dst_idx), selectdim(src, nd_src, k))
-        end
+    if ex.dim == 3
+        _unpack_planes!(
+            (
+                pool.f_bc_x_left, pool.f_bc_x_right,
+                pool.f_bc_y_left, pool.f_bc_y_right,
+                pool.f_bc_z_left, pool.f_bc_z_right,
+            ),
+            ex, n_pool_blocks
+        )
+    elseif ex.dim == 2
+        _unpack_planes!(
+            (pool.f_bc_x_left, pool.f_bc_x_right, pool.f_bc_y_left, pool.f_bc_y_right),
+            ex, n_pool_blocks
+        )
+    else
+        _unpack_planes!((pool.f_bc_left, pool.f_bc_right), ex, n_pool_blocks)
     end
     return nothing
 end

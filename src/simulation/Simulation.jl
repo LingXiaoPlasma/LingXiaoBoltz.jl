@@ -27,7 +27,7 @@ using ..NeutralBGK: BGKCollisionOperator
 using ..IonosphereCoupling: IonosphereCoupler
 using ..Workspace: StepWorkspace, create_step_workspace, validate_electron_model
 using ..ElectronClosure: initialize_electron_pressure!
-import ..IO: save_checkpoint, load_checkpoint, write_vtk_fields, write_vtk_vdf
+import ..IO: save_checkpoint, load_checkpoint, write_vtk_fields, write_vtk_vdf, write_pvtr_fields
 
 export Simulation, step!, run_simulation!, adapt_sparse_blocks!, compute_faraday_nsub,
     AbstractCallback, VTKCallback, SummaryCallback,
@@ -278,6 +278,7 @@ function Simulation(
     if actual_dim == 3
         actual_Ny = Ny === nothing ? Nx : Ny
         actual_Nz = Nz === nothing ? Nx : Nz
+        global_dims_3d = (Int(Nx), Int(actual_Ny), Int(actual_Nz))
         actual_yb = y_bounds === nothing ? x_bounds : y_bounds
         actual_zb = z_bounds === nothing ? x_bounds : z_bounds
         actual_xb = x_bounds
@@ -489,7 +490,9 @@ function Simulation(
         "Nz" => actual_dim == 3 ? Int(Nz === nothing ? Nx : (partition === nothing ? Nz : length(partition.iz_range))) : 1,
         "pruned_mass" => 0.0,
         "last_n_spawned" => 0,
-        "last_n_pruned" => 0
+        "last_n_pruned" => 0,
+        "partition" => partition,
+        "global_dims" => actual_dim == 3 ? global_dims_3d : nothing
     )
 
     sim = Simulation{FT, FTF, typeof(grid), typeof(basis), typeof(fields), typeof(pool), typeof(mgr), typeof(backend)}(
@@ -1504,6 +1507,11 @@ function save_checkpoint(filepath::AbstractString, sim::Simulation; metadata::Ab
 end
 
 function write_vtk_fields(filepath::AbstractString, sim::Simulation)
+    part = get(sim.metadata, "partition", nothing)
+    if part !== nothing && sim.grid isa PhaseGrid3D3V
+        gdims = get(sim.metadata, "global_dims", nothing)
+        return write_pvtr_fields(filepath, part, sim.grid, sim.basis, sim.fields; global_dims = gdims)
+    end
     return write_vtk_fields(filepath, sim.grid, sim.basis, sim.fields)
 end
 

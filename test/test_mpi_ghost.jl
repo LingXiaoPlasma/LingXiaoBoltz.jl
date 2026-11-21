@@ -362,3 +362,77 @@ end
     @test all(sim1.pool.f .== sim2.pool.f)
     @test all(sim1.fields.Bx .== sim2.fields.Bx)
 end
+
+@testset "MPI ghosts: decoupled (Px, Pv) pack/unpack & 0-B host allocation" begin
+    _, poola, _, _ = create_dense_grid_3d3v(
+        CPU(); Nx = 2, Ny = 2, Nz = 2, Nv = 2, P = 4, Pv = 3,
+        x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), z_bounds = (0.0, 1.0)
+    )
+    _, poolb, _, _ = create_dense_grid_3d3v(
+        CPU(); Nx = 2, Ny = 2, Nz = 2, Nv = 2, P = 4, Pv = 3,
+        x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), z_bounds = (0.0, 1.0)
+    )
+    for b in 1:size(poola.f, 7), az in 1:4, ay in 1:4, ax in 1:4, δ in 1:3, γ in 1:3, β in 1:3
+        poola.f[β, γ, δ, ax, ay, az, b] = β + 10γ + 100δ + 1000ax + 10000ay + 100000az + 0.01 * b
+    end
+    exa = create_ghost_exchange(poola; nbr = (0, 1, 0, 1, 0, 1))
+    exb = create_ghost_exchange(poolb; nbr = (0, 1, 0, 1, 0, 1))
+    @test size(exa.send[1]) == (3, 3, 3, 4, 4, length(exa.blocks[1]))
+
+    # Warm up and verify allocation-free host pack/unpack
+    pack_ghost_elements!(exa, poola)
+    for ax in 1:3
+        copyto!(exb.recv[2ax - 1], exa.send[2ax])
+    end
+    unpack_ghost_elements!(poolb, exb)
+
+    @test (@allocated pack_ghost_elements!(exa, poola)) == 0
+    @test (@allocated unpack_ghost_elements!(poolb, exb)) == 0
+
+    for (k, _) in enumerate(exb.blocks[1]), az in 1:4, ay in 1:4, δ in 1:3, γ in 1:3, β in 1:3
+        @test poolb.f_bc_x_left[β, γ, δ, ay, az, k] == poola.f[β, γ, δ, 4, ay, az, exa.blocks[2][k]]
+    end
+    for (k, _) in enumerate(exb.blocks[3]), az in 1:4, ax in 1:4, δ in 1:3, γ in 1:3, β in 1:3
+        @test poolb.f_bc_y_left[β, γ, δ, ax, az, k] == poola.f[β, γ, δ, ax, 4, az, exa.blocks[4][k]]
+    end
+    for (k, _) in enumerate(exb.blocks[5]), ay in 1:4, ax in 1:4, δ in 1:3, γ in 1:3, β in 1:3
+        @test poolb.f_bc_z_left[β, γ, δ, ax, ay, k] == poola.f[β, γ, δ, ax, ay, 4, exa.blocks[6][k]]
+    end
+end
+
+@testset "Parallel VTK (.pvtr) collection export" begin
+    mktempdir() do tmpdir
+        Nx_g, Ny_g, Nz_g = 4, 2, 2
+        Px, Py, Pz = 2, 1, 1
+        outbase = joinpath(tmpdir, "dist_fields")
+        pvtr_file = ""
+        piece_files = String[]
+        for r in 0:(Px * Py * Pz - 1)
+            part = create_domain_partition_3d(r, Px, Py, Pz, Nx_g, Ny_g, Nz_g)
+            sim = Simulation(
+                CPU(); dim = 3, Nx = Nx_g, Ny = Ny_g, Nz = Nz_g, Nv = (2, 2, 2),
+                x_bounds = (0.0, 4.0), y_bounds = (0.0, 2.0), z_bounds = (0.0, 2.0),
+                v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0)),
+                P = 3, partition = part
+            )
+            fill!(sim.fields.n, 1.0 + r)
+            saved = write_vtk_fields(outbase, sim)
+            if r == 0
+                @test any(endswith(".pvtr"), saved)
+                pvtr_file = first(filter(endswith(".pvtr"), saved))
+            end
+            append!(piece_files, filter(endswith(".vtr"), saved))
+        end
+
+        @test isfile(pvtr_file)
+        @test length(piece_files) == 2
+        @test all(isfile, piece_files)
+
+        xml = read(pvtr_file, String)
+        @test occursin("PRectilinearGrid", xml)
+        # P = 3 => s = 2; global 4x2x2 elements => WholeExtent 0..8, 0..4, 0..4
+        @test occursin("WholeExtent=\"0 8 0 4 0 4\"", xml)
+        @test occursin("Extent=\"0 4 0 4 0 4\"", xml)
+        @test occursin("Extent=\"4 8 0 4 0 4\"", xml)
+    end
+end

@@ -155,7 +155,7 @@ export create_sparse_grid_1d3v,
 
 include("simulation/IO.jl")
 using .IO
-export save_checkpoint, load_checkpoint, write_vtk_fields, write_vtk_vdf,
+export save_checkpoint, load_checkpoint, write_vtk_fields, write_vtk_vdf, write_pvtr_fields,
     load_vtk_fields, load_vtk_vdf, VTKFieldData, VTKVDFData
 
 include("simulation/Simulation.jl")

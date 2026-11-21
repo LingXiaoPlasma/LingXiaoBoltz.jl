@@ -139,10 +139,10 @@ All three shapes support `field_bc ∈ (:conducting, :superconducting, :dielectr
 | Ranks exercised | 1, 2 and 4 | `mpi.yml` |
 | `halo_begin` / `halo_wait` token API | Implemented; a skipped wait does not compile | `test_mpi_ghost.jl` |
 | Deferred wait as a *performance* feature | **No.** Measured gain −6.5 % … +0.4 %; the exchange costs 2.4× the overlap window | `performance.md` §5.2, `benchmark/mpi_scaling.jl` |
-| Host-staged pack/unpack | ~70 % of the exchange cost, pack-dominated | `benchmark/mpi_pack_split.jl` (**local-only**) |
+| Host-staged pack/unpack | Threaded contiguous velocity-fiber kernels (`Polyester.@batch`, `0 B` allocs, skips non-MPI faces) | `test_mpi_ghost.jl`, `benchmark/mpi_pack_split.jl` (**local-only**) |
 | CUDA-aware MPI | **Not implemented** | n/a — blocked with the CUDA backend (§2) |
 | Uneven splits (`Nx % Px != 0`) | **Not supported** by the compressed face buffers | n/a — unsupported limitation |
-| VTK output | One file per rank; merging is not implemented | n/a — documented limitation |
+| Parallel VTK output (`.pvtr`) | Supported via `write_pvtr_fields` / `write_vtk_fields(path, sim)` on partitioned 3D runs | `test_mpi_ghost.jl` |
 
 See [Distributed MPI](distributed_mpi.md).
 
@@ -196,4 +196,4 @@ The following capabilities live in standalone submodules, are not re-exported fr
 ### 6.4 Compute backends, MPI & I/O
 
 - **GPU execution caveats:** `CUDA.jl` support is verified locally (no GPU runner in CI), and `CUDA.jl` 6 pins `KernelAbstractions` to `0.9.x`. On device arrays, the IMEX implicit velocity stage is restricted to `P ≤ 4` and Jacobi block sweeps (accurate for `c_dt · Ω ≲ 0.3`, vs. Gauss–Seidel-preconditioned GMRES on the host), `NeutralBGK` and `Collisions` Coulomb operators stage distributions to the host per evaluation, and `:quasineutral` and `IonosphereCoupler` are host-only. AMDGPU, Metal, and oneAPI have no vendor extensions or CI coverage.
-- **Distributed MPI (`DomainPartition3D` + `GhostExchange`):** Supported in 3D3V only; requires even element divisibility along every partitioned axis (`Nx % Px == 0`, `Ny % Py == 0`, `Nz % Pz == 0`); packs and unpacks non-contiguous face traces on the host (~70 % of halo exchange cost, so deferred `halo_wait` provides no net overlap speedup); does not support CUDA-aware MPI; and writes one VTK file per rank without `.pvtr` parallel collection files (see [Distributed MPI](distributed_mpi.md)).
+- **Distributed MPI (`DomainPartition3D` + `GhostExchange`):** Supported in 3D3V only; requires even element divisibility along every partitioned axis (`Nx % Px == 0`, `Ny % Py == 0`, `Nz % Pz == 0`); packs and unpacks face traces on the host via threaded contiguous velocity-fiber kernels (`0 B` allocation); does not support CUDA-aware MPI; writes parallel `.pvtr` collection files plus per-rank `.vtr` pieces via `write_vtk_fields` / `write_pvtr_fields` (see [Distributed MPI](distributed_mpi.md)).

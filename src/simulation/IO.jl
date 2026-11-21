@@ -12,7 +12,7 @@ using ..Grids: PhaseGrid, HybridFields, PhaseSpacePool,
     PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V, allocate_fields_2d,
     PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V, allocate_fields_3d
 
-export save_checkpoint, load_checkpoint, write_vtk_fields, write_vtk_vdf,
+export save_checkpoint, load_checkpoint, write_vtk_fields, write_vtk_vdf, write_pvtr_fields,
     load_vtk_fields, load_vtk_vdf, VTKFieldData, VTKVDFData
 
 @inline _vtk_node_idx(k::Integer, a::Integer, s::Integer) = (k - 1) * s + a
@@ -716,6 +716,166 @@ function write_vtk_fields(
     vtk["P_mag"] = @. 0.5 * B_mag^2
 
     return vtk_save(vtk)
+end
+
+function _build_3d_vtk_arrays(grid::PhaseGrid3D3V, basis::GLLBasis, fields::HybridFields3D)
+    Bx_host = Array(fields.Bx)
+    By_host = Array(fields.By)
+    Bz_host = Array(fields.Bz)
+    psi_host = Array(fields.psi)
+    Ex_host = Array(fields.Ex)
+    Ey_host = Array(fields.Ey)
+    Ez_host = Array(fields.Ez)
+    n_host = Array(fields.n)
+    ux_host = Array(fields.ux)
+    uy_host = Array(fields.uy)
+    uz_host = Array(fields.uz)
+    Pe_host = Array(fields.Pe)
+
+    Nx = size(Bx_host, 4)
+    Ny = size(Bx_host, 5)
+    Nz = size(Bx_host, 6)
+    ξ = basis.ξ
+    P = length(ξ)
+    s = P - 1
+
+    N_xpts = 1 + s * Nx
+    N_ypts = 1 + s * Ny
+    N_zpts = 1 + s * Nz
+
+    x_pts = _vtk_gll_coords_1d(grid.xmin, grid.dx, 1, Nx, ξ)
+    y_pts = _vtk_gll_coords_1d(grid.ymin, grid.dy, 1, Ny, ξ)
+    z_pts = _vtk_gll_coords_1d(grid.zmin, grid.dz, 1, Nz, ξ)
+
+    Bx_pts = zeros(Float64, N_xpts, N_ypts, N_zpts)
+    By_pts = zeros(Float64, N_xpts, N_ypts, N_zpts)
+    Bz_pts = zeros(Float64, N_xpts, N_ypts, N_zpts)
+    psi_pts = zeros(Float64, N_xpts, N_ypts, N_zpts)
+    Ex_pts = zeros(Float64, N_xpts, N_ypts, N_zpts)
+    Ey_pts = zeros(Float64, N_xpts, N_ypts, N_zpts)
+    Ez_pts = zeros(Float64, N_xpts, N_ypts, N_zpts)
+    n_pts = zeros(Float64, N_xpts, N_ypts, N_zpts)
+    ux_pts = zeros(Float64, N_xpts, N_ypts, N_zpts)
+    uy_pts = zeros(Float64, N_xpts, N_ypts, N_zpts)
+    uz_pts = zeros(Float64, N_xpts, N_ypts, N_zpts)
+    Pe_pts = zeros(Float64, N_xpts, N_ypts, N_zpts)
+
+    for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx, az in 1:P, ay in 1:P, ax in 1:P
+        idx = _vtk_node_idx(ix, ax, s)
+        idy = _vtk_node_idx(iy, ay, s)
+        idz = _vtk_node_idx(iz, az, s)
+
+        Bx_pts[idx, idy, idz] = Bx_host[ax, ay, az, ix, iy, iz]
+        By_pts[idx, idy, idz] = By_host[ax, ay, az, ix, iy, iz]
+        Bz_pts[idx, idy, idz] = Bz_host[ax, ay, az, ix, iy, iz]
+        psi_pts[idx, idy, idz] = psi_host[ax, ay, az, ix, iy, iz]
+        Ex_pts[idx, idy, idz] = Ex_host[ax, ay, az, ix, iy, iz]
+        Ey_pts[idx, idy, idz] = Ey_host[ax, ay, az, ix, iy, iz]
+        Ez_pts[idx, idy, idz] = Ez_host[ax, ay, az, ix, iy, iz]
+        n_pts[idx, idy, idz] = n_host[ax, ay, az, ix, iy, iz]
+        ux_pts[idx, idy, idz] = ux_host[ax, ay, az, ix, iy, iz]
+        uy_pts[idx, idy, idz] = uy_host[ax, ay, az, ix, iy, iz]
+        uz_pts[idx, idy, idz] = uz_host[ax, ay, az, ix, iy, iz]
+        Pe_pts[idx, idy, idz] = Pe_host[ax, ay, az, ix, iy, iz]
+    end
+
+    B_vec = Array{Float64, 4}(undef, 3, N_xpts, N_ypts, N_zpts)
+    E_vec = Array{Float64, 4}(undef, 3, N_xpts, N_ypts, N_zpts)
+    u_vec = Array{Float64, 4}(undef, 3, N_xpts, N_ypts, N_zpts)
+    B_vec[1, :, :, :] = Bx_pts; B_vec[2, :, :, :] = By_pts; B_vec[3, :, :, :] = Bz_pts
+    E_vec[1, :, :, :] = Ex_pts; E_vec[2, :, :, :] = Ey_pts; E_vec[3, :, :, :] = Ez_pts
+    u_vec[1, :, :, :] = ux_pts; u_vec[2, :, :, :] = uy_pts; u_vec[3, :, :, :] = uz_pts
+    B_mag = @. sqrt(Bx_pts^2 + By_pts^2 + Bz_pts^2)
+    P_mag = @. 0.5 * B_mag^2
+
+    return (;
+        x_pts, y_pts, z_pts,
+        B_vec, E_vec, u_vec,
+        Bx_pts, By_pts, Bz_pts, psi_pts,
+        Ex_pts, Ey_pts, Ez_pts,
+        n_pts, Pe_pts, B_mag, P_mag,
+    )
+end
+
+function _populate_3d_vtk!(vtk, d)
+    vtk["B"] = d.B_vec
+    vtk["E"] = d.E_vec
+    vtk["u"] = d.u_vec
+    vtk["Bx"] = d.Bx_pts
+    vtk["By"] = d.By_pts
+    vtk["Bz"] = d.Bz_pts
+    vtk["psi"] = d.psi_pts
+    vtk["Ex"] = d.Ex_pts
+    vtk["Ey"] = d.Ey_pts
+    vtk["Ez"] = d.Ez_pts
+    vtk["n"] = d.n_pts
+    vtk["Pe"] = d.Pe_pts
+    vtk["B_mag"] = d.B_mag
+    vtk["P_mag"] = d.P_mag
+    return vtk
+end
+
+"""
+    write_pvtr_fields(filepath::AbstractString, partition, grid::PhaseGrid3D3V,
+                      basis::GLLBasis, fields::HybridFields3D;
+                      global_dims=nothing, ismain=(partition.rank == 0))
+
+Export 3D macroscopic fields for a distributed `DomainPartition3D` rank using parallel VTK
+rectilinear format (`.pvtr` master collection file written on `ismain = true` plus one
+per-rank `.vtr` piece file with overlapping shared-node global extents).
+"""
+function write_pvtr_fields(
+        filepath::AbstractString,
+        partition,
+        grid::PhaseGrid3D3V,
+        basis::GLLBasis,
+        fields::HybridFields3D;
+        global_dims::Union{Nothing, NTuple{3, Int}} = nothing,
+        ismain::Bool = (partition.rank == 0)
+    )
+    clean_path = endswith(filepath, ".pvtr") ? filepath[1:(end - 5)] :
+        (endswith(filepath, ".vtr") ? filepath[1:(end - 4)] : String(filepath))
+    Px, Py, Pz = partition.Px, partition.Py, partition.Pz
+    Nx_g, Ny_g, Nz_g = if global_dims === nothing
+        (
+            Px * length(partition.ix_range),
+            Py * length(partition.iy_range),
+            Pz * length(partition.iz_range),
+        )
+    else
+        global_dims
+    end
+
+    s = length(basis.ξ) - 1
+    cx = max(1, Nx_g ÷ Px)
+    cy = max(1, Ny_g ÷ Py)
+    cz = max(1, Nz_g ÷ Pz)
+
+    extents = Vector{NTuple{3, UnitRange{Int}}}(undef, partition.n_ranks)
+    for r in 0:(partition.n_ranks - 1)
+        rx = r % Px
+        ry = (r ÷ Px) % Py
+        rz = r ÷ (Px * Py)
+        ix0 = rx * cx + 1
+        ix1 = (rx == Px - 1) ? Nx_g : (rx + 1) * cx
+        iy0 = ry * cy + 1
+        iy1 = (ry == Py - 1) ? Ny_g : (ry + 1) * cy
+        iz0 = rz * cz + 1
+        iz1 = (rz == Pz - 1) ? Nz_g : (rz + 1) * cz
+        extents[r + 1] = (
+            ((ix0 - 1) * s + 1):(ix1 * s + 1),
+            ((iy0 - 1) * s + 1):(iy1 * s + 1),
+            ((iz0 - 1) * s + 1):(iz1 * s + 1),
+        )
+    end
+
+    d = _build_3d_vtk_arrays(grid, basis, fields)
+    return pvtk_grid(
+        clean_path, d.x_pts, d.y_pts, d.z_pts;
+        part = partition.rank + 1, extents = extents, ismain = ismain
+    ) do vtk
+        _populate_3d_vtk!(vtk, d)
+    end
 end
 
 """
