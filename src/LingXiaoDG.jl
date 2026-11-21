@@ -204,6 +204,13 @@ export IonSpecies, Proton, Alpha, Oxygen,
     compute_multispecies_moments_3d!,
     step_multispecies_1d!, step_multispecies_2d!, step_multispecies_3d!
 
+include("parallel/DistributedDomain.jl")
+using .DistributedDomain
+export DomainPartition2D, create_domain_partition_2d,
+    DomainPartition3D, create_domain_partition_3d,
+    GhostExchange, create_ghost_exchange, pack_ghost_elements!, unpack_ghost_elements!,
+    DistributedHaloExchange, halo_exchange!, global_reduce
+
 include("simulation/Simulation.jl")
 using .SimulationModule
 export Simulation, SimulationConfig, step!, run_simulation!, adapt_sparse_blocks!, species_state,
@@ -224,12 +231,6 @@ export compute_total_mass, compute_total_momentum,
     extract_field_interpolator_2d,
     resample_to_uniform_grid_2d,
     sample_trajectory_2d
-
-include("parallel/DistributedDomain.jl")
-using .DistributedDomain
-export DomainPartition3D, create_domain_partition_3d,
-    GhostExchange, create_ghost_exchange, pack_ghost_elements!, unpack_ghost_elements!,
-    DistributedHaloExchange, halo_exchange!, global_reduce
 
 include("numerics/Curvilinear.jl")
 using .Curvilinear

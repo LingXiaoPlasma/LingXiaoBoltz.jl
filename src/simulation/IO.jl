@@ -449,8 +449,7 @@ end
 
 Export 2D macroscopic fields along physical coordinates (x, y) at unique GLL nodes to a 2D `.vtr` rectilinear VTK file.
 """
-function write_vtk_fields(
-        filepath::AbstractString,
+function _build_2d_vtk_arrays(
         grid::PhaseGrid2D3V,
         basis::GLLBasis,
         fields::HybridFields2D
@@ -480,7 +479,6 @@ function write_vtk_fields(
     x_pts = _vtk_gll_coords_1d(grid.xmin, grid.dx, 1, Nx, ξ)
     y_pts = _vtk_gll_coords_1d(grid.ymin, grid.dy, 1, Ny, ξ)
 
-    # 2D point arrays
     Bx_pts = zeros(Float64, N_xpts, N_ypts)
     By_pts = zeros(Float64, N_xpts, N_ypts)
     Bz_pts = zeros(Float64, N_xpts, N_ypts)
@@ -512,36 +510,106 @@ function write_vtk_fields(
         Pe_pts[idx, idy] = Pe_host[ax, ay, ix, iy]
     end
 
-    vtk = vtk_grid(filepath, x_pts, y_pts)
-
-    # 3-component vector fields
     B_vec = Array{Float64, 3}(undef, 3, N_xpts, N_ypts)
     E_vec = Array{Float64, 3}(undef, 3, N_xpts, N_ypts)
     u_vec = Array{Float64, 3}(undef, 3, N_xpts, N_ypts)
-
     B_vec[1, :, :] = Bx_pts; B_vec[2, :, :] = By_pts; B_vec[3, :, :] = Bz_pts
     E_vec[1, :, :] = Ex_pts; E_vec[2, :, :] = Ey_pts; E_vec[3, :, :] = Ez_pts
     u_vec[1, :, :] = ux_pts; u_vec[2, :, :] = uy_pts; u_vec[3, :, :] = uz_pts
-
-    vtk["B"] = B_vec
-    vtk["E"] = E_vec
-    vtk["u"] = u_vec
-
-    vtk["Bx"] = Bx_pts
-    vtk["By"] = By_pts
-    vtk["Bz"] = Bz_pts
-    vtk["psi"] = psi_pts
-    vtk["Ex"] = Ex_pts
-    vtk["Ey"] = Ey_pts
-    vtk["Ez"] = Ez_pts
-    vtk["n"] = n_pts
-    vtk["Pe"] = Pe_pts
-
     B_mag = @. sqrt(Bx_pts^2 + By_pts^2 + Bz_pts^2)
-    vtk["B_mag"] = B_mag
-    vtk["P_mag"] = @. 0.5 * B_mag^2
+    P_mag = @. 0.5 * B_mag^2
 
+    return (;
+        x_pts, y_pts,
+        B_vec, E_vec, u_vec,
+        Bx_pts, By_pts, Bz_pts, psi_pts,
+        Ex_pts, Ey_pts, Ez_pts,
+        n_pts, Pe_pts, B_mag, P_mag,
+    )
+end
+
+function _populate_2d_vtk!(vtk, d)
+    vtk["B"] = d.B_vec
+    vtk["E"] = d.E_vec
+    vtk["u"] = d.u_vec
+    vtk["Bx"] = d.Bx_pts
+    vtk["By"] = d.By_pts
+    vtk["Bz"] = d.Bz_pts
+    vtk["psi"] = d.psi_pts
+    vtk["Ex"] = d.Ex_pts
+    vtk["Ey"] = d.Ey_pts
+    vtk["Ez"] = d.Ez_pts
+    vtk["n"] = d.n_pts
+    vtk["Pe"] = d.Pe_pts
+    vtk["B_mag"] = d.B_mag
+    vtk["P_mag"] = d.P_mag
+    return vtk
+end
+
+function write_vtk_fields(
+        filepath::AbstractString,
+        grid::PhaseGrid2D3V,
+        basis::GLLBasis,
+        fields::HybridFields2D
+    )
+    d = _build_2d_vtk_arrays(grid, basis, fields)
+    vtk = vtk_grid(filepath, d.x_pts, d.y_pts)
+    _populate_2d_vtk!(vtk, d)
     return vtk_save(vtk)
+end
+
+"""
+    write_pvtr_fields(filepath::AbstractString, partition, grid::PhaseGrid2D3V,
+                      basis::GLLBasis, fields::HybridFields2D;
+                      global_dims=nothing, ismain=(partition.rank == 0))
+
+Export 2D macroscopic fields for a distributed `DomainPartition2D` rank using parallel VTK
+rectilinear format (`.pvtr` master collection file written on `ismain = true` plus one
+per-rank `.vtr` piece file with overlapping shared-node global extents).
+"""
+function write_pvtr_fields(
+        filepath::AbstractString,
+        partition,
+        grid::PhaseGrid2D3V,
+        basis::GLLBasis,
+        fields::HybridFields2D;
+        global_dims::Union{Nothing, NTuple{2, Int}, NTuple{3, Int}} = nothing,
+        ismain::Bool = (partition.rank == 0)
+    )
+    clean_path = endswith(filepath, ".pvtr") ? filepath[1:(end - 5)] :
+        (endswith(filepath, ".vtr") ? filepath[1:(end - 4)] : String(filepath))
+    Px, Py = partition.Px, partition.Py
+    Nx_g, Ny_g = if global_dims === nothing
+        (Px * length(partition.ix_range), Py * length(partition.iy_range))
+    else
+        (global_dims[1], global_dims[2])
+    end
+
+    s = length(basis.ξ) - 1
+    cx = max(1, Nx_g ÷ Px)
+    cy = max(1, Ny_g ÷ Py)
+
+    extents = Vector{NTuple{2, UnitRange{Int}}}(undef, partition.n_ranks)
+    for r in 0:(partition.n_ranks - 1)
+        rx = r % Px
+        ry = r ÷ Px
+        ix0 = rx * cx + 1
+        ix1 = (rx == Px - 1) ? Nx_g : (rx + 1) * cx
+        iy0 = ry * cy + 1
+        iy1 = (ry == Py - 1) ? Ny_g : (ry + 1) * cy
+        extents[r + 1] = (
+            ((ix0 - 1) * s + 1):(ix1 * s + 1),
+            ((iy0 - 1) * s + 1):(iy1 * s + 1),
+        )
+    end
+
+    d = _build_2d_vtk_arrays(grid, basis, fields)
+    return pvtk_grid(
+        clean_path, d.x_pts, d.y_pts;
+        part = partition.rank + 1, extents = extents, ismain = ismain
+    ) do vtk
+        _populate_2d_vtk!(vtk, d)
+    end
 end
 
 """

@@ -2,7 +2,8 @@ module DistributedDomain
 
 using ..TimerUtils: @_cpu_batch
 
-export DomainPartition3D, create_domain_partition_3d,
+export DomainPartition2D, create_domain_partition_2d,
+    DomainPartition3D, create_domain_partition_3d,
     GhostExchange, create_ghost_exchange, pack_ghost_elements!, unpack_ghost_elements!,
     DistributedHaloExchange, halo_exchange!, mpi_ghost_exchange!,
     mpi_ghost_exchange_begin!, mpi_ghost_exchange_end!, global_reduce
@@ -17,6 +18,62 @@ export DomainPartition3D, create_domain_partition_3d,
 # place: the ghost state is a genuine element interior trace, which keeps the
 # upwind flux single-valued and the scheme conservative.
 # ===========================================================================
+
+"""
+    DomainPartition2D
+
+Static Cartesian decomposition of a 2D spatial domain over `Px * Py` ranks.
+`neighbors` is ordered `(x-, x+, y-, y+)`, with `-1` marking a physical face.
+"""
+struct DomainPartition2D
+    rank::Int
+    n_ranks::Int
+    Px::Int
+    Py::Int
+    ix_range::UnitRange{Int}
+    iy_range::UnitRange{Int}
+    neighbors::NTuple{4, Int}
+end
+
+"""
+    create_domain_partition_2d(rank, Px, Py, Nx, Ny; periodic_x=true, periodic_y=true)
+
+Even static decomposition of an `Nx × Ny` element grid over `rank` of `Px × Py`.
+"""
+function create_domain_partition_2d(
+        rank::Int, Px::Int, Py::Int, Nx::Int, Ny::Int;
+        periodic_x::Bool = true, periodic_y::Bool = true
+    )
+    n_ranks = Px * Py
+    rx = rank % Px
+    ry = rank ÷ Px
+
+    cx = max(1, Nx ÷ Px)
+    cy = max(1, Ny ÷ Py)
+
+    ix_start = rx * cx + 1
+    ix_end = (rx == Px - 1) ? Nx : (rx + 1) * cx
+    iy_start = ry * cy + 1
+    iy_end = (ry == Py - 1) ? Ny : (ry + 1) * cy
+
+    xm = rx == 0 ? (periodic_x ? Px - 1 : -1) : rx - 1
+    xp = rx == Px - 1 ? (periodic_x ? 0 : -1) : rx + 1
+    ym = ry == 0 ? (periodic_y ? Py - 1 : -1) : ry - 1
+    yp = ry == Py - 1 ? (periodic_y ? 0 : -1) : ry + 1
+
+    rank_of(rx_, ry_) = rx_ + Px * ry_
+    neighbors = (
+        xm < 0 ? -1 : rank_of(xm, ry),
+        xp < 0 ? -1 : rank_of(xp, ry),
+        ym < 0 ? -1 : rank_of(rx, ym),
+        yp < 0 ? -1 : rank_of(rx, yp),
+    )
+    return DomainPartition2D(
+        rank, n_ranks, Px, Py,
+        ix_start:ix_end, iy_start:iy_end,
+        neighbors
+    )
+end
 
 """
     DomainPartition3D
@@ -129,11 +186,13 @@ end
     create_ghost_exchange(pool; nbr=(-1, -1, -1, -1, -1, -1))
 
 Allocate the ghost-element buffers for `pool` (1D3V, 2D3V or 3D3V).  `nbr` follows the
-`(x-, x+, y-, y+, z-, z+)` ordering; `-1` marks a face that is not exchanged.
+`(x-, x+, y-, y+, z-, z+)` ordering (or `(x-, x+, y-, y+)` for 2D3V); `-1` marks a face
+that is not exchanged.
 """
 function create_ghost_exchange(
-        pool; nbr::NTuple{6, Int} = (-1, -1, -1, -1, -1, -1)
+        pool; nbr::Union{NTuple{4, Int}, NTuple{6, Int}} = (-1, -1, -1, -1, -1, -1)
     )
+    nbr6 = nbr isa NTuple{4, Int} ? (nbr[1], nbr[2], nbr[3], nbr[4], -1, -1) : nbr
     f = pool.f
     dim = ndims(f) - 4
     1 <= dim <= 3 || throw(ArgumentError("unsupported pool rank $(ndims(f))"))
@@ -148,10 +207,24 @@ function create_ghost_exchange(
         neigh_h = Array(pool.neighbors)
         changed = false
         for i in 1:6
-            nbr[i] >= 0 || continue
+            nbr6[i] >= 0 || continue
             dir = isodd(i) ? i + 1 : i - 1
             for (k, b) in enumerate(blocks[i])
                 neigh_h[dir, b] = -Int32(k)
+                changed = true
+            end
+        end
+        changed && copyto!(pool.neighbors, neigh_h)
+    elseif dim == 2
+        # In 2D3V, kernels read `f_bc_*[..., b]` whenever `neighbors[dir, b] == 0`.
+        # Clear any local periodic wrap on active MPI faces so the received ghost trace is used.
+        neigh_h = Array(pool.neighbors)
+        changed = false
+        for i in 1:4
+            nbr6[i] >= 0 || continue
+            dir = isodd(i) ? i + 1 : i - 1
+            for b in blocks[i]
+                neigh_h[dir, b] = Int32(0)
                 changed = true
             end
         end
@@ -163,7 +236,7 @@ function create_ghost_exchange(
     mk(nf) = zeros(eltype(f), face_dims..., nf)
     send = [mk(length(blocks[i])) for i in 1:(2 * dim)]
     recv = [mk(length(blocks[i])) for i in 1:(2 * dim)]
-    return GhostExchange(dim, nbr, send, recv, blocks)
+    return GhostExchange(dim, nbr6, send, recv, blocks)
 end
 
 @inline function _pack_face_1d!(

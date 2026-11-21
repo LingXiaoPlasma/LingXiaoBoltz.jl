@@ -55,6 +55,8 @@ EllipsoidalObstacle
 ### Distributed execution
 
 ```@docs
+DomainPartition2D
+create_domain_partition_2d
 DomainPartition3D
 create_domain_partition_3d
 GhostExchange

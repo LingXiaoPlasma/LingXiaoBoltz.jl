@@ -138,14 +138,14 @@ All three shapes support `field_bc ∈ (:conducting, :superconducting, :dielectr
 | Feature | Status | Verified |
 | :--- | :--- | :--- |
 | `MPI.jl` weak dependency | Loaded only when the user does `using MPI`; serial path is otherwise a no-op and bitwise unchanged | `test_mpi_ghost.jl`, `CI.yml` |
-| `DomainPartition3D` + `GhostExchange` | Supported; exchanges the neighbour's **interior trace** into the ghost planes | `test_mpi_ghost.jl` |
+| `DomainPartition2D` / `DomainPartition3D` + `GhostExchange` | Supported in 2D3V and 3D3V; exchanges the neighbour's **interior trace** into the ghost planes | `test_mpi_ghost.jl` |
 | Ranks exercised | 1, 2 and 4 | `mpi.yml` |
 | `halo_begin` / `halo_wait` token API | Implemented; a skipped wait does not compile | `test_mpi_ghost.jl` |
 | Deferred wait as a *performance* feature | **No.** Measured gain −6.5 % … +0.4 %; the exchange costs 2.4× the overlap window | `performance.md` §5.2, `benchmark/mpi_scaling.jl` |
-| Host-staged pack/unpack | Threaded contiguous velocity-fiber kernels (`Polyester.@batch`, `0 B` allocs, skips non-MPI faces) | `test_mpi_ghost.jl`, `benchmark/mpi_pack_split.jl` (**local-only**) |
+| Host-staged pack/unpack | Threaded contiguous velocity-fiber kernels (`Polyester.@batch`, `0 B` allocs, skips non-MPI faces, supports decoupled `(Px, Pv)`) | `test_mpi_ghost.jl`, `benchmark/mpi_pack_split.jl` (**local-only**) |
 | CUDA-aware MPI | **Not implemented** | n/a — blocked with the CUDA backend (§2) |
 | Uneven splits (`Nx % Px != 0`) | **Not supported** by the compressed face buffers | n/a — unsupported limitation |
-| Parallel VTK output (`.pvtr`) | Supported via `write_pvtr_fields` / `write_vtk_fields(path, sim)` on partitioned 3D runs | `test_mpi_ghost.jl` |
+| Parallel VTK output (`.pvtr`) | Supported via `write_pvtr_fields` / `write_vtk_fields(path, sim)` on partitioned 2D and 3D runs | `test_mpi_ghost.jl` |
 
 See [Distributed MPI](distributed_mpi.md).
 
@@ -196,4 +196,4 @@ This section consolidates the architectural, physical, numerical, and backend bo
 ### 6.4 Compute backends, MPI & I/O
 
 - **GPU execution caveats:** `CUDA.jl` support is verified locally (no GPU runner in CI), and `CUDA.jl` 6 pins `KernelAbstractions` to `0.9.x`. On device arrays, the IMEX implicit velocity stage is restricted to `P ≤ 4` and Jacobi block sweeps (accurate for `c_dt · Ω ≲ 0.3`, vs. Gauss–Seidel-preconditioned GMRES on the host), `NeutralBGK` and `Collisions` Coulomb operators stage distributions to the host per evaluation, and `:quasineutral` and `IonosphereCoupler` are host-only. AMDGPU, Metal, and oneAPI have no vendor extensions or CI coverage.
-- **Distributed MPI (`DomainPartition3D` + `GhostExchange`):** Supported in 3D3V only; requires even element divisibility along every partitioned axis (`Nx % Px == 0`, `Ny % Py == 0`, `Nz % Pz == 0`); packs and unpacks face traces on the host via threaded contiguous velocity-fiber kernels (`0 B` allocation); does not support CUDA-aware MPI; writes parallel `.pvtr` collection files plus per-rank `.vtr` pieces via `write_vtk_fields` / `write_pvtr_fields` (see [Distributed MPI](distributed_mpi.md)).
+- **Distributed MPI (`DomainPartition2D` / `DomainPartition3D` + `GhostExchange`):** Supported in 2D3V and 3D3V; requires even element divisibility along every partitioned axis (`Nx % Px == 0`, `Ny % Py == 0`, `Nz % Pz == 0`) and identical face velocity-block layouts across neighboring ranks (dynamic `adapt_sparse = true` with MPI is rejected with `ArgumentError`); packs and unpacks face traces on the host via threaded contiguous velocity-fiber kernels (`0 B` allocation, supporting decoupled `(Px, Pv)`); does not support CUDA-aware MPI; writes parallel `.pvtr` collection files plus per-rank `.vtr` pieces via `write_vtk_fields` / `write_pvtr_fields` (see [Distributed MPI](distributed_mpi.md)).

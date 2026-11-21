@@ -38,6 +38,7 @@ using ..MultiSpecies: IonSpecies, MultiSpeciesState, MultiSpeciesWorkspace,
     step_multispecies_1d!, step_multispecies_2d!, step_multispecies_3d!
 using ..Workspace: StepWorkspace, create_step_workspace, validate_electron_model
 using ..ElectronClosure: initialize_electron_pressure!
+using ..DistributedDomain: DomainPartition2D, DomainPartition3D
 import ..IO: save_checkpoint, load_checkpoint, write_vtk_fields, write_vtk_vdf, write_pvtr_fields
 
 export Simulation, SimulationConfig, step!, run_simulation!, adapt_sparse_blocks!, species_state, compute_faraday_nsub,
@@ -395,6 +396,19 @@ function Simulation(
             ArgumentError("ionosphere coupling requires stepper = :ssprk3 or :lowstorage_rk2 (got :$stepper)")
         )
     end
+    if partition !== nothing
+        if actual_dim == 3
+            partition isa DomainPartition3D || throw(
+                ArgumentError("dim = 3 partition must be a DomainPartition3D (got $(typeof(partition)))")
+            )
+        elseif actual_dim == 2
+            partition isa DomainPartition2D || throw(
+                ArgumentError("dim = 2 partition must be a DomainPartition2D (got $(typeof(partition)))")
+            )
+        else
+            throw(ArgumentError("distributed partition is supported only in dim = 2 or 3 (got dim = $actual_dim)"))
+        end
+    end
     stepper === :vlasov_rk3 && actual_dim != 1 &&
         throw(ArgumentError("stepper = :vlasov_rk3 is currently supported only in dim = 1 (got dim = $actual_dim)"))
     if stepper === :imex_ark2
@@ -544,7 +558,19 @@ function Simulation(
         Bx !== nothing && fill!(fields.Bx, FTF(Bx))
     elseif actual_dim == 2
         actual_Ny = Ny === nothing ? Nx : Ny
+        global_dims_2d = (Int(Nx), Int(actual_Ny), 1)
         actual_yb = y_bounds === nothing ? x_bounds : y_bounds
+        actual_xb = x_bounds
+        if partition !== nothing
+            dx_g = (x_bounds[2] - x_bounds[1]) / Nx
+            dy_g = (actual_yb[2] - actual_yb[1]) / actual_Ny
+            x0 = x_bounds[1] + (first(partition.ix_range) - 1) * dx_g
+            y0 = actual_yb[1] + (first(partition.iy_range) - 1) * dy_g
+            Nx = length(partition.ix_range)
+            actual_Ny = length(partition.iy_range)
+            actual_xb = (x0, x0 + Nx * dx_g)
+            actual_yb = (y0, y0 + actual_Ny * dy_g)
+        end
         if sparse
             nvx, nvy, nvz = Nv isa Integer ? (Int(Nv), Int(Nv), Int(Nv)) : (Int(Nv[1]), Int(Nv[2]), Int(Nv[3]))
             total_dense = Nx * actual_Ny * nvx * nvy * nvz
@@ -556,7 +582,7 @@ function Simulation(
                 Nx = Nx,
                 Ny = actual_Ny,
                 Nv = Nv,
-                x_bounds = x_bounds,
+                x_bounds = actual_xb,
                 y_bounds = actual_yb,
                 v_bounds = v_bounds,
                 max_blocks = m_blocks,
@@ -580,7 +606,7 @@ function Simulation(
                 Nx = Nx,
                 Ny = actual_Ny,
                 Nv = Nv,
-                x_bounds = x_bounds,
+                x_bounds = actual_xb,
                 y_bounds = actual_yb,
                 v_bounds = v_bounds,
                 FT = FT,
@@ -736,7 +762,7 @@ function Simulation(
         f_prune = f_prune_f,
         Nv = nv_tuple,
         partition = partition,
-        global_dims = actual_dim == 3 ? global_dims_3d : nothing,
+        global_dims = actual_dim == 3 ? global_dims_3d : (actual_dim == 2 ? global_dims_2d : nothing),
     )
     meta = Dict{String, Any}(
         "Te" => Float64(Te), "gamma_e" => Float64(gamma_e),
@@ -770,7 +796,7 @@ function Simulation(
         "last_n_spawned" => 0,
         "last_n_pruned" => 0,
         "partition" => partition,
-        "global_dims" => actual_dim == 3 ? global_dims_3d : nothing
+        "global_dims" => actual_dim == 3 ? global_dims_3d : (actual_dim == 2 ? global_dims_2d : nothing)
     )
 
     work = create_step_workspace(backend, fields, pool)
@@ -1943,7 +1969,7 @@ end
 
 function write_vtk_fields(filepath::AbstractString, sim::Simulation)
     part = sim.config.partition
-    if part !== nothing && sim.grid isa PhaseGrid3D3V
+    if part !== nothing && (sim.grid isa PhaseGrid3D3V || sim.grid isa PhaseGrid2D3V)
         return write_pvtr_fields(filepath, part, sim.grid, sim.basis, sim.fields; global_dims = sim.config.global_dims)
     end
     return write_vtk_fields(filepath, sim.grid, sim.basis, sim.fields)

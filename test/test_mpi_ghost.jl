@@ -436,3 +436,98 @@ end
         @test occursin("Extent=\"4 8 0 4 0 4\"", xml)
     end
 end
+
+@testset "2D MPI: DomainPartition2D, ghost exchange, decoupled (Px, Pv), and .pvtr" begin
+    # 1. Partition geometry & 4-face neighbor table
+    p0 = create_domain_partition_2d(0, 2, 2, 4, 4)
+    p3 = create_domain_partition_2d(3, 2, 2, 4, 4)
+    @test p0.ix_range == 1:2 && p0.iy_range == 1:2
+    @test p3.ix_range == 3:4 && p3.iy_range == 3:4
+    @test p0.neighbors == (1, 1, 2, 2)
+    @test p3.neighbors == (2, 2, 1, 1)
+
+    q = create_domain_partition_2d(1, 2, 2, 4, 4; periodic_x = true, periodic_y = false)
+    @test q.neighbors == (0, 0, -1, 3)
+
+    # 2. ArgumentError validation for partition / dim mismatch
+    p3d = create_domain_partition_3d(0, 2, 1, 1, 4, 2, 2)
+    @test_throws ArgumentError Simulation(CPU(); dim = 2, Nx = 4, Ny = 2, Nv = 2, partition = p3d)
+    @test_throws ArgumentError Simulation(CPU(); dim = 3, Nx = 4, Ny = 2, Nz = 2, Nv = 2, partition = p0)
+    @test_throws ArgumentError Simulation(CPU(); dim = 1, Nx = 4, Nv = 2, partition = p0)
+
+    # 3. 2D3V ghost pack/unpack with decoupled (Px = 4, Pv = 2), 0-B host alloc, and cleared local periodic wrap
+    _, poola, _, _ = create_dense_grid_2d3v(
+        CPU(); Nx = 2, Ny = 2, Nv = 2, P = 4, Pv = 2,
+        x_bounds = (0.0, 2.0), y_bounds = (0.0, 2.0)
+    )
+    _, poolb, _, _ = create_dense_grid_2d3v(
+        CPU(); Nx = 2, Ny = 2, Nv = 2, P = 4, Pv = 2,
+        x_bounds = (0.0, 2.0), y_bounds = (0.0, 2.0)
+    )
+    for b in 1:size(poola.f, 6), ay in 1:4, ax in 1:4, δ in 1:2, γ in 1:2, β in 1:2
+        poola.f[β, γ, δ, ax, ay, b] = β + 10γ + 100δ + 1000ax + 10000ay + 0.01 * b
+    end
+    exa = create_ghost_exchange(poola; nbr = (0, 1, 0, 1))
+    exb = create_ghost_exchange(poolb; nbr = (0, 1, 0, 1))
+    @test exa.dim == 2
+    @test size(exa.send[1]) == (2, 2, 2, 4, length(exa.blocks[1]))
+    # Local periodic wrap must be cleared on active MPI faces so kernels read f_bc_*
+    @test all(poolb.neighbors[2, b] == 0 for b in exb.blocks[1])
+    @test all(poola.neighbors[1, b] == 0 for b in exa.blocks[2])
+    @test all(poolb.neighbors[4, b] == 0 for b in exb.blocks[3])
+    @test all(poola.neighbors[3, b] == 0 for b in exa.blocks[4])
+
+    pack_ghost_elements!(exa, poola)
+    copyto!(exb.recv[1], exa.send[2])
+    copyto!(exb.recv[3], exa.send[4])
+    unpack_ghost_elements!(poolb, exb)
+
+    @test (@allocated pack_ghost_elements!(exa, poola)) == 0
+    @test (@allocated unpack_ghost_elements!(poolb, exb)) == 0
+
+    for (k, b) in enumerate(exb.blocks[1]), ay in 1:4, δ in 1:2, γ in 1:2, β in 1:2
+        @test poolb.f_bc_x_left[β, γ, δ, ay, b] == poola.f[β, γ, δ, 4, ay, exa.blocks[2][k]]
+    end
+    for (k, b) in enumerate(exb.blocks[3]), ax in 1:4, δ in 1:2, γ in 1:2, β in 1:2
+        @test poolb.f_bc_y_left[β, γ, δ, ax, b] == poola.f[β, γ, δ, ax, 4, exa.blocks[4][k]]
+    end
+
+    # 4. 2D3V partitioned Simulation + step! + .pvtr export
+    mktempdir() do tmpdir
+        Nx_g, Ny_g = 4, 2
+        Px, Py = 2, 1
+        outbase = joinpath(tmpdir, "dist_fields_2d")
+        pvtr_file = ""
+        piece_files = String[]
+        for r in 0:(Px * Py - 1)
+            part = create_domain_partition_2d(r, Px, Py, Nx_g, Ny_g)
+            sim = Simulation(
+                CPU(); dim = 2, Nx = Nx_g, Ny = Ny_g, Nv = (2, 2, 2),
+                x_bounds = (0.0, 4.0), y_bounds = (0.0, 2.0),
+                v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0)),
+                P = 3, partition = part
+            )
+            @test size(sim.fields.n, 3) == 2 && size(sim.fields.n, 4) == 2
+            @test sim.grid.xmin ≈ 2.0 * r
+            sim.pool.f .= 0.1 * (r + 1)
+            step!(sim; dt = 1.0e-4, apply_limiter = false)
+            @test all(isfinite, sim.pool.f)
+            fill!(sim.fields.n, 1.0 + r)
+            saved = write_vtk_fields(outbase, sim)
+            if r == 0
+                @test any(endswith(".pvtr"), saved)
+                pvtr_file = first(filter(endswith(".pvtr"), saved))
+            end
+            append!(piece_files, filter(endswith(".vtr"), saved))
+        end
+        @test isfile(pvtr_file)
+        @test length(piece_files) == 2
+        @test all(isfile, piece_files)
+        xml = read(pvtr_file, String)
+        @test occursin("PRectilinearGrid", xml)
+        # P = 3 => s = 2; global 4x2 elements => WholeExtent 0..8, 0..4, 0..0
+        @test occursin("WholeExtent=\"0 8 0 4 0 0\"", xml)
+        @test occursin("Extent=\"0 4 0 4 0 0\"", xml)
+        @test occursin("Extent=\"4 8 0 4 0 0\"", xml)
+    end
+end
