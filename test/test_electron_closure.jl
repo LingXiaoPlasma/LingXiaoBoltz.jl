@@ -374,3 +374,95 @@ end
     @test sim3.work.J_prev !== nothing
     @test all(isfinite, sim3.fields.Ex)
 end
+
+@testset "Dynamic :pe electron pressure evolution" begin
+    # 1. Exact Ohmic heating rate: ∂Pe/∂t = (γ_e - 1) η |J|² for uniform u_e = 0, J_z = ∂By/∂x
+    sim1 = Simulation(
+        CPU(); dim = 1, Nx = 8, Nv = (2, 2, 2), x_bounds = (0.0, 2π),
+        Te = 0.5, gamma_e = 5 / 3, electron_model = :pe
+    )
+    fields, basis, grid = sim1.fields, sim1.basis, sim1.grid
+    fields.n .= 1.0
+    fields.ux .= 0.0; fields.uy .= 0.0; fields.uz .= 0.0
+    fields.Pe .= 0.5
+    for ix in 1:8, α in 1:4
+        x = grid.xmin + grid.dx * (ix - 1 + 0.5 * (basis.ξ[α] + 1.0))
+        fields.By[α, ix] = sin(x)
+        fields.Bz[α, ix] = 0.0
+    end
+    # J_z = cos(x), u_ex = 0 => div(u_e) = 0, u_e·∇Pe = 0 => exact ΔPe = (γ_e - 1) η cos²(x) dt
+    eta = 0.1
+    dt_ohmic = 0.05
+    advance_electron_pressure_pe!(fields, basis, grid, dt_ohmic; gamma_e = 5 / 3, eta = eta, n_sub = 2, work = sim1.work)
+    max_err = 0.0
+    for ix in 1:8, α in 1:4
+        x = grid.xmin + grid.dx * (ix - 1 + 0.5 * (basis.ξ[α] + 1.0))
+        expected = 0.5 + (5 / 3 - 1.0) * eta * cos(x)^2 * dt_ohmic
+        max_err = max(max_err, abs(fields.Pe[α, ix] - expected))
+    end
+    @test max_err < 1.0e-4
+
+    # 2. Pure advection with uniform u_ex = 1.0: Pe(x, T) = 1 + 0.2 cos(x - T)
+    fields.By .= 0.0; fields.Bz .= 0.0
+    fields.ux .= 1.0
+    for ix in 1:8, α in 1:4
+        x = grid.xmin + grid.dx * (ix - 1 + 0.5 * (basis.ξ[α] + 1.0))
+        fields.Pe[α, ix] = 1.0 + 0.2 * cos(x)
+    end
+    T_adv = 0.2
+    advance_electron_pressure_pe!(fields, basis, grid, T_adv; gamma_e = 5 / 3, eta = 0.0, n_sub = 20, work = sim1.work)
+    adv_err = 0.0
+    for ix in 1:8, α in 1:4
+        x = grid.xmin + grid.dx * (ix - 1 + 0.5 * (basis.ξ[α] + 1.0))
+        adv_err = max(adv_err, abs(fields.Pe[α, ix] - (1.0 + 0.2 * cos(x - T_adv))))
+    end
+    @test adv_err < 5.0e-4
+
+    # 3. Compressive heating: u_ex = 0.2 sin(x) => div(u_e) = 0.2 cos(x), Pe starts uniform = 1.0
+    fields.Pe .= 1.0
+    for ix in 1:8, α in 1:4
+        x = grid.xmin + grid.dx * (ix - 1 + 0.5 * (basis.ξ[α] + 1.0))
+        fields.ux[α, ix] = 0.2 * sin(x)
+    end
+    dt_c = 0.01
+    advance_electron_pressure_pe!(fields, basis, grid, dt_c; gamma_e = 5 / 3, eta = 0.0, n_sub = 4, work = sim1.work)
+    # At x ≈ π (cos(x) < 0, compression), Pe > 1; at x ≈ 0 (cos(x) > 0, expansion), Pe < 1
+    @test maximum(fields.Pe) > 1.002
+    @test minimum(fields.Pe) < 0.998
+    @test (@allocated advance_electron_pressure_pe!(fields, basis, grid, dt_c; gamma_e = 5 / 3, eta = 0.0, n_sub = 2, work = sim1.work)) == 0
+
+    # 4. End-to-end 1D/2D/3D Simulation / step! with dynamic :pe and Ohmic heating
+    for dim in (1, 2, 3)
+        kw = dim == 1 ? (; Nx = 6, x_bounds = (0.0, 2π)) :
+            dim == 2 ? (; Nx = 4, Ny = 4, x_bounds = (0.0, 2π), y_bounds = (0.0, 2π)) :
+            (; Nx = 3, Ny = 3, Nz = 3, x_bounds = (0.0, 2π), y_bounds = (0.0, 2π), z_bounds = (0.0, 2π))
+        sim = Simulation(
+            CPU(); dim = dim, Nv = (2, 2, 2), Te = 0.5, gamma_e = 5 / 3,
+            electron_model = :pe, kw...
+        )
+        sim.pool.f .= 0.1
+        sim.fields.Pe .= 0.5
+        if dim == 1
+            for ix in 1:6, α in 1:4
+                x = sim.grid.xmin + sim.grid.dx * (ix - 1 + 0.5 * (sim.basis.ξ[α] + 1.0))
+                sim.fields.By[α, ix] = 0.5 * sin(x)
+            end
+        elseif dim == 2
+            for iy in 1:4, ix in 1:4, ay in 1:4, ax in 1:4
+                x = sim.grid.xmin + sim.grid.dx * (ix - 1 + 0.5 * (sim.basis.ξ[ax] + 1.0))
+                sim.fields.Bz[ax, ay, ix, iy] = 0.5 * sin(x)
+            end
+        else
+            for iz in 1:3, iy in 1:3, ix in 1:3, az in 1:4, ay in 1:4, ax in 1:4
+                x = sim.grid.xmin + sim.grid.dx * (ix - 1 + 0.5 * (sim.basis.ξ[ax] + 1.0))
+                sim.fields.Bz[ax, ay, az, ix, iy, iz] = 0.5 * sin(x)
+            end
+        end
+        pe_sum0 = sum(sim.fields.Pe)
+        step!(sim; dt = 1.0e-3, eta = 0.1, apply_limiter = false)
+        @test all(isfinite, sim.fields.Pe)
+        @test minimum(sim.fields.Pe) >= 0.0
+        # Ohmic heating increases total electron pressure
+        @test sum(sim.fields.Pe) > pe_sum0
+    end
+end

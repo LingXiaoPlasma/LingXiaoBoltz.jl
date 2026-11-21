@@ -105,7 +105,7 @@ Consequence: `docs/src/performance.md` publishes CPU numbers from CI and marks d
 | :--- | :--- | :--- | :--- |
 | `:isothermal` (default) | Scalar $P_e = n T_e$ | — | `test_electron_closure.jl`, `test_physics.jl` |
 | `:adiabatic` | Scalar polytropic $P_e = T_e n^{\gamma_e}$ with sound speed $c_s = \sqrt{\gamma_e T_e}$ | `Te`, `gamma_e >= 1` | `test_electron_closure.jl`, `test_physics.jl` (`iaw` adiabatic) |
-| `:pe` | Differentiate the `Pe` array carried on the fields | `Te` | `test_electron_closure.jl` |
+| `:pe` | Dynamic scalar pressure $\partial_t P_e + \mathbf u_e\cdot\nabla P_e + \gamma_e P_e(\nabla\cdot\mathbf u_e) = (\gamma_e-1)\eta J^2$ | `Te`, `gamma_e >= 1` | `test_electron_closure.jl` |
 | `:cgl` | Double-adiabatic tensor $\mathbf P_e$ with $P_{e\parallel}, P_{e\perp}$ | — | `test_electron_closure.jl` (mirror force 0.084 % at N = 32) |
 | `:inertial` | Generalized Ohm's law plus $(m_e/n)\,\partial_t\mathbf J$ (1D Helmholtz / stage difference) | `electron_mass > 0`, else `ArgumentError` | `test_electron_closure.jl`, `test_physics.jl` (`whistler` inertial) |
 

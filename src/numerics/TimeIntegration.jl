@@ -14,7 +14,7 @@ using ..Obstacles
 using ..IonosphereCoupling: IonosphereCoupler, update_ionosphere!,
     apply_ionosphere_fields_3d!, apply_ionosphere_particles_3d!
 using ..Workspace: StepWorkspace, validate_electron_model
-using ..ElectronClosure: advance_electron_pressure_cgl!
+using ..ElectronClosure: advance_electron_pressure_cgl!, advance_electron_pressure_pe!
 using ..NeutralBGK: BGKCollisionOperator, bgk_etd2rk_stage1!, bgk_etd2rk_stage2!
 using ..PoissonSolvers: QuasineutralSolver2D, QuasineutralSolver3D,
     solve_quasineutral_2d!, solve_quasineutral_3d!
@@ -1253,6 +1253,11 @@ _hs_cgl!(h::_HS23, dt) = advance_electron_pressure_cgl!(
     h.fields, h.basis, h.grid, dt; n_sub = h.o.n_sub, periodic = h.o.periodic,
     B0x = h.o.B0x, B0y = h.o.B0y, B0z = h.o.B0z, work = h.o.work
 )
+_hs_pe!(h::_HybridStep, dt) = advance_electron_pressure_pe!(
+    h.fields, h.basis, h.grid, dt;
+    gamma_e = _gamma_e(h.o), eta = h.o.eta, n_sub = h.o.n_sub,
+    n_floor = h.o.n_floor, periodic = h.o.periodic, work = h.o.work
+)
 
 # --- Vlasov stage update and limiter ------------------------------------------
 
@@ -1456,14 +1461,18 @@ function _hs_vlasov_bgk_flow!(hs, moments!, dt::Real, op::BGKCollisionOperator; 
     return nothing
 end
 
-# Φ_P(τ): moments of the current f (the electron velocity uses n and u_i), then the CGL
-# invariant advance.  Without the moment update, the half step at the start of a step
-# would use the moments left over from the previous step's last field half step.
+# Φ_P(τ): moments of the current f (the electron velocity uses n and u_i), then the
+# dynamic electron pressure advance (:cgl double-adiabatic invariants or :pe scalar
+# pressure with advection, compression, and Ohmic heating).
 function _hs_pressure_half_step!(hs, moments!, τ)
     h1 = first(hs)
     foreach(_hs_boundaries!, hs)
     @optional_timeit h1.o.timer "Moment Reductions" moments!(hs)
-    @optional_timeit h1.o.timer "CGL Pressure" _hs_cgl!(h1, τ)
+    if h1.o.electron_model === :cgl
+        @optional_timeit h1.o.timer "CGL Pressure" _hs_cgl!(h1, τ)
+    elseif h1.o.electron_model === :pe
+        @optional_timeit h1.o.timer "Electron Pressure" _hs_pe!(h1, τ)
+    end
     return nothing
 end
 
@@ -1511,13 +1520,12 @@ function _strang_hybrid_step!(scheme::Val, hs, moments!, dt::Real)
     n_half = max(1, cld(h1.o.n_sub, 2))
     τ = dt / 2
 
-    # The CGL electron pressures are a third sub-flow Φ_P (advect the double-adiabatic
-    # invariants with u_e, ion moments and B frozen).  Composing it symmetrically,
-    # Φ_P(dt/2) Φ_B(dt/2) Φ_A(dt) Φ_B(dt/2) Φ_P(dt/2), keeps the step second order; the
-    # earlier single Φ_P(dt) at the end of the step was first order in the pressures.
-    cgl = h1.o.electron_model === :cgl
-    cgl && _hs_pressure_half_step!(hs, moments!, τ)
-    _hs_field_half_step!(hs, moments!, τ, n_half; reuse_moments = cgl)
+    # Dynamic electron pressure (:cgl or :pe) is a third sub-flow Φ_P. Composing it
+    # symmetrically, Φ_P(dt/2) Φ_B(dt/2) Φ_A(dt) Φ_B(dt/2) Φ_P(dt/2), keeps the step
+    # second order in time.
+    dyn_pe = h1.o.electron_model === :cgl || h1.o.electron_model === :pe
+    dyn_pe && _hs_pressure_half_step!(hs, moments!, τ)
+    _hs_field_half_step!(hs, moments!, τ, n_half; reuse_moments = dyn_pe)
     if bgk === nothing || bgk.nu == 0.0
         if scheme isa Union{Val{:ssprk3}, Val{:lowstorage_rk2}}
             _hs_vlasov_flow!(scheme, hs, moments!, eltype(h1.pool.f)(dt); reuse_first_moments = true)
@@ -1528,7 +1536,7 @@ function _strang_hybrid_step!(scheme::Val, hs, moments!, dt::Real)
         _hs_vlasov_bgk_flow!(hs, moments!, dt, bgk; reuse_first_moments = true)
     end
     _hs_field_half_step!(hs, moments!, τ, n_half)
-    cgl && _hs_pressure_half_step!(hs, moments!, τ)
+    dyn_pe && _hs_pressure_half_step!(hs, moments!, τ)
     KernelAbstractions.synchronize(get_backend(h1.pool.f))
     return nothing
 end

@@ -89,7 +89,7 @@ export solve_fields_subcycled!, compute_ohm_electric_field!, cgl_pressure_diverg
 include("fields/ElectronClosure.jl")
 using .ElectronClosure
 export initialize_electron_pressure!, refresh_adiabatic_pressure!,
-    advance_electron_pressure_cgl!, cgl_pressure_available
+    advance_electron_pressure_cgl!, advance_electron_pressure_pe!, cgl_pressure_available
 
 include("fields/PoissonSolvers.jl")
 using .PoissonSolvers
