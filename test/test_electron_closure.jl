@@ -533,3 +533,65 @@ end
         @test sum(sim.fields.Pe) > pe_sum0
     end
 end
+
+@testset "CGL Firehose / Mirror Isotropization" begin
+    # 1. Exact firehose clamping (P_par - P_perp = B^2) & energy conservation
+    sim = Simulation(
+        CPU(); dim = 2, Nx = 4, Ny = 4, Nv = (2, 2, 2),
+        x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0),
+        Te = 0.5, electron_model = :cgl, cgl_isotropization_rate = Inf
+    )
+    f = sim.fields
+    f.Bx .= 1.0; f.By .= 0.0; f.Bz .= 0.0 # B^2 = 1.0
+    f.Pe_par .= 4.0; f.Pe_perp .= 1.0     # P_par - P_perp = 3 > B^2 = 1 (firehose unstable)
+    U0 = 0.5 .* f.Pe_par .+ f.Pe_perp
+    isotropize_cgl_pressure!(f, 0.01; rate = Inf, mode = :marginal)
+    U1 = 0.5 .* f.Pe_par .+ f.Pe_perp
+    @test maximum(abs, U1 .- U0) < 1.0e-14
+    @test maximum(abs, (f.Pe_par .- f.Pe_perp) .- 1.0) < 1.0e-14
+    @test minimum(f.Pe_par) >= 0.0 && minimum(f.Pe_perp) >= 0.0
+
+    # 2. Exact mirror clamping (2 P_perp (P_perp - P_par) = B^2 P_par) & energy conservation
+    f.Pe_par .= 0.2; f.Pe_perp .= 2.5     # 2*2.5*(2.3) = 11.5 > 0.2 (mirror unstable)
+    U0 = 0.5 .* f.Pe_par .+ f.Pe_perp
+    isotropize_cgl_pressure!(f, 0.01; rate = Inf, mode = :marginal)
+    U1 = 0.5 .* f.Pe_par .+ f.Pe_perp
+    @test maximum(abs, U1 .- U0) < 1.0e-14
+    mirror_res = @. 2.0 * f.Pe_perp * (f.Pe_perp - f.Pe_par) - 1.0 * f.Pe_par
+    @test maximum(abs, mirror_res) < 1.0e-13
+
+    # 3. Stable anisotropic state is untouched in :marginal mode
+    f.Pe_par .= 1.2; f.Pe_perp .= 1.0     # P_par - P_perp = 0.2 < B^2 = 1.0
+    isotropize_cgl_pressure!(f, 0.01; rate = Inf, mode = :marginal)
+    @test all(f.Pe_par .== 1.2) && all(f.Pe_perp .== 1.0)
+
+    # 4. Finite-rate :isotropic relaxation matches e^(-nu dt) and allocates 0 B
+    f.Pe_par .= 1.8; f.Pe_perp .= 0.9     # P_iso = 1.2
+    U0 = 0.5 .* f.Pe_par .+ f.Pe_perp
+    isotropize_cgl_pressure!(f, 0.1; rate = 5.0, mode = :isotropic)
+    @test maximum(abs, (0.5 .* f.Pe_par .+ f.Pe_perp) .- U0) < 1.0e-14
+    @test maximum(abs, f.Pe_par .- (1.2 + 0.6 * exp(-0.5))) < 1.0e-14
+    @test maximum(abs, f.Pe_perp .- (1.2 - 0.3 * exp(-0.5))) < 1.0e-14
+    _alloc_iso = (fld) -> @allocated isotropize_cgl_pressure!(fld, 0.01; rate = 5.0, mode = :marginal)
+    _alloc_iso(f)
+    @test _alloc_iso(f) == 0
+
+    # 5. End-to-end 1D/2D/3D Simulation / step! with cgl_isotropization_rate = Inf
+    for dim in (1, 2, 3)
+        kw = dim == 1 ? (; Nx = 4, x_bounds = (0.0, 1.0), Bx = 1.0) :
+            dim == 2 ? (; Nx = 3, Ny = 3, x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), Bx = 1.0) :
+            (; Nx = 2, Ny = 2, Nz = 2, x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), z_bounds = (0.0, 1.0), Bx = 1.0)
+        sim_c = Simulation(
+            CPU(); dim = dim, Nv = (2, 2, 2), Te = 0.5,
+            electron_model = :cgl, cgl_isotropization_rate = Inf, kw...
+        )
+        sim_c.pool.f .= 0.1
+        sim_c.fields.Pe_par .= 3.0
+        sim_c.fields.Pe_perp .= 0.5
+        step!(sim_c; dt = 1.0e-4)
+        @test all(isfinite, sim_c.fields.Pe_par) && all(isfinite, sim_c.fields.Pe_perp)
+        @test minimum(sim_c.fields.Pe_par) >= 0.0 && minimum(sim_c.fields.Pe_perp) >= 0.0
+        # After clamping, firehose excess P_par - P_perp <= B^2 (here B^2 >= 1)
+        @test maximum(sim_c.fields.Pe_par .- sim_c.fields.Pe_perp) <= 1.05
+    end
+end

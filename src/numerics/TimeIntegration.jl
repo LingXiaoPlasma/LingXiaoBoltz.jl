@@ -617,6 +617,7 @@ function ssp_rk3_hybrid_step!(
         Te::Real = 0.0,
         electron_model::Symbol = :isothermal,
         gamma_e::Real = 5 / 3,
+        cgl_isotropization_rate::Real = 0.0,
         electron_mass::Real = 0.0,
         nu_en::Real = 0.0,
         un::NTuple{3, Real} = (0.0, 0.0, 0.0),
@@ -636,11 +637,11 @@ function ssp_rk3_hybrid_step!(
     ) where {FTF, FT}
     nu_en_f, un_f = _validate_en_params(nu_en, electron_mass, un)
     if collisions === nothing
-        o = (; n_sub, field_solver, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = nothing, eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, n_floor, use_limiter, limiter_mode, periodic, bc, timer, work)
+        o = (; n_sub, field_solver, Te, electron_model, gamma_e, cgl_isotropization_rate, electron_mass, nu_en = nu_en_f, un = un_f, collisions = nothing, eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, n_floor, use_limiter, limiter_mode, periodic, bc, timer, work)
         return _strang_hybrid_step!(Val(:ssprk3), pool, fields, basis, grid, mgr.n_active, dt, o)
     else
         op = collisions::BGKCollisionOperator
-        o = (; n_sub, field_solver, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = op, eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, n_floor, use_limiter, limiter_mode, periodic, bc, timer, work)
+        o = (; n_sub, field_solver, Te, electron_model, gamma_e, cgl_isotropization_rate, electron_mass, nu_en = nu_en_f, un = un_f, collisions = op, eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, n_floor, use_limiter, limiter_mode, periodic, bc, timer, work)
         return _strang_hybrid_step!(Val(:ssprk3), pool, fields, basis, grid, mgr.n_active, dt, o)
     end
 end
@@ -722,6 +723,7 @@ function ssp_rk2_lowstorage_hybrid_step!(
         Te::Real = 0.0,
         electron_model::Symbol = :isothermal,
         gamma_e::Real = 5 / 3,
+        cgl_isotropization_rate::Real = 0.0,
         electron_mass::Real = 0.0,
         nu_en::Real = 0.0,
         un::NTuple{3, Real} = (0.0, 0.0, 0.0),
@@ -741,11 +743,11 @@ function ssp_rk2_lowstorage_hybrid_step!(
     ) where {FTF, FT}
     nu_en_f, un_f = _validate_en_params(nu_en, electron_mass, un)
     if collisions === nothing
-        o = (; n_sub, field_solver, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = nothing, eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, n_floor, use_limiter, limiter_mode, periodic, bc, timer, work)
+        o = (; n_sub, field_solver, Te, electron_model, gamma_e, cgl_isotropization_rate, electron_mass, nu_en = nu_en_f, un = un_f, collisions = nothing, eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, n_floor, use_limiter, limiter_mode, periodic, bc, timer, work)
         return _strang_hybrid_step!(Val(:lowstorage_rk2), pool, fields, basis, grid, mgr.n_active, dt, o)
     else
         op = collisions::BGKCollisionOperator
-        o = (; n_sub, field_solver, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = op, eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, n_floor, use_limiter, limiter_mode, periodic, bc, timer, work)
+        o = (; n_sub, field_solver, Te, electron_model, gamma_e, cgl_isotropization_rate, electron_mass, nu_en = nu_en_f, un = un_f, collisions = op, eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, n_floor, use_limiter, limiter_mode, periodic, bc, timer, work)
         return _strang_hybrid_step!(Val(:lowstorage_rk2), pool, fields, basis, grid, mgr.n_active, dt, o)
     end
 end
@@ -830,6 +832,7 @@ function _hybrid_step_2d_n!(
         Te::Real = 0.0,
         electron_model::Symbol = :isothermal,
         gamma_e::Real = 5 / 3,
+        cgl_isotropization_rate::Real = 0.0,
         electron_mass::Real = 0.0,
         nu_en::Real = 0.0,
         un::NTuple{3, Real} = (0.0, 0.0, 0.0),
@@ -857,7 +860,7 @@ function _hybrid_step_2d_n!(
     per = periodic isa Bool ? (periodic, periodic) : periodic
     if collisions === nothing
         o = (;
-            n_sub, field_solver, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = nothing,
+            n_sub, field_solver, Te, electron_model, gamma_e, cgl_isotropization_rate, electron_mass, nu_en = nu_en_f, un = un_f, collisions = nothing,
             eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, n_floor, use_limiter, limiter_mode, periodic = per,
             B0x, B0y, B0z, obstacle, bcs, halo_begin, halo_wait, timer, work,
         )
@@ -865,7 +868,7 @@ function _hybrid_step_2d_n!(
     else
         op = collisions::BGKCollisionOperator
         o = (;
-            n_sub, field_solver, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = op,
+            n_sub, field_solver, Te, electron_model, gamma_e, cgl_isotropization_rate, electron_mass, nu_en = nu_en_f, un = un_f, collisions = op,
             eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, n_floor, use_limiter, limiter_mode, periodic = per,
             B0x, B0y, B0z, obstacle, bcs, halo_begin, halo_wait, timer, work,
         )
@@ -929,6 +932,7 @@ function _hybrid_step_3d_n!(
         Te::Real = 0.0,
         electron_model::Symbol = :isothermal,
         gamma_e::Real = 5 / 3,
+        cgl_isotropization_rate::Real = 0.0,
         electron_mass::Real = 0.0,
         nu_en::Real = 0.0,
         un::NTuple{3, Real} = (0.0, 0.0, 0.0),
@@ -970,7 +974,7 @@ function _hybrid_step_3d_n!(
     per = periodic isa Bool ? (periodic, periodic, periodic) : periodic
     if collisions === nothing
         o = (;
-            n_sub, field_solver, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = nothing,
+            n_sub, field_solver, Te, electron_model, gamma_e, cgl_isotropization_rate, electron_mass, nu_en = nu_en_f, un = un_f, collisions = nothing,
             eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, n_floor, use_limiter, limiter_mode, periodic = per,
             B0x, B0y, B0z, obstacle, ionosphere, t = Float64(t), bcs, halo_begin, halo_wait, timer, work,
         )
@@ -978,7 +982,7 @@ function _hybrid_step_3d_n!(
     else
         op = collisions::BGKCollisionOperator
         o = (;
-            n_sub, field_solver, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = op,
+            n_sub, field_solver, Te, electron_model, gamma_e, cgl_isotropization_rate, electron_mass, nu_en = nu_en_f, un = un_f, collisions = op,
             eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, n_floor, use_limiter, limiter_mode, periodic = per,
             B0x, B0y, B0z, obstacle, ionosphere, t = Float64(t), bcs, halo_begin, halo_wait, timer, work,
         )
@@ -1070,6 +1074,7 @@ const _HS23 = Union{_HS2, _HS3}
 # Multi-species runs put the mass-weighted bulk velocity in the motional term of Ohm's law.
 @inline _u_bulk(o) = haskey(o, :u_bulk) ? o.u_bulk : nothing
 @inline _gamma_e(o) = haskey(o, :gamma_e) ? o.gamma_e : (5 / 3)
+@inline _cgl_iso_rate(o) = haskey(o, :cgl_isotropization_rate) ? o.cgl_isotropization_rate : 0.0
 @inline _limiter_mode(o) = haskey(o, :limiter_mode) ? o.limiter_mode : :zhang_shu
 @inline _nu_en(o) = haskey(o, :nu_en) ? o.nu_en : 0.0
 @inline _un(o) = haskey(o, :un) ? o.un : (0.0, 0.0, 0.0)
@@ -1248,10 +1253,15 @@ function _hs_faraday!(h::_HS3, τ, m)
     )
 end
 
-_hs_cgl!(h::_HS1, dt) = advance_electron_pressure_cgl!(h.fields, h.basis, h.grid, dt; n_sub = h.o.n_sub, periodic = h.o.periodic, work = h.o.work)
+_hs_cgl!(h::_HS1, dt) = advance_electron_pressure_cgl!(
+    h.fields, h.basis, h.grid, dt;
+    n_sub = h.o.n_sub, periodic = h.o.periodic,
+    isotropization_rate = _cgl_iso_rate(h.o), work = h.o.work
+)
 _hs_cgl!(h::_HS23, dt) = advance_electron_pressure_cgl!(
     h.fields, h.basis, h.grid, dt; n_sub = h.o.n_sub, periodic = h.o.periodic,
-    B0x = h.o.B0x, B0y = h.o.B0y, B0z = h.o.B0z, work = h.o.work
+    B0x = h.o.B0x, B0y = h.o.B0y, B0z = h.o.B0z,
+    isotropization_rate = _cgl_iso_rate(h.o), work = h.o.work
 )
 _hs_pe!(h::_HybridStep, dt) = advance_electron_pressure_pe!(
     h.fields, h.basis, h.grid, dt;

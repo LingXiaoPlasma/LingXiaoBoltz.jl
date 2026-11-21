@@ -58,6 +58,7 @@ block-sparse adaptation thresholds, and distributed partition metadata.
 Base.@kwdef struct SimulationConfig{Coll, Src, Iono, MS, MSWS, CWS, IMEXWS, SH, Part}
     Te::Float64 = 0.0
     gamma_e::Float64 = 5 / 3
+    cgl_isotropization_rate::Float64 = 0.0
     electron_model::Symbol = :isothermal
     electron_mass::Float64 = 0.0
     nu_en::Float64 = 0.0
@@ -89,6 +90,7 @@ function _config_from_metadata(d::Dict{String, Any})
     return SimulationConfig(;
         Te = Float64(get(d, "Te", 0.0)),
         gamma_e = Float64(get(d, "gamma_e", 5 / 3)),
+        cgl_isotropization_rate = Float64(get(d, "cgl_isotropization_rate", 0.0)),
         electron_model = Symbol(get(d, "electron_model", :isothermal)),
         electron_mass = Float64(get(d, "electron_mass", 0.0)),
         nu_en = Float64(get(d, "nu_en", 0.0)),
@@ -285,6 +287,7 @@ function Simulation(
         Pv::Int = P,
         Te::Real = 0.0,
         gamma_e::Real = 5 / 3,
+        cgl_isotropization_rate::Real = 0.0,
         electron_model::Symbol = :isothermal,
         electron_mass::Real = 0.0,
         nu_en::Real = 0.0,
@@ -362,6 +365,9 @@ function Simulation(
     f_prune_f <= f_spawn_f ||
         throw(ArgumentError("f_prune ($f_prune) must be <= f_spawn ($f_spawn)"))
     gamma_e >= 1 || throw(ArgumentError("gamma_e must be >= 1 (got $gamma_e)"))
+    cgl_iso_f = Float64(cgl_isotropization_rate)
+    (!isnan(cgl_iso_f) && cgl_iso_f >= 0.0) ||
+        throw(ArgumentError("cgl_isotropization_rate must be >= 0 (got $cgl_isotropization_rate)"))
     electron_mass >= 0 || throw(ArgumentError("electron_mass must be non-negative (got $electron_mass)"))
     electron_model === :inertial && electron_mass <= 0 &&
         throw(ArgumentError("electron_model = :inertial requires electron_mass > 0"))
@@ -745,6 +751,7 @@ function Simulation(
     cfg = SimulationConfig(;
         Te = Float64(Te),
         gamma_e = Float64(gamma_e),
+        cgl_isotropization_rate = cgl_iso_f,
         electron_model = electron_model,
         electron_mass = Float64(electron_mass),
         nu_en = nu_en_f,
@@ -773,6 +780,7 @@ function Simulation(
     )
     meta = Dict{String, Any}(
         "Te" => Float64(Te), "gamma_e" => Float64(gamma_e),
+        "cgl_isotropization_rate" => cgl_iso_f,
         "electron_model" => electron_model,
         "electron_mass" => Float64(electron_mass),
         "nu_en" => nu_en_f,
@@ -936,6 +944,7 @@ function _step_3d!(
             timer = sim.timer,
             Te = Te,
             gamma_e = gamma_e,
+            cgl_isotropization_rate = sim.config.cgl_isotropization_rate,
             electron_model = electron_model,
             electron_mass = electron_mass,
             nu_en = nu_en,
@@ -962,6 +971,7 @@ function _step_3d!(
             timer = sim.timer,
             Te = Te,
             gamma_e = gamma_e,
+            cgl_isotropization_rate = sim.config.cgl_isotropization_rate,
             electron_model = electron_model,
             electron_mass = electron_mass,
             nu_en = nu_en,
@@ -1036,6 +1046,7 @@ function _step_2d!(
             timer = sim.timer,
             Te = Te,
             gamma_e = gamma_e,
+            cgl_isotropization_rate = sim.config.cgl_isotropization_rate,
             electron_model = electron_model,
             electron_mass = electron_mass,
             nu_en = nu_en,
@@ -1060,6 +1071,7 @@ function _step_2d!(
             timer = sim.timer,
             Te = Te,
             gamma_e = gamma_e,
+            cgl_isotropization_rate = sim.config.cgl_isotropization_rate,
             electron_model = electron_model,
             electron_mass = electron_mass,
             nu_en = nu_en,
@@ -1190,6 +1202,7 @@ function _step_1d!(
             timer = sim.timer,
             Te = Te,
             gamma_e = gamma_e,
+            cgl_isotropization_rate = sim.config.cgl_isotropization_rate,
             electron_model = electron_model,
             electron_mass = electron_mass,
             nu_en = nu_en,
@@ -1212,6 +1225,7 @@ function _step_1d!(
             timer = sim.timer,
             Te = Te,
             gamma_e = gamma_e,
+            cgl_isotropization_rate = sim.config.cgl_isotropization_rate,
             electron_model = electron_model,
             electron_mass = electron_mass,
             nu_en = nu_en,

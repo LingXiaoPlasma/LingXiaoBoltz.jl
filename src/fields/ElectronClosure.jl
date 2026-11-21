@@ -32,7 +32,8 @@ using ..Workspace: StepWorkspace, refresh_adiabatic_pressure!
 using ..TimerUtils: @_fast_bcast!
 
 export initialize_electron_pressure!, refresh_adiabatic_pressure!,
-    advance_electron_pressure_cgl!, advance_electron_pressure_pe!, cgl_pressure_available
+    advance_electron_pressure_cgl!, isotropize_cgl_pressure!,
+    advance_electron_pressure_pe!, cgl_pressure_available
 
 """
     cgl_pressure_available(fields) -> Bool
@@ -264,12 +265,192 @@ function _advance_cgl_nd!(
     return nothing
 end
 
+@inline function _cgl_marginal_targets(ppar::FT, pperp::FT, B2::FT) where {FT}
+    zFT = zero(FT)
+    p_iso = (ppar + FT(2) * pperp) / FT(3)
+    # 1. Firehose instability threshold: P_par - P_perp > B^2
+    if ppar - pperp > B2
+        pperp_t = max(p_iso - B2 / FT(3), zFT)
+        ppar_t = max(FT(3) * p_iso - FT(2) * pperp_t, zFT)
+        return ppar_t, pperp_t, true
+    end
+    # 2. Mirror instability threshold: 2 P_perp (P_perp - P_par) > B^2 P_par
+    if pperp > ppar && FT(2) * pperp * (pperp - ppar) > B2 * ppar
+        b = FT(3) * p_iso - B2
+        disc = max(b * b + FT(18) * B2 * p_iso, zFT)
+        pperp_t = (b + sqrt(disc)) / FT(6)
+        ppar_t = max(FT(3) * p_iso - FT(2) * pperp_t, zFT)
+        return ppar_t, pperp_t, true
+    end
+    return ppar, pperp, false
+end
+
+function _isotropize_cgl_loop_1d!(
+        Ppar, Pperp, Bx_val, By, Bz, B0,
+        decay::FT, one_m_decay::FT, is_marginal::Bool
+    ) where {FT}
+    _FT = _Conv{FT}()
+    zFT = zero(FT)
+    let Ppar = Ppar, Pperp = Pperp, By = By, Bz = Bz, B0 = B0, _FT = _FT
+        foreach_node!(By) do α, ix
+            local ppar, pperp, b0x, b0y, b0z, bx, by, bz, B2, pt_par, pt_perp, unstable
+            ppar = Ppar[α, ix]
+            pperp = Pperp[α, ix]
+            if is_marginal
+                b0x = B0 === nothing ? zFT : _FT(B0[α, ix, 1])
+                b0y = B0 === nothing ? zFT : _FT(B0[α, ix, 2])
+                b0z = B0 === nothing ? zFT : _FT(B0[α, ix, 3])
+                bx = Bx_val + b0x
+                by = By[α, ix] + b0y
+                bz = Bz[α, ix] + b0z
+                B2 = bx * bx + by * by + bz * bz
+                pt_par, pt_perp, unstable = _cgl_marginal_targets(ppar, pperp, B2)
+                if unstable
+                    Ppar[α, ix] = decay * ppar + one_m_decay * pt_par
+                    Pperp[α, ix] = decay * pperp + one_m_decay * pt_perp
+                end
+            else
+                pt_par = (ppar + FT(2) * pperp) / FT(3)
+                Ppar[α, ix] = decay * ppar + one_m_decay * pt_par
+                Pperp[α, ix] = decay * pperp + one_m_decay * pt_par
+            end
+        end
+    end
+    return nothing
+end
+
+function _isotropize_cgl_loop_nd!(
+        Ppar, Pperp, Bx, By, Bz, b0x, b0y, b0z,
+        hb0x::Bool, hb0y::Bool, hb0z::Bool,
+        decay::FT, one_m_decay::FT, is_marginal::Bool
+    ) where {FT}
+    _FT = _Conv{FT}()
+    zFT = zero(FT)
+    let Ppar = Ppar, Pperp = Pperp, Bx = Bx, By = By, Bz = Bz,
+            b0x = b0x, b0y = b0y, b0z = b0z, _FT = _FT
+        foreach_linear!(Bx) do i
+            local ppar, pperp, b0xv, b0yv, b0zv, bx, by, bz, B2, pt_par, pt_perp, unstable
+            ppar = Ppar[i]
+            pperp = Pperp[i]
+            if is_marginal
+                b0xv = hb0x ? _FT(b0x[i]) : zFT
+                b0yv = hb0y ? _FT(b0y[i]) : zFT
+                b0zv = hb0z ? _FT(b0z[i]) : zFT
+                bx = Bx[i] + b0xv
+                by = By[i] + b0yv
+                bz = Bz[i] + b0zv
+                B2 = bx * bx + by * by + bz * bz
+                pt_par, pt_perp, unstable = _cgl_marginal_targets(ppar, pperp, B2)
+                if unstable
+                    Ppar[i] = decay * ppar + one_m_decay * pt_par
+                    Pperp[i] = decay * pperp + one_m_decay * pt_perp
+                end
+            else
+                pt_par = (ppar + FT(2) * pperp) / FT(3)
+                Ppar[i] = decay * ppar + one_m_decay * pt_par
+                Pperp[i] = decay * pperp + one_m_decay * pt_par
+            end
+        end
+    end
+    return nothing
+end
+
+function _isotropize_cgl_nd!(
+        fields::HybridFields{ND},
+        dt::Real,
+        rate::Real,
+        mode::Symbol,
+        B0,
+        ::Val{ND}
+    ) where {ND}
+    Ppar = fields.Pe_par
+    Pperp = fields.Pe_perp
+    (Ppar === nothing || Pperp === nothing) && throw(
+        ArgumentError("isotropize_cgl_pressure! requires fields.Pe_par/Pe_perp (electron_model = :cgl)")
+    )
+    mode in (:marginal, :isotropic) || throw(
+        ArgumentError("unknown isotropization mode = $(repr(mode)); expected :marginal or :isotropic")
+    )
+    rate_f = Float64(rate)
+    (rate_f >= 0.0) || throw(ArgumentError("isotropization rate must be >= 0 (got $rate)"))
+    (rate_f == 0.0 || dt <= 0.0) && return nothing
+
+    FT = eltype(Ppar)
+    decay = isinf(rate_f) ? zero(FT) : FT(exp(-rate_f * Float64(dt)))
+    one_m_decay = one(FT) - decay
+    is_marginal = mode === :marginal
+
+    if ND == 1
+        _isotropize_cgl_loop_1d!(
+            Ppar, Pperp, fields.Bx, fields.By, fields.Bz, B0, decay, one_m_decay, is_marginal
+        )
+    else
+        ref = fields.Bx
+        hb0x = B0[1] !== nothing; hb0y = B0[2] !== nothing; hb0z = B0[3] !== nothing
+        _b0x = hb0x ? B0[1] : ref; _b0y = hb0y ? B0[2] : ref; _b0z = hb0z ? B0[3] : ref
+        _isotropize_cgl_loop_nd!(
+            Ppar, Pperp, fields.Bx, fields.By, fields.Bz,
+            _b0x, _b0y, _b0z, hb0x, hb0y, hb0z, decay, one_m_decay, is_marginal
+        )
+    end
+    return nothing
+end
+
 """
-    advance_electron_pressure_cgl!(fields, basis, grid, dt; n_sub=2, n_floor=1e-4, periodic=true, ..., work=nothing)
+    isotropize_cgl_pressure!(fields, dt; rate = Inf, mode = :marginal, ...)
+
+Apply energy-conserving CGL electron pressure isotropization over `dt`, preserving
+``U_e = \\tfrac{1}{2} P_{e\\parallel} + P_{e\\perp}`` to machine precision:
+- `mode = :marginal` (default): relaxes only cells violating the firehose
+  (``P_{e\\parallel} - P_{e\\perp} > B^2``) or mirror
+  (``2 P_{e\\perp}(P_{e\\perp} - P_{e\\parallel}) > B^2 P_{e\\parallel}``) thresholds
+  exponentially toward the exact marginal-stability boundary at `rate` (`rate = Inf` gives
+  instantaneous clamping).
+- `mode = :isotropic`: relaxes all cells toward ``P_{\\text{iso}} = (P_{e\\parallel} + 2 P_{e\\perp})/3``
+  at `rate`.
+"""
+function isotropize_cgl_pressure!(
+        fields::HybridFields1D,
+        dt::Real;
+        rate::Real = Inf,
+        mode::Symbol = :marginal,
+        B0_arr::Union{Nothing, AbstractArray{<:Real, 3}} = nothing
+    )
+    return _isotropize_cgl_nd!(fields, dt, rate, mode, B0_arr, Val(1))
+end
+
+function isotropize_cgl_pressure!(
+        fields::HybridFields2D,
+        dt::Real;
+        rate::Real = Inf,
+        mode::Symbol = :marginal,
+        B0x::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+        B0y::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+        B0z::Union{Nothing, AbstractArray{<:Real, 4}} = nothing
+    )
+    return _isotropize_cgl_nd!(fields, dt, rate, mode, (B0x, B0y, B0z), Val(2))
+end
+
+function isotropize_cgl_pressure!(
+        fields::HybridFields3D,
+        dt::Real;
+        rate::Real = Inf,
+        mode::Symbol = :marginal,
+        B0x::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
+        B0y::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
+        B0z::Union{Nothing, AbstractArray{<:Real, 6}} = nothing
+    )
+    return _isotropize_cgl_nd!(fields, dt, rate, mode, (B0x, B0y, B0z), Val(3))
+end
+
+"""
+    advance_electron_pressure_cgl!(fields, basis, grid, dt; n_sub=2, n_floor=1e-4, periodic=true,
+                                   isotropization_rate=0.0, isotropization_mode=:marginal, ..., work=nothing)
 
 Advance the CGL electron pressures `(Pe_par, Pe_perp)` over `dt` using `n_sub` SSP-RK2
-advection substeps of the Chew–Goldberger–Low adiabatic invariants. Reuses `work` buffers
-when supplied.
+advection substeps of the Chew–Goldberger–Low adiabatic invariants, optionally followed by
+energy-conserving firehose/mirror isotropization ([`isotropize_cgl_pressure!`](@ref)) when
+`isotropization_rate > 0`. Reuses `work` buffers when supplied.
 """
 function advance_electron_pressure_cgl!(
         fields::HybridFields1D,
@@ -280,9 +461,15 @@ function advance_electron_pressure_cgl!(
         n_floor::Real = 1.0e-4,
         periodic = true,
         B0_arr::Union{Nothing, AbstractArray{<:Real, 3}} = nothing,
+        isotropization_rate::Real = 0.0,
+        isotropization_mode::Symbol = :marginal,
         work::Union{Nothing, StepWorkspace} = nothing
     )
-    return _advance_cgl_nd!(fields, basis, grid, dt, n_sub, n_floor, _norm_periodic(periodic, Val(1)), B0_arr, work, Val(1))
+    _advance_cgl_nd!(fields, basis, grid, dt, n_sub, n_floor, _norm_periodic(periodic, Val(1)), B0_arr, work, Val(1))
+    isotropization_rate > 0.0 && isotropize_cgl_pressure!(
+        fields, dt; rate = isotropization_rate, mode = isotropization_mode, B0_arr = B0_arr
+    )
+    return nothing
 end
 
 function advance_electron_pressure_cgl!(
@@ -296,9 +483,15 @@ function advance_electron_pressure_cgl!(
         B0x::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
         B0y::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
         B0z::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+        isotropization_rate::Real = 0.0,
+        isotropization_mode::Symbol = :marginal,
         work::Union{Nothing, StepWorkspace} = nothing
     )
-    return _advance_cgl_nd!(fields, basis, grid, dt, n_sub, n_floor, _norm_periodic(periodic, Val(2)), (B0x, B0y, B0z), work, Val(2))
+    _advance_cgl_nd!(fields, basis, grid, dt, n_sub, n_floor, _norm_periodic(periodic, Val(2)), (B0x, B0y, B0z), work, Val(2))
+    isotropization_rate > 0.0 && isotropize_cgl_pressure!(
+        fields, dt; rate = isotropization_rate, mode = isotropization_mode, B0x = B0x, B0y = B0y, B0z = B0z
+    )
+    return nothing
 end
 
 function advance_electron_pressure_cgl!(
@@ -312,9 +505,15 @@ function advance_electron_pressure_cgl!(
         B0x::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
         B0y::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
         B0z::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
+        isotropization_rate::Real = 0.0,
+        isotropization_mode::Symbol = :marginal,
         work::Union{Nothing, StepWorkspace} = nothing
     )
-    return _advance_cgl_nd!(fields, basis, grid, dt, n_sub, n_floor, _norm_periodic(periodic, Val(3)), (B0x, B0y, B0z), work, Val(3))
+    _advance_cgl_nd!(fields, basis, grid, dt, n_sub, n_floor, _norm_periodic(periodic, Val(3)), (B0x, B0y, B0z), work, Val(3))
+    isotropization_rate > 0.0 && isotropize_cgl_pressure!(
+        fields, dt; rate = isotropization_rate, mode = isotropization_mode, B0x = B0x, B0y = B0y, B0z = B0z
+    )
+    return nothing
 end
 
 # ==============================================================================
