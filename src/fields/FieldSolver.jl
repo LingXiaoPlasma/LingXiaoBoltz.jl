@@ -1246,6 +1246,221 @@ function _solve_inertial_helmholtz_1d!(
     return nothing
 end
 
+function _w_dot_nd(
+        ux::AbstractArray{FTF, 4}, uy::AbstractArray{FTF, 4}, uz::AbstractArray{FTF, 4},
+        vx::AbstractArray{FTF, 4}, vy::AbstractArray{FTF, 4}, vz::AbstractArray{FTF, 4},
+        w, ::Val{2}
+    ) where {FTF}
+    s = zero(FTF)
+    @inbounds for iy in axes(ux, 4), ix in axes(ux, 3), ay in axes(ux, 2)
+        wy = FTF(w[ay])
+        for ax in axes(ux, 1)
+            wt = FTF(w[ax]) * wy
+            s += wt * (
+                ux[ax, ay, ix, iy] * vx[ax, ay, ix, iy] +
+                    uy[ax, ay, ix, iy] * vy[ax, ay, ix, iy] +
+                    uz[ax, ay, ix, iy] * vz[ax, ay, ix, iy]
+            )
+        end
+    end
+    return s
+end
+
+function _w_dot_nd(
+        ux::AbstractArray{FTF, 6}, uy::AbstractArray{FTF, 6}, uz::AbstractArray{FTF, 6},
+        vx::AbstractArray{FTF, 6}, vy::AbstractArray{FTF, 6}, vz::AbstractArray{FTF, 6},
+        w, ::Val{3}
+    ) where {FTF}
+    s = zero(FTF)
+    @inbounds for iz in axes(ux, 6), iy in axes(ux, 5), ix in axes(ux, 4), az in axes(ux, 3)
+        wz = FTF(w[az])
+        for ay in axes(ux, 2)
+            wyz = FTF(w[ay]) * wz
+            for ax in axes(ux, 1)
+                wt = FTF(w[ax]) * wyz
+                s += wt * (
+                    ux[ax, ay, az, ix, iy, iz] * vx[ax, ay, az, ix, iy, iz] +
+                        uy[ax, ay, az, ix, iy, iz] * vy[ax, ay, az, ix, iy, iz] +
+                        uz[ax, ay, az, ix, iy, iz] * vz[ax, ay, az, ix, iy, iz]
+                )
+            end
+        end
+    end
+    return s
+end
+
+function _curl_nd!(
+        cx, cy, cz, ux, uy, uz,
+        d1, d2, d3, d4, d5, d6,
+        basis::GLLBasis, invs, per, nd::Val{ND}
+    ) where {ND}
+    px = _axis_periodic(per, Val(1))
+    py = _axis_periodic(per, Val(2))
+    if ND == 2
+        _spatial_derivative_gll_nd!(cx, uz, basis, invs[2], py, nd, Val(2))
+        _spatial_derivative_gll_nd!(cy, uz, basis, invs[1], px, nd, Val(1))
+        _spatial_derivative_gll_nd!(d1, uy, basis, invs[1], px, nd, Val(1))
+        _spatial_derivative_gll_nd!(d2, ux, basis, invs[2], py, nd, Val(2))
+        @inbounds for i in eachindex(cx)
+            cy[i] = -cy[i]
+            cz[i] = d1[i] - d2[i]
+        end
+    else
+        pz = _axis_periodic(per, Val(3))
+        _spatial_derivative_gll_nd!(d1, uz, basis, invs[2], py, nd, Val(2))
+        _spatial_derivative_gll_nd!(d2, uy, basis, invs[3], pz, nd, Val(3))
+        _spatial_derivative_gll_nd!(d3, ux, basis, invs[3], pz, nd, Val(3))
+        _spatial_derivative_gll_nd!(d4, uz, basis, invs[1], px, nd, Val(1))
+        _spatial_derivative_gll_nd!(d5, uy, basis, invs[1], px, nd, Val(1))
+        _spatial_derivative_gll_nd!(d6, ux, basis, invs[2], py, nd, Val(2))
+        @inbounds for i in eachindex(cx)
+            cx[i] = d1[i] - d2[i]
+            cy[i] = d3[i] - d4[i]
+            cz[i] = d5[i] - d6[i]
+        end
+    end
+    return nothing
+end
+
+function _apply_helmholtz_A_nd!(
+        ox, oy, oz, ux, uy, uz,
+        cx, cy, cz, d1, d2, d3, d4, d5, d6,
+        n_arr, me::FTF, nf::FTF, basis::GLLBasis, invs, per, nd::Val{ND}
+    ) where {ND, FTF}
+    _curl_nd!(cx, cy, cz, ux, uy, uz, d1, d2, d3, d4, d5, d6, basis, invs, per, nd)
+    @inbounds for i in eachindex(cx)
+        c = me / max(n_arr[i], nf)
+        cx[i] *= c
+        cy[i] *= c
+        cz[i] *= c
+    end
+    _curl_nd!(ox, oy, oz, cx, cy, cz, d1, d2, d3, d4, d5, d6, basis, invs, per, nd)
+    @inbounds for i in eachindex(ox)
+        ox[i] += ux[i]
+        oy[i] += uy[i]
+        oz[i] += uz[i]
+    end
+    return nothing
+end
+
+function _cg_inertial_helmholtz_nd!(
+        dBx, dBy, dBz, fields, basis, invs, me::FTF, nf::FTF, per, nd::Val{ND},
+        rx, ry, rz, px, py, pz, Apx, Apy, Apz, cx, cy, cz, d1, d2, d3, d4, d5, d6
+    ) where {ND, FTF}
+    n_arr = fields.n
+    w = basis.w
+
+    # Initial guess x0 = RHS_0 (stored in dBx, dBy, dBz)
+    _apply_helmholtz_A_nd!(
+        Apx, Apy, Apz, dBx, dBy, dBz,
+        cx, cy, cz, d1, d2, d3, d4, d5, d6, n_arr, me, nf, basis, invs, per, nd
+    )
+    @inbounds for i in eachindex(rx)
+        rx[i] = dBx[i] - Apx[i]
+        ry[i] = dBy[i] - Apy[i]
+        rz[i] = dBz[i] - Apz[i]
+        px[i] = rx[i]
+        py[i] = ry[i]
+        pz[i] = rz[i]
+    end
+    rsold = _w_dot_nd(rx, ry, rz, rx, ry, rz, w, nd)
+    tol_sq = FTF(1.0e-26) * max(one(FTF), _w_dot_nd(dBx, dBy, dBz, dBx, dBy, dBz, w, nd))
+    for _ in 1:128
+        rsold <= tol_sq && break
+        _apply_helmholtz_A_nd!(
+            Apx, Apy, Apz, px, py, pz,
+            cx, cy, cz, d1, d2, d3, d4, d5, d6, n_arr, me, nf, basis, invs, per, nd
+        )
+        pAp = _w_dot_nd(px, py, pz, Apx, Apy, Apz, w, nd)
+        pAp <= zero(FTF) && break
+        alpha = rsold / pAp
+        @inbounds for i in eachindex(dBx)
+            dBx[i] += alpha * px[i]
+            dBy[i] += alpha * py[i]
+            dBz[i] += alpha * pz[i]
+            rx[i] -= alpha * Apx[i]
+            ry[i] -= alpha * Apy[i]
+            rz[i] -= alpha * Apz[i]
+        end
+        rsnew = _w_dot_nd(rx, ry, rz, rx, ry, rz, w, nd)
+        rsnew <= tol_sq && break
+        beta = rsnew / rsold
+        @inbounds for i in eachindex(px)
+            px[i] = rx[i] + beta * px[i]
+            py[i] = ry[i] + beta * py[i]
+            pz[i] = rz[i] + beta * pz[i]
+        end
+        rsold = rsnew
+    end
+
+    # Update E += (m_e / n) * (∇ × dB)
+    _curl_nd!(cx, cy, cz, dBx, dBy, dBz, d1, d2, d3, d4, d5, d6, basis, invs, per, nd)
+    @inbounds for i in eachindex(fields.Ex)
+        c = me / max(n_arr[i], nf)
+        fields.Ex[i] += c * cx[i]
+        fields.Ey[i] += c * cy[i]
+        fields.Ez[i] += c * cz[i]
+    end
+    return nothing
+end
+
+"""
+    _solve_inertial_helmholtz_nd!(dBx, dBy, dBz, fields, basis, invs, electron_mass, n_floor, per, Val(ND); work=nothing)
+
+Solve the 2D/3D vector electron-inertia Helmholtz system
+    (I + ∇ × ((m_e / n) ∇ ×)) dB = RHS_0
+using W-inner-product Conjugate Gradient (strictly SPD for periodic SBP-SAT curl),
+and update `fields.Ex, Ey, Ez` with the inertial contribution `+(m_e / n) (∇ × dB)`.
+"""
+function _solve_inertial_helmholtz_nd!(
+        dBx::AbstractArray{FTF},
+        dBy::AbstractArray{FTF},
+        dBz::AbstractArray{FTF},
+        fields::HybridFields{ND, FTF},
+        basis::GLLBasis,
+        invs,
+        electron_mass::Real,
+        n_floor::Real,
+        per,
+        nd::Val{ND};
+        work::Union{Nothing, StepWorkspace} = nothing
+    ) where {ND, FTF}
+    me = FTF(electron_mass)
+    nf = FTF(n_floor)
+
+    if work === nothing
+        rx = similar(dBx); ry = similar(dBy); rz = similar(dBz)
+        px = similar(dBx); py = similar(dBy); pz = similar(dBz)
+        Apx = similar(dBx); Apy = similar(dBy); Apz = similar(dBz)
+        cx = similar(dBx); cy = similar(dBy); cz = similar(dBz)
+        d1 = similar(dBx); d2 = similar(dBy)
+        d3 = ND == 3 ? similar(dBx) : d1
+        d4 = ND == 3 ? similar(dBx) : d2
+        d5 = ND == 3 ? similar(dBx) : d1
+        d6 = ND == 3 ? similar(dBx) : d2
+        return _cg_inertial_helmholtz_nd!(
+            dBx, dBy, dBz, fields, basis, invs, me, nf, per, nd,
+            rx, ry, rz, px, py, pz, Apx, Apy, Apz, cx, cy, cz, d1, d2, d3, d4, d5, d6
+        )
+    end
+
+    # 18 scratch slots: work.d_dx, d_dy, d_dz, d_extra[1..12] (15) + work.J_prev[1..3] (3)
+    jws = inertia_workspace!(work, fields)
+    d1, d2 = work.d_extra[7], work.d_extra[8]
+    return _cg_inertial_helmholtz_nd!(
+        dBx, dBy, dBz, fields, basis, invs, me, nf, per, nd,
+        jws[1], jws[2], jws[3],
+        work.d_dx, work.d_dy, work.d_dz,
+        work.d_extra[1], work.d_extra[2], work.d_extra[3],
+        work.d_extra[4], work.d_extra[5], work.d_extra[6],
+        d1, d2,
+        ND == 3 ? work.d_extra[9] : d1,
+        ND == 3 ? work.d_extra[10] : d2,
+        ND == 3 ? work.d_extra[11] : d1,
+        ND == 3 ? work.d_extra[12] : d2
+    )
+end
+
 # ==============================================================================
 # Subcycled Faraday + Ohm Time Advancement (1D / 2D / 3D)
 # ==============================================================================
@@ -1418,6 +1633,8 @@ function _solve_fields_implicit_nd!(
     ) where {ND, FTF}
     require_host_arrays("solve_fields_subcycled! (field_solver = :implicit_midpoint)", fields.Bx, fields.By, fields.Bz, fields.psi)
     dt_sub = FTF(dt_macro / n_sub)
+    inertial = electron_model === :inertial && electron_mass > 0.0
+    ohm_model = inertial ? :isothermal : electron_model
     invs = ND == 3 ? (grid.dx_inv, grid.dy_inv, grid.dz_inv) : (grid.dx_inv, grid.dy_inv)
     n1 = length(fields.Bx)
     y0 = Vector{FTF}(undef, 4 * n1)
@@ -1430,7 +1647,7 @@ function _solve_fields_implicit_nd!(
         _compute_ohm_nd!(
             fields, basis, invs, Val(ND);
             Te = Te, eta = eta, eta_h = eta_h, n_floor = n_floor, periodic = per,
-            B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model,
+            B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = ohm_model,
             gamma_e = gamma_e, electron_mass = electron_mass, nu_en = nu_en, un = un,
             dt_sub = dt_sub, J_prev = nothing, u_bulk = u_bulk
         )
@@ -1440,11 +1657,14 @@ function _solve_fields_implicit_nd!(
             add_upwind_faraday_nd!(
                 dBx, dBy, dBz, fields, basis, grid;
                 periodic = per, Te = Te, gamma_e = gamma_e, n_floor = n_floor,
-                electron_model = electron_model, B0x = B0x, B0y = B0y, B0z = B0z,
+                electron_model = ohm_model, B0x = B0x, B0y = B0y, B0z = B0z,
                 u_bulk = u_bulk, phi_floor = upwind_floor, alpha_w = upwind_alpha_w,
                 use_host = true
             )
         end
+        inertial && _solve_inertial_helmholtz_nd!(
+            dBx, dBy, dBz, fields, basis, invs, electron_mass, n_floor, per, Val(ND); work = work
+        )
         copyto!(r, 1, dBx, 1, n1)
         copyto!(r, n1 + 1, dBy, 1, n1)
         copyto!(r, 2 * n1 + 1, dBz, 1, n1)
@@ -1468,10 +1688,16 @@ function _solve_fields_implicit_nd!(
     _compute_ohm_nd!(
         fields, basis, invs, Val(ND);
         Te = Te, eta = eta, eta_h = eta_h, n_floor = n_floor, periodic = per,
-        B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model,
+        B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = ohm_model,
         gamma_e = gamma_e, electron_mass = electron_mass, nu_en = nu_en, un = un,
         dt_sub = dt_sub, J_prev = nothing, u_bulk = u_bulk
     )
+    if inertial
+        _faraday_glm_rhs_nd!(dBx, dBy, dBz, dpsi, fields, basis, grid, per, work)
+        _solve_inertial_helmholtz_nd!(
+            dBx, dBy, dBz, fields, basis, invs, electron_mass, n_floor, per, Val(ND); work = work
+        )
+    end
     post_stage_callback! === nothing || post_stage_callback!(fields)
     return nothing
 end
@@ -1725,38 +1951,23 @@ function _solve_fields_subcycled_nd!(
     end
 
     inertial = electron_model === :inertial && electron_mass > 0.0
-    J_prev = inertial ?
-        (
-            work === nothing ?
-            (similar(fields.Bz), similar(fields.Bz), similar(fields.Bz)) :
-            inertia_workspace!(work, fields)
-        ) : nothing
+    if inertial && work !== nothing
+        inertia_workspace!(work, fields)
+    end
+    ohm_model = inertial ? :isothermal : electron_model
     invs = ND == 3 ? (grid.dx_inv, grid.dy_inv, grid.dz_inv) : (grid.dx_inv, grid.dy_inv)
 
     for _ in 1:n_sub
         copyto!(Bx0, fields.Bx); copyto!(By0, fields.By)
         copyto!(Bz0, fields.Bz); copyto!(psi0, fields.psi)
-        if inertial
-            if ND == 2
-                fill_current_density_2d!(
-                    J_prev[1], J_prev[2], J_prev[3], Bx0, By0, Bz0, basis,
-                    grid.dx_inv, grid.dy_inv; periodic = periodic, work = work
-                )
-            else
-                fill_current_density_3d!(
-                    J_prev[1], J_prev[2], J_prev[3], Bx0, By0, Bz0, basis, grid;
-                    periodic = periodic, work = work
-                )
-            end
-        end
 
         for s in 1:3
             _compute_ohm_nd!(
                 fields, basis, invs, Val(ND);
                 Te = Te, eta = eta, eta_h = eta_h, n_floor = n_floor, periodic = per,
-                B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model,
+                B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = ohm_model,
                 gamma_e = gamma_e, electron_mass = electron_mass, nu_en = nu_en, un = un,
-                dt_sub = dt_sub, J_prev = J_prev, u_bulk = u_bulk
+                dt_sub = dt_sub, J_prev = nothing, u_bulk = u_bulk
             )
             post_stage_callback! === nothing || post_stage_callback!(fields)
             _faraday_glm_rhs_nd!(dBx, dBy, dBz, dpsi, fields, basis, grid, per, work)
@@ -1764,11 +1975,14 @@ function _solve_fields_subcycled_nd!(
                 add_upwind_faraday_nd!(
                     dBx, dBy, dBz, fields, basis, grid;
                     periodic = per, Te = Te, gamma_e = gamma_e, n_floor = n_floor,
-                    electron_model = electron_model, B0x = B0x, B0y = B0y, B0z = B0z,
+                    electron_model = ohm_model, B0x = B0x, B0y = B0y, B0z = B0z,
                     u_bulk = u_bulk, phi_floor = upwind_floor, alpha_w = upwind_alpha_w,
                     use_host = _use_native_cpu(dBx, fields.Bx)
                 )
             end
+            inertial && _solve_inertial_helmholtz_nd!(
+                dBx, dBy, dBz, fields, basis, invs, electron_mass, n_floor, per, Val(ND); work = work
+            )
             if s == 1
                 @. fields.Bx = Bx0 + dt_sub * dBx
                 @. fields.By = By0 + dt_sub * dBy
@@ -1792,10 +2006,16 @@ function _solve_fields_subcycled_nd!(
     _compute_ohm_nd!(
         fields, basis, invs, Val(ND);
         Te = Te, eta = eta, eta_h = eta_h, n_floor = n_floor, periodic = per,
-        B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model,
+        B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = ohm_model,
         gamma_e = gamma_e, electron_mass = electron_mass, nu_en = nu_en, un = un,
-        dt_sub = dt_sub, J_prev = J_prev, u_bulk = u_bulk
+        dt_sub = dt_sub, J_prev = nothing, u_bulk = u_bulk
     )
+    if inertial
+        _faraday_glm_rhs_nd!(dBx, dBy, dBz, dpsi, fields, basis, grid, per, work)
+        _solve_inertial_helmholtz_nd!(
+            dBx, dBy, dBz, fields, basis, invs, electron_mass, n_floor, per, Val(ND); work = work
+        )
+    end
     post_stage_callback! === nothing || post_stage_callback!(fields)
     return nothing
 end

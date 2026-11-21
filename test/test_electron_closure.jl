@@ -373,6 +373,73 @@ end
     step!(sim3; dt = 1.0e-6)
     @test sim3.work.J_prev !== nothing
     @test all(isfinite, sim3.fields.Ex)
+
+    # 2D diagonal-mode Helmholtz exactness: (I + ∇×((m_e/n) ∇×)) dB = R_0
+    # For divergence-free mode R_0 = ( -sin(x+y), sin(x+y), cos(x+y) ) with k = (1, 1), k² = 2,
+    # uniform n = 1.0 => exact solution dB = R_0 / (1 + 2 * m_e).
+    sim2h = Simulation(
+        CPU(); dim = 2, Nx = 8, Ny = 8, Nv = (2, 2, 2),
+        x_bounds = (0.0, 2π), y_bounds = (0.0, 2π),
+        electron_model = :inertial, electron_mass = 0.25
+    )
+    f2, b2, g2 = sim2h.fields, sim2h.basis, sim2h.grid
+    f2.n .= 1.0
+    f2.Ex .= 0.0; f2.Ey .= 0.0; f2.Ez .= 0.0
+    dBx = zeros(size(f2.Bx)); dBy = zeros(size(f2.By)); dBz = zeros(size(f2.Bz))
+    for iy in 1:8, ix in 1:8, ay in 1:4, ax in 1:4
+        x = g2.xmin + g2.dx * (ix - 1 + 0.5 * (b2.ξ[ax] + 1.0))
+        y = g2.ymin + g2.dy * (iy - 1 + 0.5 * (b2.ξ[ay] + 1.0))
+        dBx[ax, ay, ix, iy] = -sin(x + y)
+        dBy[ax, ay, ix, iy] = sin(x + y)
+        dBz[ax, ay, ix, iy] = cos(x + y)
+    end
+    rhs_x = copy(dBx); rhs_y = copy(dBy); rhs_z = copy(dBz)
+    invs2 = (g2.dx_inv, g2.dy_inv)
+    LingXiaoDG.FieldSolver._solve_inertial_helmholtz_nd!(
+        dBx, dBy, dBz, f2, b2, invs2, 0.25, 1.0e-4, (true, true), Val(2); work = sim2h.work
+    )
+    fac2 = inv(1.0 + 2.0 * 0.25)
+    @test maximum(abs, dBx .- fac2 .* rhs_x) < 1.0e-3
+    @test maximum(abs, dBy .- fac2 .* rhs_y) < 1.0e-3
+    @test maximum(abs, dBz .- fac2 .* rhs_z) < 1.0e-3
+    # Allocation-free with work (evaluated inside a function to avoid top-level global boxing)
+    copyto!(dBx, rhs_x); copyto!(dBy, rhs_y); copyto!(dBz, rhs_z)
+    _alloc_helm2 = (dx, dy, dz, f, b, iv, w) -> @allocated LingXiaoDG.FieldSolver._solve_inertial_helmholtz_nd!(
+        dx, dy, dz, f, b, iv, 0.25, 1.0e-4, (true, true), Val(2); work = w
+    )
+    @test _alloc_helm2(dBx, dBy, dBz, f2, b2, invs2, sim2h.work) == 0
+
+    # 3D Helmholtz exactness on k = (1, 1, 1), k² = 3 with divergence-free R_0 = (1, -1, 0) cos(x+y+z)
+    sim3h = Simulation(
+        CPU(); dim = 3, Nx = 4, Ny = 4, Nz = 4, Nv = (2, 2, 2),
+        x_bounds = (0.0, 2π), y_bounds = (0.0, 2π), z_bounds = (0.0, 2π),
+        electron_model = :inertial, electron_mass = 0.2
+    )
+    f3, b3, g3 = sim3h.fields, sim3h.basis, sim3h.grid
+    f3.n .= 1.0
+    f3.Ex .= 0.0; f3.Ey .= 0.0; f3.Ez .= 0.0
+    dBx3 = zeros(size(f3.Bx)); dBy3 = zeros(size(f3.By)); dBz3 = zeros(size(f3.Bz))
+    for iz in 1:4, iy in 1:4, ix in 1:4, az in 1:4, ay in 1:4, ax in 1:4
+        x = g3.xmin + g3.dx * (ix - 1 + 0.5 * (b3.ξ[ax] + 1.0))
+        y = g3.ymin + g3.dy * (iy - 1 + 0.5 * (b3.ξ[ay] + 1.0))
+        z = g3.zmin + g3.dz * (iz - 1 + 0.5 * (b3.ξ[az] + 1.0))
+        dBx3[ax, ay, az, ix, iy, iz] = cos(x + y + z)
+        dBy3[ax, ay, az, ix, iy, iz] = -cos(x + y + z)
+    end
+    rhs3_x = copy(dBx3); rhs3_y = copy(dBy3); rhs3_z = copy(dBz3)
+    invs3 = (g3.dx_inv, g3.dy_inv, g3.dz_inv)
+    LingXiaoDG.FieldSolver._solve_inertial_helmholtz_nd!(
+        dBx3, dBy3, dBz3, f3, b3, invs3, 0.2, 1.0e-4, (true, true, true), Val(3); work = sim3h.work
+    )
+    fac3 = inv(1.0 + 3.0 * 0.2)
+    @test maximum(abs, dBx3 .- fac3 .* rhs3_x) < 1.0e-2
+    @test maximum(abs, dBy3 .- fac3 .* rhs3_y) < 1.0e-2
+    @test maximum(abs, dBz3) < 1.0e-2
+    copyto!(dBx3, rhs3_x); copyto!(dBy3, rhs3_y); copyto!(dBz3, rhs3_z)
+    _alloc_helm3 = (dx, dy, dz, f, b, iv, w) -> @allocated LingXiaoDG.FieldSolver._solve_inertial_helmholtz_nd!(
+        dx, dy, dz, f, b, iv, 0.2, 1.0e-4, (true, true, true), Val(3); work = w
+    )
+    @test _alloc_helm3(dBx3, dBy3, dBz3, f3, b3, invs3, sim3h.work) == 0
 end
 
 @testset "Dynamic :pe electron pressure evolution" begin
