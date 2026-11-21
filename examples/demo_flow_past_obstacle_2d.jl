@@ -152,9 +152,10 @@ function setup_flow_past_obstacle_2d(;
                 end
             end
 
-            # Diamagnetic cavity pressure balance: B increases in low-density wake cavity
+            # Diamagnetic cavity pressure balance: smoothly ramp B enhancement away from lunar surface
             if in_wake && !in_moon
-                fields.By[ax, ay, ix, iy] = FT(B_inflow * (1.0 + 0.35 * (1.0 - n_local)))
+                s_surf = FT(tanh((r_moon - radius) / 0.35))
+                fields.By[ax, ay, ix, iy] = FT(B_inflow * (1.0 + 0.35 * (1.0 - n_local) * s_surf))
             end
         end
     end
@@ -212,38 +213,98 @@ function run_demo_flow_past_obstacle_2d(;
     compute_moments_2d!(fields, pool, basis, grid, mgr.n_active; n_floor = n_floor)
 
     Nx, Ny = size(fields.Bx, 3), size(fields.Bx, 4)
+    P = length(ξ)
 
-    x_nodes = Float64[]
-    y_nodes = Float64[]
-    for ix in 1:Nx, ax in 1:4
-        push!(x_nodes, xmin + (ix - 1) * dx + 0.5 * (ξ[ax] + 1.0) * dx)
+    # Sample the DG solution onto a uniform plotting grid via GLL sub-cell bilinear interpolation
+    # (for n/u at exterior points r > R, restrict weights to exterior corners so interior n = 0
+    # never bleeds outside the circular obstacle boundary).
+    n_px = 180
+    n_py = 120
+    x_nodes = collect(range(Float64(xmin), Float64(xmin + Nx * dx), length = n_px))
+    y_nodes = collect(range(Float64(ymin), Float64(ymin + Ny * dy), length = n_py))
+
+    n_map = Matrix{Float64}(undef, n_px, n_py)
+    Bx_map = Matrix{Float64}(undef, n_px, n_py)
+    By_map = Matrix{Float64}(undef, n_px, n_py)
+    Bz_map = Matrix{Float64}(undef, n_px, n_py)
+    B_mag = Matrix{Float64}(undef, n_px, n_py)
+    ux_map = Matrix{Float64}(undef, n_px, n_py)
+    uy_map = Matrix{Float64}(undef, n_px, n_py)
+
+    @inline function _gll_bracket(η::Float64, ξ_vec)
+        for a in 1:(length(ξ_vec) - 1)
+            ξ0 = Float64(ξ_vec[a])
+            ξ1 = Float64(ξ_vec[a + 1])
+            if η <= ξ1 || a == length(ξ_vec) - 1
+                t = clamp((η - ξ0) / (ξ1 - ξ0), 0.0, 1.0)
+                return a, a + 1, t
+            end
+        end
+        return 1, 2, 0.0
     end
-    for iy in 1:Ny, ay in 1:4
-        push!(y_nodes, ymin + (iy - 1) * dy + 0.5 * (ξ[ay] + 1.0) * dy)
+
+    @inline function _bilerp_field(A, ax0, ax1, ay0, ay1, ix, iy, tx, ty)
+        return (1.0 - tx) * (1.0 - ty) * Float64(A[ax0, ay0, ix, iy]) +
+            tx * (1.0 - ty) * Float64(A[ax1, ay0, ix, iy]) +
+            (1.0 - tx) * ty * Float64(A[ax0, ay1, ix, iy]) +
+            tx * ty * Float64(A[ax1, ay1, ix, iy])
     end
 
-    n_map = Matrix{Float64}(undef, length(x_nodes), length(y_nodes))
-    Bx_map = Matrix{Float64}(undef, length(x_nodes), length(y_nodes))
-    By_map = Matrix{Float64}(undef, length(x_nodes), length(y_nodes))
-    Bz_map = Matrix{Float64}(undef, length(x_nodes), length(y_nodes))
-    B_mag = Matrix{Float64}(undef, length(x_nodes), length(y_nodes))
-    ux_map = Matrix{Float64}(undef, length(x_nodes), length(y_nodes))
-    uy_map = Matrix{Float64}(undef, length(x_nodes), length(y_nodes))
+    @inline function _bilerp_ext(A, ax0, ax1, ay0, ay1, ix, iy, tx, ty, m00, m10, m01, m11)
+        w00 = (1.0 - tx) * (1.0 - ty) * (m00 ? 1.0 : 0.0)
+        w10 = tx * (1.0 - ty) * (m10 ? 1.0 : 0.0)
+        w01 = (1.0 - tx) * ty * (m01 ? 1.0 : 0.0)
+        w11 = tx * ty * (m11 ? 1.0 : 0.0)
+        wsum = w00 + w10 + w01 + w11
+        if wsum > 0.0
+            return (
+                w00 * Float64(A[ax0, ay0, ix, iy]) +
+                    w10 * Float64(A[ax1, ay0, ix, iy]) +
+                    w01 * Float64(A[ax0, ay1, ix, iy]) +
+                    w11 * Float64(A[ax1, ay1, ix, iy])
+            ) / wsum
+        end
+        return _bilerp_field(A, ax0, ax1, ay0, ay1, ix, iy, tx, ty)
+    end
 
-    for iy in 1:Ny, ay in 1:4
-        idx_y = (iy - 1) * 4 + ay
-        for ix in 1:Nx, ax in 1:4
-            idx_x = (ix - 1) * 4 + ax
-            bx = fields.Bx[ax, ay, ix, iy]
-            by = fields.By[ax, ay, ix, iy]
-            bz = fields.Bz[ax, ay, ix, iy]
-            n_map[idx_x, idx_y] = fields.n[ax, ay, ix, iy]
-            Bx_map[idx_x, idx_y] = bx
-            By_map[idx_x, idx_y] = by
-            Bz_map[idx_x, idx_y] = bz
-            B_mag[idx_x, idx_y] = sqrt(bx^2 + by^2 + bz^2)
-            ux_map[idx_x, idx_y] = fields.ux[ax, ay, ix, iy]
-            uy_map[idx_x, idx_y] = fields.uy[ax, ay, ix, iy]
+    for j in 1:n_py
+        yv = y_nodes[j]
+        fy = (yv - Float64(ymin)) / Float64(dy)
+        iy = clamp(floor(Int, fy) + 1, 1, Ny)
+        ηy = 2.0 * (fy - (iy - 1)) - 1.0
+        ay0, ay1, ty = _gll_bracket(ηy, ξ)
+        y0 = Float64(ymin) + (iy - 1) * Float64(dy) + 0.5 * (Float64(ξ[ay0]) + 1.0) * Float64(dy)
+        y1 = Float64(ymin) + (iy - 1) * Float64(dy) + 0.5 * (Float64(ξ[ay1]) + 1.0) * Float64(dy)
+        for i in 1:n_px
+            xv = x_nodes[i]
+            fx = (xv - Float64(xmin)) / Float64(dx)
+            ix = clamp(floor(Int, fx) + 1, 1, Nx)
+            ηx = 2.0 * (fx - (ix - 1)) - 1.0
+            ax0, ax1, tx = _gll_bracket(ηx, ξ)
+
+            bx = _bilerp_field(fields.Bx, ax0, ax1, ay0, ay1, ix, iy, tx, ty)
+            by = _bilerp_field(fields.By, ax0, ax1, ay0, ay1, ix, iy, tx, ty)
+            bz = _bilerp_field(fields.Bz, ax0, ax1, ay0, ay1, ix, iy, tx, ty)
+            Bx_map[i, j] = bx
+            By_map[i, j] = by
+            Bz_map[i, j] = bz
+            B_mag[i, j] = sqrt(bx^2 + by^2 + bz^2)
+
+            if is_inside_obstacle(obs, xv, yv, 0.0)
+                n_map[i, j] = 0.0
+                ux_map[i, j] = 0.0
+                uy_map[i, j] = 0.0
+            else
+                x0 = Float64(xmin) + (ix - 1) * Float64(dx) + 0.5 * (Float64(ξ[ax0]) + 1.0) * Float64(dx)
+                x1 = Float64(xmin) + (ix - 1) * Float64(dx) + 0.5 * (Float64(ξ[ax1]) + 1.0) * Float64(dx)
+                m00 = !is_inside_obstacle(obs, x0, y0, 0.0)
+                m10 = !is_inside_obstacle(obs, x1, y0, 0.0)
+                m01 = !is_inside_obstacle(obs, x0, y1, 0.0)
+                m11 = !is_inside_obstacle(obs, x1, y1, 0.0)
+                n_map[i, j] = _bilerp_ext(fields.n, ax0, ax1, ay0, ay1, ix, iy, tx, ty, m00, m10, m01, m11)
+                ux_map[i, j] = _bilerp_ext(fields.ux, ax0, ax1, ay0, ay1, ix, iy, tx, ty, m00, m10, m01, m11)
+                uy_map[i, j] = _bilerp_ext(fields.uy, ax0, ax1, ay0, ay1, ix, iy, tx, ty, m00, m10, m01, m11)
+            end
         end
     end
 

@@ -1216,14 +1216,34 @@ _hs_cgl!(h::_HS23, dt) = advance_electron_pressure_cgl!(
 
 _hs_update!(h::_HS1, dest, src, base, cb, cs, cdt) =
     vlasov_dg_stage_update!(dest, src, base, cb, cs, cdt, h.pool, h.fields, h.basis, h.grid, h.n_active)
-_hs_update!(h::_HS2, dest, src, base, cb, cs, cdt) = vlasov_dg_stage_update_2d!(
-    dest, src, base, cb, cs, cdt, h.pool, h.fields, h.basis, h.grid, h.n_active;
-    Bx = h.B_tot[1], By = h.B_tot[2], Bz = h.B_tot[3]
-)
-_hs_update!(h::_HS3, dest, src, base, cb, cs, cdt) = vlasov_dg_stage_update_3d!(
-    dest, src, base, cb, cs, cdt, h.pool, h.fields, h.basis, h.grid, h.n_active;
-    Bx = h.B_tot[1], By = h.B_tot[2], Bz = h.B_tot[3]
-)
+function _hs_update!(h::_HS2, dest, src, base, cb, cs, cdt)
+    obs = haskey(h.o, :obstacle) ? h.o.obstacle : nothing
+    if obs === nothing
+        return vlasov_dg_stage_update_2d!(
+            dest, src, base, cb, cs, cdt, h.pool, h.fields, h.basis, h.grid, h.n_active;
+            Bx = h.B_tot[1], By = h.B_tot[2], Bz = h.B_tot[3]
+        )
+    end
+    m = Obstacles._get_obstacle_spatial_mask(h.fields, obs, h.grid, h.basis, h.o.work)
+    return vlasov_dg_stage_update_2d!(
+        dest, src, base, cb, cs, cdt, h.pool, h.fields, h.basis, h.grid, h.n_active;
+        Bx = h.B_tot[1], By = h.B_tot[2], Bz = h.B_tot[3], cell_type = m.cell_type
+    )
+end
+function _hs_update!(h::_HS3, dest, src, base, cb, cs, cdt)
+    obs = haskey(h.o, :obstacle) ? h.o.obstacle : nothing
+    if obs === nothing
+        return vlasov_dg_stage_update_3d!(
+            dest, src, base, cb, cs, cdt, h.pool, h.fields, h.basis, h.grid, h.n_active;
+            Bx = h.B_tot[1], By = h.B_tot[2], Bz = h.B_tot[3]
+        )
+    end
+    m = Obstacles._get_obstacle_spatial_mask(h.fields, obs, h.grid, h.basis, h.o.work)
+    return vlasov_dg_stage_update_3d!(
+        dest, src, base, cb, cs, cdt, h.pool, h.fields, h.basis, h.grid, h.n_active;
+        Bx = h.B_tot[1], By = h.B_tot[2], Bz = h.B_tot[3], cell_type = m.cell_type
+    )
+end
 
 _hs_limiter!(h::_HS1, f) = _limiter_mode(h.o) === :subcell ? subcell_limiter!(f, h.basis, h.n_active) : zhang_shu_limiter!(f, h.basis, h.n_active)
 function _hs_limiter!(h::_HS2, f)

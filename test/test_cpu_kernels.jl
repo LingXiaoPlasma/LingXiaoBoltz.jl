@@ -113,16 +113,34 @@ end
         @test f_host == f_ka
     end
 
-    # 2D Masked Zhang-Shu & Subcell limiters: bitwise KA vs native CPU for all P.
+    # 2D Masked Zhang-Shu & Subcell limiters + cut-cell sub-cell FV stage update: bitwise KA vs native CPU for all P.
     obs2 = SphericalObstacle(; center = (0.5, 0.5, 0.0), radius = 0.35, field_bc = :insulating)
     for P in (2, 3, 4, 5)
         sim_m = _random_2d(P; seed = 61 + P)
         mask2 = LingXiaoDG.Obstacles._get_obstacle_spatial_mask(sim_m.fields, obs2, sim_m.grid, sim_m.basis, sim_m.work)
+        n_act = size(sim_m.pool.f, 6)
+        d_ka, d_host = similar(sim_m.pool.f), similar(sim_m.pool.f)
+        _K2._FORCE_KA_CPU[] = true
+        try
+            vlasov_dg_stage_update_2d!(
+                d_ka, sim_m.pool.f, sim_m.pool.f0, 0.75, 0.25, 0.0025,
+                sim_m.pool, sim_m.fields, sim_m.basis, sim_m.grid, n_act;
+                cell_type = mask2.cell_type
+            )
+        finally
+            _K2._FORCE_KA_CPU[] = false
+        end
+        vlasov_dg_stage_update_2d!(
+            d_host, sim_m.pool.f, sim_m.pool.f0, 0.75, 0.25, 0.0025,
+            sim_m.pool, sim_m.fields, sim_m.basis, sim_m.grid, n_act;
+            cell_type = mask2.cell_type
+        )
+        @test d_host == d_ka
+
         f_orig = copy(sim_m.pool.f)
         f_orig[:, :, :, :, :, 1] .-= 0.95
         f_orig[:, :, :, :, :, 2] .-= 1.15
         f_orig[:, :, :, 1, 1, :] .-= 0.95
-        n_act = size(f_orig, 6)
         for lim! in (zhang_shu_limiter_2d!, subcell_limiter_2d!)
             f_ka, f_host = copy(f_orig), copy(f_orig)
             _K2._FORCE_KA_CPU[] = true
@@ -214,7 +232,7 @@ end
         @test minimum(b) >= 0
     end
 
-    # 3D Masked Zhang-Shu & Subcell limiters (including Pv != P): bitwise KA vs native CPU.
+    # 3D Masked Zhang-Shu & Subcell limiters + cut-cell sub-cell FV stage update (including Pv != P): bitwise KA vs native CPU.
     obs3 = SphericalObstacle(; center = (0.5, 0.5, 0.5), radius = 0.35, field_bc = :insulating)
     for (P, Pv) in ((2, 2), (3, 3), (4, 4), (5, 5), (4, 2))
         sim = Simulation(
@@ -224,9 +242,18 @@ end
         )
         rng = Xoshiro(71 + P + 10 * Pv)
         sim.pool.f .= 1 .+ 0.2 .* rand(rng, size(sim.pool.f)...)
-        sim.pool.f .-= 1.15 .* (rand(Xoshiro(81 + P), size(sim.pool.f)...) .< 0.15)
+        sim.pool.f0 .= 1 .+ 0.2 .* rand(rng, size(sim.pool.f0)...)
+        for a in (sim.fields.Ex, sim.fields.Ey, sim.fields.Ez, sim.fields.Bx, sim.fields.By, sim.fields.Bz)
+            a .= 0.4 .* (rand(rng, size(a)...) .- 0.5)
+        end
         mask3 = LingXiaoDG.Obstacles._get_obstacle_spatial_mask(sim.fields, obs3, sim.grid, sim.basis, sim.work)
         n = size(sim.pool.f, 7)
+        d_ka, d_host = similar(sim.pool.f), similar(sim.pool.f)
+        _with_ka(() -> vlasov_dg_stage_update_3d!(d_ka, sim.pool.f, sim.pool.f0, 0.75, 0.25, 0.0025, sim.pool, sim.fields, sim.basis, sim.grid, n; cell_type = mask3.cell_type), true)
+        _with_ka(() -> vlasov_dg_stage_update_3d!(d_host, sim.pool.f, sim.pool.f0, 0.75, 0.25, 0.0025, sim.pool, sim.fields, sim.basis, sim.grid, n; cell_type = mask3.cell_type), false)
+        @test d_host == d_ka
+
+        sim.pool.f .-= 1.15 .* (rand(Xoshiro(81 + P), size(sim.pool.f)...) .< 0.15)
         for lim! in (zhang_shu_limiter_3d!, subcell_limiter_3d!)
             a, b = copy(sim.pool.f), copy(sim.pool.f)
             _with_ka(() -> lim!(a, sim.basis, n, mask3.ext_mask, mask3.cell_type, sim.pool.block_coords), true)

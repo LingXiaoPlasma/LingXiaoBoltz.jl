@@ -200,7 +200,8 @@ macro _vlasov_2d_kernels(P)
                 @Const(f_bc_y_left),
                 @Const(f_bc_y_right),
                 basis::GLLBasis{$P, FT},
-                grid::PhaseGrid2D3V{FT}
+                grid::PhaseGrid2D3V{FT},
+                @Const(cell_type)
             ) where {FT}
             β, γ, δ, ax = @index(Local, NTuple)
             b = @index(Group, Linear)
@@ -216,6 +217,7 @@ macro _vlasov_2d_kernels(P)
                     ivx = block_coords[3, b]
                     ivy = block_coords[4, b]
                     ivz = block_coords[5, b]
+                    is_cut = cell_type !== nothing && cell_type[ix, iy] == Int8(1)
 
                     ξ = basis.ξ
                     Dw = basis.D_weak
@@ -236,30 +238,21 @@ macro _vlasov_2d_kernels(P)
                     ay_acc = grid.qm * (ey + vz * bx - vx * bz)
                     az_acc = grid.qm * (ez + vx * by - vy * bx)
 
-                    Lx = zero(FT)
                     Lvx = zero(FT)
                     Lvy = zero(FT)
                     Lvz = zero(FT)
 
                     for m in 1:$P
-                        Lx = Lx + Dw[ax, m] * sh[β, γ, δ, m]
                         Lvx = Lvx + Dw[β, m] * sh[m, γ, δ, ax]
                         Lvy = Lvy + Dw[γ, m] * sh[β, m, δ, ax]
                         Lvz = Lvz + Dw[δ, m] * sh[β, γ, m, ax]
                     end
 
-                    Lx *= vx
                     Lvx *= ax_acc
                     Lvy *= ay_acc
                     Lvz *= az_acc
 
-                    Ly = zero(FT)
-                    for m in 1:$P
-                        Ly = Ly + Dw[ay, m] * f_src[β, γ, δ, ax, m, b]
-                    end
-                    Ly *= vy
-
-                    # Surface fluxes
+                    # Surface fluxes in velocity
                     if β == $P
                         nb = neighbors[5, b]
                         fp = nb == 0 ? zero(FT) : f_src[1, γ, δ, ax, ay, nb]
@@ -290,24 +283,51 @@ macro _vlasov_2d_kernels(P)
                         Lvz = Lvz - upwind_flux(az_acc, fm, sh[β, γ, 1, ax]) * winv[1]
                     end
 
-                    if ax == $P
-                        nb = neighbors[1, b]
-                        fp = nb == 0 ? f_bc_x_right[β, γ, δ, ay, b] : f_src[β, γ, δ, 1, ay, nb]
-                        Lx = Lx + upwind_flux(vx, sh[β, γ, δ, $P], fp) * winv[$P]
-                    elseif ax == 1
-                        nb = neighbors[2, b]
-                        fm = nb == 0 ? f_bc_x_left[β, γ, δ, ay, b] : f_src[β, γ, δ, $P, ay, nb]
-                        Lx = Lx - upwind_flux(vx, fm, sh[β, γ, δ, 1]) * winv[1]
-                    end
+                    if is_cut
+                        own = sh[β, γ, δ, ax]
+                        nb_xm = neighbors[2, b]
+                        nb_xp = neighbors[1, b]
+                        fl_x = ax == 1 ? (nb_xm == 0 ? f_bc_x_left[β, γ, δ, ay, b] : f_src[β, γ, δ, $P, ay, nb_xm]) : sh[β, γ, δ, ax - 1]
+                        fr_x = ax == $P ? (nb_xp == 0 ? f_bc_x_right[β, γ, δ, ay, b] : f_src[β, γ, δ, 1, ay, nb_xp]) : sh[β, γ, δ, ax + 1]
+                        Lx = (upwind_flux(vx, own, fr_x) - upwind_flux(vx, fl_x, own)) * winv[ax]
 
-                    if ay == $P
-                        nb = neighbors[3, b]
-                        fp = nb == 0 ? f_bc_y_right[β, γ, δ, ax, b] : f_src[β, γ, δ, ax, 1, nb]
-                        Ly = Ly + upwind_flux(vy, f_src[β, γ, δ, ax, $P, b], fp) * winv[$P]
-                    elseif ay == 1
-                        nb = neighbors[4, b]
-                        fm = nb == 0 ? f_bc_y_left[β, γ, δ, ax, b] : f_src[β, γ, δ, ax, $P, nb]
-                        Ly = Ly - upwind_flux(vy, fm, f_src[β, γ, δ, ax, 1, b]) * winv[1]
+                        nb_ym = neighbors[4, b]
+                        nb_yp = neighbors[3, b]
+                        fl_y = ay == 1 ? (nb_ym == 0 ? f_bc_y_left[β, γ, δ, ax, b] : f_src[β, γ, δ, ax, $P, nb_ym]) : f_src[β, γ, δ, ax, ay - 1, b]
+                        fr_y = ay == $P ? (nb_yp == 0 ? f_bc_y_right[β, γ, δ, ax, b] : f_src[β, γ, δ, ax, 1, nb_yp]) : f_src[β, γ, δ, ax, ay + 1, b]
+                        Ly = (upwind_flux(vy, own, fr_y) - upwind_flux(vy, fl_y, own)) * winv[ay]
+                    else
+                        Lx = zero(FT)
+                        for m in 1:$P
+                            Lx = Lx + Dw[ax, m] * sh[β, γ, δ, m]
+                        end
+                        Lx *= vx
+
+                        Ly = zero(FT)
+                        for m in 1:$P
+                            Ly = Ly + Dw[ay, m] * f_src[β, γ, δ, ax, m, b]
+                        end
+                        Ly *= vy
+
+                        if ax == $P
+                            nb = neighbors[1, b]
+                            fp = nb == 0 ? f_bc_x_right[β, γ, δ, ay, b] : f_src[β, γ, δ, 1, ay, nb]
+                            Lx = Lx + upwind_flux(vx, sh[β, γ, δ, $P], fp) * winv[$P]
+                        elseif ax == 1
+                            nb = neighbors[2, b]
+                            fm = nb == 0 ? f_bc_x_left[β, γ, δ, ay, b] : f_src[β, γ, δ, $P, ay, nb]
+                            Lx = Lx - upwind_flux(vx, fm, sh[β, γ, δ, 1]) * winv[1]
+                        end
+
+                        if ay == $P
+                            nb = neighbors[3, b]
+                            fp = nb == 0 ? f_bc_y_right[β, γ, δ, ax, b] : f_src[β, γ, δ, ax, 1, nb]
+                            Ly = Ly + upwind_flux(vy, f_src[β, γ, δ, ax, $P, b], fp) * winv[$P]
+                        elseif ay == 1
+                            nb = neighbors[4, b]
+                            fm = nb == 0 ? f_bc_y_left[β, γ, δ, ax, b] : f_src[β, γ, δ, ax, $P, nb]
+                            Ly = Ly - upwind_flux(vy, fm, f_src[β, γ, δ, ax, 1, b]) * winv[1]
+                        end
                     end
 
                     val_rhs = -(
@@ -382,16 +402,18 @@ macro _vlasov_2d_kernels(P)
                 n_active::Int;
                 Bx = fields.Bx,
                 By = fields.By,
-                Bz = fields.Bz
+                Bz = fields.Bz,
+                cell_type = nothing
             ) where {FT}
             dest === f_src && throw(ArgumentError("fused stage update cannot run in place: `dest` and `f_src` must be distinct arrays"))
-            if _use_native_cpu(dest, f_src, f_base, fields.Ex, Bx, By, Bz, pool.block_coords)
+            if _use_native_cpu(dest, f_src, f_base, fields.Ex, Bx, By, Bz, pool.block_coords) &&
+                    (cell_type === nothing || cell_type isa Array)
                 cpu_stage_update_2d!(
                     dest, f_src, f_base, FT(c_base), FT(c_src), FT(c_dt),
                     fields.Ex, fields.Ey, fields.Ez, Bx, By, Bz,
                     pool.block_coords, pool.neighbors,
                     pool.f_bc_x_left, pool.f_bc_x_right, pool.f_bc_y_left, pool.f_bc_y_right,
-                    basis, grid, n_active
+                    basis, grid, n_active, cell_type
                 )
                 return nothing
             end
@@ -417,7 +439,8 @@ macro _vlasov_2d_kernels(P)
                 pool.f_bc_y_left,
                 pool.f_bc_y_right,
                 basis,
-                grid;
+                grid,
+                cell_type;
                 ndrange = ($P, $P, $P, $P * n_active)
             )
             return nothing
