@@ -90,6 +90,10 @@ using LingXiaoDG
         include("test_obstacles.jl")
     end
 
+    @testset "Ion-Neutral Sources (Photoionization & Charge Exchange)" begin
+        include("test_ion_sources.jl")
+    end
+
     @testset "Full 3D3V Phase-Space Architecture" begin
         include("test_3d3v.jl")
     end

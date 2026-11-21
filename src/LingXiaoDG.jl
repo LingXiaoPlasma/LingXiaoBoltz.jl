@@ -70,6 +70,10 @@ include("physics/NeutralBGK.jl")
 using .NeutralBGK
 export BGKCollisionOperator, bgk_collision_step!, electron_mobility_tensor
 
+include("physics/IonSources.jl")
+using .IonSources
+export IonNeutralSource, ExosphereProfile, exosphere_profile, ion_source_step!
+
 include("fields/FieldSolver.jl")
 using .FieldSolver
 const FieldSolver2D = FieldSolver

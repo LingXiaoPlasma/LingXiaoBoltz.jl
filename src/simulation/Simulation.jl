@@ -28,6 +28,7 @@ using ..PoissonSolvers: PoissonSolver2D, PoissonSolver3D,
     QuasineutralSolver2D, QuasineutralSolver3D,
     ssp_rk2_lowstorage_poisson_step_2d!, ssp_rk2_lowstorage_poisson_step_3d!
 using ..NeutralBGK: BGKCollisionOperator
+using ..IonSources: IonNeutralSource, ion_source_step!
 using ..Collisions: DoughertyCollisionOperator, CoulombCollisionOperator,
     CoulombWorkspace, create_coulomb_workspace, dougherty_collision_step!
 using ..IonosphereCoupling: IonosphereCoupler
@@ -54,7 +55,7 @@ lookups on the `step!` hot path. Stores electron closure parameters, background 
 collision/ionosphere/multi-species operators, field solver & limiter modes, periodicity,
 block-sparse adaptation thresholds, and distributed partition metadata.
 """
-Base.@kwdef struct SimulationConfig{Coll, Iono, MS, MSWS, CWS, IMEXWS, SH, Part}
+Base.@kwdef struct SimulationConfig{Coll, Src, Iono, MS, MSWS, CWS, IMEXWS, SH, Part}
     Te::Float64 = 0.0
     gamma_e::Float64 = 5 / 3
     electron_model::Symbol = :isothermal
@@ -63,6 +64,7 @@ Base.@kwdef struct SimulationConfig{Coll, Iono, MS, MSWS, CWS, IMEXWS, SH, Part}
     E0::NTuple{3, Float64} = (0.0, 0.0, 0.0)
     un::NTuple{3, Float64} = (0.0, 0.0, 0.0)
     collisions::Coll = nothing
+    ion_source::Src = nothing
     ionosphere::Iono = nothing
     multispecies::MS = nothing
     multispecies_ws::MSWS = nothing
@@ -93,6 +95,7 @@ function _config_from_metadata(d::Dict{String, Any})
         E0 = NTuple{3, Float64}(get(d, "E0", (0.0, 0.0, 0.0))),
         un = NTuple{3, Float64}(get(d, "un", (0.0, 0.0, 0.0))),
         collisions = get(d, "collisions", nothing),
+        ion_source = get(d, "ion_source", nothing),
         ionosphere = get(d, "ionosphere", nothing),
         multispecies = get(d, "multispecies", nothing),
         multispecies_ws = get(d, "multispecies_ws", nothing),
@@ -288,6 +291,7 @@ function Simulation(
         E0::NTuple{3, Real} = (0.0, 0.0, 0.0),
         un::Union{Nothing, NTuple{3, Real}} = nothing,
         collisions = nothing,
+        ion_source = nothing,
         ionosphere = nothing,
         species = nothing,
         field_solver::Symbol = :explicit_rk3,
@@ -312,6 +316,8 @@ function Simulation(
             "collisions must be nothing, BGKCollisionOperator, DoughertyCollisionOperator, or CoulombCollisionOperator (got $(typeof(collisions)))"
         )
     )
+    (ion_source === nothing || ion_source isa IonNeutralSource) ||
+        throw(ArgumentError("ion_source must be nothing or an IonNeutralSource (got $(typeof(ion_source)))"))
     (ionosphere === nothing || ionosphere isa IonosphereCoupler) ||
         throw(ArgumentError("ionosphere must be nothing or an IonosphereCoupler (got $(typeof(ionosphere)))"))
     limiter_mode in (:zhang_shu, :subcell, :moment_preserving, :none) ||
@@ -745,6 +751,7 @@ function Simulation(
         E0 = e0_f,
         un = actual_un,
         collisions = collisions,
+        ion_source = ion_source,
         ionosphere = ionosphere,
         multispecies = ms_state,
         multispecies_ws = ms_ws,
@@ -772,6 +779,7 @@ function Simulation(
         "E0" => e0_f,
         "un" => actual_un,
         "collisions" => collisions,
+        "ion_source" => ion_source,
         "ionosphere" => ionosphere,
         "multispecies" => ms_state,
         "multispecies_ws" => ms_ws,
@@ -1515,6 +1523,7 @@ function step!(
         E0 = nothing,
         un::Tuple{Real, Real, Real} = sim.config.un,
         collisions = sim.config.collisions,
+        ion_source = sim.config.ion_source,
         ionosphere = sim.config.ionosphere,
         field_solver::Symbol = sim.config.field_solver,
         adapt_sparse::Bool = sim.config.adapt_sparse,
@@ -1546,6 +1555,8 @@ function step!(
             "collisions must be nothing, BGKCollisionOperator, DoughertyCollisionOperator, or CoulombCollisionOperator (got $(typeof(collisions)))"
         )
     )
+    (ion_source === nothing || ion_source isa IonNeutralSource) ||
+        throw(ArgumentError("ion_source must be nothing or an IonNeutralSource (got $(typeof(ion_source)))"))
     (ionosphere === nothing || ionosphere isa IonosphereCoupler) || throw(
         ArgumentError("ionosphere must be nothing or an IonosphereCoupler (got $(typeof(ionosphere)))")
     )
@@ -1714,6 +1725,13 @@ function step!(
         )
         dougherty_op = collisions isa DoughertyCollisionOperator ? collisions : nothing
         bgk_op = collisions isa BGKCollisionOperator ? collisions : nothing
+        src_op = ion_source
+        if src_op !== nothing
+            @optional_timeit sim.timer "Ion-Neutral Sources" ion_source_step!(
+                sim.pool, sim.basis, sim.grid, sim.mgr, 0.5 * actual_dt;
+                source = src_op, work = sim.work
+            )
+        end
         if dougherty_op !== nothing
             @optional_timeit sim.timer "Dougherty Collisions" dougherty_collision_step!(
                 sim.pool, sim.basis, sim.grid, sim.mgr, 0.5 * actual_dt;
@@ -1746,6 +1764,12 @@ function step!(
             @optional_timeit sim.timer "Dougherty Collisions" dougherty_collision_step!(
                 sim.pool, sim.basis, sim.grid, sim.mgr, 0.5 * actual_dt;
                 op = dougherty_op, work = sim.work
+            )
+        end
+        if src_op !== nothing
+            @optional_timeit sim.timer "Ion-Neutral Sources" ion_source_step!(
+                sim.pool, sim.basis, sim.grid, sim.mgr, 0.5 * actual_dt;
+                source = src_op, work = sim.work
             )
         end
     end

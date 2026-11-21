@@ -104,6 +104,7 @@ Modules = [
     LingXiaoDG.DistributedDomain,
     LingXiaoDG.Collisions,
     LingXiaoDG.NeutralBGK,
+    LingXiaoDG.IonSources,
     LingXiaoDG.MultiSpecies
 ]
 ```

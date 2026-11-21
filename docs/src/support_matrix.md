@@ -81,6 +81,7 @@ Consequence: `docs/src/performance.md` publishes CPU numbers from CI and marks d
 | Background field splitting $\mathbf B_0+\mathbf B_1$ | ✓ | ✓ | ✓ | `test_field_splitting.jl` |
 | Poisson solver | ✓ | ✓ | ✓ | `test_poisson_multidim.jl` |
 | Fixed-neutral BGK collisions (`BGKCollisionOperator`, ETD2RK) | ✓ | ✓ | ✓ | `test_farley_buneman.jl` (stiff 1D/2D/3D `step!` & temporal convergence) |
+| Photoionization / pickup-ion & charge-exchange sources (`IonNeutralSource`, `ExosphereProfile`) | ✓ | ✓ | ✓ | `test_ion_sources.jl` (exact exponential 1D/2D/3D `step!` & decoupled `Pv`) |
 | Collisional electron Pedersen/Hall Ohm (`nu_en`, `un`) | ✓ | ✓ | ✓ | `test_farley_buneman.jl` (1D/2D/3D non-uniform Ohm + 1D/2D/3D `step!`) |
 | Quasineutral electrostatic stepper (`:quasineutral`) | ✓ | ✓ | ✓ | `test_farley_buneman.jl` (1D/2D/3D `step!` temporal & MMS; 1D/2D FB dispersion) |
 | Zhang–Shu positivity limiter | ✓ | ✓ | ✓ | `test_limiter.jl` |
@@ -178,7 +179,7 @@ This section consolidates the architectural, physical, numerical, and backend bo
 
 - **No kinetic electrons or electromagnetic displacement current:** Electromagnetic runs use the non-relativistic hybrid approximation (kinetic Vlasov ions coupled to fluid electrons via Generalized Ohm's law and Faraday's law, omitting $\partial_t \mathbf{E}$ and light waves). Kinetic electrons are supported only in single-species electrostatic setups (`:poisson_rk2` or frozen-field `:vlasov_rk3` with appropriate `qm`).
 - **Quasineutral E-region solver (`:quasineutral`) constraints:** Requires periodic boundaries on all active spatial axes (`periodic_x = true`, etc.), collisional magnetized electrons (`nu_en > 0` and `electron_mass > 0`), scalar electron pressure closures (`:isothermal`, `:adiabatic`, or `:pe`), 3-register storage (`low_storage = false`), and single-process CPU execution (`partition === nothing`, host `Array`s).
-- **Prescribed neutral background:** `BGKCollisionOperator` relaxes ions against a fixed neutral Maxwellian with constant $(n_n, \mathbf{u}_n, T_n)$ and requires 3-register hybrid or `:quasineutral` stepping (`low_storage = false`, not compatible with `:poisson_rk2`). Self-consistent neutral fluid evolution, charge exchange, ionization/recombination, and inelastic chemistry are not modeled.
+- **Prescribed neutral background:** `BGKCollisionOperator` relaxes ions against a fixed neutral Maxwellian with constant $(n_n, \mathbf{u}_n, T_n)$ and requires 3-register hybrid or `:quasineutral` stepping (`low_storage = false`, not compatible with `:poisson_rk2`), while `IonNeutralSource` adds spatially varying photoionization and resonant charge-exchange sources (e.g. `ExosphereProfile`). Self-consistent neutral fluid evolution and inelastic multi-species chemistry are not modeled.
 - **External background electric field (`E0`):** Nonzero `E0` is supported only with `stepper = :quasineutral` or 1D `stepper = :vlasov_rk3`.
 
 ### 6.2 Discretization, geometry & phase-space memory
