@@ -90,6 +90,7 @@ Modules = [
     LingXiaoDG.Boundaries,
     LingXiaoDG.FieldSplitting,
     LingXiaoDG.Obstacles,
+    LingXiaoDG.IonosphereCoupling,
     LingXiaoDG.PoissonSolvers,
     LingXiaoDG.TimeIntegration,
     LingXiaoDG.CFLAlleviation,

@@ -125,6 +125,12 @@ export AbstractObstacle, SphericalObstacle, CylindricalObstacle, EllipsoidalObst
     apply_obstacle_particles_2d!, apply_obstacle_fields_2d!,
     apply_obstacle_particles_3d!, apply_obstacle_fields_3d!
 
+include("physics/IonosphereCoupling.jl")
+using .IonosphereCoupling
+export AbstractConductanceModel, UniformConductance, SolarEUVConductance, CustomConductance,
+    IonosphereCoupler, update_ionosphere!, apply_ionosphere_fields_3d!,
+    apply_ionosphere_particles_3d!, cross_polar_cap_potential
+
 include("numerics/TimeIntegration.jl")
 using .TimeIntegration
 export ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, compute_vlasov_dt, compute_faraday_nsub,

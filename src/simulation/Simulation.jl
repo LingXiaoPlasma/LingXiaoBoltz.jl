@@ -23,6 +23,7 @@ using ..PoissonSolvers: PoissonSolver2D, PoissonSolver3D,
     QuasineutralSolver2D, QuasineutralSolver3D,
     ssp_rk2_lowstorage_poisson_step_2d!, ssp_rk2_lowstorage_poisson_step_3d!
 using ..NeutralBGK: BGKCollisionOperator
+using ..IonosphereCoupling: IonosphereCoupler
 using ..Workspace: StepWorkspace, create_step_workspace, validate_electron_model
 using ..ElectronClosure: initialize_electron_pressure!
 import ..IO: save_checkpoint, load_checkpoint, write_vtk_fields, write_vtk_vdf
@@ -192,6 +193,7 @@ function Simulation(
         E0::NTuple{3, Real} = (0.0, 0.0, 0.0),
         un::Union{Nothing, NTuple{3, Real}} = nothing,
         collisions = nothing,
+        ionosphere = nothing,
         limiter_mode::Symbol = :zhang_shu,
         partition = nothing
     )
@@ -200,6 +202,8 @@ function Simulation(
         throw(ArgumentError("unknown stepper = $(repr(stepper)); expected :ssprk3, :lowstorage_rk2, :poisson_rk2, :vlasov_rk3, or :quasineutral"))
     (collisions === nothing || collisions isa BGKCollisionOperator) ||
         throw(ArgumentError("collisions must be nothing or a BGKCollisionOperator (got $(typeof(collisions)))"))
+    (ionosphere === nothing || ionosphere isa IonosphereCoupler) ||
+        throw(ArgumentError("ionosphere must be nothing or an IonosphereCoupler (got $(typeof(ionosphere)))"))
     limiter_mode in (:zhang_shu, :subcell, :none) ||
         throw(ArgumentError("unknown limiter_mode = $(repr(limiter_mode)); expected :zhang_shu, :subcell, or :none"))
     gamma_e >= 1 || throw(ArgumentError("gamma_e must be >= 1 (got $gamma_e)"))
@@ -227,6 +231,12 @@ function Simulation(
 
     basis = gll_basis(Val(P), FT)
     actual_dim = dim === nothing ? ((Nz !== nothing || z_bounds !== nothing) ? 3 : ((Ny !== nothing || y_bounds !== nothing) ? 2 : 1)) : dim
+    if ionosphere !== nothing
+        actual_dim == 3 || throw(ArgumentError("ionosphere coupling requires dim = 3 (got dim = $actual_dim)"))
+        stepper in (:ssprk3, :lowstorage_rk2) || throw(
+            ArgumentError("ionosphere coupling requires stepper = :ssprk3 or :lowstorage_rk2 (got :$stepper)")
+        )
+    end
     stepper === :vlasov_rk3 && actual_dim != 1 &&
         throw(ArgumentError("stepper = :vlasov_rk3 is currently supported only in dim = 1 (got dim = $actual_dim)"))
     if stepper === :quasineutral
@@ -440,6 +450,7 @@ function Simulation(
         "E0" => e0_f,
         "un" => actual_un,
         "collisions" => collisions,
+        "ionosphere" => ionosphere,
         "limiter_mode" => limiter_mode,
         "periodic_x" => Bool(periodic_x),
         "periodic_y" => Bool(periodic_y),
@@ -494,6 +505,12 @@ end
     v isa BGKCollisionOperator && return v
     throw(TypeError(:_meta_bgk, k, Union{Nothing, BGKCollisionOperator}, v))
 end
+@inline function _meta_ionosphere(d::Dict{String, Any}, k::String = "ionosphere")
+    v = get(d, k, nothing)
+    v === nothing && return nothing
+    v isa IonosphereCoupler && return v
+    throw(TypeError(:_meta_ionosphere, k, Union{Nothing, IonosphereCoupler}, v))
+end
 
 @inline function _get_poisson_solver_2d!(sim::Simulation)
     s = sim.work.poisson_solver
@@ -544,13 +561,15 @@ end
 function _step_3d!(
         sim::Simulation, actual_dt, n_sub, apply_limiter, limiter_mode,
         boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass,
-        nu_en, E0, un, collisions;
+        nu_en, E0, un, collisions, ionosphere;
         kwargs...
     )
     stepper = sim.stepper
     return if stepper === :poisson_rk2
         collisions === nothing ||
             throw(ArgumentError("stepper = :poisson_rk2 does not support BGK collisions"))
+        ionosphere === nothing ||
+            throw(ArgumentError("stepper = :poisson_rk2 does not support ionosphere coupling"))
         solver = _get_poisson_solver_3d!(sim)
         ssp_rk2_lowstorage_poisson_step_3d!(
             sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr, solver;
@@ -560,6 +579,8 @@ function _step_3d!(
             kwargs...
         )
     elseif stepper === :quasineutral
+        ionosphere === nothing ||
+            throw(ArgumentError("stepper = :quasineutral does not support ionosphere coupling"))
         solver = _get_quasineutral_solver_3d!(sim)
         per = _meta_bool(sim.metadata, "periodic_x", true) &&
             _meta_bool(sim.metadata, "periodic_y", true) &&
@@ -603,6 +624,8 @@ function _step_3d!(
             nu_en = nu_en,
             un = un,
             collisions = collisions,
+            ionosphere = ionosphere,
+            t = sim.t,
             work = sim.work,
             kwargs...
         )
@@ -624,6 +647,8 @@ function _step_3d!(
             nu_en = nu_en,
             un = un,
             collisions = collisions,
+            ionosphere = ionosphere,
+            t = sim.t,
             work = sim.work,
             kwargs...
         )
@@ -937,6 +962,7 @@ function step!(
         E0 = nothing,
         un::Tuple{Real, Real, Real} = _meta_ntuple3(sim.metadata, "un", (0.0, 0.0, 0.0)),
         collisions = _meta_bgk(sim.metadata, "collisions"),
+        ionosphere = _meta_ionosphere(sim.metadata, "ionosphere"),
         kwargs...
     )
     validate_electron_model(electron_model)
@@ -954,6 +980,20 @@ function step!(
     (collisions === nothing || collisions isa BGKCollisionOperator) || throw(
         ArgumentError("collisions must be nothing or a BGKCollisionOperator (got $(typeof(collisions)))")
     )
+    (ionosphere === nothing || ionosphere isa IonosphereCoupler) || throw(
+        ArgumentError("ionosphere must be nothing or an IonosphereCoupler (got $(typeof(ionosphere)))")
+    )
+    if ionosphere !== nothing
+        sim.grid isa PhaseGrid3D3V || throw(
+            ArgumentError("ionosphere coupling is supported only in 3D3V simulations")
+        )
+        sim.stepper in (:ssprk3, :lowstorage_rk2) || throw(
+            ArgumentError("stepper = :$(sim.stepper) does not support ionosphere coupling")
+        )
+        get(kwargs, :obstacle, nothing) === nothing || throw(
+            ArgumentError("cannot specify both `obstacle` and `ionosphere` simultaneously")
+        )
+    end
     collisions !== nothing && sim.stepper in (:lowstorage_rk2, :poisson_rk2) && throw(
         ArgumentError("stepper = :$(sim.stepper) does not support BGK collisions")
     )
@@ -1032,7 +1072,7 @@ function step!(
         _step_3d!(
             sim, actual_dt, n_sub_int, apply_limiter, limiter_mode,
             boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass,
-            nu_en, e0_val, un, collisions;
+            nu_en, e0_val, un, collisions, ionosphere;
             kwargs...
         )
     elseif sim.grid isa PhaseGrid2D3V

@@ -11,6 +11,8 @@ using ..Boundaries
 using ..KernelsVlasov2D
 using ..KernelsVlasov3D
 using ..Obstacles
+using ..IonosphereCoupling: IonosphereCoupler, update_ionosphere!,
+    apply_ionosphere_fields_3d!, apply_ionosphere_particles_3d!
 using ..Workspace: StepWorkspace, validate_electron_model
 using ..ElectronClosure: advance_electron_pressure_cgl!
 using ..NeutralBGK: BGKCollisionOperator, bgk_etd2rk_stage1!, bgk_etd2rk_stage2!
@@ -111,7 +113,7 @@ end
 @inline function _apply_bc_and_obstacles_3d!(
         fields, pool, basis, grid, n_active, bcs, obstacle, timer,
         halo_begin = nothing, halo_wait = nothing;
-        work = nothing
+        work = nothing, ionosphere = nothing
     )
     if bcs !== nothing
         @optional_timeit timer "Boundary Conditions" apply_domain_boundaries_3d!(fields, pool, basis, grid, bcs, n_active)
@@ -120,6 +122,12 @@ end
         @optional_timeit timer "Obstacle Masking" begin
             apply_obstacle_particles_3d!(pool, obstacle, grid, basis, n_active)
             apply_obstacle_fields_3d!(fields, obstacle, grid, basis; work = work)
+        end
+    end
+    if ionosphere !== nothing
+        @optional_timeit timer "Ionosphere Coupling" begin
+            apply_ionosphere_particles_3d!(pool, ionosphere, grid, basis, n_active)
+            apply_ionosphere_fields_3d!(fields, ionosphere, grid, basis; work = work)
         end
     end
     return nothing
@@ -161,18 +169,23 @@ function (p::PostStage2D)(fields)
     return nothing
 end
 
-struct PostStage3D{O, B, G, Ba, W}
+struct PostStage3D{O, B, G, Ba, W, I}
     obstacle::O
     bcs::B
     grid::G
     basis::Ba
     work::W
+    ionosphere::I
 end
-PostStage3D(obstacle, bcs, grid, basis) = PostStage3D(obstacle, bcs, grid, basis, nothing)
+PostStage3D(obstacle, bcs, grid, basis) = PostStage3D(obstacle, bcs, grid, basis, nothing, nothing)
+PostStage3D(obstacle, bcs, grid, basis, work) = PostStage3D(obstacle, bcs, grid, basis, work, nothing)
 
 function (p::PostStage3D)(fields)
     if p.obstacle !== nothing
         apply_obstacle_fields_3d!(fields, p.obstacle, p.grid, p.basis; work = p.work)
+    end
+    if p.ionosphere !== nothing
+        apply_ionosphere_fields_3d!(fields, p.ionosphere, p.grid, p.basis; work = p.work)
     end
     if p.bcs !== nothing
         apply_domain_boundaries_3d_fields!(fields, p.bcs)
@@ -920,6 +933,8 @@ function _hybrid_step_3d_n!(
         B0y::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
         B0z::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
         obstacle::Union{Nothing, AbstractObstacle} = nothing,
+        ionosphere::Union{Nothing, IonosphereCoupler} = nothing,
+        t::Real = 0.0,
         bcs::Union{Nothing, DomainBoundaries3D} = nothing,
         halo_begin = nothing,
         halo_wait = nothing,
@@ -928,12 +943,24 @@ function _hybrid_step_3d_n!(
         timer::Union{Nothing, TimerOutput} = nothing,
         work::Union{Nothing, StepWorkspace} = nothing
     ) where {FTF, FT}
+    (obstacle !== nothing && ionosphere !== nothing) && throw(
+        ArgumentError("cannot specify both `obstacle` and `ionosphere` simultaneously")
+    )
     nu_en_f, un_f = _validate_en_params(nu_en, electron_mass, un)
+    if ionosphere !== nothing
+        if !ionosphere.initialized || (ionosphere.step_counter % ionosphere.couple_interval == 0)
+            @optional_timeit timer "Ionosphere Solve" update_ionosphere!(
+                ionosphere, fields, basis, grid;
+                B0x = B0x, B0y = B0y, B0z = B0z, t = t, periodic = periodic, work = work
+            )
+        end
+        ionosphere.step_counter += 1
+    end
     if collisions === nothing
         o = (;
             n_sub, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = nothing,
             eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, n_floor, use_limiter, limiter_mode, periodic,
-            B0x, B0y, B0z, obstacle, bcs, halo_begin, halo_wait, timer, work,
+            B0x, B0y, B0z, obstacle, ionosphere, t = Float64(t), bcs, halo_begin, halo_wait, timer, work,
         )
         return _strang_hybrid_step!(scheme, pool, fields, basis, grid, n_active, dt, o)
     else
@@ -941,7 +968,7 @@ function _hybrid_step_3d_n!(
         o = (;
             n_sub, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = op,
             eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, n_floor, use_limiter, limiter_mode, periodic,
-            B0x, B0y, B0z, obstacle, bcs, halo_begin, halo_wait, timer, work,
+            B0x, B0y, B0z, obstacle, ionosphere, t = Float64(t), bcs, halo_begin, halo_wait, timer, work,
         )
         return _strang_hybrid_step!(scheme, pool, fields, basis, grid, n_active, dt, o)
     end
@@ -1040,6 +1067,8 @@ const _HS23 = Union{_HS2, _HS3}
 @inline _qn_solver(o) = haskey(o, :qn_solver) ? o.qn_solver : nothing
 @inline _qn_itmax(o) = haskey(o, :qn_itmax) ? o.qn_itmax : 0
 @inline _B0_arr_1d(o) = haskey(o, :B0_arr) ? o.B0_arr : nothing
+@inline _ionosphere(o) = haskey(o, :ionosphere) ? o.ionosphere : nothing
+@inline _step_time(o) = haskey(o, :t) ? o.t : 0.0
 @inline _eta_h(o) = haskey(o, :eta_h) ? o.eta_h : 0.0
 @inline _upwind_fields(o) = haskey(o, :upwind_fields) && o.upwind_fields
 @inline _upwind_floor(o) = haskey(o, :upwind_floor) ? o.upwind_floor : 0.1
@@ -1058,7 +1087,7 @@ _hybrid_step(pool::PhaseSpacePool1D3V, fields, basis, grid, n, o) =
 _hybrid_step(pool::PhaseSpacePool2D3V, fields, basis, grid, n, o) =
     _HybridStep(pool, fields, basis, grid, n, o, PostStage2D(o.obstacle, o.bcs, grid, basis, o.work), _B_tot_buffers(fields, o))
 _hybrid_step(pool::PhaseSpacePool3D3V, fields, basis, grid, n, o) =
-    _HybridStep(pool, fields, basis, grid, n, o, PostStage3D(o.obstacle, o.bcs, grid, basis, o.work), _B_tot_buffers(fields, o))
+    _HybridStep(pool, fields, basis, grid, n, o, PostStage3D(o.obstacle, o.bcs, grid, basis, o.work, _ionosphere(o)), _B_tot_buffers(fields, o))
 
 # --- boundary conditions, obstacle masks, inter-rank halos --------------------
 
@@ -1069,7 +1098,7 @@ function _hs_boundaries!(h::_HS1)
     return nothing
 end
 _hs_boundaries!(h::_HS2) = _apply_bc_and_obstacles_2d!(h.fields, h.pool, h.basis, h.grid, h.n_active, h.o.bcs, h.o.obstacle, h.o.timer; work = h.o.work)
-_hs_boundaries!(h::_HS3) = _apply_bc_and_obstacles_3d!(h.fields, h.pool, h.basis, h.grid, h.n_active, h.o.bcs, h.o.obstacle, h.o.timer; work = h.o.work)
+_hs_boundaries!(h::_HS3) = _apply_bc_and_obstacles_3d!(h.fields, h.pool, h.basis, h.grid, h.n_active, h.o.bcs, h.o.obstacle, h.o.timer; work = h.o.work, ionosphere = _ionosphere(h.o))
 
 _hs_halo_begin(::_HS1) = nothing
 _hs_halo_begin(h::_HS23) = _apply_halo!(h.o.halo_begin)
@@ -1314,6 +1343,14 @@ function _hs_vlasov_stage!(
     h1 = first(hs)
     tok = _hs_halo_begin(h1)
     if !reuse_moments
+        iono = _ionosphere(h1.o)
+        if iono !== nothing && iono.update_per_stage
+            @optional_timeit h1.o.timer "Ionosphere Solve" update_ionosphere!(
+                iono, h1.fields, h1.basis, h1.grid;
+                B0x = h1.o.B0x, B0y = h1.o.B0y, B0z = h1.o.B0z,
+                t = _step_time(h1.o), periodic = h1.o.periodic, work = h1.o.work
+            )
+        end
         foreach(_hs_boundaries!, hs)
         @optional_timeit h1.o.timer "Moment Reductions" moments!(hs)
     end
@@ -1396,6 +1433,14 @@ end
 function _hs_field_half_step!(hs, moments!, τ, m; reuse_moments::Bool = false)
     h1 = first(hs)
     if !reuse_moments
+        iono = _ionosphere(h1.o)
+        if iono !== nothing && iono.update_per_stage
+            @optional_timeit h1.o.timer "Ionosphere Solve" update_ionosphere!(
+                iono, h1.fields, h1.basis, h1.grid;
+                B0x = h1.o.B0x, B0y = h1.o.B0y, B0z = h1.o.B0z,
+                t = _step_time(h1.o), periodic = h1.o.periodic, work = h1.o.work
+            )
+        end
         foreach(_hs_boundaries!, hs)
         @optional_timeit h1.o.timer "Moment Reductions" moments!(hs)
     end

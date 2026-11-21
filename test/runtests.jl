@@ -98,6 +98,10 @@ using LingXiaoDG
         include("test_mini_magnetosphere.jl")
     end
 
+    @testset "3D3V Magnetosphere–Ionosphere Coupling" begin
+        include("test_ionosphere_coupling.jl")
+    end
+
     @testset "Scientific Visualization & VTK Ingestion" begin
         include("test_visualization.jl")
     end

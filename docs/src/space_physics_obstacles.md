@@ -72,6 +72,36 @@ obs = SphericalObstacle(
 )
 ```
 
+---
+
+## Magnetosphere–Ionosphere (M-I) Coupling
+
+For 3D3V dipole magnetosphere runs, `IonosphereCoupler` replaces the static inner obstacle with a self-consistent thin-shell ionospheric boundary condition:
+
+1. Extracts 3D field-aligned currents $J_\parallel = (\mathbf{J} \cdot \mathbf{B}) / |\mathbf{B}|$ at $r = r_{\mathrm{fac}} \ge r_{\mathrm{ib}}$ and maps them along dipole field lines down to a 2D spherical thin-shell ionosphere at $r = r_{\mathrm{iono}} \le r_{\mathrm{ib}}$ with flux-tube scaling $B_0(r_{\mathrm{iono}}) / B_0(r_{\mathrm{fac}})$.
+2. Solves the height-integrated ionospheric Ohm's law $-\nabla_s \cdot (\mathbf{\Sigma} \cdot \nabla_s \Phi) = J_{r,I}^{\text{down}}$ on both hemispheres using a conservative finite-volume discretization and preconditioned `Krylov.jl` (`cg!` / `gmres!`), supporting `UniformConductance`, `SolarEUVConductance`, and `CustomConductance`, plus optional planetary corotation potential (`omega_rot`).
+3. Maps $\Phi + \Phi_{\text{corot}}$ back along dipole field lines to the 3D inner boundary ($r < r_{\mathrm{ib}}$), producing $\mathbf{E}_{\mathrm{IB}}$ (with $\mathbf{E}_{\mathrm{IB}} \cdot \mathbf{B}_0 \equiv 0$) and convection drift $\mathbf{u}_E = (\mathbf{E}_{\mathrm{IB}} \times \mathbf{B}_0) / B_0^2$.
+4. Enforces $\mathbf{E} \to \mathbf{E}_{\mathrm{IB}}$ via a smooth $C^1$ interior mollifier while leaving $\mathbf{B}_1$ free to evolve through Faraday's law, and optionally populates $f$ inside $r < r_{\mathrm{ib}}$ as a discrete-quadrature-normalized drifting Maxwellian at $(n_{\mathrm{ib}}, T_{\mathrm{ib}}, \mathbf{u}_E)$ (`particle_bc = :ionosphere`).
+
+```julia
+coupler = IonosphereCoupler(
+    r_ib = 1.5,
+    r_iono = 1.0,
+    dipole_moment = (0.0, 0.0, -5.0),
+    conductance = SolarEUVConductance(sigma_P_day = 10.0, sigma_H_day = 15.0, sigma_P_night = 1.0),
+    omega_rot = 0.05,
+    particle_bc = :ionosphere,
+    n_ib = 1.0,
+    T_ib = 0.2
+)
+```
+
+A runnable 3D3V demonstration comparing uniform Pedersen/Hall conductances against a dayside `SolarEUVConductance` profile with planetary corotation and coupled `:ionosphere` particles is provided in `examples/demo_ionosphere_coupling.jl`.
+
+![3D3V Magnetosphere–Ionosphere Coupling](assets/figures/fig_ionosphere_coupling.png)
+
+*Figure 5: 3D3V Magnetosphere–Ionosphere coupling demonstration (`examples/demo_ionosphere_coupling.jl`) — (a) northern polar dial map of dipole-mapped field-aligned current $J_{\parallel,I}$ (downward at dawn, upward at dusk), (b) northern ionospheric potential $\Phi$ showing the dawn-positive / dusk-negative two-cell convection pattern rotated by Solar EUV and Hall conductance, (c) conductance sweep confirming exact $\Sigma_P^{-1}$ scaling of CPCP and $\max|\mathbf{E}_{\mathrm{IB}}|$, and (d) coupled 3D3V time evolution of northern CPCP.*
+
 ### Global 3D Mini-Magnetosphere Benchmark
 When a magnetized solar wind encounters a planetary magnetic dipole, a mini-magnetosphere forms with a compressed dayside magnetopause cavity, bow shock, polar cusps, and an extended nightside magnetotail. Using the memory-reduced 3D3V configuration (`FT = Float32`, `FTF = Float64`, `P = (4, 2)`, `:lowstorage_rk2`, `sparse = true`), the 3D3V benchmark runs on a $12 \times 8 \times 8 \times 4^3$ grid (`6,144` active blocks, $12.5\%$ occupancy) in `~59 MiB` of RAM.
 

@@ -38,6 +38,7 @@ the extra compile time and register pressure buy nothing the current physics nee
 | Quasineutral E-region solver (`:quasineutral`, CPU periodic) | ✓ | ✓ | ✓ | ✓ | — | `test/test_farley_buneman.jl` (`P ∈ {2,3,4,5}` `step!` conservation in 1D/2D/3D; `P = 4` MMS/temporal/FB) |
 | Boundary conditions (1D/2D/3D) | ✓ | ✓ | ✓ | ✓ | — | `test/test_3d_boundaries.jl` |
 | Immersed obstacles | ✓ | ✓ | ✓ | ✓ | — | `test/test_obstacles.jl` |
+| Magnetosphere–ionosphere coupling (`IonosphereCoupler`, 3D3V CPU) | ✓ | ✓ | ✓ | ✓ | — | `test/test_ionosphere_coupling.jl` |
 | Diagnostics, IO, VTK writers | ✓ | ✓ | ✓ | ✓ | — | `test/test_diagnostics.jl`, `test/test_io_simulation.jl` |
 | Collisions (`LingXiaoDG.Collisions`) | exp | exp | exp | exp | — | `test/test_collisions.jl`, `test/test_coulomb_collisions.jl` |
 | IMEX ARK steppers (`LingXiaoDG.IMEX`) | — | exp | exp | exp | — | `test/test_imex_degree.jl` |
@@ -86,6 +87,7 @@ Consequence: `docs/src/performance.md` publishes CPU numbers from CI and marks d
 | Coulomb collisions (`LingXiaoDG.Collisions`) | exp | exp | exp | `test_coulomb_collisions.jl` |
 | Electron closure `:cgl` / `:inertial` | ✓ | ✓ | ✓ | `test_electron_closure.jl` |
 | Immersed obstacles | — | ✓ | ✓ | `test_obstacles.jl`, `test_obstacle_shapes.jl` |
+| Magnetosphere–ionosphere coupling (`IonosphereCoupler`) | — | — | ✓ | `test_ionosphere_coupling.jl` |
 | Block-sparse velocity pool (`sparse = true`) | ✓ | ✓ | ✓ | `test_sparse.jl`, `test_lowstorage_rk.jl`, `test_io_simulation.jl` |
 | Dynamic velocity halo activation / pruning (`LingXiaoDG.BlockSparse`) | exp | exp | exp | `test_sparse.jl`, `test_3d3v_memory.jl` |
 | Decoupled velocity GLL degree `(Px, Pv)` | — | — | ✓ | `test_3d3v_memory.jl` |
@@ -193,5 +195,5 @@ The following capabilities live in standalone submodules, are not re-exported fr
 
 ### 6.4 Compute backends, MPI & I/O
 
-- **GPU execution caveats:** `CUDA.jl` support is verified locally (no GPU runner in CI), and `CUDA.jl` 6 pins `KernelAbstractions` to `0.9.x`. On device arrays, the IMEX implicit velocity stage is restricted to `P ≤ 4` and Jacobi block sweeps (accurate for `c_dt · Ω ≲ 0.3`, vs. Gauss–Seidel-preconditioned GMRES on the host), `NeutralBGK` and `Collisions` Coulomb operators stage distributions to the host per evaluation, and `:quasineutral` is host-only. AMDGPU, Metal, and oneAPI have no vendor extensions or CI coverage.
+- **GPU execution caveats:** `CUDA.jl` support is verified locally (no GPU runner in CI), and `CUDA.jl` 6 pins `KernelAbstractions` to `0.9.x`. On device arrays, the IMEX implicit velocity stage is restricted to `P ≤ 4` and Jacobi block sweeps (accurate for `c_dt · Ω ≲ 0.3`, vs. Gauss–Seidel-preconditioned GMRES on the host), `NeutralBGK` and `Collisions` Coulomb operators stage distributions to the host per evaluation, and `:quasineutral` and `IonosphereCoupler` are host-only. AMDGPU, Metal, and oneAPI have no vendor extensions or CI coverage.
 - **Distributed MPI (`DomainPartition3D` + `GhostExchange`):** Supported in 3D3V only; requires even element divisibility along every partitioned axis (`Nx % Px == 0`, `Ny % Py == 0`, `Nz % Pz == 0`); packs and unpacks non-contiguous face traces on the host (~70 % of halo exchange cost, so deferred `halo_wait` provides no net overlap speedup); does not support CUDA-aware MPI; and writes one VTK file per rank without `.pvtr` parallel collection files (see [Distributed MPI](distributed_mpi.md)).
