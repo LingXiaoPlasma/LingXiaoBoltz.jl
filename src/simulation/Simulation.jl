@@ -24,6 +24,8 @@ using ..PoissonSolvers: PoissonSolver2D, PoissonSolver3D,
     QuasineutralSolver2D, QuasineutralSolver3D,
     ssp_rk2_lowstorage_poisson_step_2d!, ssp_rk2_lowstorage_poisson_step_3d!
 using ..NeutralBGK: BGKCollisionOperator
+using ..Collisions: DoughertyCollisionOperator, CoulombCollisionOperator,
+    CoulombWorkspace, create_coulomb_workspace, dougherty_collision_step!
 using ..IonosphereCoupling: IonosphereCoupler
 using ..MultiSpecies: IonSpecies, MultiSpeciesState, MultiSpeciesWorkspace,
     create_multispecies_workspace,
@@ -47,7 +49,7 @@ lookups on the `step!` hot path. Stores electron closure parameters, background 
 collision/ionosphere/multi-species operators, field solver & limiter modes, periodicity,
 block-sparse adaptation thresholds, and distributed partition metadata.
 """
-Base.@kwdef struct SimulationConfig{Coll, Iono, MS, MSWS, Part}
+Base.@kwdef struct SimulationConfig{Coll, Iono, MS, MSWS, CWS, Part}
     Te::Float64 = 0.0
     gamma_e::Float64 = 5 / 3
     electron_model::Symbol = :isothermal
@@ -59,6 +61,7 @@ Base.@kwdef struct SimulationConfig{Coll, Iono, MS, MSWS, Part}
     ionosphere::Iono = nothing
     multispecies::MS = nothing
     multispecies_ws::MSWS = nothing
+    coulomb_ws::CWS = nothing
     field_solver::Symbol = :explicit_rk3
     limiter_mode::Symbol = :zhang_shu
     periodic::NTuple{3, Bool} = (true, true, true)
@@ -86,6 +89,7 @@ function _config_from_metadata(d::Dict{String, Any})
         ionosphere = get(d, "ionosphere", nothing),
         multispecies = get(d, "multispecies", nothing),
         multispecies_ws = get(d, "multispecies_ws", nothing),
+        coulomb_ws = get(d, "coulomb_ws", nothing),
         field_solver = Symbol(get(d, "field_solver", :explicit_rk3)),
         limiter_mode = Symbol(get(d, "limiter_mode", :zhang_shu)),
         periodic = (
@@ -285,8 +289,16 @@ function Simulation(
     validate_electron_model(electron_model)
     stepper in (:ssprk3, :lowstorage_rk2, :poisson_rk2, :vlasov_rk3, :quasineutral) ||
         throw(ArgumentError("unknown stepper = $(repr(stepper)); expected :ssprk3, :lowstorage_rk2, :poisson_rk2, :vlasov_rk3, or :quasineutral"))
-    (collisions === nothing || collisions isa BGKCollisionOperator) ||
-        throw(ArgumentError("collisions must be nothing or a BGKCollisionOperator (got $(typeof(collisions)))"))
+    (
+        collisions === nothing ||
+            collisions isa BGKCollisionOperator ||
+            collisions isa DoughertyCollisionOperator ||
+            collisions isa CoulombCollisionOperator
+    ) || throw(
+        ArgumentError(
+            "collisions must be nothing, BGKCollisionOperator, DoughertyCollisionOperator, or CoulombCollisionOperator (got $(typeof(collisions)))"
+        )
+    )
     (ionosphere === nothing || ionosphere isa IonosphereCoupler) ||
         throw(ArgumentError("ionosphere must be nothing or an IonosphereCoupler (got $(typeof(ionosphere)))"))
     limiter_mode in (:zhang_shu, :subcell, :none) ||
@@ -296,6 +308,9 @@ function Simulation(
     field_solver === :implicit_midpoint && !(stepper in (:ssprk3, :lowstorage_rk2)) &&
         throw(ArgumentError("field_solver = :implicit_midpoint requires stepper = :ssprk3 or :lowstorage_rk2 (got :$stepper)"))
     species_vec = if species === nothing
+        collisions isa CoulombCollisionOperator && throw(
+            ArgumentError("CoulombCollisionOperator requires multi-species Simulation(...; species = [...])")
+        )
         nothing
     else
         sp_raw = collect(species)
@@ -306,8 +321,8 @@ function Simulation(
             throw(ArgumentError("multi-species Simulation requires stepper = :ssprk3 or :lowstorage_rk2 (got :$stepper)"))
         !sparse || throw(ArgumentError("multi-species Simulation currently requires dense grids (sparse = false)"))
         !adapt_sparse || throw(ArgumentError("multi-species Simulation does not support adapt_sparse = true"))
-        collisions === nothing ||
-            throw(ArgumentError("multi-species Simulation does not support single-species BGK collisions"))
+        (collisions === nothing || collisions isa CoulombCollisionOperator) ||
+            throw(ArgumentError("multi-species Simulation supports only nothing or CoulombCollisionOperator for collisions (got $(typeof(collisions)))"))
         ionosphere === nothing ||
             throw(ArgumentError("multi-species Simulation does not support ionosphere coupling"))
         [IonSpecies{FT}(s.name, FT(s.qm), FT(s.charge), FT(s.mass)) for s in sp_raw]
@@ -334,17 +349,19 @@ function Simulation(
 
     nu_en_f = Float64(nu_en)
     e0_f = (Float64(E0[1]), Float64(E0[2]), Float64(E0[3]))
-    actual_un = un === nothing ? (collisions === nothing ? (0.0, 0.0, 0.0) : collisions.un) :
+    actual_un = un === nothing ? (collisions isa BGKCollisionOperator ? collisions.un : (0.0, 0.0, 0.0)) :
         (Float64(un[1]), Float64(un[2]), Float64(un[3]))
     (isfinite(nu_en_f) && nu_en_f >= 0.0) || throw(ArgumentError("nu_en must be non-negative (got $nu_en)"))
     all(isfinite, e0_f) || throw(ArgumentError("E0 must be finite (got $E0)"))
     all(isfinite, actual_un) || throw(ArgumentError("un must be finite (got $actual_un)"))
     nu_en_f > 0.0 && !(electron_mass > 0.0) &&
         throw(ArgumentError("nu_en > 0 requires electron_mass > 0 (m_e / m_i)"))
-    collisions !== nothing && low_storage &&
-        throw(ArgumentError("collisions requires 3-register storage (low_storage = false)"))
-    collisions !== nothing && stepper === :poisson_rk2 &&
+    collisions isa BGKCollisionOperator && low_storage &&
+        throw(ArgumentError("BGK collisions require 3-register storage (low_storage = false)"))
+    collisions isa BGKCollisionOperator && stepper === :poisson_rk2 &&
         throw(ArgumentError("stepper = :poisson_rk2 does not support BGK collisions"))
+    collisions isa DoughertyCollisionOperator && stepper === :quasineutral &&
+        throw(ArgumentError("stepper = :quasineutral does not support DoughertyCollisionOperator"))
     nu_en_f > 0.0 && stepper === :poisson_rk2 &&
         throw(ArgumentError("stepper = :poisson_rk2 does not support electron-neutral collisions (nu_en > 0)"))
     nu_en_f > 0.0 && stepper === :vlasov_rk3 &&
@@ -615,6 +632,8 @@ function Simulation(
             MultiSpeciesState{actual_dim}(species_vec, pools, mgrs_vec, n_s, ux_s, uy_s, uz_s)
         ms_ws = create_multispecies_workspace(fields)
     end
+    coulomb_ws = (ms_state !== nothing && collisions isa CoulombCollisionOperator) ?
+        create_coulomb_workspace(ms_state) : nothing
 
     initialize_electron_pressure!(fields, Te; gamma_e = gamma_e, electron_model = electron_model)
     if any(!iszero, e0_f)
@@ -635,6 +654,7 @@ function Simulation(
         ionosphere = ionosphere,
         multispecies = ms_state,
         multispecies_ws = ms_ws,
+        coulomb_ws = coulomb_ws,
         field_solver = field_solver,
         limiter_mode = limiter_mode,
         periodic = (Bool(periodic_x), Bool(periodic_y), Bool(periodic_z)),
@@ -1319,8 +1339,15 @@ function step!(
         throw(ArgumentError("electron_model = :inertial requires electron_mass > 0"))
     (isfinite(nu_en) && nu_en >= 0.0) || throw(ArgumentError("nu_en must be finite and >= 0 (got $nu_en)"))
     all(isfinite, un) || throw(ArgumentError("un must be finite (got $un)"))
-    (collisions === nothing || collisions isa BGKCollisionOperator) || throw(
-        ArgumentError("collisions must be nothing or a BGKCollisionOperator (got $(typeof(collisions)))")
+    (
+        collisions === nothing ||
+            collisions isa BGKCollisionOperator ||
+            collisions isa DoughertyCollisionOperator ||
+            collisions isa CoulombCollisionOperator
+    ) || throw(
+        ArgumentError(
+            "collisions must be nothing, BGKCollisionOperator, DoughertyCollisionOperator, or CoulombCollisionOperator (got $(typeof(collisions)))"
+        )
     )
     (ionosphere === nothing || ionosphere isa IonosphereCoupler) || throw(
         ArgumentError("ionosphere must be nothing or an IonosphereCoupler (got $(typeof(ionosphere)))")
@@ -1336,8 +1363,11 @@ function step!(
             ArgumentError("cannot specify both `obstacle` and `ionosphere` simultaneously")
         )
     end
-    collisions !== nothing && sim.stepper in (:lowstorage_rk2, :poisson_rk2) && throw(
+    collisions isa BGKCollisionOperator && sim.stepper in (:lowstorage_rk2, :poisson_rk2) && throw(
         ArgumentError("stepper = :$(sim.stepper) does not support BGK collisions")
+    )
+    collisions isa DoughertyCollisionOperator && sim.stepper === :quasineutral && throw(
+        ArgumentError("stepper = :quasineutral does not support DoughertyCollisionOperator")
     )
     if sim.grid isa PhaseGrid1D3V && boundary_cond isa BoundaryCondition1D
         (boundary_cond.left !== :periodic || boundary_cond.right !== :periodic) &&
@@ -1425,8 +1455,8 @@ function step!(
 
     ms = sim.config.multispecies
     if ms !== nothing
-        collisions === nothing ||
-            throw(ArgumentError("multi-species Simulation does not support single-species BGK collisions"))
+        (collisions === nothing || collisions isa CoulombCollisionOperator) ||
+            throw(ArgumentError("multi-species Simulation supports only nothing or CoulombCollisionOperator for collisions (got $(typeof(collisions)))"))
         ionosphere === nothing ||
             throw(ArgumentError("multi-species Simulation does not support ionosphere coupling"))
         ms_ws = sim.config.multispecies_ws
@@ -1435,8 +1465,8 @@ function step!(
         upw_val = get(kwargs, :upwind_fields, true)
         upw_aw = get(kwargs, :upwind_alpha_w, 0.0)
         nf_val = get(kwargs, :n_floor, 1.0e-4)
-        coulomb_op = get(kwargs, :coulomb, nothing)
-        coulomb_ws = get(kwargs, :coulomb_ws, nothing)
+        coulomb_op = collisions isa CoulombCollisionOperator ? collisions : get(kwargs, :coulomb, nothing)
+        coulomb_ws = get(kwargs, :coulomb_ws, sim.config.coulomb_ws)
         if sim.grid isa PhaseGrid3D3V
             per_3d = sim.config.periodic
             step_multispecies_3d!(
@@ -1481,27 +1511,46 @@ function step!(
                 upwind_fields = upw_val, upwind_alpha_w = upw_aw, timer = sim.timer
             )
         end
-    elseif sim.grid isa PhaseGrid3D3V
-        _step_3d!(
-            sim, actual_dt, n_sub_int, field_solver, apply_limiter, limiter_mode,
-            boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass,
-            nu_en, e0_val, un, collisions, ionosphere;
-            kwargs...
-        )
-    elseif sim.grid isa PhaseGrid2D3V
-        _step_2d!(
-            sim, actual_dt, n_sub_int, field_solver, apply_limiter, limiter_mode,
-            boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass,
-            nu_en, e0_val, un, collisions;
-            kwargs...
-        )
     else
-        _step_1d!(
-            sim, actual_dt, n_sub_int, field_solver, apply_limiter, limiter_mode,
-            boundary_cond, Te, gamma_e, electron_model, electron_mass,
-            nu_en, e0_val, e0_explicit, un, collisions;
-            kwargs...
+        collisions isa CoulombCollisionOperator && throw(
+            ArgumentError("CoulombCollisionOperator requires multi-species Simulation(...; species = [...])")
         )
+        dougherty_op = collisions isa DoughertyCollisionOperator ? collisions : nothing
+        bgk_op = collisions isa BGKCollisionOperator ? collisions : nothing
+        if dougherty_op !== nothing
+            @optional_timeit sim.timer "Dougherty Collisions" dougherty_collision_step!(
+                sim.pool, sim.basis, sim.grid, sim.mgr, 0.5 * actual_dt;
+                op = dougherty_op, work = sim.work
+            )
+        end
+        if sim.grid isa PhaseGrid3D3V
+            _step_3d!(
+                sim, actual_dt, n_sub_int, field_solver, apply_limiter, limiter_mode,
+                boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass,
+                nu_en, e0_val, un, bgk_op, ionosphere;
+                kwargs...
+            )
+        elseif sim.grid isa PhaseGrid2D3V
+            _step_2d!(
+                sim, actual_dt, n_sub_int, field_solver, apply_limiter, limiter_mode,
+                boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass,
+                nu_en, e0_val, un, bgk_op;
+                kwargs...
+            )
+        else
+            _step_1d!(
+                sim, actual_dt, n_sub_int, field_solver, apply_limiter, limiter_mode,
+                boundary_cond, Te, gamma_e, electron_model, electron_mass,
+                nu_en, e0_val, e0_explicit, un, bgk_op;
+                kwargs...
+            )
+        end
+        if dougherty_op !== nothing
+            @optional_timeit sim.timer "Dougherty Collisions" dougherty_collision_step!(
+                sim.pool, sim.basis, sim.grid, sim.mgr, 0.5 * actual_dt;
+                op = dougherty_op, work = sim.work
+            )
+        end
     end
 
     sim.t += actual_dt

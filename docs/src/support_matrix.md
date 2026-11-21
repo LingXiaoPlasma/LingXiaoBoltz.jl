@@ -40,7 +40,7 @@ the extra compile time and register pressure buy nothing the current physics nee
 | Immersed obstacles | ✓ | ✓ | ✓ | ✓ | — | `test/test_obstacles.jl` |
 | Magnetosphere–ionosphere coupling (`IonosphereCoupler`, 3D3V CPU) | ✓ | ✓ | ✓ | ✓ | — | `test/test_ionosphere_coupling.jl` |
 | Diagnostics, IO, VTK writers | ✓ | ✓ | ✓ | ✓ | — | `test/test_diagnostics.jl`, `test/test_io_simulation.jl` |
-| Collisions (`LingXiaoDG.Collisions`) | exp | exp | exp | exp | — | `test/test_collisions.jl`, `test/test_coulomb_collisions.jl` |
+| Collisions (`DoughertyCollisionOperator`, `CoulombCollisionOperator` via `Simulation`) | ✓ | ✓ | ✓ | ✓ | — | `test/test_collisions.jl`, `test/test_coulomb_collisions.jl` |
 | IMEX ARK steppers (`LingXiaoDG.IMEX`) | — | exp | exp | exp | — | `test/test_imex_degree.jl` |
 | CFL alleviation (`LingXiaoDG.CFLAlleviation`) | exp | exp | exp | exp | — | `test/test_cfl_degree.jl` |
 | Curvilinear metrics and GCL (`LingXiaoDG.Curvilinear`) | — | exp | exp | exp | — | `test/test_curvilinear_degree.jl` |
@@ -84,8 +84,8 @@ Consequence: `docs/src/performance.md` publishes CPU numbers from CI and marks d
 | Quasineutral electrostatic stepper (`:quasineutral`) | ✓ | ✓ | ✓ | `test_farley_buneman.jl` (1D/2D/3D `step!` temporal & MMS; 1D/2D FB dispersion) |
 | Zhang–Shu positivity limiter | ✓ | ✓ | ✓ | `test_limiter.jl` |
 | Subcell positivity limiter (`:subcell`) | ✓ | ✓ | ✓ | `test_limiter.jl` |
-| Dougherty collisions (`LingXiaoDG.Collisions`) | exp | exp | exp | `test_collisions.jl` |
-| Coulomb collisions (`LingXiaoDG.Collisions`) | exp | exp | exp | `test_coulomb_collisions.jl` |
+| Dougherty collisions (`collisions = DoughertyCollisionOperator(...)`) | ✓ | ✓ | ✓ | `test_collisions.jl`, `test_coulomb_collisions.jl` |
+| Coulomb collisions (`species = [...]`, `collisions = CoulombCollisionOperator(...)`) | ✓ | ✓ | ✓ | `test_coulomb_collisions.jl` |
 | Electron closure `:cgl` / `:inertial` | ✓ | ✓ | ✓ | `test_electron_closure.jl` |
 | Immersed obstacles | — | ✓ | ✓ | `test_obstacles.jl`, `test_obstacle_shapes.jl` |
 | Magnetosphere–ionosphere coupling (`IonosphereCoupler`) | — | — | ✓ | `test_ionosphere_coupling.jl` |
@@ -190,7 +190,6 @@ This section consolidates the architectural, physical, numerical, and backend bo
 
 The following capabilities live in standalone submodules, are not re-exported from top-level `LingXiaoDG`, and cannot yet be driven through `Simulation` / `step!`:
 
-- **Fokker–Planck & Coulomb collisions (`LingXiaoDG.Collisions`):** Standalone Dougherty and multi-species Landau/Coulomb operators, stepped manually or via standalone Strang helpers.
 - **IMEX, LTS & Boris integrators (`LingXiaoDG.IMEX`, `LingXiaoDG.CFLAlleviation`):** `imex_ark2_*` supports 1D3V and 2D3V only (`P ∈ {3,4,5}`, no 3D3V IMEX); `lts_*` velocity-shell stepping supports 1D3V and 2D3V without positivity limiters; Boris rotation is a standalone velocity-space operator.
 
 ### 6.4 Compute backends, MPI & I/O

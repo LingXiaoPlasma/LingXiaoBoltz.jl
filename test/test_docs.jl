@@ -178,7 +178,6 @@ end
         top_exports = Set(exported_names())
         for submod in (
                 LingXiaoDG.CFLAlleviation,
-                LingXiaoDG.Collisions,
                 LingXiaoDG.Curvilinear,
                 LingXiaoDG.IMEX,
             )

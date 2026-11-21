@@ -160,6 +160,20 @@ export save_checkpoint, load_checkpoint, write_vtk_fields, write_vtk_vdf, write_
 
 include("physics/Collisions.jl")
 using .Collisions
+export DoughertyCollisionOperator,
+    compute_dougherty_collisions!,
+    dougherty_collision_step!,
+    strang_collision_step_1d!,
+    strang_collision_step_2d!,
+    strang_collision_step_3d!,
+    CoulombCollisionOperator,
+    CoulombWorkspace,
+    create_coulomb_workspace,
+    compute_coulomb_collisions!,
+    coulomb_collision_step!,
+    measure_species_moments,
+    verify_h_theorem,
+    measure_temperature_relaxation
 
 include("physics/MultiSpecies.jl")
 using .MultiSpecies

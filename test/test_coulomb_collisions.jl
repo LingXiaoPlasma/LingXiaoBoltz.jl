@@ -356,3 +356,144 @@ end
     end
     @test all(isfinite, fields2.n)
 end
+
+@testset "Collisions Wired into Simulation / step! (Dougherty & Multi-Species Coulomb)" begin
+    @testset "Argument Validation" begin
+        @test_throws ArgumentError Simulation(
+            CPU(); dim = 1, Nx = 2, Nv = 2, collisions = CoulombCollisionOperator()
+        )
+        @test_throws ArgumentError Simulation(
+            CPU(); dim = 1, Nx = 2, Nv = 2,
+            species = [Proton(), Alpha()], collisions = DoughertyCollisionOperator()
+        )
+        @test_throws ArgumentError Simulation(
+            CPU(); dim = 1, Nx = 2, Nv = 2,
+            stepper = :quasineutral, nu_en = 1.0, electron_mass = 0.01,
+            collisions = DoughertyCollisionOperator()
+        )
+    end
+
+    @testset "Single-Species Dougherty via Simulation / step! (1D3V & 2D3V)" begin
+        # 1D3V anisotropic relaxation & fault check (nu > 0 relaxes anisotropy vs nu = 0)
+        sim_coll = Simulation(
+            CPU(); dim = 1, Nx = 2, Nv = (4, 4, 4),
+            x_bounds = (0.0, 2.0), v_bounds = ((-3.5, 3.5), (-3.5, 3.5), (-3.5, 3.5)),
+            P = 4, Bx = 0.0, Te = 0.0, stepper = :lowstorage_rk2,
+            collisions = DoughertyCollisionOperator(nu = 1.0)
+        )
+        sim_free = Simulation(
+            CPU(); dim = 1, Nx = 2, Nv = (4, 4, 4),
+            x_bounds = (0.0, 2.0), v_bounds = ((-3.5, 3.5), (-3.5, 3.5), (-3.5, 3.5)),
+            P = 4, Bx = 0.0, Te = 0.0, stepper = :lowstorage_rk2,
+            collisions = DoughertyCollisionOperator(nu = 0.0)
+        )
+        ξ = sim_coll.basis.ξ
+        Tx0, Ty0, Tz0 = 1.0, 0.5, 0.5
+        nc = 1.0 / ((2π)^1.5 * sqrt(Tx0 * Ty0 * Tz0))
+        for b in 1:sim_coll.mgr.n_active
+            ivx, ivy, ivz = sim_coll.pool.block_coords[2, b], sim_coll.pool.block_coords[3, b], sim_coll.pool.block_coords[4, b]
+            for ax in 1:4, δ in 1:4, γ in 1:4, β in 1:4
+                vx = sim_coll.grid.vmin[1] + sim_coll.grid.dv[1] * (ivx - 1 + 0.5 * (ξ[β] + 1))
+                vy = sim_coll.grid.vmin[2] + sim_coll.grid.dv[2] * (ivy - 1 + 0.5 * (ξ[γ] + 1))
+                vz = sim_coll.grid.vmin[3] + sim_coll.grid.dv[3] * (ivz - 1 + 0.5 * (ξ[δ] + 1))
+                val = nc * exp(-(vx^2 / (2Tx0) + vy^2 / (2Ty0) + vz^2 / (2Tz0)))
+                sim_coll.pool.f[β, γ, δ, ax, b] = val
+                sim_free.pool.f[β, γ, δ, ax, b] = val
+            end
+        end
+        m0 = compute_total_mass(sim_coll.pool, sim_coll.basis, sim_coll.grid, sim_coll.mgr)
+        aniso0 = measure_temperature_relaxation(sim_coll.pool, sim_coll.basis, sim_coll.grid, sim_coll.mgr)
+        for _ in 1:10
+            step!(sim_coll; dt = 0.005, n_sub = 2, apply_limiter = false)
+            step!(sim_free; dt = 0.005, n_sub = 2, apply_limiter = false)
+        end
+        m1 = compute_total_mass(sim_coll.pool, sim_coll.basis, sim_coll.grid, sim_coll.mgr)
+        aniso_coll = measure_temperature_relaxation(sim_coll.pool, sim_coll.basis, sim_coll.grid, sim_coll.mgr)
+        aniso_free = measure_temperature_relaxation(sim_free.pool, sim_free.basis, sim_free.grid, sim_free.mgr)
+        @test isapprox(m1, m0; rtol = 1.0e-10)
+        @test abs(aniso_coll.Tx - aniso_coll.Ty) < 0.95 * abs(aniso0.Tx - aniso0.Ty)
+        @test abs(aniso_free.Tx - aniso_free.Ty) > 0.99 * abs(aniso0.Tx - aniso0.Ty)
+
+        # 2D3V smoke + stability
+        sim2 = Simulation(
+            CPU(); dim = 2, Nx = 2, Ny = 2, Nv = (2, 2, 2),
+            x_bounds = (0.0, 2.0), y_bounds = (0.0, 2.0),
+            v_bounds = ((-4.0, 4.0), (-4.0, 4.0), (-4.0, 4.0)),
+            P = 3, stepper = :lowstorage_rk2,
+            collisions = DoughertyCollisionOperator(nu = 0.5)
+        )
+        sim2.pool.f .= 0.02
+        step!(sim2; dt = 1.0e-3, n_sub = 2, apply_limiter = false)
+        @test all(isfinite, sim2.pool.f)
+    end
+
+    @testset "Multi-Species Coulomb via Simulation / step! (1D3V & 2D3V)" begin
+        # 1D3V H+ / He2+ thermal equipartition (T_p = 0.5, T_a = 1.2 => T_p rises, T_a drops)
+        op_c = CoulombCollisionOperator(lnΛ = 10.0, nu_scale = 2.0)
+        sim_c = Simulation(
+            CPU(); dim = 1, Nx = 2, Nv = (3, 3, 3),
+            x_bounds = (0.0, 2.0), v_bounds = ((-4.5, 4.5), (-4.5, 4.5), (-4.5, 4.5)),
+            P = 3, Bx = 1.0, Te = 0.2, stepper = :lowstorage_rk2,
+            species = [Proton(), Alpha()], collisions = op_c
+        )
+        @test sim_c.config.coulomb_ws isa CoulombWorkspace
+        ms = species_state(sim_c)
+        ξ = sim_c.basis.ξ
+        for (s_idx, θ) in ((1, 0.5), (2, 1.2))
+            pool = ms.pools[s_idx]
+            nc = 1.0 / (2π * θ)^1.5
+            for b in 1:size(pool.f, 5)
+                ivx, ivy, ivz = pool.block_coords[2, b], pool.block_coords[3, b], pool.block_coords[4, b]
+                for ax in 1:3, δ in 1:3, γ in 1:3, β in 1:3
+                    vx = sim_c.grid.vmin[1] + sim_c.grid.dv[1] * (ivx - 1 + 0.5 * (ξ[β] + 1))
+                    vy = sim_c.grid.vmin[2] + sim_c.grid.dv[2] * (ivy - 1 + 0.5 * (ξ[γ] + 1))
+                    vz = sim_c.grid.vmin[3] + sim_c.grid.dv[3] * (ivz - 1 + 0.5 * (ξ[δ] + 1))
+                    pool.f[β, γ, δ, ax, b] = nc * exp(-(vx^2 + vy^2 + vz^2) / (2θ))
+                end
+            end
+        end
+        mom0 = measure_species_moments(ms, sim_c.basis, sim_c.grid)
+        T0_1 = ms.species[1].mass * mom0.vth2[1]
+        T0_2 = ms.species[2].mass * mom0.vth2[2]
+        dT0 = T0_2 - T0_1
+        for _ in 1:4
+            step!(sim_c; dt = 2.0e-3, n_sub = 2, apply_limiter = false)
+        end
+        mom1 = measure_species_moments(ms, sim_c.basis, sim_c.grid)
+        T1_1 = ms.species[1].mass * mom1.vth2[1]
+        T1_2 = ms.species[2].mass * mom1.vth2[2]
+        dT1 = T1_2 - T1_1
+        @test isapprox(mom1.n, mom0.n; rtol = 1.0e-5)
+        @test dT1 < dT0
+        @test T1_1 > T0_1
+        @test T1_2 < T0_2
+
+        # 2D3V multi-species Coulomb via Simulation / step!
+        sim_c2 = Simulation(
+            CPU(); dim = 2, Nx = 2, Ny = 2, Nv = (2, 2, 2),
+            x_bounds = (0.0, 2.0), y_bounds = (0.0, 2.0),
+            v_bounds = ((-4.0, 4.0), (-4.0, 4.0), (-4.0, 4.0)),
+            P = 3, Te = 0.2, stepper = :lowstorage_rk2,
+            species = [Proton(), Alpha()], collisions = CoulombCollisionOperator(lnΛ = 10.0, nu_scale = 0.5)
+        )
+        ms2 = species_state(sim_c2)
+        for (s_idx, θ) in ((1, 0.5), (2, 1.1))
+            pool = ms2.pools[s_idx]
+            nc = 1.0 / (2π * θ)^1.5
+            for b in 1:size(pool.f, 6)
+                ivx, ivy, ivz = pool.block_coords[3, b], pool.block_coords[4, b], pool.block_coords[5, b]
+                for ay in 1:3, ax in 1:3, δ in 1:3, γ in 1:3, β in 1:3
+                    vx = sim_c2.grid.vmin[1] + sim_c2.grid.dv[1] * (ivx - 1 + 0.5 * (ξ[β] + 1))
+                    vy = sim_c2.grid.vmin[2] + sim_c2.grid.dv[2] * (ivy - 1 + 0.5 * (ξ[γ] + 1))
+                    vz = sim_c2.grid.vmin[3] + sim_c2.grid.dv[3] * (ivz - 1 + 0.5 * (ξ[δ] + 1))
+                    pool.f[β, γ, δ, ax, ay, b] = nc * exp(-(vx^2 + vy^2 + vz^2) / (2θ))
+                end
+            end
+        end
+        m2_0 = measure_species_moments(ms2, sim_c2.basis, sim_c2.grid)
+        step!(sim_c2; dt = 1.0e-3, n_sub = 2, apply_limiter = false)
+        m2_1 = measure_species_moments(ms2, sim_c2.basis, sim_c2.grid)
+        @test all(isfinite, ms2.pools[1].f)
+        @test isapprox(m2_1.n, m2_0.n; rtol = 1.0e-5)
+    end
+end
