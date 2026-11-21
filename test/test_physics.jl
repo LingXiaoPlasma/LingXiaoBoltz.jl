@@ -192,7 +192,7 @@ include(joinpath(PHYS_DIR, "deck_resistive.jl"))
             for s in 0:500
                 s > 0 && solve_fields_subcycled!(
                     fields, basis, grid.dx_inv, 0.02;
-                    n_sub = 3, periodic = true
+                    n_sub = 3, upwind_fields = false, periodic = true
                 )
                 if s % 10 == 0
                     ap, _ = helicity(fields.By, fields.Bz, basis, grid, k)

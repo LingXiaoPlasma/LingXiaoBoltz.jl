@@ -21,7 +21,12 @@ using ..TimerUtils: @_cpu_batch, @_fast_bcast!, @_fma
 
 export sbp_derivative_device!, ohm_device_1d!, ohm_device_nd!, require_host_closure,
     require_host_arrays, moments_device!, subcycle_device!, subcycle_host!, foreach_node!,
-    foreach_linear!, add_upwind_faraday_1d!, add_upwind_faraday_nd!
+    foreach_linear!, add_upwind_faraday_1d!, add_upwind_faraday_nd!, _axis_periodic, _norm_periodic
+
+@inline _axis_periodic(p::Bool, ::Val{A}) where {A} = p
+@inline _axis_periodic(p::Tuple, ::Val{A}) where {A} = p[A]
+@inline _norm_periodic(p::Bool, ::Val{ND}) where {ND} = ntuple(_ -> p, Val(ND))
+@inline _norm_periodic(p::NTuple{ND, Bool}, ::Val{ND}) where {ND} = p
 
 # SBP-SAT derivative along spatial axis `A` of an array laid out as `ND` node
 # dimensions followed by `ND` element dimensions, central interface flux.  Same
@@ -385,21 +390,24 @@ end
 
 @_fma @inline function _ohm_fused_nd_at!(
         Ex, Ey, Ez, n, ubx, uby, ubz, Bx, By, Bz, B0x, B0y, B0z, Pe,
-        basis::GLLBasis{P}, fac, periodic::Bool,
+        basis::GLLBasis{P}, fac, periodic::NTuple{ND, Bool},
         floor_val::FTF, Te_val::FTF, eta_val::FTF, ::Val{HB0}, ::Val{CL}, nd::Val{ND}, I
     ) where {P, FTF, HB0, CL, ND}
     @inbounds begin
         t = Tuple(I)
         vx, vy = Val(1), Val(2)
+        px = _axis_periodic(periodic, vx)
+        py = _axis_periodic(periodic, vy)
         if ND == 3
             vz = Val(3)
-            jx = _sbp_at(Bz, t, basis, fac[2], periodic, nd, vy) - _sbp_at(By, t, basis, fac[3], periodic, nd, vz)
-            jy = _sbp_at(Bx, t, basis, fac[3], periodic, nd, vz) - _sbp_at(Bz, t, basis, fac[1], periodic, nd, vx)
-            jz = _sbp_at(By, t, basis, fac[1], periodic, nd, vx) - _sbp_at(Bx, t, basis, fac[2], periodic, nd, vy)
+            pz = _axis_periodic(periodic, vz)
+            jx = _sbp_at(Bz, t, basis, fac[2], py, nd, vy) - _sbp_at(By, t, basis, fac[3], pz, nd, vz)
+            jy = _sbp_at(Bx, t, basis, fac[3], pz, nd, vz) - _sbp_at(Bz, t, basis, fac[1], px, nd, vx)
+            jz = _sbp_at(By, t, basis, fac[1], px, nd, vx) - _sbp_at(Bx, t, basis, fac[2], py, nd, vy)
         else
-            jx = _sbp_at(Bz, t, basis, fac[2], periodic, nd, vy)
-            jy = -_sbp_at(Bz, t, basis, fac[1], periodic, nd, vx)
-            jz = _sbp_at(By, t, basis, fac[1], periodic, nd, vx) - _sbp_at(Bx, t, basis, fac[2], periodic, nd, vy)
+            jx = _sbp_at(Bz, t, basis, fac[2], py, nd, vy)
+            jy = -_sbp_at(Bz, t, basis, fac[1], px, nd, vx)
+            jz = _sbp_at(By, t, basis, fac[1], px, nd, vx) - _sbp_at(Bx, t, basis, fac[2], py, nd, vy)
         end
         n_val = n[I]
         w_hall = n_val > zero(FTF) ? FTF(n_val / (n_val^2 + floor_val)) : zero(FTF)
@@ -418,13 +426,13 @@ end
         hall_y = (jz * bx - jx * bz) * w_hall
         hall_z = (jx * by - jy * bx) * w_hall
         if CL === :pe
-            pe_x = -_sbp_at(Pe, t, basis, fac[1], periodic, nd, vx) * w_hall
-            pe_y = -_sbp_at(Pe, t, basis, fac[2], periodic, nd, vy) * w_hall
-            pe_z = ND == 3 ? -_sbp_at(Pe, t, basis, fac[3], periodic, nd, Val(3)) * w_hall : zero(FTF)
+            pe_x = -_sbp_at(Pe, t, basis, fac[1], px, nd, vx) * w_hall
+            pe_y = -_sbp_at(Pe, t, basis, fac[2], py, nd, vy) * w_hall
+            pe_z = ND == 3 ? -_sbp_at(Pe, t, basis, fac[3], _axis_periodic(periodic, Val(3)), nd, Val(3)) * w_hall : zero(FTF)
         elseif CL === :te
-            pe_x = -Te_val * _sbp_at(n, t, basis, fac[1], periodic, nd, vx) * w_hall
-            pe_y = -Te_val * _sbp_at(n, t, basis, fac[2], periodic, nd, vy) * w_hall
-            pe_z = ND == 3 ? -Te_val * _sbp_at(n, t, basis, fac[3], periodic, nd, Val(3)) * w_hall : zero(FTF)
+            pe_x = -Te_val * _sbp_at(n, t, basis, fac[1], px, nd, vx) * w_hall
+            pe_y = -Te_val * _sbp_at(n, t, basis, fac[2], py, nd, vy) * w_hall
+            pe_z = ND == 3 ? -Te_val * _sbp_at(n, t, basis, fac[3], _axis_periodic(periodic, Val(3)), nd, Val(3)) * w_hall : zero(FTF)
         else
             pe_x = zero(FTF); pe_y = zero(FTF); pe_z = zero(FTF)
         end
@@ -447,7 +455,7 @@ end
 @kernel function _ohm_fused_nd!(
         Ex, Ey, Ez, @Const(n), @Const(ubx), @Const(uby), @Const(ubz),
         @Const(Bx), @Const(By), @Const(Bz), @Const(B0x), @Const(B0y), @Const(B0z), @Const(Pe),
-        basis::GLLBasis{P}, fac, periodic::Bool,
+        basis::GLLBasis{P}, fac, periodic::NTuple{ND, Bool},
         floor_val::FTF, Te_val::FTF, eta_val::FTF, ::Val{HB0}, ::Val{CL}, nd::Val{ND}
     ) where {P, FTF, HB0, CL, ND}
     I = @index(Global, Cartesian)
@@ -473,38 +481,41 @@ end
 end
 
 @_fma @inline function _faraday_glm_rhs_nd_at!(
-        dBx, dBy, dBz, dpsi, Ex, Ey, Ez, psi, Bx, By, Bz, basis::GLLBasis{P}, fac, periodic::Bool,
+        dBx, dBy, dBz, dpsi, Ex, Ey, Ez, psi, Bx, By, Bz, basis::GLLBasis{P}, fac, periodic::NTuple{ND, Bool},
         ch2::FTF, damping::FTF, nd::Val{ND}, I
     ) where {P, FTF, ND}
     @inbounds begin
         t = Tuple(I); vx, vy = Val(1), Val(2)
+        px = _axis_periodic(periodic, vx)
+        py = _axis_periodic(periodic, vy)
         if ND == 3
             vz = Val(3)
-            dEz_dy = _sbp_at(Ez, t, basis, fac[2], periodic, nd, vy)
-            dEy_dz = _sbp_at(Ey, t, basis, fac[3], periodic, nd, vz)
-            dEx_dz = _sbp_at(Ex, t, basis, fac[3], periodic, nd, vz)
-            dEz_dx = _sbp_at(Ez, t, basis, fac[1], periodic, nd, vx)
-            dEy_dx = _sbp_at(Ey, t, basis, fac[1], periodic, nd, vx)
-            dEx_dy = _sbp_at(Ex, t, basis, fac[2], periodic, nd, vy)
-            dpsi_dx = _sbp_at(psi, t, basis, fac[1], periodic, nd, vx)
-            dpsi_dy = _sbp_at(psi, t, basis, fac[2], periodic, nd, vy)
-            dpsi_dz = _sbp_at(psi, t, basis, fac[3], periodic, nd, vz)
-            dBx_dx = _sbp_at(Bx, t, basis, fac[1], periodic, nd, vx)
-            dBy_dy = _sbp_at(By, t, basis, fac[2], periodic, nd, vy)
-            dBz_dz = _sbp_at(Bz, t, basis, fac[3], periodic, nd, vz)
+            pz = _axis_periodic(periodic, vz)
+            dEz_dy = _sbp_at(Ez, t, basis, fac[2], py, nd, vy)
+            dEy_dz = _sbp_at(Ey, t, basis, fac[3], pz, nd, vz)
+            dEx_dz = _sbp_at(Ex, t, basis, fac[3], pz, nd, vz)
+            dEz_dx = _sbp_at(Ez, t, basis, fac[1], px, nd, vx)
+            dEy_dx = _sbp_at(Ey, t, basis, fac[1], px, nd, vx)
+            dEx_dy = _sbp_at(Ex, t, basis, fac[2], py, nd, vy)
+            dpsi_dx = _sbp_at(psi, t, basis, fac[1], px, nd, vx)
+            dpsi_dy = _sbp_at(psi, t, basis, fac[2], py, nd, vy)
+            dpsi_dz = _sbp_at(psi, t, basis, fac[3], pz, nd, vz)
+            dBx_dx = _sbp_at(Bx, t, basis, fac[1], px, nd, vx)
+            dBy_dy = _sbp_at(By, t, basis, fac[2], py, nd, vy)
+            dBz_dz = _sbp_at(Bz, t, basis, fac[3], pz, nd, vz)
             dBx[I] = -(dEz_dy - dEy_dz) - dpsi_dx
             dBy[I] = -(dEx_dz - dEz_dx) - dpsi_dy
             dBz[I] = -(dEy_dx - dEx_dy) - dpsi_dz
             dpsi[I] = -ch2 * (dBx_dx + dBy_dy + dBz_dz) - damping * psi[I]
         else
-            dEz_dy = _sbp_at(Ez, t, basis, fac[2], periodic, nd, vy)
-            dEz_dx = _sbp_at(Ez, t, basis, fac[1], periodic, nd, vx)
-            dEx_dy = _sbp_at(Ex, t, basis, fac[2], periodic, nd, vy)
-            dEy_dx = _sbp_at(Ey, t, basis, fac[1], periodic, nd, vx)
-            dpsi_dx = _sbp_at(psi, t, basis, fac[1], periodic, nd, vx)
-            dpsi_dy = _sbp_at(psi, t, basis, fac[2], periodic, nd, vy)
-            dBx_dx = _sbp_at(Bx, t, basis, fac[1], periodic, nd, vx)
-            dBy_dy = _sbp_at(By, t, basis, fac[2], periodic, nd, vy)
+            dEz_dy = _sbp_at(Ez, t, basis, fac[2], py, nd, vy)
+            dEz_dx = _sbp_at(Ez, t, basis, fac[1], px, nd, vx)
+            dEx_dy = _sbp_at(Ex, t, basis, fac[2], py, nd, vy)
+            dEy_dx = _sbp_at(Ey, t, basis, fac[1], px, nd, vx)
+            dpsi_dx = _sbp_at(psi, t, basis, fac[1], px, nd, vx)
+            dpsi_dy = _sbp_at(psi, t, basis, fac[2], py, nd, vy)
+            dBx_dx = _sbp_at(Bx, t, basis, fac[1], px, nd, vx)
+            dBy_dy = _sbp_at(By, t, basis, fac[2], py, nd, vy)
             dBx[I] = -dEz_dy - dpsi_dx
             dBy[I] = dEz_dx - dpsi_dy
             dBz[I] = dEx_dy - dEy_dx
@@ -516,7 +527,7 @@ end
 
 @kernel function _faraday_glm_rhs_nd!(
         dBx, dBy, dBz, dpsi, @Const(Ex), @Const(Ey), @Const(Ez), @Const(psi),
-        @Const(Bx), @Const(By), @Const(Bz), basis::GLLBasis{P}, fac, periodic::Bool,
+        @Const(Bx), @Const(By), @Const(Bz), basis::GLLBasis{P}, fac, periodic::NTuple{ND, Bool},
         ch2::FTF, damping::FTF, nd::Val{ND}
     ) where {P, FTF, ND}
     I = @index(Global, Cartesian)
@@ -652,7 +663,7 @@ end
 
 function _host_ohm_nd!(
         Ex, Ey, Ez, n, ubx, uby, ubz, Bx, By, Bz, B0x, B0y, B0z, Pe,
-        basis::GLLBasis{P}, fac, periodic::Bool,
+        basis::GLLBasis{P}, fac, periodic::NTuple{ND, Bool},
         floor_val::FTF, Te_val::FTF, eta_val::FTF, hb0::Val{HB0}, cl::Val{CL}, nd::Val{ND}
     ) where {P, FTF, HB0, CL, ND}
     len = length(Ex)
@@ -675,7 +686,7 @@ function _host_ohm_nd!(
 end
 
 function _host_faraday_glm_nd!(
-        dBx, dBy, dBz, dpsi, Ex, Ey, Ez, psi, Bx, By, Bz, basis::GLLBasis{P}, fac, periodic::Bool,
+        dBx, dBy, dBz, dpsi, Ex, Ey, Ez, psi, Bx, By, Bz, basis::GLLBasis{P}, fac, periodic::NTuple{ND, Bool},
         ch2::FTF, damping::FTF, nd::Val{ND}
     ) where {P, FTF, ND}
     len = length(Ex)
@@ -1264,7 +1275,7 @@ end
 
 @inline function _upwind_speed_nd_at(
         n, ubx, uby, ubz, Bx, By, Bz, B0x, B0y, B0z, Pe,
-        basis::GLLBasis{P}, fac, periodic::Bool,
+        basis::GLLBasis{P}, fac, periodic::NTuple{ND, Bool},
         floor_val::FTF, Te_val::FTF, gamma_e::FTF, inv_hd::FTF, alpha_w::FTF,
         ::Val{HB0}, ::Val{CL}, nd::Val{ND}, ::Val{A}, t
     ) where {P, FTF, HB0, CL, ND, A}
@@ -1290,18 +1301,20 @@ end
         c_fast = sqrt(va2 + cse2)
 
         # Electron bulk speed along axis A: u_{e,A} = u_{i,A} - J_A * w_hall
+        px = _axis_periodic(periodic, Val(1))
+        py = _axis_periodic(periodic, Val(2))
         if A == 1
             j_d = ND == 3 ?
-                (_sbp_at(Bz, t, basis, fac[2], periodic, nd, Val(2)) - _sbp_at(By, t, basis, fac[3], periodic, nd, Val(3))) :
-                _sbp_at(Bz, t, basis, fac[2], periodic, nd, Val(2))
+                (_sbp_at(Bz, t, basis, fac[2], py, nd, Val(2)) - _sbp_at(By, t, basis, fac[3], _axis_periodic(periodic, Val(3)), nd, Val(3))) :
+                _sbp_at(Bz, t, basis, fac[2], py, nd, Val(2))
             u_e = ubx[I] - j_d * w_hall
         elseif A == 2
             j_d = ND == 3 ?
-                (_sbp_at(Bx, t, basis, fac[3], periodic, nd, Val(3)) - _sbp_at(Bz, t, basis, fac[1], periodic, nd, Val(1))) :
-                -_sbp_at(Bz, t, basis, fac[1], periodic, nd, Val(1))
+                (_sbp_at(Bx, t, basis, fac[3], _axis_periodic(periodic, Val(3)), nd, Val(3)) - _sbp_at(Bz, t, basis, fac[1], px, nd, Val(1))) :
+                -_sbp_at(Bz, t, basis, fac[1], px, nd, Val(1))
             u_e = uby[I] - j_d * w_hall
         else
-            j_d = _sbp_at(By, t, basis, fac[1], periodic, nd, Val(1)) - _sbp_at(Bx, t, basis, fac[2], periodic, nd, Val(2))
+            j_d = _sbp_at(By, t, basis, fac[1], px, nd, Val(1)) - _sbp_at(Bx, t, basis, fac[2], py, nd, Val(2))
             u_e = ubz[I] - j_d * w_hall
         end
 
@@ -1311,7 +1324,7 @@ end
 end
 
 @inline function _upwind_axis_contrib(
-        U, t, a_elem::FTF, basis::GLLBasis{P}, factor::FTF, periodic::Bool,
+        U, t, a_elem::FTF, basis::GLLBasis{P}, factor::FTF, periodic::NTuple{ND, Bool},
         phi_floor::FTF, n, ubx, uby, ubz, Bx, By, Bz, B0x, B0y, B0z, Pe,
         fac, floor_val::FTF, Te_val::FTF, gamma_e::FTF, inv_hd::FTF, alpha_w::FTF,
         hb0::Val{HB0}, cl::Val{CL}, nd::Val{ND}, ax::Val{A}
@@ -1320,8 +1333,9 @@ end
         a = t[A]
         e = t[ND + A]
         Ne = size(U, ND + A)
-        ep = e < Ne ? e + 1 : (periodic ? 1 : 0)
-        em = e > 1 ? e - 1 : (periodic ? Ne : 0)
+        per_ax = _axis_periodic(periodic, ax)
+        ep = e < Ne ? e + 1 : (per_ax ? 1 : 0)
+        em = e > 1 ? e - 1 : (per_ax ? Ne : 0)
 
         c_p, phi_int = _modal_hi_and_sensor(U, t, basis, ax, phi_floor)
         du = -(factor * a_elem * phi_int) * (c_p * FTF(basis.modal_hi[a]))
@@ -1359,7 +1373,7 @@ end
 
 @inline function _upwind_faraday_nd_at!(
         dBx, dBy, dBz, Bx, By, Bz, n, ubx, uby, ubz, B0x, B0y, B0z, Pe,
-        basis::GLLBasis{P}, fac, invs, periodic::Bool,
+        basis::GLLBasis{P}, fac, invs, periodic::NTuple{ND, Bool},
         floor_val::FTF, Te_val::FTF, gamma_e::FTF, phi_floor::FTF, alpha_w::FTF,
         hb0::Val{HB0}, cl::Val{CL}, nd::Val{ND}, I
     ) where {P, FTF, HB0, CL, ND}
@@ -1434,7 +1448,7 @@ end
 @kernel function _upwind_faraday_nd_kernel!(
         dBx, dBy, dBz, @Const(Bx), @Const(By), @Const(Bz), @Const(n),
         @Const(ubx), @Const(uby), @Const(ubz), @Const(B0x), @Const(B0y), @Const(B0z), @Const(Pe),
-        basis::GLLBasis{P}, fac, invs, periodic::Bool,
+        basis::GLLBasis{P}, fac, invs, periodic::NTuple{ND, Bool},
         floor_val::FTF, Te_val::FTF, gamma_e::FTF, phi_floor::FTF, alpha_w::FTF,
         hb0::Val{HB0}, cl::Val{CL}, nd::Val{ND}
     ) where {P, FTF, HB0, CL, ND}
@@ -1447,7 +1461,7 @@ end
 
 function _run_upwind_faraday_nd!(
         dBx, dBy, dBz, Bx, By, Bz, n, ubx, uby, ubz, b0x, b0y, b0z, Pe,
-        basis::GLLBasis{P}, fac, invs, periodic::Bool,
+        basis::GLLBasis{P}, fac, invs, periodic::NTuple{ND, Bool},
         fl::FTF, te::FTF, ge::FTF, pf::FTF, aw::FTF,
         hb0::Val{HB0}, cl::Val{CL}, nd::Val{ND}, use_host::Bool
     ) where {P, FTF, HB0, CL, ND}
@@ -1482,7 +1496,7 @@ end
 
 function add_upwind_faraday_nd!(
         dBx, dBy, dBz, fields::HybridFields{ND, FTF}, basis::GLLBasis{P}, grid;
-        periodic::Bool = true, Te::Real = 0.0, gamma_e::Real = 5 / 3, n_floor::Real = 1.0e-4,
+        periodic = true, Te::Real = 0.0, gamma_e::Real = 5 / 3, n_floor::Real = 1.0e-4,
         electron_model::Symbol = :isothermal, B0x = nothing, B0y = nothing, B0z = nothing,
         u_bulk = nothing, phi_floor::Real = 0.1, alpha_w::Real = 0.0, use_host::Bool = parent(dBx) isa Array
     ) where {ND, FTF, P}
@@ -1503,22 +1517,23 @@ function add_upwind_faraday_nd!(
     tag = _closure_tag(electron_model, Te)
     Pe = tag === :pe ? fields.Pe : fields.n
     nd = Val(ND)
+    per = _norm_periodic(periodic, nd)
 
     if has_b0
         if tag === :pe
-            _run_upwind_faraday_nd!(dBx, dBy, dBz, fields.Bx, fields.By, fields.Bz, fields.n, ubx, uby, ubz, b0x, b0y, b0z, Pe, basis, fac, invs, periodic, fl, te, ge, pf, aw, Val(true), Val(:pe), nd, use_host)
+            _run_upwind_faraday_nd!(dBx, dBy, dBz, fields.Bx, fields.By, fields.Bz, fields.n, ubx, uby, ubz, b0x, b0y, b0z, Pe, basis, fac, invs, per, fl, te, ge, pf, aw, Val(true), Val(:pe), nd, use_host)
         elseif tag === :te
-            _run_upwind_faraday_nd!(dBx, dBy, dBz, fields.Bx, fields.By, fields.Bz, fields.n, ubx, uby, ubz, b0x, b0y, b0z, Pe, basis, fac, invs, periodic, fl, te, ge, pf, aw, Val(true), Val(:te), nd, use_host)
+            _run_upwind_faraday_nd!(dBx, dBy, dBz, fields.Bx, fields.By, fields.Bz, fields.n, ubx, uby, ubz, b0x, b0y, b0z, Pe, basis, fac, invs, per, fl, te, ge, pf, aw, Val(true), Val(:te), nd, use_host)
         else
-            _run_upwind_faraday_nd!(dBx, dBy, dBz, fields.Bx, fields.By, fields.Bz, fields.n, ubx, uby, ubz, b0x, b0y, b0z, Pe, basis, fac, invs, periodic, fl, te, ge, pf, aw, Val(true), Val(:none), nd, use_host)
+            _run_upwind_faraday_nd!(dBx, dBy, dBz, fields.Bx, fields.By, fields.Bz, fields.n, ubx, uby, ubz, b0x, b0y, b0z, Pe, basis, fac, invs, per, fl, te, ge, pf, aw, Val(true), Val(:none), nd, use_host)
         end
     else
         if tag === :pe
-            _run_upwind_faraday_nd!(dBx, dBy, dBz, fields.Bx, fields.By, fields.Bz, fields.n, ubx, uby, ubz, b0x, b0y, b0z, Pe, basis, fac, invs, periodic, fl, te, ge, pf, aw, Val(false), Val(:pe), nd, use_host)
+            _run_upwind_faraday_nd!(dBx, dBy, dBz, fields.Bx, fields.By, fields.Bz, fields.n, ubx, uby, ubz, b0x, b0y, b0z, Pe, basis, fac, invs, per, fl, te, ge, pf, aw, Val(false), Val(:pe), nd, use_host)
         elseif tag === :te
-            _run_upwind_faraday_nd!(dBx, dBy, dBz, fields.Bx, fields.By, fields.Bz, fields.n, ubx, uby, ubz, b0x, b0y, b0z, Pe, basis, fac, invs, periodic, fl, te, ge, pf, aw, Val(false), Val(:te), nd, use_host)
+            _run_upwind_faraday_nd!(dBx, dBy, dBz, fields.Bx, fields.By, fields.Bz, fields.n, ubx, uby, ubz, b0x, b0y, b0z, Pe, basis, fac, invs, per, fl, te, ge, pf, aw, Val(false), Val(:te), nd, use_host)
         else
-            _run_upwind_faraday_nd!(dBx, dBy, dBz, fields.Bx, fields.By, fields.Bz, fields.n, ubx, uby, ubz, b0x, b0y, b0z, Pe, basis, fac, invs, periodic, fl, te, ge, pf, aw, Val(false), Val(:none), nd, use_host)
+            _run_upwind_faraday_nd!(dBx, dBy, dBz, fields.Bx, fields.By, fields.Bz, fields.n, ubx, uby, ubz, b0x, b0y, b0z, Pe, basis, fac, invs, per, fl, te, ge, pf, aw, Val(false), Val(:none), nd, use_host)
         end
     end
     return nothing

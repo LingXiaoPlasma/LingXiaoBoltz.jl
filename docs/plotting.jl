@@ -106,13 +106,114 @@ function plot_bow_shock(fields_vtr::String, vdf_vtr::String, output_png::String)
 end
 
 """
+    plot_gem_reconnection(res::NamedTuple, output_png::String)
     plot_gem_reconnection(fields_vtr::String, output_png::String)
     plot_gem_reconnection(fields_vtr::String, vdf_vtr::String, output_png::String)
 
-Generate publication-quality 2-panel figure for the GEM magnetic reconnection benchmark:
+Generate publication-quality 3-panel figure for the GEM magnetic reconnection benchmark:
 (a) Magnetic topology and plasma density n(x, y) with overlaid in-plane magnetic flux surfaces,
-(b) Quadrupolar Hall magnetic field Bz(x, y) with diverging balance colormap.
+(b) Quadrupolar Hall magnetic field Bz(x, y) with diverging balance colormap and flux contours,
+(c) Time evolution of the normalized 2D reconnection rate E_R(t) = (1/(B0 vA)) d(Δψ)/dt
+    compared against the analytical Faraday X/O-point electric field -(Ez(X) - Ez(O))/(B0 vA)
+    and the reconnected magnetic flux Δψ(t).
 """
+function plot_gem_reconnection(res::NamedTuple, output_png::String)
+    if haskey(res, :vtk_files) && !isempty(res.vtk_files)
+        fields_data = load_vtk_fields(res.vtk_files[end])
+        x = fields_data.coords.x
+        y = fields_data.coords.y
+        Bx = fields_data.fields["Bx"]
+        By = fields_data.fields["By"]
+        Bz = fields_data.fields["Bz"]
+        n = fields_data.fields["n"]
+    else
+        x, y, Bx, By, Bz, n = res.x, res.y, res.Bx, res.By, res.Bz, res.n
+    end
+
+    Psi = compute_magnetic_flux(x, y, Bx, By)
+    t_final = round(res.t_hist[end], digits = 1)
+
+    fig = Figure(size = (1140, 640), fontsize = 17)
+
+    # Panel (a): Density n(x, y) with overlaid in-plane magnetic flux surfaces
+    ax1 = Axis(
+        fig[1, 1], title = L"(a) Magnetic Topology & Density ($t = %$(t_final)\,\Omega_{ci}^{-1}$)",
+        xlabel = L"x / d_i", ylabel = L"y / d_i",
+        xlabelsize = 20, ylabelsize = 20, aspect = DataAspect(), titlesize = 18
+    )
+    hm1 = contourf!(ax1, x, y, n, levels = 24, colormap = :thermal)
+    contour!(ax1, x, y, Psi, levels = 18, color = (:white, 0.85), linewidth = 1.2)
+    Colorbar(fig[1, 2], hm1, label = L"n / n_0", labelsize = 19, height = @lift($(ax1.scene.viewport).widths[2]))
+
+    # Panel (b): Hall Quadrupole Bz
+    max_abs_Bz = max(maximum(abs, Bz), 1.0e-4)
+    ax2 = Axis(
+        fig[1, 3], title = L"(b) Hall Quadrupole $B_z$ ($t = %$(t_final)\,\Omega_{ci}^{-1}$)",
+        xlabel = L"x / d_i", ylabel = L"y / d_i",
+        xlabelsize = 20, ylabelsize = 20, aspect = DataAspect(), titlesize = 18
+    )
+    hm2 = contourf!(
+        ax2, x, y, Bz,
+        levels = range(-max_abs_Bz, max_abs_Bz, length = 25),
+        colormap = Reverse(:RdBu)
+    )
+    contour!(ax2, x, y, Psi, levels = 14, color = (:black, 0.35), linewidth = 0.9)
+    Colorbar(fig[1, 4], hm2, label = L"B_z / B_0", labelsize = 19, height = @lift($(ax2.scene.viewport).widths[2]))
+
+    # Panel (c): Time evolution of 2D reconnection rate E_R(t) & reconnected flux Δψ(t)
+    t_hist = res.t_hist
+    dpsi_hist = res.dpsi_hist
+    ER_flux = res.ER_flux_hist
+    ER_Ez = res.ER_Ez_hist
+
+    ax3 = Axis(
+        fig[2, 1:4],
+        title = L"(c) 2D Reconnection Rate $E_R(t)$ & Reconnected Flux $\Delta\psi(t)$",
+        xlabel = L"t\,\Omega_{ci}",
+        ylabel = L"E_R = \frac{1}{B_0 v_A}\frac{d\Delta\psi}{dt}",
+        xlabelsize = 20, ylabelsize = 20, titlesize = 18
+    )
+    ax3_r = Axis(
+        fig[2, 1:4],
+        yaxisposition = :right,
+        ylabel = L"\Delta\psi / (B_0 d_i)",
+        ylabelsize = 20,
+        ylabelcolor = SET2[3],
+        yticklabelcolor = SET2[3]
+    )
+    hidespines!(ax3_r)
+    hidexdecorations!(ax3_r)
+    linkxaxes!(ax3, ax3_r)
+
+    l1 = lines!(ax3, t_hist, ER_flux, color = SET2[1], linewidth = 2.6, label = L"Flux rate $d\Delta\psi / dt$")
+    l2 = lines!(ax3, t_hist, ER_Ez, color = SET2[2], linestyle = :dash, linewidth = 2.2, label = L"Faraday $-(E_z(X) - E_z(O))$")
+    l3 = hlines!(ax3, [0.1], color = :gray45, linestyle = :dot, linewidth = 1.6, label = L"GEM reference $E_R \approx 0.1$")
+    l4 = lines!(ax3_r, t_hist, dpsi_hist, color = SET2[3], linestyle = :dashdot, linewidth = 2.2, label = L"Reconnected flux $\Delta\psi(t)$")
+
+    axislegend(
+        ax3,
+        [l1, l2, l3, l4],
+        [
+            L"Flux rate $(B_0 v_A)^{-1}\,d\Delta\psi/dt$",
+            L"Faraday $-(E_z(X) - E_z(O))/(B_0 v_A)$",
+            L"GEM reference ($E_R \approx 0.1$)",
+            L"Reconnected flux $\Delta\psi(t)$ (right)",
+        ],
+        position = :lt, labelsize = 14, framevisible = true, backgroundcolor = (:white, 0.85)
+    )
+
+    rowsize!(fig.layout, 1, Relative(0.52))
+    rowsize!(fig.layout, 2, Relative(0.48))
+    colgap!(fig.layout, 1, 6)
+    colgap!(fig.layout, 2, 18)
+    colgap!(fig.layout, 3, 6)
+    rowgap!(fig.layout, 18)
+
+    mkpath(dirname(output_png))
+    save(output_png, fig, px_per_unit = 2)
+    return output_png
+end
+
 function plot_gem_reconnection(fields_vtr::String, output_png::String)
     fields_data = load_vtk_fields(fields_vtr)
 

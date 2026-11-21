@@ -1105,7 +1105,7 @@ function update_ionosphere!(
         B0y = nothing,
         B0z = nothing,
         t::Real = zero(FT),
-        periodic::Bool = false,
+        periodic = false,
         work::Union{Nothing, StepWorkspace} = nothing
     ) where {P, FT, FTF}
     _use_native_cpu(fields.Bx) ||

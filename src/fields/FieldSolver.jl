@@ -8,7 +8,7 @@ using ..Workspace: StepWorkspace, validate_electron_model, inertia_workspace!,
     cgl_workspace!, refresh_adiabatic_pressure!
 using ..FieldKernels: _sbp_at, sbp_derivative_device!, ohm_device_1d!, ohm_device_nd!,
     require_host_closure, require_host_arrays, subcycle_device!, subcycle_host!, foreach_node!,
-    foreach_linear!, _Conv, add_upwind_faraday_1d!, add_upwind_faraday_nd!
+    foreach_linear!, _Conv, add_upwind_faraday_1d!, add_upwind_faraday_nd!, _axis_periodic, _norm_periodic
 using ..KernelsVlasovCPU: _use_native_cpu
 using ..NeutralBGK: electron_mobility_tensor
 
@@ -139,14 +139,16 @@ Compute `J = ∇×B` from explicit field arrays in 2D (`∂/∂z = 0`).
 function fill_current_density_2d!(
         Jx, Jy, Jz, Bx, By, Bz,
         basis::GLLBasis, dx_inv::Real, dy_inv::Real;
-        periodic::Bool = true, work::Union{Nothing, StepWorkspace} = nothing
+        periodic::Union{Bool, NTuple{2, Bool}} = true, work::Union{Nothing, StepWorkspace} = nothing
     )
+    px = _axis_periodic(periodic, Val(1))
+    py = _axis_periodic(periodic, Val(2))
     dBy_dx = work === nothing ? similar(By) : work.d_dx
     dBx_dy = work === nothing ? similar(Bx) : work.d_dy
-    spatial_derivative_gll_2d_x!(dBy_dx, By, basis, dx_inv; periodic = periodic)
-    spatial_derivative_gll_2d_y!(dBx_dy, Bx, basis, dy_inv; periodic = periodic)
-    spatial_derivative_gll_2d_y!(Jx, Bz, basis, dy_inv; periodic = periodic)
-    spatial_derivative_gll_2d_x!(Jy, Bz, basis, dx_inv; periodic = periodic)
+    spatial_derivative_gll_2d_x!(dBy_dx, By, basis, dx_inv; periodic = px)
+    spatial_derivative_gll_2d_y!(dBx_dy, Bx, basis, dy_inv; periodic = py)
+    spatial_derivative_gll_2d_y!(Jx, Bz, basis, dy_inv; periodic = py)
+    spatial_derivative_gll_2d_x!(Jy, Bz, basis, dx_inv; periodic = px)
     @. Jy = -Jy
     @. Jz = dBy_dx - dBx_dy
     return nothing
@@ -160,20 +162,23 @@ Compute `J = ∇×B` from explicit field arrays in 3D.
 function fill_current_density_3d!(
         Jx, Jy, Jz, Bx, By, Bz,
         basis::GLLBasis, grid::PhaseGrid3D3V;
-        periodic::Bool = true, work::Union{Nothing, StepWorkspace} = nothing
+        periodic::Union{Bool, NTuple{3, Bool}} = true, work::Union{Nothing, StepWorkspace} = nothing
     )
+    px = _axis_periodic(periodic, Val(1))
+    py = _axis_periodic(periodic, Val(2))
+    pz = _axis_periodic(periodic, Val(3))
     dBz_dy = work === nothing ? similar(Bz) : work.d_dx
     dBy_dz = work === nothing ? similar(By) : work.d_dy
     dBx_dz = work === nothing ? similar(Bx) : work.d_dz
     dBz_dx = work === nothing ? similar(Bz) : work.d_extra[1]
     dBy_dx = work === nothing ? similar(By) : work.d_extra[2]
     dBx_dy = work === nothing ? similar(Bx) : work.d_extra[3]
-    spatial_derivative_gll_3d_y!(dBz_dy, Bz, basis, grid.dy_inv; periodic = periodic)
-    spatial_derivative_gll_3d_z!(dBy_dz, By, basis, grid.dz_inv; periodic = periodic)
-    spatial_derivative_gll_3d_z!(dBx_dz, Bx, basis, grid.dz_inv; periodic = periodic)
-    spatial_derivative_gll_3d_x!(dBz_dx, Bz, basis, grid.dx_inv; periodic = periodic)
-    spatial_derivative_gll_3d_x!(dBy_dx, By, basis, grid.dx_inv; periodic = periodic)
-    spatial_derivative_gll_3d_y!(dBx_dy, Bx, basis, grid.dy_inv; periodic = periodic)
+    spatial_derivative_gll_3d_y!(dBz_dy, Bz, basis, grid.dy_inv; periodic = py)
+    spatial_derivative_gll_3d_z!(dBy_dz, By, basis, grid.dz_inv; periodic = pz)
+    spatial_derivative_gll_3d_z!(dBx_dz, Bx, basis, grid.dz_inv; periodic = pz)
+    spatial_derivative_gll_3d_x!(dBz_dx, Bz, basis, grid.dx_inv; periodic = px)
+    spatial_derivative_gll_3d_x!(dBy_dx, By, basis, grid.dx_inv; periodic = px)
+    spatial_derivative_gll_3d_y!(dBx_dy, Bx, basis, grid.dy_inv; periodic = py)
     @. Jx = dBz_dy - dBy_dz
     @. Jy = dBx_dz - dBz_dx
     @. Jz = dBy_dx - dBx_dy
@@ -328,9 +333,11 @@ function cgl_pressure_divergence_2d!(
         B0x::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
         B0y::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
         B0z::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
-        periodic::Bool = true,
+        periodic::Union{Bool, NTuple{2, Bool}} = true,
         work::Union{Nothing, StepWorkspace} = nothing
     )
+    px = _axis_periodic(periodic, Val(1))
+    py = _axis_periodic(periodic, Val(2))
     Ppar, Pperp = _require_cgl_pressures(fields)
     if work === nothing
         dPperp_x = similar(fields.Bz); dPperp_y = similar(fields.Bz)
@@ -355,16 +362,16 @@ function cgl_pressure_divergence_2d!(
         end
     end
 
-    spatial_derivative_gll_2d_x!(dPperp_x, Pperp, basis, dx_inv; periodic = periodic)
-    spatial_derivative_gll_2d_y!(dPperp_y, Pperp, basis, dy_inv; periodic = periodic)
-    spatial_derivative_gll_2d_x!(dD_x, D, basis, dx_inv; periodic = periodic)
-    spatial_derivative_gll_2d_y!(dD_y, D, basis, dy_inv; periodic = periodic)
-    spatial_derivative_gll_2d_x!(dbx_dx, Ppx, basis, dx_inv; periodic = periodic)
-    spatial_derivative_gll_2d_y!(dbx_dy, Ppx, basis, dy_inv; periodic = periodic)
-    spatial_derivative_gll_2d_x!(dby_dx, Ppy, basis, dx_inv; periodic = periodic)
-    spatial_derivative_gll_2d_y!(dby_dy, Ppy, basis, dy_inv; periodic = periodic)
-    spatial_derivative_gll_2d_x!(dbz_dx, Ppz, basis, dx_inv; periodic = periodic)
-    spatial_derivative_gll_2d_y!(dbz_dy, Ppz, basis, dy_inv; periodic = periodic)
+    spatial_derivative_gll_2d_x!(dPperp_x, Pperp, basis, dx_inv; periodic = px)
+    spatial_derivative_gll_2d_y!(dPperp_y, Pperp, basis, dy_inv; periodic = py)
+    spatial_derivative_gll_2d_x!(dD_x, D, basis, dx_inv; periodic = px)
+    spatial_derivative_gll_2d_y!(dD_y, D, basis, dy_inv; periodic = py)
+    spatial_derivative_gll_2d_x!(dbx_dx, Ppx, basis, dx_inv; periodic = px)
+    spatial_derivative_gll_2d_y!(dbx_dy, Ppx, basis, dy_inv; periodic = py)
+    spatial_derivative_gll_2d_x!(dby_dx, Ppy, basis, dx_inv; periodic = px)
+    spatial_derivative_gll_2d_y!(dby_dy, Ppy, basis, dy_inv; periodic = py)
+    spatial_derivative_gll_2d_x!(dbz_dx, Ppz, basis, dx_inv; periodic = px)
+    spatial_derivative_gll_2d_y!(dbz_dy, Ppz, basis, dy_inv; periodic = py)
 
     let D = D, Ppx = Ppx, Ppy = Ppy, Ppz = Ppz, dD_x = dD_x, dD_y = dD_y, dPperp_x = dPperp_x, dPperp_y = dPperp_y, dbx_dx = dbx_dx, dbx_dy = dbx_dy, dby_dx = dby_dx, dby_dy = dby_dy, dbz_dx = dbz_dx, dbz_dy = dbz_dy
         foreach_linear!(fields.Bx) do i
@@ -401,9 +408,12 @@ function cgl_pressure_divergence_3d!(
         B0x::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
         B0y::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
         B0z::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
-        periodic::Bool = true,
+        periodic::Union{Bool, NTuple{3, Bool}} = true,
         work::Union{Nothing, StepWorkspace} = nothing
     )
+    px = _axis_periodic(periodic, Val(1))
+    py = _axis_periodic(periodic, Val(2))
+    pz = _axis_periodic(periodic, Val(3))
     Ppar, Pperp = _require_cgl_pressures(fields)
     if work === nothing
         dPperp_x = similar(fields.Bz); dPperp_y = similar(fields.Bz); dPperp_z = similar(fields.Bz)
@@ -421,21 +431,21 @@ function cgl_pressure_divergence_3d!(
 
     _fill_cgl_unit_b!(Ppx, Ppy, Ppz, fields.Bx, fields.By, fields.Bz, B0x, B0y, B0z)
 
-    spatial_derivative_gll_3d_x!(dPperp_x, Pperp, basis, dx_inv; periodic = periodic)
-    spatial_derivative_gll_3d_y!(dPperp_y, Pperp, basis, dy_inv; periodic = periodic)
-    spatial_derivative_gll_3d_z!(dPperp_z, Pperp, basis, dz_inv; periodic = periodic)
-    spatial_derivative_gll_3d_x!(dPpar_x, Ppar, basis, dx_inv; periodic = periodic)
-    spatial_derivative_gll_3d_y!(dPpar_y, Ppar, basis, dy_inv; periodic = periodic)
-    spatial_derivative_gll_3d_z!(dPpar_z, Ppar, basis, dz_inv; periodic = periodic)
-    spatial_derivative_gll_3d_x!(dbx_dx, Ppx, basis, dx_inv; periodic = periodic)
-    spatial_derivative_gll_3d_y!(dbx_dy, Ppx, basis, dy_inv; periodic = periodic)
-    spatial_derivative_gll_3d_z!(dbx_dz, Ppx, basis, dz_inv; periodic = periodic)
-    spatial_derivative_gll_3d_x!(dby_dx, Ppy, basis, dx_inv; periodic = periodic)
-    spatial_derivative_gll_3d_y!(dby_dy, Ppy, basis, dy_inv; periodic = periodic)
-    spatial_derivative_gll_3d_z!(dby_dz, Ppy, basis, dz_inv; periodic = periodic)
-    spatial_derivative_gll_3d_x!(dbz_dx, Ppz, basis, dx_inv; periodic = periodic)
-    spatial_derivative_gll_3d_y!(dbz_dy, Ppz, basis, dy_inv; periodic = periodic)
-    spatial_derivative_gll_3d_z!(dbz_dz, Ppz, basis, dz_inv; periodic = periodic)
+    spatial_derivative_gll_3d_x!(dPperp_x, Pperp, basis, dx_inv; periodic = px)
+    spatial_derivative_gll_3d_y!(dPperp_y, Pperp, basis, dy_inv; periodic = py)
+    spatial_derivative_gll_3d_z!(dPperp_z, Pperp, basis, dz_inv; periodic = pz)
+    spatial_derivative_gll_3d_x!(dPpar_x, Ppar, basis, dx_inv; periodic = px)
+    spatial_derivative_gll_3d_y!(dPpar_y, Ppar, basis, dy_inv; periodic = py)
+    spatial_derivative_gll_3d_z!(dPpar_z, Ppar, basis, dz_inv; periodic = pz)
+    spatial_derivative_gll_3d_x!(dbx_dx, Ppx, basis, dx_inv; periodic = px)
+    spatial_derivative_gll_3d_y!(dbx_dy, Ppx, basis, dy_inv; periodic = py)
+    spatial_derivative_gll_3d_z!(dbx_dz, Ppx, basis, dz_inv; periodic = pz)
+    spatial_derivative_gll_3d_x!(dby_dx, Ppy, basis, dx_inv; periodic = px)
+    spatial_derivative_gll_3d_y!(dby_dy, Ppy, basis, dy_inv; periodic = py)
+    spatial_derivative_gll_3d_z!(dby_dz, Ppy, basis, dz_inv; periodic = pz)
+    spatial_derivative_gll_3d_x!(dbz_dx, Ppz, basis, dx_inv; periodic = px)
+    spatial_derivative_gll_3d_y!(dbz_dy, Ppz, basis, dy_inv; periodic = py)
+    spatial_derivative_gll_3d_z!(dbz_dz, Ppz, basis, dz_inv; periodic = pz)
 
     let Ppar = Ppar, Pperp = Pperp, Ppx = Ppx, Ppy = Ppy, Ppz = Ppz, dPpar_x = dPpar_x, dPpar_y = dPpar_y, dPpar_z = dPpar_z, dPperp_x = dPperp_x, dPperp_y = dPperp_y, dPperp_z = dPperp_z, dbx_dx = dbx_dx, dbx_dy = dbx_dy, dbx_dz = dbx_dz, dby_dx = dby_dx, dby_dy = dby_dy, dby_dz = dby_dz, dbz_dx = dbz_dx, dbz_dy = dbz_dy, dbz_dz = dbz_dz
         foreach_linear!(fields.Bx) do i
@@ -497,10 +507,12 @@ function _add_hyperresistivity_nd!(
         basis::GLLBasis,
         invs,
         eta_h::Real,
-        periodic::Bool,
+        periodic::Union{Bool, NTuple{ND, Bool}},
         nd::Val{ND},
         work::Union{Nothing, StepWorkspace}
     ) where {ND, FTF}
+    px = _axis_periodic(periodic, Val(1))
+    py = _axis_periodic(periodic, Val(2))
     eta_h_val = FTF(eta_h)
     if work === nothing
         Jx = similar(fields.Ex)
@@ -526,17 +538,18 @@ function _add_hyperresistivity_nd!(
     @. Jz = dBy_dx - dBx_dy
 
     for (Ec, Jc) in ((fields.Ex, Jx), (fields.Ey, Jy), (fields.Ez, Jz))
-        _spatial_derivative_gll_nd!(tmp, Jc, basis, invs[1], periodic, nd, Val(1))
-        _spatial_derivative_gll_nd!(lap, tmp, basis, invs[1], periodic, nd, Val(1))
+        _spatial_derivative_gll_nd!(tmp, Jc, basis, invs[1], px, nd, Val(1))
+        _spatial_derivative_gll_nd!(lap, tmp, basis, invs[1], px, nd, Val(1))
         @. Ec -= eta_h_val * lap
 
-        _spatial_derivative_gll_nd!(tmp, Jc, basis, invs[2], periodic, nd, Val(2))
-        _spatial_derivative_gll_nd!(lap, tmp, basis, invs[2], periodic, nd, Val(2))
+        _spatial_derivative_gll_nd!(tmp, Jc, basis, invs[2], py, nd, Val(2))
+        _spatial_derivative_gll_nd!(lap, tmp, basis, invs[2], py, nd, Val(2))
         @. Ec -= eta_h_val * lap
 
         if ND == 3
-            _spatial_derivative_gll_nd!(tmp, Jc, basis, invs[3], periodic, nd, Val(3))
-            _spatial_derivative_gll_nd!(lap, tmp, basis, invs[3], periodic, nd, Val(3))
+            pz = _axis_periodic(periodic, Val(3))
+            _spatial_derivative_gll_nd!(tmp, Jc, basis, invs[3], pz, nd, Val(3))
+            _spatial_derivative_gll_nd!(lap, tmp, basis, invs[3], pz, nd, Val(3))
             @. Ec -= eta_h_val * lap
         end
     end
@@ -757,7 +770,7 @@ function _compute_ohm_nd!(
         eta::Real = 0.0,
         eta_h::Real = 0.0,
         n_floor::Real = 1.0e-4,
-        periodic::Bool = true,
+        periodic = true,
         B0x = nothing,
         B0y = nothing,
         B0z = nothing,
@@ -847,12 +860,16 @@ function _compute_ohm_nd!(
         dn_dz = work.d_extra[6]
     end
 
-    _spatial_derivative_gll_nd!(dBz_dy, fields.Bz, basis, invs[2], periodic, nd, Val(2))
-    ND == 3 && _spatial_derivative_gll_nd!(dBy_dz, fields.By, basis, invs[3], periodic, nd, Val(3))
-    ND == 3 && _spatial_derivative_gll_nd!(dBx_dz, fields.Bx, basis, invs[3], periodic, nd, Val(3))
-    _spatial_derivative_gll_nd!(dBz_dx, fields.Bz, basis, invs[1], periodic, nd, Val(1))
-    _spatial_derivative_gll_nd!(dBy_dx, fields.By, basis, invs[1], periodic, nd, Val(1))
-    _spatial_derivative_gll_nd!(dBx_dy, fields.Bx, basis, invs[2], periodic, nd, Val(2))
+    px = _axis_periodic(periodic, Val(1))
+    py = _axis_periodic(periodic, Val(2))
+    pz = ND == 3 ? _axis_periodic(periodic, Val(3)) : true
+
+    _spatial_derivative_gll_nd!(dBz_dy, fields.Bz, basis, invs[2], py, nd, Val(2))
+    ND == 3 && _spatial_derivative_gll_nd!(dBy_dz, fields.By, basis, invs[3], pz, nd, Val(3))
+    ND == 3 && _spatial_derivative_gll_nd!(dBx_dz, fields.Bx, basis, invs[3], pz, nd, Val(3))
+    _spatial_derivative_gll_nd!(dBz_dx, fields.Bz, basis, invs[1], px, nd, Val(1))
+    _spatial_derivative_gll_nd!(dBy_dx, fields.By, basis, invs[1], px, nd, Val(1))
+    _spatial_derivative_gll_nd!(dBx_dy, fields.Bx, basis, invs[2], py, nd, Val(2))
 
     need_grad = if electron_model === :adiabatic
         refresh_adiabatic_pressure!(fields, Te, gamma_e)
@@ -866,9 +883,9 @@ function _compute_ohm_nd!(
     end
     if need_grad
         src = (electron_model === :pe || electron_model === :adiabatic) ? fields.Pe : fields.n
-        _spatial_derivative_gll_nd!(dn_dx, src, basis, invs[1], periodic, nd, Val(1))
-        _spatial_derivative_gll_nd!(dn_dy, src, basis, invs[2], periodic, nd, Val(2))
-        ND == 3 && _spatial_derivative_gll_nd!(dn_dz, src, basis, invs[3], periodic, nd, Val(3))
+        _spatial_derivative_gll_nd!(dn_dx, src, basis, invs[1], px, nd, Val(1))
+        _spatial_derivative_gll_nd!(dn_dy, src, basis, invs[2], py, nd, Val(2))
+        ND == 3 && _spatial_derivative_gll_nd!(dn_dz, src, basis, invs[3], pz, nd, Val(3))
     end
 
     floor_val = FTF(n_floor)
@@ -1057,10 +1074,13 @@ function _faraday_glm_rhs_nd!(
         fields::HybridFields{ND, FTF},
         basis::GLLBasis,
         grid::PhaseGrid{ND},
-        periodic::Bool,
+        periodic::NTuple{ND, Bool},
         work::Union{Nothing, StepWorkspace}
     ) where {ND, FTF}
     nd = Val(ND)
+    px = _axis_periodic(periodic, Val(1))
+    py = _axis_periodic(periodic, Val(2))
+    pz = ND == 3 ? _axis_periodic(periodic, Val(3)) : true
     if work === nothing
         dEz_dy = similar(fields.Ez)
         dEy_dz = ND == 3 ? similar(fields.Ey) : fields.Ey
@@ -1086,20 +1106,20 @@ function _faraday_glm_rhs_nd!(
         dBx_dx = work.d_extra[7]; dBy_dy = work.d_extra[8]; dBz_dz = work.d_extra[9]
     end
 
-    _spatial_derivative_gll_nd!(dEz_dy, fields.Ez, basis, grid.dy_inv, periodic, nd, Val(2))
-    ND == 3 && _spatial_derivative_gll_nd!(dEy_dz, fields.Ey, basis, grid.dz_inv, periodic, nd, Val(3))
-    ND == 3 && _spatial_derivative_gll_nd!(dEx_dz, fields.Ex, basis, grid.dz_inv, periodic, nd, Val(3))
-    _spatial_derivative_gll_nd!(dEz_dx, fields.Ez, basis, grid.dx_inv, periodic, nd, Val(1))
-    _spatial_derivative_gll_nd!(dEx_dy, fields.Ex, basis, grid.dy_inv, periodic, nd, Val(2))
-    _spatial_derivative_gll_nd!(dEy_dx, fields.Ey, basis, grid.dx_inv, periodic, nd, Val(1))
+    _spatial_derivative_gll_nd!(dEz_dy, fields.Ez, basis, grid.dy_inv, py, nd, Val(2))
+    ND == 3 && _spatial_derivative_gll_nd!(dEy_dz, fields.Ey, basis, grid.dz_inv, pz, nd, Val(3))
+    ND == 3 && _spatial_derivative_gll_nd!(dEx_dz, fields.Ex, basis, grid.dz_inv, pz, nd, Val(3))
+    _spatial_derivative_gll_nd!(dEz_dx, fields.Ez, basis, grid.dx_inv, px, nd, Val(1))
+    _spatial_derivative_gll_nd!(dEx_dy, fields.Ex, basis, grid.dy_inv, py, nd, Val(2))
+    _spatial_derivative_gll_nd!(dEy_dx, fields.Ey, basis, grid.dx_inv, px, nd, Val(1))
 
-    _spatial_derivative_gll_nd!(dpsi_dx, fields.psi, basis, grid.dx_inv, periodic, nd, Val(1))
-    _spatial_derivative_gll_nd!(dpsi_dy, fields.psi, basis, grid.dy_inv, periodic, nd, Val(2))
-    ND == 3 && _spatial_derivative_gll_nd!(dpsi_dz, fields.psi, basis, grid.dz_inv, periodic, nd, Val(3))
+    _spatial_derivative_gll_nd!(dpsi_dx, fields.psi, basis, grid.dx_inv, px, nd, Val(1))
+    _spatial_derivative_gll_nd!(dpsi_dy, fields.psi, basis, grid.dy_inv, py, nd, Val(2))
+    ND == 3 && _spatial_derivative_gll_nd!(dpsi_dz, fields.psi, basis, grid.dz_inv, pz, nd, Val(3))
 
-    _spatial_derivative_gll_nd!(dBx_dx, fields.Bx, basis, grid.dx_inv, periodic, nd, Val(1))
-    _spatial_derivative_gll_nd!(dBy_dy, fields.By, basis, grid.dy_inv, periodic, nd, Val(2))
-    ND == 3 && _spatial_derivative_gll_nd!(dBz_dz, fields.Bz, basis, grid.dz_inv, periodic, nd, Val(3))
+    _spatial_derivative_gll_nd!(dBx_dx, fields.Bx, basis, grid.dx_inv, px, nd, Val(1))
+    _spatial_derivative_gll_nd!(dBy_dy, fields.By, basis, grid.dy_inv, py, nd, Val(2))
+    ND == 3 && _spatial_derivative_gll_nd!(dBz_dz, fields.Bz, basis, grid.dz_inv, pz, nd, Val(3))
 
     ch2 = FTF(grid.ch^2)
     damping = FTF(grid.ch^2 / (grid.cp^2 + 1.0e-12))
@@ -1129,8 +1149,8 @@ faraday_glm_rhs_2d!(
     dBx::AbstractArray{FTF, 4}, dBy::AbstractArray{FTF, 4},
     dBz::AbstractArray{FTF, 4}, dpsi::AbstractArray{FTF, 4},
     fields::HybridFields2D{FTF}, basis::GLLBasis, grid::PhaseGrid2D3V;
-    periodic::Bool = true, work::Union{Nothing, StepWorkspace} = nothing
-) where {FTF} = _faraday_glm_rhs_nd!(dBx, dBy, dBz, dpsi, fields, basis, grid, periodic, work)
+    periodic = true, work::Union{Nothing, StepWorkspace} = nothing
+) where {FTF} = _faraday_glm_rhs_nd!(dBx, dBy, dBz, dpsi, fields, basis, grid, _norm_periodic(periodic, Val(2)), work)
 
 """
     faraday_glm_rhs_3d!(dBx, dBy, dBz, dpsi, fields, basis, grid; periodic=true)
@@ -1141,8 +1161,8 @@ faraday_glm_rhs_3d!(
     dBx::AbstractArray{FTF, 6}, dBy::AbstractArray{FTF, 6},
     dBz::AbstractArray{FTF, 6}, dpsi::AbstractArray{FTF, 6},
     fields::HybridFields3D{FTF}, basis::GLLBasis, grid::PhaseGrid3D3V;
-    periodic::Bool = true, work::Union{Nothing, StepWorkspace} = nothing
-) where {FTF} = _faraday_glm_rhs_nd!(dBx, dBy, dBz, dpsi, fields, basis, grid, periodic, work)
+    periodic = true, work::Union{Nothing, StepWorkspace} = nothing
+) where {FTF} = _faraday_glm_rhs_nd!(dBx, dBy, dBz, dpsi, fields, basis, grid, _norm_periodic(periodic, Val(3)), work)
 
 function _w_dot_1d(u::AbstractMatrix{FTF}, v::AbstractMatrix{FTF}, w) where {FTF}
     s = zero(FTF)
@@ -1230,12 +1250,12 @@ end
 
 """
     solve_fields_subcycled!(fields, basis, dx_inv, dt_macro; n_sub=5, Te=0.0, eta=0.0, eta_h=0.0,
-                            upwind_fields=false, upwind_floor=0.1, upwind_alpha_w=0.0,
+                            upwind_fields=true, upwind_floor=0.1, upwind_alpha_w=0.0,
                             n_floor=1e-4, periodic=true, B0_arr=nothing)
 
 Subcycle Faraday's and Generalized Ohm's laws over macro step `dt_macro` using SSP-RK3 with `n_sub` steps.
 Ion moments (n, u) remain frozen during the subcycling.
-When `upwind_fields = true`, applies scale-selective DG upwind dissipation (transverse Rusanov
+When `upwind_fields = true` (default), applies scale-selective DG upwind dissipation (transverse Rusanov
 interface jump + element-local Legendre highest-mode damping modulated by a Persson–Peraire
 smoothness sensor with floor `upwind_floor`, whistler-decoupled by default `upwind_alpha_w = 0`).
 """
@@ -1248,7 +1268,7 @@ function solve_fields_subcycled!(
         Te::Real = 0.0,
         eta::Real = 0.0,
         eta_h::Real = 0.0,
-        upwind_fields::Bool = false,
+        upwind_fields::Bool = true,
         upwind_floor::Real = 0.1,
         upwind_alpha_w::Real = 0.0,
         n_floor::Real = 1.0e-4,
@@ -1387,11 +1407,11 @@ function _solve_fields_subcycled_nd!(
         Te::Real = 0.0,
         eta::Real = 0.0,
         eta_h::Real = 0.0,
-        upwind_fields::Bool = false,
+        upwind_fields::Bool = true,
         upwind_floor::Real = 0.1,
         upwind_alpha_w::Real = 0.0,
         n_floor::Real = 1.0e-4,
-        periodic::Bool = true,
+        periodic = true,
         B0x = nothing,
         B0y = nothing,
         B0z = nothing,
@@ -1430,8 +1450,9 @@ function _solve_fields_subcycled_nd!(
     if electron_model === :adiabatic
         refresh_adiabatic_pressure!(fields, Te, gamma_e)
     end
+    per = _norm_periodic(periodic, Val(ND))
     if electron_model in (:isothermal, :pe, :adiabatic) && nu_en == 0.0 && eta_h == 0.0 && !upwind_fields
-        opts = (; Te, eta, n_floor, periodic, electron_model, B0x, B0y, B0z, u_bulk)
+        opts = (; Te, eta, n_floor, periodic = per, electron_model, B0x, B0y, B0z, u_bulk)
         snap = (Bx0, By0, Bz0, psi0)
         rhs = (dBx, dBy, dBz, dpsi)
         if _use_native_cpu(fields.Ex, fields.Bx)
@@ -1471,17 +1492,17 @@ function _solve_fields_subcycled_nd!(
         for s in 1:3
             _compute_ohm_nd!(
                 fields, basis, invs, Val(ND);
-                Te = Te, eta = eta, eta_h = eta_h, n_floor = n_floor, periodic = periodic,
+                Te = Te, eta = eta, eta_h = eta_h, n_floor = n_floor, periodic = per,
                 B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model,
                 gamma_e = gamma_e, electron_mass = electron_mass, nu_en = nu_en, un = un,
                 dt_sub = dt_sub, J_prev = J_prev, u_bulk = u_bulk
             )
             post_stage_callback! === nothing || post_stage_callback!(fields)
-            _faraday_glm_rhs_nd!(dBx, dBy, dBz, dpsi, fields, basis, grid, periodic, work)
+            _faraday_glm_rhs_nd!(dBx, dBy, dBz, dpsi, fields, basis, grid, per, work)
             if upwind_fields
                 add_upwind_faraday_nd!(
                     dBx, dBy, dBz, fields, basis, grid;
-                    periodic = periodic, Te = Te, gamma_e = gamma_e, n_floor = n_floor,
+                    periodic = per, Te = Te, gamma_e = gamma_e, n_floor = n_floor,
                     electron_model = electron_model, B0x = B0x, B0y = B0y, B0z = B0z,
                     u_bulk = u_bulk, phi_floor = upwind_floor, alpha_w = upwind_alpha_w,
                     use_host = _use_native_cpu(dBx, fields.Bx)
@@ -1509,7 +1530,7 @@ function _solve_fields_subcycled_nd!(
 
     _compute_ohm_nd!(
         fields, basis, invs, Val(ND);
-        Te = Te, eta = eta, eta_h = eta_h, n_floor = n_floor, periodic = periodic,
+        Te = Te, eta = eta, eta_h = eta_h, n_floor = n_floor, periodic = per,
         B0x = B0x, B0y = B0y, B0z = B0z, work = work, electron_model = electron_model,
         gamma_e = gamma_e, electron_mass = electron_mass, nu_en = nu_en, un = un,
         dt_sub = dt_sub, J_prev = J_prev, u_bulk = u_bulk
@@ -1520,11 +1541,11 @@ end
 
 """
     solve_fields_subcycled_2d!(fields, basis, grid, dt_macro; n_sub=5, Te=0.0, eta=0.0, eta_h=0.0,
-                               upwind_fields=false, upwind_floor=0.1, upwind_alpha_w=0.0,
+                               upwind_fields=true, upwind_floor=0.1, upwind_alpha_w=0.0,
                                n_floor=1e-4, periodic=true)
 
 Subcycle 2D Faraday's law + GLM and Generalized Ohm's law over macro time step `dt_macro` using SSP-RK3.
-When `upwind_fields = true`, applies scale-selective DG upwind dissipation acting strictly on dynamic
+When `upwind_fields = true` (default), applies scale-selective DG upwind dissipation acting strictly on dynamic
 transverse magnetic components (preserving static `B0` and longitudinal components).
 """
 solve_fields_subcycled_2d!(
@@ -1537,11 +1558,11 @@ solve_fields_subcycled_2d!(
 
 """
     solve_fields_subcycled_3d!(fields, basis, grid, dt_macro; n_sub=5, Te=0.0, eta=0.0, eta_h=0.0,
-                               upwind_fields=false, upwind_floor=0.1, upwind_alpha_w=0.0,
+                               upwind_fields=true, upwind_floor=0.1, upwind_alpha_w=0.0,
                                n_floor=1e-4, periodic=true, B0x=nothing, B0y=nothing, B0z=nothing)
 
 Subcycle 3D Faraday's law + GLM and Generalized Ohm's law over macro time step `dt_macro` using SSP-RK3.
-When `upwind_fields = true`, applies scale-selective DG upwind dissipation acting strictly on dynamic
+When `upwind_fields = true` (default), applies scale-selective DG upwind dissipation acting strictly on dynamic
 transverse magnetic components (preserving static `B0` and longitudinal components).
 """
 solve_fields_subcycled_3d!(

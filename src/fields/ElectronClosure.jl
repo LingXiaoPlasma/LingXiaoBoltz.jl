@@ -27,7 +27,7 @@ using ..Grids
 using ..FieldSolver: spatial_derivative_gll!,
     spatial_derivative_gll_2d_x!, spatial_derivative_gll_2d_y!,
     spatial_derivative_gll_3d_x!, spatial_derivative_gll_3d_y!, spatial_derivative_gll_3d_z!
-using ..FieldKernels: foreach_node!, foreach_linear!, _Conv
+using ..FieldKernels: foreach_node!, foreach_linear!, _Conv, _axis_periodic, _norm_periodic
 using ..Workspace: StepWorkspace, refresh_adiabatic_pressure!
 using ..TimerUtils: @_fast_bcast!
 
@@ -66,7 +66,7 @@ function initialize_electron_pressure!(
 end
 
 function _advect_euler_nd!(Aout, A, dA, ue, basis, grid, dt, periodic, ::Val{1})
-    spatial_derivative_gll!(dA, A, basis, grid.dx_inv; periodic = periodic)
+    spatial_derivative_gll!(dA, A, basis, grid.dx_inv; periodic = _axis_periodic(periodic, Val(1)))
     ue1 = ue[1]
     @muladd @_fast_bcast!(Aout, Aout = A - dt * ue1 * dA)
     return nothing
@@ -74,20 +74,20 @@ end
 
 function _advect_euler_nd!(Aout, A, dA, ue, basis, grid, dt, periodic, ::Val{2})
     ue1, ue2 = ue[1], ue[2]
-    spatial_derivative_gll_2d_x!(dA, A, basis, grid.dx_inv; periodic = periodic)
+    spatial_derivative_gll_2d_x!(dA, A, basis, grid.dx_inv; periodic = _axis_periodic(periodic, Val(1)))
     @muladd @_fast_bcast!(Aout, Aout = A - dt * ue1 * dA)
-    spatial_derivative_gll_2d_y!(dA, A, basis, grid.dy_inv; periodic = periodic)
+    spatial_derivative_gll_2d_y!(dA, A, basis, grid.dy_inv; periodic = _axis_periodic(periodic, Val(2)))
     @muladd @_fast_bcast!(Aout, Aout = Aout - dt * ue2 * dA)
     return nothing
 end
 
 function _advect_euler_nd!(Aout, A, dA, ue, basis, grid, dt, periodic, ::Val{3})
     ue1, ue2, ue3 = ue[1], ue[2], ue[3]
-    spatial_derivative_gll_3d_x!(dA, A, basis, grid.dx_inv; periodic = periodic)
+    spatial_derivative_gll_3d_x!(dA, A, basis, grid.dx_inv; periodic = _axis_periodic(periodic, Val(1)))
     @muladd @_fast_bcast!(Aout, Aout = A - dt * ue1 * dA)
-    spatial_derivative_gll_3d_y!(dA, A, basis, grid.dy_inv; periodic = periodic)
+    spatial_derivative_gll_3d_y!(dA, A, basis, grid.dy_inv; periodic = _axis_periodic(periodic, Val(2)))
     @muladd @_fast_bcast!(Aout, Aout = Aout - dt * ue2 * dA)
-    spatial_derivative_gll_3d_z!(dA, A, basis, grid.dz_inv; periodic = periodic)
+    spatial_derivative_gll_3d_z!(dA, A, basis, grid.dz_inv; periodic = _axis_periodic(periodic, Val(3)))
     @muladd @_fast_bcast!(Aout, Aout = Aout - dt * ue3 * dA)
     return nothing
 end
@@ -109,16 +109,18 @@ function _advance_cgl_nd!(
         dt::Real,
         n_sub::Int,
         n_floor::Real,
-        periodic::Bool,
+        periodic::NTuple{ND, Bool},
         B0,
         work::Union{Nothing, StepWorkspace},
         nd::Val{ND}
     ) where {ND}
     Ppar = fields.Pe_par
     Pperp = fields.Pe_perp
-    (Ppar === nothing || Pperp === nothing) && throw(ArgumentError(
-        "advance_electron_pressure_cgl! requires fields.Pe_par/Pe_perp; allocate the grid with electron_model = :cgl"
-    ))
+    (Ppar === nothing || Pperp === nothing) && throw(
+        ArgumentError(
+            "advance_electron_pressure_cgl! requires fields.Pe_par/Pe_perp; allocate the grid with electron_model = :cgl"
+        )
+    )
     FT = eltype(fields.By)
     _FT = _Conv{FT}()
     zFT = zero(FT)
@@ -161,8 +163,9 @@ function _advance_cgl_nd!(
 
     for _ in 1:n_sub
         if ND == 1
-            spatial_derivative_gll!(d1, fields.By, basis, grid.dx_inv; periodic = periodic)
-            spatial_derivative_gll!(d2, fields.Bz, basis, grid.dx_inv; periodic = periodic)
+            px = _axis_periodic(periodic, Val(1))
+            spatial_derivative_gll!(d1, fields.By, basis, grid.dx_inv; periodic = px)
+            spatial_derivative_gll!(d2, fields.Bz, basis, grid.dx_inv; periodic = px)
             let A_par = A_par, A_perp = A_perp, B0 = B0, Bmag = Bmag, Ppar = Ppar, Pperp = Pperp,
                     _f_By = _f_By, _f_Bz = _f_Bz, _f_n = _f_n,
                     _f_ux = _f_ux, _f_uy = _f_uy, _f_uz = _f_uz, d1 = d1, d2 = d2,
@@ -190,17 +193,22 @@ function _advance_cgl_nd!(
             end
         else
             if ND == 2
-                spatial_derivative_gll_2d_x!(d1, fields.By, basis, grid.dx_inv; periodic = periodic)
-                spatial_derivative_gll_2d_y!(d2, fields.Bx, basis, grid.dy_inv; periodic = periodic)
-                spatial_derivative_gll_2d_x!(d3, fields.Bz, basis, grid.dx_inv; periodic = periodic)
-                spatial_derivative_gll_2d_y!(d4, fields.Bz, basis, grid.dy_inv; periodic = periodic)
+                px = _axis_periodic(periodic, Val(1))
+                py = _axis_periodic(periodic, Val(2))
+                spatial_derivative_gll_2d_x!(d1, fields.By, basis, grid.dx_inv; periodic = px)
+                spatial_derivative_gll_2d_y!(d2, fields.Bx, basis, grid.dy_inv; periodic = py)
+                spatial_derivative_gll_2d_x!(d3, fields.Bz, basis, grid.dx_inv; periodic = px)
+                spatial_derivative_gll_2d_y!(d4, fields.Bz, basis, grid.dy_inv; periodic = py)
             else
-                spatial_derivative_gll_3d_x!(d1, fields.By, basis, grid.dx_inv; periodic = periodic)
-                spatial_derivative_gll_3d_y!(d2, fields.Bx, basis, grid.dy_inv; periodic = periodic)
-                spatial_derivative_gll_3d_z!(d3, fields.Bx, basis, grid.dz_inv; periodic = periodic)
-                spatial_derivative_gll_3d_x!(d4, fields.Bz, basis, grid.dx_inv; periodic = periodic)
-                spatial_derivative_gll_3d_y!(d5, fields.Bz, basis, grid.dy_inv; periodic = periodic)
-                spatial_derivative_gll_3d_z!(d6, fields.By, basis, grid.dz_inv; periodic = periodic)
+                px = _axis_periodic(periodic, Val(1))
+                py = _axis_periodic(periodic, Val(2))
+                pz = _axis_periodic(periodic, Val(3))
+                spatial_derivative_gll_3d_x!(d1, fields.By, basis, grid.dx_inv; periodic = px)
+                spatial_derivative_gll_3d_y!(d2, fields.Bx, basis, grid.dy_inv; periodic = py)
+                spatial_derivative_gll_3d_z!(d3, fields.Bx, basis, grid.dz_inv; periodic = pz)
+                spatial_derivative_gll_3d_x!(d4, fields.Bz, basis, grid.dx_inv; periodic = px)
+                spatial_derivative_gll_3d_y!(d5, fields.Bz, basis, grid.dy_inv; periodic = py)
+                spatial_derivative_gll_3d_z!(d6, fields.By, basis, grid.dz_inv; periodic = pz)
             end
 
             let A_par = A_par, A_perp = A_perp, _b0x = _b0x, _b0y = _b0y, _b0z = _b0z,
@@ -270,11 +278,11 @@ function advance_electron_pressure_cgl!(
         dt::Real;
         n_sub::Int = 2,
         n_floor::Real = 1.0e-4,
-        periodic::Bool = true,
+        periodic = true,
         B0_arr::Union{Nothing, AbstractArray{<:Real, 3}} = nothing,
         work::Union{Nothing, StepWorkspace} = nothing
     )
-    return _advance_cgl_nd!(fields, basis, grid, dt, n_sub, n_floor, periodic, B0_arr, work, Val(1))
+    return _advance_cgl_nd!(fields, basis, grid, dt, n_sub, n_floor, _norm_periodic(periodic, Val(1)), B0_arr, work, Val(1))
 end
 
 function advance_electron_pressure_cgl!(
@@ -284,13 +292,13 @@ function advance_electron_pressure_cgl!(
         dt::Real;
         n_sub::Int = 2,
         n_floor::Real = 1.0e-4,
-        periodic::Bool = true,
+        periodic = true,
         B0x::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
         B0y::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
         B0z::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
         work::Union{Nothing, StepWorkspace} = nothing
     )
-    return _advance_cgl_nd!(fields, basis, grid, dt, n_sub, n_floor, periodic, (B0x, B0y, B0z), work, Val(2))
+    return _advance_cgl_nd!(fields, basis, grid, dt, n_sub, n_floor, _norm_periodic(periodic, Val(2)), (B0x, B0y, B0z), work, Val(2))
 end
 
 function advance_electron_pressure_cgl!(
@@ -300,13 +308,13 @@ function advance_electron_pressure_cgl!(
         dt::Real;
         n_sub::Int = 2,
         n_floor::Real = 1.0e-4,
-        periodic::Bool = true,
+        periodic = true,
         B0x::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
         B0y::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
         B0z::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
         work::Union{Nothing, StepWorkspace} = nothing
     )
-    return _advance_cgl_nd!(fields, basis, grid, dt, n_sub, n_floor, periodic, (B0x, B0y, B0z), work, Val(3))
+    return _advance_cgl_nd!(fields, basis, grid, dt, n_sub, n_floor, _norm_periodic(periodic, Val(3)), (B0x, B0y, B0z), work, Val(3))
 end
 
 end # module

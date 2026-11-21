@@ -326,7 +326,7 @@ end
 function _faraday_nsub_from_rates(
         nd::Int, dt::Real, bmag_max::Float64, u_max::Float64, n_min_raw::Float64, n_max_raw::Float64,
         k1::Float64, k2::Float64, ch_eff::Float64;
-        eta::Real = 0.0, eta_h::Real = 0.0, upwind_fields::Bool = false,
+        eta::Real = 0.0, eta_h::Real = 0.0, upwind_fields::Bool = true,
         upwind_alpha_w::Real = 0.0, n_floor::Real = 1.0e-4,
         electron_model::Symbol = :isothermal, electron_mass::Real = 0.0, nu_en::Real = 0.0,
         c_sub::Real = 0.6, min_nsub::Integer = 2, max_nsub::Integer = 100_000
@@ -614,7 +614,7 @@ function ssp_rk3_hybrid_step!(
         collisions::Union{Nothing, BGKCollisionOperator} = nothing,
         eta::Real = 0.0,
         eta_h::Real = 0.0,
-        upwind_fields::Bool = false,
+        upwind_fields::Bool = true,
         upwind_floor::Real = 0.1,
         upwind_alpha_w::Real = 0.0,
         n_floor::Real = 1.0e-4,
@@ -719,7 +719,7 @@ function ssp_rk2_lowstorage_hybrid_step!(
         collisions::Union{Nothing, BGKCollisionOperator} = nothing,
         eta::Real = 0.0,
         eta_h::Real = 0.0,
-        upwind_fields::Bool = false,
+        upwind_fields::Bool = true,
         upwind_floor::Real = 0.1,
         upwind_alpha_w::Real = 0.0,
         n_floor::Real = 1.0e-4,
@@ -827,11 +827,11 @@ function _hybrid_step_2d_n!(
         collisions::Union{Nothing, BGKCollisionOperator} = nothing,
         eta::Real = 0.0,
         eta_h::Real = 0.0,
-        upwind_fields::Bool = false,
+        upwind_fields::Bool = true,
         upwind_floor::Real = 0.1,
         upwind_alpha_w::Real = 0.0,
         n_floor::Real = 1.0e-4,
-        periodic::Bool = true,
+        periodic = true,
         B0x::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
         B0y::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
         B0z::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
@@ -845,10 +845,11 @@ function _hybrid_step_2d_n!(
         work::Union{Nothing, StepWorkspace} = nothing
     ) where {FTF, FT}
     nu_en_f, un_f = _validate_en_params(nu_en, electron_mass, un)
+    per = periodic isa Bool ? (periodic, periodic) : periodic
     if collisions === nothing
         o = (;
             n_sub, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = nothing,
-            eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, n_floor, use_limiter, limiter_mode, periodic,
+            eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, n_floor, use_limiter, limiter_mode, periodic = per,
             B0x, B0y, B0z, obstacle, bcs, halo_begin, halo_wait, timer, work,
         )
         return _strang_hybrid_step!(scheme, pool, fields, basis, grid, n_active, dt, o)
@@ -856,7 +857,7 @@ function _hybrid_step_2d_n!(
         op = collisions::BGKCollisionOperator
         o = (;
             n_sub, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = op,
-            eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, n_floor, use_limiter, limiter_mode, periodic,
+            eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, n_floor, use_limiter, limiter_mode, periodic = per,
             B0x, B0y, B0z, obstacle, bcs, halo_begin, halo_wait, timer, work,
         )
         return _strang_hybrid_step!(scheme, pool, fields, basis, grid, n_active, dt, o)
@@ -924,11 +925,11 @@ function _hybrid_step_3d_n!(
         collisions::Union{Nothing, BGKCollisionOperator} = nothing,
         eta::Real = 0.0,
         eta_h::Real = 0.0,
-        upwind_fields::Bool = false,
+        upwind_fields::Bool = true,
         upwind_floor::Real = 0.1,
         upwind_alpha_w::Real = 0.0,
         n_floor::Real = 1.0e-4,
-        periodic::Bool = true,
+        periodic = true,
         B0x::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
         B0y::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
         B0z::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
@@ -956,10 +957,11 @@ function _hybrid_step_3d_n!(
         end
         ionosphere.step_counter += 1
     end
+    per = periodic isa Bool ? (periodic, periodic, periodic) : periodic
     if collisions === nothing
         o = (;
             n_sub, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = nothing,
-            eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, n_floor, use_limiter, limiter_mode, periodic,
+            eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, n_floor, use_limiter, limiter_mode, periodic = per,
             B0x, B0y, B0z, obstacle, ionosphere, t = Float64(t), bcs, halo_begin, halo_wait, timer, work,
         )
         return _strang_hybrid_step!(scheme, pool, fields, basis, grid, n_active, dt, o)
@@ -967,7 +969,7 @@ function _hybrid_step_3d_n!(
         op = collisions::BGKCollisionOperator
         o = (;
             n_sub, Te, electron_model, gamma_e, electron_mass, nu_en = nu_en_f, un = un_f, collisions = op,
-            eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, n_floor, use_limiter, limiter_mode, periodic,
+            eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, n_floor, use_limiter, limiter_mode, periodic = per,
             B0x, B0y, B0z, obstacle, ionosphere, t = Float64(t), bcs, halo_begin, halo_wait, timer, work,
         )
         return _strang_hybrid_step!(scheme, pool, fields, basis, grid, n_active, dt, o)
@@ -1070,7 +1072,7 @@ const _HS23 = Union{_HS2, _HS3}
 @inline _ionosphere(o) = haskey(o, :ionosphere) ? o.ionosphere : nothing
 @inline _step_time(o) = haskey(o, :t) ? o.t : 0.0
 @inline _eta_h(o) = haskey(o, :eta_h) ? o.eta_h : 0.0
-@inline _upwind_fields(o) = haskey(o, :upwind_fields) && o.upwind_fields
+@inline _upwind_fields(o) = haskey(o, :upwind_fields) ? o.upwind_fields : true
 @inline _upwind_floor(o) = haskey(o, :upwind_floor) ? o.upwind_floor : 0.1
 @inline _upwind_alpha_w(o) = haskey(o, :upwind_alpha_w) ? o.upwind_alpha_w : 0.0
 

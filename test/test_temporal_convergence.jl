@@ -83,7 +83,7 @@ function _tc_run(dim, stepper, step!, dt; T = 0.2, n_sub = 4)
     for _ in 1:round(Int, T / dt)
         step!(
             sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
-            dt = dt, n_sub = n_sub, use_limiter = false, work = sim.work
+            dt = dt, n_sub = n_sub, use_limiter = false, upwind_fields = false, work = sim.work
         )
     end
     return copy(sim.pool.f), copy(sim.fields.By)
@@ -157,7 +157,7 @@ function _ms_run(dim, dt; T = 0.2)
     # slightly negative tail values, which reduces the measured order to ~1.
     st = _ms_state(dim, [p, a], [Proton(Float64), Alpha(Float64)])
     for _ in 1:round(Int, T / dt)
-        _MS_STEP[dim](st, p.fields, p.basis, p.grid, dt; N_sub_fields = 4, T_e = 0.5, use_limiter = false)
+        _MS_STEP[dim](st, p.fields, p.basis, p.grid, dt; N_sub_fields = 4, T_e = 0.5, use_limiter = false, upwind_fields = false)
     end
     return copy(p.pool.f), copy(a.pool.f), copy(p.fields.By)
 end
@@ -236,7 +236,7 @@ end
 function _cgl_run(dim, stepper, dt; T = 0.2)
     s = _cgl_sim(dim, stepper)
     for _ in 1:round(Int, T / dt)
-        step!(s; dt, Te = 0.3, electron_model = :cgl, apply_limiter = false)
+        step!(s; dt, Te = 0.3, electron_model = :cgl, apply_limiter = false, upwind_fields = false)
     end
     return copy(s.pool.f), copy(s.fields.By), copy(s.fields.Pe_par), copy(s.fields.Pe_perp)
 end

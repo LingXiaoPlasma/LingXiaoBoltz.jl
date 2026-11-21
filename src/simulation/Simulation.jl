@@ -607,6 +607,11 @@ function _step_3d!(
             kwargs...
         )
     elseif stepper === :lowstorage_rk2
+        per_3d = (
+            _meta_bool(sim.metadata, "periodic_x", true),
+            _meta_bool(sim.metadata, "periodic_y", true),
+            _meta_bool(sim.metadata, "periodic_z", true),
+        )
         ssp_rk2_lowstorage_hybrid_step_3d!(
             sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
             dt = actual_dt,
@@ -627,9 +632,15 @@ function _step_3d!(
             ionosphere = ionosphere,
             t = sim.t,
             work = sim.work,
+            periodic = per_3d,
             kwargs...
         )
     elseif stepper === :ssprk3
+        per_3d = (
+            _meta_bool(sim.metadata, "periodic_x", true),
+            _meta_bool(sim.metadata, "periodic_y", true),
+            _meta_bool(sim.metadata, "periodic_z", true),
+        )
         ssp_rk3_hybrid_step_3d!(
             sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
             dt = actual_dt,
@@ -650,6 +661,7 @@ function _step_3d!(
             ionosphere = ionosphere,
             t = sim.t,
             work = sim.work,
+            periodic = per_3d,
             kwargs...
         )
     else
@@ -700,6 +712,10 @@ function _step_2d!(
             kwargs...
         )
     elseif stepper === :lowstorage_rk2
+        per_2d = (
+            _meta_bool(sim.metadata, "periodic_x", true),
+            _meta_bool(sim.metadata, "periodic_y", true),
+        )
         ssp_rk2_lowstorage_hybrid_step_2d!(
             sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
             dt = actual_dt,
@@ -718,9 +734,14 @@ function _step_2d!(
             un = un,
             collisions = collisions,
             work = sim.work,
+            periodic = per_2d,
             kwargs...
         )
     elseif stepper === :ssprk3
+        per_2d = (
+            _meta_bool(sim.metadata, "periodic_x", true),
+            _meta_bool(sim.metadata, "periodic_y", true),
+        )
         ssp_rk3_hybrid_step_2d!(
             sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
             dt = actual_dt,
@@ -739,6 +760,7 @@ function _step_2d!(
             un = un,
             collisions = collisions,
             work = sim.work,
+            periodic = per_2d,
             kwargs...
         )
     else
@@ -1046,7 +1068,7 @@ function step!(
             compute_faraday_nsub(
                 sim.grid, sim.fields, sim.basis, actual_dt;
                 eta = get(kwargs, :eta, 0.0), eta_h = get(kwargs, :eta_h, 0.0),
-                upwind_fields = get(kwargs, :upwind_fields, false),
+                upwind_fields = get(kwargs, :upwind_fields, true),
                 upwind_alpha_w = get(kwargs, :upwind_alpha_w, 0.0), n_floor = nf,
                 electron_model = electron_model, electron_mass = electron_mass, nu_en = nu_en,
                 c_sub = c_sub, min_nsub = min_nsub, max_nsub = max_nsub
@@ -1055,7 +1077,7 @@ function step!(
             compute_faraday_nsub(
                 sim.grid, sim.fields, sim.basis, actual_dt;
                 eta = get(kwargs, :eta, 0.0), eta_h = get(kwargs, :eta_h, 0.0),
-                upwind_fields = get(kwargs, :upwind_fields, false),
+                upwind_fields = get(kwargs, :upwind_fields, true),
                 upwind_alpha_w = get(kwargs, :upwind_alpha_w, 0.0), n_floor = nf,
                 electron_model = electron_model, electron_mass = electron_mass, nu_en = nu_en,
                 c_sub = c_sub, min_nsub = min_nsub, max_nsub = max_nsub,

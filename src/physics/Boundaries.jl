@@ -394,6 +394,15 @@ function apply_domain_boundaries_2d_fields!(
             fields.By[1, ay, 1, iy] = fields.By[2, ay, 1, iy]
             fields.Bz[1, ay, 1, iy] = fields.Bz[2, ay, 1, iy]
         end
+    elseif bcs.x_min isa ConductingWallBoundary
+        for iy in 1:Ny, ay in 1:P
+            fields.Bx[1, ay, 1, iy] = zero(FTF)
+            fields.By[1, ay, 1, iy] = fields.By[2, ay, 1, iy]
+            fields.Bz[1, ay, 1, iy] = fields.Bz[2, ay, 1, iy]
+            fields.psi[1, ay, 1, iy] = fields.psi[2, ay, 1, iy]
+            fields.Ey[1, ay, 1, iy] = zero(FTF)
+            fields.Ez[1, ay, 1, iy] = zero(FTF)
+        end
     end
 
     # 2. X-max boundary
@@ -415,6 +424,7 @@ function apply_domain_boundaries_2d_fields!(
             fields.Bx[hi, ay, Nx, iy] = zero(FTF)
             fields.By[hi, ay, Nx, iy] = fields.By[hi - 1, ay, Nx, iy]
             fields.Bz[hi, ay, Nx, iy] = fields.Bz[hi - 1, ay, Nx, iy]
+            fields.psi[hi, ay, Nx, iy] = fields.psi[hi - 1, ay, Nx, iy]
             fields.Ey[hi, ay, Nx, iy] = zero(FTF)
             fields.Ez[hi, ay, Nx, iy] = zero(FTF)
         end
@@ -434,6 +444,15 @@ function apply_domain_boundaries_2d_fields!(
             fields.By[ax, 1, ix, 1] = fields.By[ax, 2, ix, 1]
             fields.Bz[ax, 1, ix, 1] = fields.Bz[ax, 2, ix, 1]
         end
+    elseif bcs.y_min isa ConductingWallBoundary
+        for ix in 1:Nx, ax in 1:P
+            fields.Bx[ax, 1, ix, 1] = fields.Bx[ax, 2, ix, 1]
+            fields.By[ax, 1, ix, 1] = zero(FTF)
+            fields.Bz[ax, 1, ix, 1] = fields.Bz[ax, 2, ix, 1]
+            fields.psi[ax, 1, ix, 1] = fields.psi[ax, 2, ix, 1]
+            fields.Ex[ax, 1, ix, 1] = zero(FTF)
+            fields.Ez[ax, 1, ix, 1] = zero(FTF)
+        end
     end
 
     # 4. Y-max boundary
@@ -449,6 +468,15 @@ function apply_domain_boundaries_2d_fields!(
             fields.Bx[ax, hi, ix, Ny] = fields.Bx[ax, hi - 1, ix, Ny]
             fields.By[ax, hi, ix, Ny] = fields.By[ax, hi - 1, ix, Ny]
             fields.Bz[ax, hi, ix, Ny] = fields.Bz[ax, hi - 1, ix, Ny]
+        end
+    elseif bcs.y_max isa ConductingWallBoundary
+        for ix in 1:Nx, ax in 1:P
+            fields.Bx[ax, hi, ix, Ny] = fields.Bx[ax, hi - 1, ix, Ny]
+            fields.By[ax, hi, ix, Ny] = zero(FTF)
+            fields.Bz[ax, hi, ix, Ny] = fields.Bz[ax, hi - 1, ix, Ny]
+            fields.psi[ax, hi, ix, Ny] = fields.psi[ax, hi - 1, ix, Ny]
+            fields.Ex[ax, hi, ix, Ny] = zero(FTF)
+            fields.Ez[ax, hi, ix, Ny] = zero(FTF)
         end
     end
 
@@ -543,6 +571,11 @@ function apply_domain_boundaries_2d!(
         zero(FT)
     end
 
+    has_wall = (bcs.x_min isa ConductingWallBoundary) || (bcs.x_max isa ConductingWallBoundary) ||
+        (bcs.y_min isa ConductingWallBoundary) || (bcs.y_max isa ConductingWallBoundary)
+    Nvx = has_wall ? Int(maximum(@view coords[3, 1:n_active])) : 0
+    Nvy = has_wall ? Int(maximum(@view coords[4, 1:n_active])) : 0
+
     for b in 1:n_active
         ix = Int(coords[1, b])
         iy = Int(coords[2, b])
@@ -571,6 +604,28 @@ function apply_domain_boundaries_2d!(
                 for ay in 1:P, δ in 1:P, γ in 1:P, β in 1:P
                     pool.f_bc_x_left[β, γ, δ, ay, b] = pool.f[β, γ, δ, 1, ay, b]
                 end
+            elseif bcs.x_min isa ConductingWallBoundary
+                for ay in 1:P, δ in 1:P, γ in 1:P, β in 1:P
+                    vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
+                    if vx > zero(FT)
+                        s = (-vx - grid.vmin[1]) * grid.dv_inv[1]
+                        if zero(FT) <= s <= FT(Nvx)
+                            t_ivx = clamp(floor(Int, s) + 1, 1, Nvx)
+                            xi_loc = clamp(FT(2) * (s - FT(t_ivx - 1)) - one(FT), -one(FT), one(FT))
+                            wts = _lagrange_weights(ξ, xi_loc)
+                            b_t = 1 + Nx * ((iy - 1) + Ny * ((t_ivx - 1) + Nvx * ((ivy - 1) + Nvy * (ivz - 1))))
+                            f_val = zero(FT)
+                            for k in 1:P
+                                f_val += wts[k] * pool.f[k, γ, δ, 1, ay, b_t]
+                            end
+                            pool.f_bc_x_left[β, γ, δ, ay, b] = max(zero(FT), f_val)
+                        else
+                            pool.f_bc_x_left[β, γ, δ, ay, b] = zero(FT)
+                        end
+                    else
+                        pool.f_bc_x_left[β, γ, δ, ay, b] = pool.f[β, γ, δ, 1, ay, b]
+                    end
+                end
             end
         end
 
@@ -595,6 +650,28 @@ function apply_domain_boundaries_2d!(
                 for ay in 1:P, δ in 1:P, γ in 1:P, β in 1:P
                     pool.f_bc_x_right[β, γ, δ, ay, b] = pool.f[β, γ, δ, P, ay, b]
                 end
+            elseif bcs.x_max isa ConductingWallBoundary
+                for ay in 1:P, δ in 1:P, γ in 1:P, β in 1:P
+                    vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
+                    if vx < zero(FT)
+                        s = (-vx - grid.vmin[1]) * grid.dv_inv[1]
+                        if zero(FT) <= s <= FT(Nvx)
+                            t_ivx = clamp(floor(Int, s) + 1, 1, Nvx)
+                            xi_loc = clamp(FT(2) * (s - FT(t_ivx - 1)) - one(FT), -one(FT), one(FT))
+                            wts = _lagrange_weights(ξ, xi_loc)
+                            b_t = Nx + Nx * ((iy - 1) + Ny * ((t_ivx - 1) + Nvx * ((ivy - 1) + Nvy * (ivz - 1))))
+                            f_val = zero(FT)
+                            for k in 1:P
+                                f_val += wts[k] * pool.f[k, γ, δ, P, ay, b_t]
+                            end
+                            pool.f_bc_x_right[β, γ, δ, ay, b] = max(zero(FT), f_val)
+                        else
+                            pool.f_bc_x_right[β, γ, δ, ay, b] = zero(FT)
+                        end
+                    else
+                        pool.f_bc_x_right[β, γ, δ, ay, b] = pool.f[β, γ, δ, P, ay, b]
+                    end
+                end
             end
         end
 
@@ -604,6 +681,28 @@ function apply_domain_boundaries_2d!(
                 for ax in 1:P, δ in 1:P, γ in 1:P, β in 1:P
                     pool.f_bc_y_left[β, γ, δ, ax, b] = pool.f[β, γ, δ, ax, 1, b]
                 end
+            elseif bcs.y_min isa ConductingWallBoundary
+                for ax in 1:P, δ in 1:P, γ in 1:P, β in 1:P
+                    vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
+                    if vy > zero(FT)
+                        s = (-vy - grid.vmin[2]) * grid.dv_inv[2]
+                        if zero(FT) <= s <= FT(Nvy)
+                            t_ivy = clamp(floor(Int, s) + 1, 1, Nvy)
+                            xi_loc = clamp(FT(2) * (s - FT(t_ivy - 1)) - one(FT), -one(FT), one(FT))
+                            wts = _lagrange_weights(ξ, xi_loc)
+                            b_t = ix + Nx * (0 + Ny * ((ivx - 1) + Nvx * ((t_ivy - 1) + Nvy * (ivz - 1))))
+                            f_val = zero(FT)
+                            for k in 1:P
+                                f_val += wts[k] * pool.f[β, k, δ, ax, 1, b_t]
+                            end
+                            pool.f_bc_y_left[β, γ, δ, ax, b] = max(zero(FT), f_val)
+                        else
+                            pool.f_bc_y_left[β, γ, δ, ax, b] = zero(FT)
+                        end
+                    else
+                        pool.f_bc_y_left[β, γ, δ, ax, b] = pool.f[β, γ, δ, ax, 1, b]
+                    end
+                end
             end
         end
 
@@ -612,6 +711,28 @@ function apply_domain_boundaries_2d!(
             if bcs.y_max isa OutflowBoundary
                 for ax in 1:P, δ in 1:P, γ in 1:P, β in 1:P
                     pool.f_bc_y_right[β, γ, δ, ax, b] = pool.f[β, γ, δ, ax, P, b]
+                end
+            elseif bcs.y_max isa ConductingWallBoundary
+                for ax in 1:P, δ in 1:P, γ in 1:P, β in 1:P
+                    vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
+                    if vy < zero(FT)
+                        s = (-vy - grid.vmin[2]) * grid.dv_inv[2]
+                        if zero(FT) <= s <= FT(Nvy)
+                            t_ivy = clamp(floor(Int, s) + 1, 1, Nvy)
+                            xi_loc = clamp(FT(2) * (s - FT(t_ivy - 1)) - one(FT), -one(FT), one(FT))
+                            wts = _lagrange_weights(ξ, xi_loc)
+                            b_t = ix + Nx * ((Ny - 1) + Ny * ((ivx - 1) + Nvx * ((t_ivy - 1) + Nvy * (ivz - 1))))
+                            f_val = zero(FT)
+                            for k in 1:P
+                                f_val += wts[k] * pool.f[β, k, δ, ax, P, b_t]
+                            end
+                            pool.f_bc_y_right[β, γ, δ, ax, b] = max(zero(FT), f_val)
+                        else
+                            pool.f_bc_y_right[β, γ, δ, ax, b] = zero(FT)
+                        end
+                    else
+                        pool.f_bc_y_right[β, γ, δ, ax, b] = pool.f[β, γ, δ, ax, P, b]
+                    end
                 end
             end
         end
@@ -1466,7 +1587,7 @@ end
 # One work-item per face node: (ay, iy) on x faces, (ax, ix) on y faces.  The four
 # faces are applied in the host order (x_min, x_max, y_min, y_max) by four launches,
 # because the corner nodes are written by both an x and a y face.
-@kernel function _bc_2d_face_kernel!(Bx, By, Bz, Ez, Ey, code::Int, b1, ez_inflow, ::Val{FACE}) where {FACE}
+@kernel function _bc_2d_face_kernel!(Bx, By, Bz, Ex, Ey, Ez, psi, code::Int, b1, ez_inflow, ::Val{FACE}) where {FACE}
     a, e = @index(Global, NTuple)
     @inbounds begin
         FTF = eltype(Bx)
@@ -1478,6 +1599,13 @@ end
                 Ez[1, a, 1, e] = ez_inflow
             elseif code == 2
                 Bx[1, a, 1, e] = Bx[2, a, 1, e]; By[1, a, 1, e] = By[2, a, 1, e]; Bz[1, a, 1, e] = Bz[2, a, 1, e]
+            elseif code == 3
+                Bx[1, a, 1, e] = zero(FTF)
+                By[1, a, 1, e] = By[2, a, 1, e]
+                Bz[1, a, 1, e] = Bz[2, a, 1, e]
+                psi[1, a, 1, e] = psi[2, a, 1, e]
+                Ey[1, a, 1, e] = zero(FTF)
+                Ez[1, a, 1, e] = zero(FTF)
             end
         elseif FACE == 2    # x_max: node (hi, a, Nx, e)
             if code == 1
@@ -1489,6 +1617,7 @@ end
                 Bx[hi, a, Nx, e] = zero(FTF)
                 By[hi, a, Nx, e] = By[hi - 1, a, Nx, e]
                 Bz[hi, a, Nx, e] = Bz[hi - 1, a, Nx, e]
+                psi[hi, a, Nx, e] = psi[hi - 1, a, Nx, e]
                 Ey[hi, a, Nx, e] = zero(FTF)
                 Ez[hi, a, Nx, e] = zero(FTF)
             end
@@ -1497,6 +1626,13 @@ end
                 Bx[a, 1, e, 1] = FTF(b1[1]); By[a, 1, e, 1] = FTF(b1[2]); Bz[a, 1, e, 1] = FTF(b1[3])
             elseif code == 2
                 Bx[a, 1, e, 1] = Bx[a, 2, e, 1]; By[a, 1, e, 1] = By[a, 2, e, 1]; Bz[a, 1, e, 1] = Bz[a, 2, e, 1]
+            elseif code == 3
+                Bx[a, 1, e, 1] = Bx[a, 2, e, 1]
+                By[a, 1, e, 1] = zero(FTF)
+                Bz[a, 1, e, 1] = Bz[a, 2, e, 1]
+                psi[a, 1, e, 1] = psi[a, 2, e, 1]
+                Ex[a, 1, e, 1] = zero(FTF)
+                Ez[a, 1, e, 1] = zero(FTF)
             end
         else                # y_max: node (a, hi, e, Ny)
             if code == 1
@@ -1504,6 +1640,13 @@ end
             elseif code == 2
                 Bx[a, hi, e, Ny] = Bx[a, hi - 1, e, Ny]; By[a, hi, e, Ny] = By[a, hi - 1, e, Ny]
                 Bz[a, hi, e, Ny] = Bz[a, hi - 1, e, Ny]
+            elseif code == 3
+                Bx[a, hi, e, Ny] = Bx[a, hi - 1, e, Ny]
+                By[a, hi, e, Ny] = zero(FTF)
+                Bz[a, hi, e, Ny] = Bz[a, hi - 1, e, Ny]
+                psi[a, hi, e, Ny] = psi[a, hi - 1, e, Ny]
+                Ex[a, hi, e, Ny] = zero(FTF)
+                Ez[a, hi, e, Ny] = zero(FTF)
             end
         end
     end
@@ -1516,18 +1659,16 @@ function _bc_2d_fields_device!(fields, bcs)
     for (face, bc, n) in ((1, bcs.x_min, Ny), (2, bcs.x_max, Ny), (3, bcs.y_min, Nx), (4, bcs.y_max, Nx))
         code = _face_code(bc)
         code == 0 && continue
-        # x_max supports inflow/outflow/wall; the others inflow/outflow (host semantics).
-        (face != 2 && code == 3) && continue
         b1 = code == 1 ? bc.B1_ext : zero(SVector{3, FTF})
         ez = (face == 1 && code == 1) ? -FTF(bc.u0[1] * bc.B1_ext[2] - bc.u0[2] * bc.B1_ext[1]) : zero(FTF)
-        _bc_2d_face_kernel!(be)(fields.Bx, fields.By, fields.Bz, fields.Ez, fields.Ey, code, b1, ez, Val(face); ndrange = (P, n))
+        _bc_2d_face_kernel!(be)(fields.Bx, fields.By, fields.Bz, fields.Ex, fields.Ey, fields.Ez, fields.psi, code, b1, ez, Val(face); ndrange = (P, n))
     end
     return nothing
 end
 
 @kernel function _bc_2d_ghost_kernel!(
         fxl, fxr, fyl, fyr, @Const(f), @Const(coords), codes, Nx::Int, Ny::Int,
-        vmin, dv, par_l, par_r, norm_l::FT, norm_r::FT, basis::GLLBasis{P, FT}
+        Nvx::Int, Nvy::Int, vmin, dv, dv_inv, par_l, par_r, norm_l::FT, norm_r::FT, basis::GLLBasis{P, FT}
     ) where {P, FT}
     vn, a, b = @index(Global, NTuple)
     @inbounds begin
@@ -1550,6 +1691,26 @@ end
                 end
             elseif codes[1] == 2
                 fxl[β, γ, δ, a, b] = f[β, γ, δ, 1, a, b]
+            elseif codes[1] == 3
+                vx = vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
+                if vx > zero(FT)
+                    s = (-vx - vmin[1]) * dv_inv[1]
+                    if zero(FT) <= s <= FT(Nvx)
+                        t_ivx = clamp(floor(Int, s) + 1, 1, Nvx)
+                        xi_loc = clamp(FT(2) * (s - FT(t_ivx - 1)) - one(FT), -one(FT), one(FT))
+                        wts = _lagrange_weights(ξ, xi_loc)
+                        b_t = 1 + Nx * ((iy - 1) + Ny * ((t_ivx - 1) + Nvx * ((ivy - 1) + Nvy * (ivz - 1))))
+                        f_val = zero(FT)
+                        for k in 1:P
+                            f_val += wts[k] * f[k, γ, δ, 1, a, b_t]
+                        end
+                        fxl[β, γ, δ, a, b] = max(zero(FT), f_val)
+                    else
+                        fxl[β, γ, δ, a, b] = zero(FT)
+                    end
+                else
+                    fxl[β, γ, δ, a, b] = f[β, γ, δ, 1, a, b]
+                end
             end
         end
         if ix == Nx && codes[2] != 0
@@ -1566,14 +1727,78 @@ end
                 end
             elseif codes[2] == 2
                 fxr[β, γ, δ, a, b] = f[β, γ, δ, P, a, b]
+            elseif codes[2] == 3
+                vx = vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
+                if vx < zero(FT)
+                    s = (-vx - vmin[1]) * dv_inv[1]
+                    if zero(FT) <= s <= FT(Nvx)
+                        t_ivx = clamp(floor(Int, s) + 1, 1, Nvx)
+                        xi_loc = clamp(FT(2) * (s - FT(t_ivx - 1)) - one(FT), -one(FT), one(FT))
+                        wts = _lagrange_weights(ξ, xi_loc)
+                        b_t = Nx + Nx * ((iy - 1) + Ny * ((t_ivx - 1) + Nvx * ((ivy - 1) + Nvy * (ivz - 1))))
+                        f_val = zero(FT)
+                        for k in 1:P
+                            f_val += wts[k] * f[k, γ, δ, P, a, b_t]
+                        end
+                        fxr[β, γ, δ, a, b] = max(zero(FT), f_val)
+                    else
+                        fxr[β, γ, δ, a, b] = zero(FT)
+                    end
+                else
+                    fxr[β, γ, δ, a, b] = f[β, γ, δ, P, a, b]
+                end
             end
         end
-        # y faces (a = ax): outflow only, as on the host
-        if iy == 1 && codes[3] == 2
-            fyl[β, γ, δ, a, b] = f[β, γ, δ, a, 1, b]
+        # y faces (a = ax): outflow and conducting wall
+        if iy == 1 && codes[3] != 0
+            if codes[3] == 2
+                fyl[β, γ, δ, a, b] = f[β, γ, δ, a, 1, b]
+            elseif codes[3] == 3
+                vy = vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
+                if vy > zero(FT)
+                    s = (-vy - vmin[2]) * dv_inv[2]
+                    if zero(FT) <= s <= FT(Nvy)
+                        t_ivy = clamp(floor(Int, s) + 1, 1, Nvy)
+                        xi_loc = clamp(FT(2) * (s - FT(t_ivy - 1)) - one(FT), -one(FT), one(FT))
+                        wts = _lagrange_weights(ξ, xi_loc)
+                        b_t = ix + Nx * (0 + Ny * ((ivx - 1) + Nvx * ((t_ivy - 1) + Nvy * (ivz - 1))))
+                        f_val = zero(FT)
+                        for k in 1:P
+                            f_val += wts[k] * f[β, k, δ, a, 1, b_t]
+                        end
+                        fyl[β, γ, δ, a, b] = max(zero(FT), f_val)
+                    else
+                        fyl[β, γ, δ, a, b] = zero(FT)
+                    end
+                else
+                    fyl[β, γ, δ, a, b] = f[β, γ, δ, a, 1, b]
+                end
+            end
         end
-        if iy == Ny && codes[4] == 2
-            fyr[β, γ, δ, a, b] = f[β, γ, δ, a, P, b]
+        if iy == Ny && codes[4] != 0
+            if codes[4] == 2
+                fyr[β, γ, δ, a, b] = f[β, γ, δ, a, P, b]
+            elseif codes[4] == 3
+                vy = vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
+                if vy < zero(FT)
+                    s = (-vy - vmin[2]) * dv_inv[2]
+                    if zero(FT) <= s <= FT(Nvy)
+                        t_ivy = clamp(floor(Int, s) + 1, 1, Nvy)
+                        xi_loc = clamp(FT(2) * (s - FT(t_ivy - 1)) - one(FT), -one(FT), one(FT))
+                        wts = _lagrange_weights(ξ, xi_loc)
+                        b_t = ix + Nx * ((Ny - 1) + Ny * ((ivx - 1) + Nvx * ((t_ivy - 1) + Nvy * (ivz - 1))))
+                        f_val = zero(FT)
+                        for k in 1:P
+                            f_val += wts[k] * f[β, k, δ, a, P, b_t]
+                        end
+                        fyr[β, γ, δ, a, b] = max(zero(FT), f_val)
+                    else
+                        fyr[β, γ, δ, a, b] = zero(FT)
+                    end
+                else
+                    fyr[β, γ, δ, a, b] = f[β, γ, δ, a, P, b]
+                end
+            end
         end
     end
 end
@@ -1610,13 +1835,13 @@ function _bc_2d_device!(fields, pool, basis::GLLBasis{P, FT}, grid, bcs, n_activ
     codes = (_face_code(bcs.x_min), _face_code(bcs.x_max), _face_code(bcs.y_min), _face_code(bcs.y_max))
     all(==(0), codes) && return nothing
     coords_h = Array(@view pool.block_coords[:, 1:n_active])
-    Nvx = maximum(@view coords_h[3, :]); Nvy = maximum(@view coords_h[4, :]); Nvz = maximum(@view coords_h[5, :])
+    Nvx = Int(maximum(@view coords_h[3, :])); Nvy = Int(maximum(@view coords_h[4, :])); Nvz = Int(maximum(@view coords_h[5, :]))
     norm_l = _inflow_norm_2d(bcs.x_min, grid, basis, Nvx, Nvy, Nvz)
     norm_r = _inflow_norm_2d(bcs.x_max, grid, basis, Nvx, Nvy, Nvz)
     Nx, Ny = size(fields.Bx, 3), size(fields.Bx, 4)
     _bc_2d_ghost_kernel!(get_backend(pool.f))(
         pool.f_bc_x_left, pool.f_bc_x_right, pool.f_bc_y_left, pool.f_bc_y_right, pool.f, pool.block_coords,
-        codes, Nx, Ny, grid.vmin, grid.dv, _inflow_par(bcs.x_min, FT), _inflow_par(bcs.x_max, FT),
+        codes, Nx, Ny, Nvx, Nvy, grid.vmin, grid.dv, grid.dv_inv, _inflow_par(bcs.x_min, FT), _inflow_par(bcs.x_max, FT),
         norm_l, norm_r, basis; ndrange = (P^3, P, n_active)
     )
     return nothing

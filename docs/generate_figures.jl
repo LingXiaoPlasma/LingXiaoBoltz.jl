@@ -88,16 +88,13 @@ println("  ✓ Successfully generated: ", out_ts)
 # ----------------------------------------------------------------------------
 # 7. Benchmark 1: GEM Magnetic Reconnection Challenge
 # ----------------------------------------------------------------------------
-println("\n[7/8] Running Benchmark 1: GEM Magnetic Reconnection Challenge...")
+println("\n[7/11] Running Benchmark 1: GEM Magnetic Reconnection Challenge...")
 include(joinpath(@__DIR__, "..", "examples", "gem_reconnection.jl"))
 gem_tmp = mktempdir()
-sim_gem = run_gem_reconnection(n_steps = 20, vtk_interval = 20, outdir = gem_tmp)
+res_gem = run_gem_reconnection(t_end = 25.0, diag_interval = 0.25, outdir = gem_tmp)
 out_gem = joinpath(FIGURES_DIR, "fig_gem_reconnection.png")
-println("  Rendering 2-panel fig_gem_reconnection.png with CairoMakie...")
-plot_gem_reconnection(
-    joinpath(gem_tmp, "gem_fields_00020.vtr"),
-    out_gem
-)
+println("  Rendering 3-panel fig_gem_reconnection.png with CairoMakie...")
+plot_gem_reconnection(res_gem, out_gem)
 println("  ✓ Successfully generated: ", out_gem)
 rm(gem_tmp, recursive = true, force = true)
 
@@ -187,7 +184,7 @@ const FIGURE_SOURCES = Dict(
         ["examples/demo_two_stream.jl"], "run_demo_two_stream()",
     ),
     "fig_gem_reconnection" => (
-        ["examples/gem_reconnection.jl"], "run_gem_reconnection(n_steps = 20, vtk_interval = 20)",
+        ["examples/gem_reconnection.jl"], "run_gem_reconnection(t_end = 25.0, diag_interval = 0.25)",
     ),
     "fig_bow_shock_2d" => (
         ["examples/bow_shock.jl"], "run_bow_shock(n_steps = 10, vtk_interval = 10)",

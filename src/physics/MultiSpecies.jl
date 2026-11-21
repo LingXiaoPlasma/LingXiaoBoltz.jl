@@ -418,8 +418,8 @@ end
 
 _CompositeMoments(state::MultiSpeciesState{ND}, basis, grid, ubulk, msum) where {ND} =
     _CompositeMoments{ND, typeof(state), typeof(basis), typeof(grid), typeof(ubulk), typeof(msum)}(
-        state, basis, grid, ubulk, msum
-    )
+    state, basis, grid, ubulk, msum
+)
 
 (m::_CompositeMoments{ND})(hs) where {ND} =
     _compute_multispecies_moments!(Val(ND), first(hs).fields, m.state, m.basis, m.grid; ubulk = m.ubulk, msum = m.msum)
@@ -430,10 +430,10 @@ _CompositeMoments(state::MultiSpeciesState{ND}, basis, grid, ubulk, msum) where 
     PhaseGrid2D3V(g.xmin, g.dx, g.dx_inv, g.ymin, g.dy, g.dy_inv, g.vmin, g.dv, g.dv_inv, qm, g.ch, g.cp)
 @inline _species_grid(::Val{3}, g::PhaseGrid3D3V, qm) =
     PhaseGrid3D3V(
-        g.xmin, g.dx, g.dx_inv, g.ymin, g.dy, g.dy_inv,
-        g.zmin, g.dz, g.dz_inv, g.vmin, g.dv, g.dv_inv,
-        qm, g.ch, g.cp
-    )
+    g.xmin, g.dx, g.dx_inv, g.ymin, g.dy, g.dy_inv,
+    g.zmin, g.dz, g.dz_inv, g.vmin, g.dv, g.dv_inv,
+    qm, g.ch, g.cp
+)
 
 @inline _species_n_active(::Val{1}, state::MultiSpeciesState, s::Int) = state.mgrs[s].n_active
 @inline _species_n_active(::Val{2}, state::MultiSpeciesState, s::Int) = size(state.pools[s].f, 6)
@@ -525,12 +525,13 @@ function step_multispecies_1d!(
         coulomb::Union{Nothing, CoulombCollisionOperator} = nothing,
         coulomb_ws::Union{Nothing, CoulombWorkspace} = nothing,
         ws::Union{Nothing, MultiSpeciesWorkspace} = nothing,
-        use_limiter::Bool = true
+        use_limiter::Bool = true,
+        upwind_fields::Bool = true
     ) where {P, FT}
     mws = ws === nothing ? create_multispecies_workspace(fields) : ws
     opts = (;
         n_sub = N_sub_fields, Te = FT(T_e), electron_model = :isothermal, electron_mass = 0.0,
-        eta = FT(eta), n_floor = 1.0e-4, use_limiter = use_limiter, periodic = true, bc = nothing,
+        eta = FT(eta), upwind_fields = upwind_fields, n_floor = 1.0e-4, use_limiter = use_limiter, periodic = true, bc = nothing,
         timer = nothing, work = mws.step_work, u_bulk = mws.ubulk,
     )
     return _step_multispecies!(
@@ -583,12 +584,13 @@ function step_multispecies_2d!(
         coulomb::Union{Nothing, CoulombCollisionOperator} = nothing,
         coulomb_ws::Union{Nothing, CoulombWorkspace} = nothing,
         ws::Union{Nothing, MultiSpeciesWorkspace} = nothing,
-        use_limiter::Bool = true
+        use_limiter::Bool = true,
+        upwind_fields::Bool = true
     ) where {P, FT}
     mws = ws === nothing ? create_multispecies_workspace(fields) : ws
     opts = (;
         n_sub = N_sub_fields, Te = FT(T_e), electron_model = :isothermal, electron_mass = 0.0,
-        eta = FT(eta), n_floor = 1.0e-4, use_limiter = use_limiter, periodic = true,
+        eta = FT(eta), upwind_fields = upwind_fields, n_floor = 1.0e-4, use_limiter = use_limiter, periodic = true,
         B0x = nothing, B0y = nothing, B0z = nothing, obstacle = nothing, bcs = nothing,
         halo_begin = nothing, halo_wait = nothing, timer = nothing, work = mws.step_work, u_bulk = mws.ubulk,
     )
@@ -647,13 +649,14 @@ function step_multispecies_3d!(
         bcs::Union{Nothing, DomainBoundaries3D} = nothing,
         obstacle::Union{Nothing, AbstractObstacle} = nothing,
         use_limiter::Bool = true,
+        upwind_fields::Bool = true,
         halo_begin = nothing,
         halo_wait = nothing
     ) where {P, FT}
     mws = ws === nothing ? create_multispecies_workspace(fields) : ws
     opts = (;
         n_sub = N_sub_fields, Te = FT(T_e), electron_model = electron_model, electron_mass = 0.0,
-        eta = FT(eta), n_floor = 1.0e-4, use_limiter = use_limiter, periodic = true,
+        eta = FT(eta), upwind_fields = upwind_fields, n_floor = 1.0e-4, use_limiter = use_limiter, periodic = true,
         B0x = nothing, B0y = nothing, B0z = nothing, obstacle = obstacle, bcs = bcs,
         halo_begin = halo_begin, halo_wait = halo_wait, timer = nothing, work = mws.step_work, u_bulk = mws.ubulk,
     )

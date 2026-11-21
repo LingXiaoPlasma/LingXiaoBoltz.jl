@@ -227,7 +227,7 @@ using LingXiaoDG
             init_Bz = copy(f1.Bz)
             solve_fields_subcycled!(
                 f1, basis, grid1.dx_inv, T_end;
-                n_sub = 40, eta = 0.0, eta_h = eta_h_1d, periodic = true
+                n_sub = 40, eta = 0.0, eta_h = eta_h_1d, upwind_fields = false, periodic = true
             )
             expected_factor = exp(-eta_h_1d * (k^4) * T_end)
             @test maximum(abs, f1.By .- expected_factor .* init_By) < 5.0e-4
