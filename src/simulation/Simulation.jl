@@ -34,18 +34,85 @@ using ..Workspace: StepWorkspace, create_step_workspace, validate_electron_model
 using ..ElectronClosure: initialize_electron_pressure!
 import ..IO: save_checkpoint, load_checkpoint, write_vtk_fields, write_vtk_vdf, write_pvtr_fields
 
-export Simulation, step!, run_simulation!, adapt_sparse_blocks!, species_state, compute_faraday_nsub,
+export Simulation, SimulationConfig, step!, run_simulation!, adapt_sparse_blocks!, species_state, compute_faraday_nsub,
     AbstractCallback, VTKCallback, SummaryCallback,
     save_checkpoint, write_vtk_fields, write_vtk_vdf,
     reset_timer!, print_timer
 
 """
+    SimulationConfig{Coll, Iono, MS, MSWS, Part}
+
+Typed, immutable configuration bundled inside [`Simulation`](@ref), replacing untyped dictionary
+lookups on the `step!` hot path. Stores electron closure parameters, background fields,
+collision/ionosphere/multi-species operators, field solver & limiter modes, periodicity,
+block-sparse adaptation thresholds, and distributed partition metadata.
+"""
+Base.@kwdef struct SimulationConfig{Coll, Iono, MS, MSWS, Part}
+    Te::Float64 = 0.0
+    gamma_e::Float64 = 5 / 3
+    electron_model::Symbol = :isothermal
+    electron_mass::Float64 = 0.0
+    nu_en::Float64 = 0.0
+    E0::NTuple{3, Float64} = (0.0, 0.0, 0.0)
+    un::NTuple{3, Float64} = (0.0, 0.0, 0.0)
+    collisions::Coll = nothing
+    ionosphere::Iono = nothing
+    multispecies::MS = nothing
+    multispecies_ws::MSWS = nothing
+    field_solver::Symbol = :explicit_rk3
+    limiter_mode::Symbol = :zhang_shu
+    periodic::NTuple{3, Bool} = (true, true, true)
+    periodic_v::Bool = false
+    sparse::Bool = false
+    adapt_sparse::Bool = false
+    adapt_interval::Int = 1
+    f_spawn::Float64 = 1.0e-6
+    f_prune::Float64 = 1.0e-8
+    Nv::NTuple{3, Int} = (0, 0, 0)
+    partition::Part = nothing
+    global_dims::Union{Nothing, NTuple{3, Int}} = nothing
+end
+
+function _config_from_metadata(d::Dict{String, Any})
+    return SimulationConfig(;
+        Te = Float64(get(d, "Te", 0.0)),
+        gamma_e = Float64(get(d, "gamma_e", 5 / 3)),
+        electron_model = Symbol(get(d, "electron_model", :isothermal)),
+        electron_mass = Float64(get(d, "electron_mass", 0.0)),
+        nu_en = Float64(get(d, "nu_en", 0.0)),
+        E0 = NTuple{3, Float64}(get(d, "E0", (0.0, 0.0, 0.0))),
+        un = NTuple{3, Float64}(get(d, "un", (0.0, 0.0, 0.0))),
+        collisions = get(d, "collisions", nothing),
+        ionosphere = get(d, "ionosphere", nothing),
+        multispecies = get(d, "multispecies", nothing),
+        multispecies_ws = get(d, "multispecies_ws", nothing),
+        field_solver = Symbol(get(d, "field_solver", :explicit_rk3)),
+        limiter_mode = Symbol(get(d, "limiter_mode", :zhang_shu)),
+        periodic = (
+            Bool(get(d, "periodic_x", true)),
+            Bool(get(d, "periodic_y", true)),
+            Bool(get(d, "periodic_z", true)),
+        ),
+        periodic_v = Bool(get(d, "periodic_v", false)),
+        sparse = Bool(get(d, "sparse", false)),
+        adapt_sparse = Bool(get(d, "adapt_sparse", false)),
+        adapt_interval = Int(get(d, "adapt_interval", 1)),
+        f_spawn = Float64(get(d, "f_spawn", 1.0e-6)),
+        f_prune = Float64(get(d, "f_prune", 1.0e-8)),
+        Nv = NTuple{3, Int}(get(d, "Nv", (0, 0, 0))),
+        partition = get(d, "partition", nothing),
+        global_dims = get(d, "global_dims", nothing),
+    )
+end
+
+"""
     Simulation
 
 High-level simulation state container bundling mathematical grid, basis, macroscopic fields,
-phase-space block pool, active block manager, and hierarchical performance timer.
+phase-space block pool, active block manager, typed [`SimulationConfig`](@ref), and hierarchical
+performance timer.
 """
-mutable struct Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend, Work}
+mutable struct Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend, Work, Config <: SimulationConfig}
     grid::Grid
     basis::Basis
     fields::Fields
@@ -59,20 +126,23 @@ mutable struct Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend, Work
     cfl::FT
     n_subcycles::Int
     stepper::Symbol
+    config::Config
     metadata::Dict{String, Any}
     timer::TimerOutput
 end
 
 
-# Outer constructor with 14 arguments (defaults timer to TimerOutput())
+# Backwards-compatible outer constructor with 9 type parameters (derives Config from metadata)
 function Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend, Work}(
         grid, basis, fields, pool, mgr, backend, work::Work,
         t, step, dt, cfl, n_subcycles, stepper::Symbol,
-        metadata::Dict{String, Any} = Dict{String, Any}()
+        metadata::Dict{String, Any} = Dict{String, Any}(),
+        timer::TimerOutput = TimerOutput()
     ) where {FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend, Work}
-    return Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend, Work}(
+    cfg = _config_from_metadata(metadata)
+    return Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend, Work, typeof(cfg)}(
         grid, basis, fields, pool, mgr, backend, work,
-        t, step, dt, cfl, n_subcycles, stepper, metadata, TimerOutput()
+        t, step, dt, cfl, n_subcycles, stepper, cfg, metadata, timer
     )
 end
 
@@ -80,8 +150,8 @@ end
     Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend}(grid, basis, fields, pool,
         mgr, backend, t, step, dt, cfl, n_subcycles, [stepper], [metadata])
 
-Backwards-compatible constructors that derive `Work` from the discretisation and build a
-fresh [`StepWorkspace`](@ref).  Passing the nine `Simulation` type parameters explicitly is
+Backwards-compatible constructors that derive `Work` and `Config` from the discretisation and build a
+fresh [`StepWorkspace`](@ref).  Passing the eight or nine `Simulation` type parameters explicitly is
 therefore still valid.
 """
 function Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend}(
@@ -90,9 +160,10 @@ function Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend}(
         metadata::Dict{String, Any} = Dict{String, Any}()
     ) where {FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend}
     work = create_step_workspace(backend, fields, pool)
-    return Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend, typeof(work)}(
+    cfg = _config_from_metadata(metadata)
+    return Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend, typeof(work), typeof(cfg)}(
         grid, basis, fields, pool, mgr, backend, work,
-        t, step, dt, cfl, n_subcycles, stepper, metadata, TimerOutput()
+        t, step, dt, cfl, n_subcycles, stepper, cfg, metadata, TimerOutput()
     )
 end
 
@@ -102,9 +173,10 @@ function Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend}(
         t, step, dt, cfl, n_subcycles, metadata::Dict{String, Any} = Dict{String, Any}()
     ) where {FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend}
     work = create_step_workspace(backend, fields, pool)
-    return Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend, typeof(work)}(
+    cfg = _config_from_metadata(metadata)
+    return Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend, typeof(work), typeof(cfg)}(
         grid, basis, fields, pool, mgr, backend, work,
-        t, step, dt, cfl, n_subcycles, :ssprk3, metadata, TimerOutput()
+        t, step, dt, cfl, n_subcycles, :ssprk3, cfg, metadata, TimerOutput()
     )
 end
 
@@ -115,9 +187,10 @@ function Simulation(loaded::NamedTuple, backend = CPU())
     stepper = hasproperty(loaded, :stepper) ? loaded.stepper : :ssprk3
     timer = hasproperty(loaded, :timer) ? loaded.timer : TimerOutput()
     work = create_step_workspace(backend, loaded.fields, loaded.pool)
-    return Simulation{FT, FTF, typeof(loaded.grid), typeof(loaded.basis), typeof(loaded.fields), typeof(loaded.pool), typeof(loaded.mgr), typeof(backend), typeof(work)}(
+    cfg = _config_from_metadata(loaded.metadata)
+    return Simulation{FT, FTF, typeof(loaded.grid), typeof(loaded.basis), typeof(loaded.fields), typeof(loaded.pool), typeof(loaded.mgr), typeof(backend), typeof(work), typeof(cfg)}(
         loaded.grid, loaded.basis, loaded.fields, loaded.pool, loaded.mgr, backend, work,
-        loaded.t, loaded.step, loaded.dt, loaded.cfl, loaded.n_subcycles, stepper, loaded.metadata, timer
+        loaded.t, loaded.step, loaded.dt, loaded.cfl, loaded.n_subcycles, stepper, cfg, loaded.metadata, timer
     )
 end
 
@@ -550,6 +623,31 @@ function Simulation(
         fill!(fields.Ez, FTF(e0_f[3]))
     end
     nv_tuple = Nv isa Integer ? (Int(Nv), Int(Nv), Int(Nv)) : (Int(Nv[1]), Int(Nv[2]), Int(Nv[3]))
+    cfg = SimulationConfig(;
+        Te = Float64(Te),
+        gamma_e = Float64(gamma_e),
+        electron_model = electron_model,
+        electron_mass = Float64(electron_mass),
+        nu_en = nu_en_f,
+        E0 = e0_f,
+        un = actual_un,
+        collisions = collisions,
+        ionosphere = ionosphere,
+        multispecies = ms_state,
+        multispecies_ws = ms_ws,
+        field_solver = field_solver,
+        limiter_mode = limiter_mode,
+        periodic = (Bool(periodic_x), Bool(periodic_y), Bool(periodic_z)),
+        periodic_v = Bool(periodic_v),
+        sparse = Bool(sparse),
+        adapt_sparse = Bool(adapt_sparse),
+        adapt_interval = Int(adapt_interval),
+        f_spawn = f_spawn_f,
+        f_prune = f_prune_f,
+        Nv = nv_tuple,
+        partition = partition,
+        global_dims = actual_dim == 3 ? global_dims_3d : nothing,
+    )
     meta = Dict{String, Any}(
         "Te" => Float64(Te), "gamma_e" => Float64(gamma_e),
         "electron_model" => electron_model,
@@ -583,9 +681,10 @@ function Simulation(
         "global_dims" => actual_dim == 3 ? global_dims_3d : nothing
     )
 
-    sim = Simulation{FT, FTF, typeof(grid), typeof(basis), typeof(fields), typeof(pool), typeof(mgr), typeof(backend)}(
-        grid, basis, fields, pool, mgr, backend,
-        zero(FT), 0, zero(FT), FT(cfl), 1, stepper, meta
+    work = create_step_workspace(backend, fields, pool)
+    sim = Simulation{FT, FTF, typeof(grid), typeof(basis), typeof(fields), typeof(pool), typeof(mgr), typeof(backend), typeof(work), typeof(cfg)}(
+        grid, basis, fields, pool, mgr, backend, work,
+        zero(FT), 0, zero(FT), FT(cfl), 1, stepper, cfg, meta, TimerOutput()
     )
     if stepper === :poisson_rk2
         if actual_dim == 2
@@ -603,76 +702,18 @@ function Simulation(
     return sim
 end
 
-@inline function _meta_float(d::Dict{String, Any}, k::String, def::FT) where {FT <: AbstractFloat}
-    v = get(d, k, def)
-    v isa Float64 && return FT(v)
-    v isa Float32 && return FT(v)
-    v isa Int && return FT(v)
-    throw(TypeError(:_meta_float, k, Union{Float64, Float32, Int}, v))
-end
-@inline function _meta_sym(d::Dict{String, Any}, k::String, def::Symbol)
-    v = get(d, k, def)
-    v isa Symbol && return v
-    throw(TypeError(:_meta_sym, k, Symbol, v))
-end
-@inline function _meta_bool(d::Dict{String, Any}, k::String, def::Bool)
-    v = get(d, k, def)
-    v isa Bool && return v
-    throw(TypeError(:_meta_bool, k, Bool, v))
-end
-@inline function _meta_int(d::Dict{String, Any}, k::String, def::Int)
-    v = get(d, k, def)
-    v isa Int && return v
-    throw(TypeError(:_meta_int, k, Int, v))
-end
-@inline function _meta_ntuple3_int(d::Dict{String, Any}, k::String, def::NTuple{3, Int})
-    v = get(d, k, def)
-    v isa NTuple{3, Int} && return v
-    throw(TypeError(:_meta_ntuple3_int, k, NTuple{3, Int}, v))
-end
-@inline function _meta_ntuple3(d::Dict{String, Any}, k::String, def::NTuple{3, Float64})
-    v = get(d, k, def)
-    v isa NTuple{3, Float64} && return v
-    throw(TypeError(:_meta_ntuple3, k, NTuple{3, Float64}, v))
-end
-@inline function _meta_bgk(d::Dict{String, Any}, k::String = "collisions")
-    v = get(d, k, nothing)
-    v === nothing && return nothing
-    v isa BGKCollisionOperator && return v
-    throw(TypeError(:_meta_bgk, k, Union{Nothing, BGKCollisionOperator}, v))
-end
-@inline function _meta_ionosphere(d::Dict{String, Any}, k::String = "ionosphere")
-    v = get(d, k, nothing)
-    v === nothing && return nothing
-    v isa IonosphereCoupler && return v
-    throw(TypeError(:_meta_ionosphere, k, Union{Nothing, IonosphereCoupler}, v))
-end
-@inline function _meta_multispecies(d::Dict{String, Any}, k::String = "multispecies")
-    v = get(d, k, nothing)
-    v === nothing && return nothing
-    v isa MultiSpeciesState && return v
-    throw(TypeError(:_meta_multispecies, k, Union{Nothing, MultiSpeciesState}, v))
-end
-@inline function _meta_multispecies_ws(d::Dict{String, Any}, k::String = "multispecies_ws")
-    v = get(d, k, nothing)
-    v === nothing && return nothing
-    v isa MultiSpeciesWorkspace && return v
-    throw(TypeError(:_meta_multispecies_ws, k, Union{Nothing, MultiSpeciesWorkspace}, v))
-end
-
 """
     species_state(sim::Simulation) -> Union{Nothing, MultiSpeciesState}
 
 Return the [`MultiSpeciesState`](@ref) attached to a multi-species [`Simulation`](@ref)
 (created via `Simulation(...; species = [...])`), or `nothing` for a single-species simulation.
 """
-@inline species_state(sim::Simulation) = _meta_multispecies(sim.metadata)
+@inline species_state(sim::Simulation) = sim.config.multispecies
 
 @inline function _get_poisson_solver_2d!(sim::Simulation)
     s = sim.work.poisson_solver
     if s === nothing
-        px = _meta_bool(sim.metadata, "periodic_x", true)
-        py = _meta_bool(sim.metadata, "periodic_y", true)
+        px, py = sim.config.periodic[1], sim.config.periodic[2]
         s = PoissonSolver2D(sim.fields, sim.grid, sim.basis; periodic = (px, py))
         sim.work.poisson_solver = s
     end
@@ -682,10 +723,7 @@ end
 @inline function _get_poisson_solver_3d!(sim::Simulation)
     s = sim.work.poisson_solver
     if s === nothing
-        px = _meta_bool(sim.metadata, "periodic_x", true)
-        py = _meta_bool(sim.metadata, "periodic_y", true)
-        pz = _meta_bool(sim.metadata, "periodic_z", true)
-        s = PoissonSolver3D(sim.fields, sim.grid, sim.basis; periodic = (px, py, pz))
+        s = PoissonSolver3D(sim.fields, sim.grid, sim.basis; periodic = sim.config.periodic)
         sim.work.poisson_solver = s
     end
     return s::PoissonSolver3D
@@ -694,8 +732,7 @@ end
 @inline function _get_quasineutral_solver_2d!(sim::Simulation)
     s = sim.work.quasineutral_solver
     if s === nothing
-        px = _meta_bool(sim.metadata, "periodic_x", true)
-        py = _meta_bool(sim.metadata, "periodic_y", true)
+        px, py = sim.config.periodic[1], sim.config.periodic[2]
         s = QuasineutralSolver2D(sim.fields, sim.grid, sim.basis; periodic = (px, py))
         sim.work.quasineutral_solver = s
     end
@@ -705,10 +742,7 @@ end
 @inline function _get_quasineutral_solver_3d!(sim::Simulation)
     s = sim.work.quasineutral_solver
     if s === nothing
-        px = _meta_bool(sim.metadata, "periodic_x", true)
-        py = _meta_bool(sim.metadata, "periodic_y", true)
-        pz = _meta_bool(sim.metadata, "periodic_z", true)
-        s = QuasineutralSolver3D(sim.fields, sim.grid, sim.basis; periodic = (px, py, pz))
+        s = QuasineutralSolver3D(sim.fields, sim.grid, sim.basis; periodic = sim.config.periodic)
         sim.work.quasineutral_solver = s
     end
     return s::QuasineutralSolver3D
@@ -738,9 +772,7 @@ function _step_3d!(
         ionosphere === nothing ||
             throw(ArgumentError("stepper = :quasineutral does not support ionosphere coupling"))
         solver = _get_quasineutral_solver_3d!(sim)
-        per = _meta_bool(sim.metadata, "periodic_x", true) &&
-            _meta_bool(sim.metadata, "periodic_y", true) &&
-            _meta_bool(sim.metadata, "periodic_z", true)
+        per = all(sim.config.periodic)
         quasineutral_step_3d!(
             sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr, solver;
             dt = actual_dt,
@@ -763,11 +795,7 @@ function _step_3d!(
             kwargs...
         )
     elseif stepper === :lowstorage_rk2
-        per_3d = (
-            _meta_bool(sim.metadata, "periodic_x", true),
-            _meta_bool(sim.metadata, "periodic_y", true),
-            _meta_bool(sim.metadata, "periodic_z", true),
-        )
+        per_3d = sim.config.periodic
         ssp_rk2_lowstorage_hybrid_step_3d!(
             sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
             dt = actual_dt,
@@ -793,11 +821,7 @@ function _step_3d!(
             kwargs...
         )
     elseif stepper === :ssprk3
-        per_3d = (
-            _meta_bool(sim.metadata, "periodic_x", true),
-            _meta_bool(sim.metadata, "periodic_y", true),
-            _meta_bool(sim.metadata, "periodic_z", true),
-        )
+        per_3d = sim.config.periodic
         ssp_rk3_hybrid_step_3d!(
             sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
             dt = actual_dt,
@@ -847,7 +871,7 @@ function _step_2d!(
         )
     elseif stepper === :quasineutral
         solver = _get_quasineutral_solver_2d!(sim)
-        per = _meta_bool(sim.metadata, "periodic_x", true) && _meta_bool(sim.metadata, "periodic_y", true)
+        per = sim.config.periodic[1] && sim.config.periodic[2]
         quasineutral_step_2d!(
             sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr, solver;
             dt = actual_dt,
@@ -870,10 +894,7 @@ function _step_2d!(
             kwargs...
         )
     elseif stepper === :lowstorage_rk2
-        per_2d = (
-            _meta_bool(sim.metadata, "periodic_x", true),
-            _meta_bool(sim.metadata, "periodic_y", true),
-        )
+        per_2d = (sim.config.periodic[1], sim.config.periodic[2])
         ssp_rk2_lowstorage_hybrid_step_2d!(
             sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
             dt = actual_dt,
@@ -897,10 +918,7 @@ function _step_2d!(
             kwargs...
         )
     elseif stepper === :ssprk3
-        per_2d = (
-            _meta_bool(sim.metadata, "periodic_x", true),
-            _meta_bool(sim.metadata, "periodic_y", true),
-        )
+        per_2d = (sim.config.periodic[1], sim.config.periodic[2])
         ssp_rk3_hybrid_step_2d!(
             sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
             dt = actual_dt,
@@ -950,7 +968,7 @@ function _step_1d!(
             kwargs...
         )
     elseif stepper === :quasineutral
-        per = _meta_bool(sim.metadata, "periodic_x", true)
+        per = sim.config.periodic[1]
         quasineutral_step!(
             sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
             dt = actual_dt,
@@ -992,7 +1010,7 @@ function _step_1d!(
             kwargs...
         )
     elseif stepper === :lowstorage_rk2
-        per = _meta_bool(sim.metadata, "periodic_x", true)
+        per = sim.config.periodic[1]
         ssp_rk2_lowstorage_hybrid_step!(
             sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
             dt = actual_dt,
@@ -1014,7 +1032,7 @@ function _step_1d!(
             kwargs...
         )
     elseif stepper === :ssprk3
-        per = _meta_bool(sim.metadata, "periodic_x", true)
+        per = sim.config.periodic[1]
         ssp_rk3_hybrid_step!(
             sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
             dt = actual_dt,
@@ -1053,7 +1071,7 @@ function _cfl_dt(sim::Simulation, cfl, E0, kwargs)
     else
         compute_vlasov_dt(sim.grid, sim.fields, sim.basis; c_cfl = cfl, E0 = E0)
     end
-    ms = _meta_multispecies(sim.metadata)
+    ms = sim.config.multispecies
     if ms !== nothing
         max_qm = maximum(sp -> abs(sp.qm), ms.species)
         q0 = abs(sim.grid.qm)
@@ -1065,7 +1083,7 @@ function _cfl_dt(sim::Simulation, cfl, E0, kwargs)
 end
 
 """
-    compute_vlasov_dt(sim::Simulation; c_cfl = sim.cfl, E0 = sim.metadata["E0"], kwargs...)
+    compute_vlasov_dt(sim::Simulation; c_cfl = sim.cfl, E0 = sim.config.E0, kwargs...)
 
 Compute the CFL-stable time step for `sim` using its current fields, grid, basis, and
 background electric field `E0`.
@@ -1073,7 +1091,7 @@ background electric field `E0`.
 function compute_vlasov_dt(
         sim::Simulation;
         c_cfl::Real = sim.cfl,
-        E0::NTuple{3, Real} = _meta_ntuple3(sim.metadata, "E0", (0.0, 0.0, 0.0)),
+        E0::NTuple{3, Real} = sim.config.E0,
         kwargs...
     )
     return _cfl_dt(sim, c_cfl, E0, kwargs)
@@ -1081,9 +1099,9 @@ end
 
 function _refresh_moments_if_empty!(sim::Simulation, nf::Real)
     if Float64(maximum(sim.fields.n)) <= 0.0 && sim.mgr.n_active > 0
-        ms = _meta_multispecies(sim.metadata)
+        ms = sim.config.multispecies
         if ms !== nothing
-            ms_ws = _meta_multispecies_ws(sim.metadata)
+            ms_ws = sim.config.multispecies_ws
             ub = ms_ws === nothing ? nothing : ms_ws.ubulk
             if sim.grid isa PhaseGrid3D3V
                 compute_multispecies_moments_3d!(sim.fields, ms, sim.basis, sim.grid; ubulk = ub)
@@ -1113,9 +1131,9 @@ motional, and Dedner-GLM CFL conditions. Refreshes ion moments first if `sim.fie
 function compute_faraday_nsub(
         sim::Simulation,
         dt::Union{Nothing, Real} = nothing;
-        electron_model::Symbol = _meta_sym(sim.metadata, "electron_model", :isothermal),
-        electron_mass::Real = _meta_float(sim.metadata, "electron_mass", 0.0),
-        nu_en::Real = _meta_float(sim.metadata, "nu_en", 0.0),
+        electron_model::Symbol = sim.config.electron_model,
+        electron_mass::Real = sim.config.electron_mass,
+        nu_en::Real = sim.config.nu_en,
         n_floor::Real = 1.0e-4,
         kwargs...
     )
@@ -1144,10 +1162,10 @@ function adapt_sparse_blocks!(
         sim::Simulation;
         activate::Bool = true,
         prune::Bool = true,
-        f_spawn::Real = _meta_float(sim.metadata, "f_spawn", 1.0e-6),
-        f_prune::Real = _meta_float(sim.metadata, "f_prune", 1.0e-8)
+        f_spawn::Real = sim.config.f_spawn,
+        f_prune::Real = sim.config.f_prune
     )
-    _meta_bool(sim.metadata, "sparse", false) ||
+    sim.config.sparse ||
         throw(ArgumentError("adapt_sparse_blocks! requires a Simulation created with sparse = true"))
     f_spawn_f = Float64(f_spawn)
     f_prune_f = Float64(f_prune)
@@ -1158,12 +1176,10 @@ function adapt_sparse_blocks!(
     (!activate || !prune || f_prune_f <= f_spawn_f) ||
         throw(ArgumentError("f_prune ($f_prune) must be <= f_spawn ($f_spawn)"))
 
-    Nv = _meta_ntuple3_int(sim.metadata, "Nv", (0, 0, 0))
-    Nv[1] > 0 || throw(ArgumentError("Simulation metadata is missing valid Nv for sparse adaptation"))
-    px = _meta_bool(sim.metadata, "periodic_x", true)
-    py = _meta_bool(sim.metadata, "periodic_y", true)
-    pz = _meta_bool(sim.metadata, "periodic_z", true)
-    pv = _meta_bool(sim.metadata, "periodic_v", false)
+    Nv = sim.config.Nv
+    Nv[1] > 0 || throw(ArgumentError("Simulation config is missing valid Nv for sparse adaptation"))
+    px, py, pz = sim.config.periodic
+    pv = sim.config.periodic_v
 
     n_spawned = 0
     n_pruned = 0
@@ -1237,7 +1253,7 @@ function adapt_sparse_blocks!(
         if prune
             sim.metadata["last_n_pruned"] = n_pruned
             if pruned_mass != 0.0
-                sim.metadata["pruned_mass"] = _meta_float(sim.metadata, "pruned_mass", 0.0) + pruned_mass
+                sim.metadata["pruned_mass"] = Float64(get(sim.metadata, "pruned_mass", 0.0)) + pruned_mass
             end
         end
     end
@@ -1270,21 +1286,21 @@ function step!(
         min_nsub::Integer = 2,
         max_nsub::Integer = 100_000,
         apply_limiter::Bool = true,
-        limiter_mode::Symbol = _meta_sym(sim.metadata, "limiter_mode", :zhang_shu),
+        limiter_mode::Symbol = sim.config.limiter_mode,
         boundary_cond = nothing,
         halo_begin = nothing,
         halo_wait = nothing,
-        Te::Real = _meta_float(sim.metadata, "Te", 0.0),
-        gamma_e::Real = _meta_float(sim.metadata, "gamma_e", 5 / 3),
-        electron_model::Symbol = _meta_sym(sim.metadata, "electron_model", :isothermal),
-        electron_mass::Real = _meta_float(sim.metadata, "electron_mass", 0.0),
-        nu_en::Real = _meta_float(sim.metadata, "nu_en", 0.0),
+        Te::Real = sim.config.Te,
+        gamma_e::Real = sim.config.gamma_e,
+        electron_model::Symbol = sim.config.electron_model,
+        electron_mass::Real = sim.config.electron_mass,
+        nu_en::Real = sim.config.nu_en,
         E0 = nothing,
-        un::Tuple{Real, Real, Real} = _meta_ntuple3(sim.metadata, "un", (0.0, 0.0, 0.0)),
-        collisions = _meta_bgk(sim.metadata, "collisions"),
-        ionosphere = _meta_ionosphere(sim.metadata, "ionosphere"),
-        field_solver::Symbol = _meta_sym(sim.metadata, "field_solver", :explicit_rk3),
-        adapt_sparse::Bool = _meta_bool(sim.metadata, "adapt_sparse", false),
+        un::Tuple{Real, Real, Real} = sim.config.un,
+        collisions = sim.config.collisions,
+        ionosphere = sim.config.ionosphere,
+        field_solver::Symbol = sim.config.field_solver,
+        adapt_sparse::Bool = sim.config.adapt_sparse,
         kwargs...
     )
     validate_electron_model(electron_model)
@@ -1325,7 +1341,7 @@ function step!(
     )
     if sim.grid isa PhaseGrid1D3V && boundary_cond isa BoundaryCondition1D
         (boundary_cond.left !== :periodic || boundary_cond.right !== :periodic) &&
-            _meta_bool(sim.metadata, "periodic_x", true) && throw(
+            sim.config.periodic[1] && throw(
             ArgumentError("non-periodic BoundaryCondition1D requires Simulation(...; periodic_x = false)")
         )
     end
@@ -1340,7 +1356,7 @@ function step!(
         E0 isa Tuple{Real, Real, Real} || throw(ArgumentError("E0 must be a 3-tuple of Real (got $(repr(E0)))"))
         e0_val = (Float64(E0[1]), Float64(E0[2]), Float64(E0[3]))
     else
-        e0_val = _meta_ntuple3(sim.metadata, "E0", (0.0, 0.0, 0.0))
+        e0_val = sim.config.E0
     end
     all(isfinite, e0_val) || throw(ArgumentError("E0 must be finite (got $e0_val)"))
     any(!iszero, e0_val) && !(sim.stepper in (:quasineutral, :vlasov_rk3)) && throw(
@@ -1397,23 +1413,23 @@ function step!(
     end
 
     if adapt_sparse
-        _meta_bool(sim.metadata, "sparse", false) ||
+        sim.config.sparse ||
             throw(ArgumentError("adapt_sparse = true requires a Simulation created with sparse = true"))
         (halo_begin === nothing && halo_wait === nothing) ||
             throw(ArgumentError("adapt_sparse = true is not supported with distributed halo exchange"))
-        adapt_int = _meta_int(sim.metadata, "adapt_interval", 1)
+        adapt_int = sim.config.adapt_interval
         if sim.step % adapt_int == 0
             adapt_sparse_blocks!(sim; activate = true, prune = false)
         end
     end
 
-    ms = _meta_multispecies(sim.metadata)
+    ms = sim.config.multispecies
     if ms !== nothing
         collisions === nothing ||
             throw(ArgumentError("multi-species Simulation does not support single-species BGK collisions"))
         ionosphere === nothing ||
             throw(ArgumentError("multi-species Simulation does not support ionosphere coupling"))
-        ms_ws = _meta_multispecies_ws(sim.metadata)
+        ms_ws = sim.config.multispecies_ws
         eta_val = get(kwargs, :eta, 0.0)
         eta_h_val = get(kwargs, :eta_h, 0.0)
         upw_val = get(kwargs, :upwind_fields, true)
@@ -1422,11 +1438,7 @@ function step!(
         coulomb_op = get(kwargs, :coulomb, nothing)
         coulomb_ws = get(kwargs, :coulomb_ws, nothing)
         if sim.grid isa PhaseGrid3D3V
-            per_3d = (
-                _meta_bool(sim.metadata, "periodic_x", true),
-                _meta_bool(sim.metadata, "periodic_y", true),
-                _meta_bool(sim.metadata, "periodic_z", true),
-            )
+            per_3d = sim.config.periodic
             step_multispecies_3d!(
                 ms, sim.fields, sim.basis, sim.grid, actual_dt;
                 N_sub_fields = n_sub_int, field_solver = field_solver, gamma_e = gamma_e, T_e = Te,
@@ -1441,10 +1453,7 @@ function step!(
                 halo_begin = halo_begin, halo_wait = halo_wait, timer = sim.timer
             )
         elseif sim.grid isa PhaseGrid2D3V
-            per_2d = (
-                _meta_bool(sim.metadata, "periodic_x", true),
-                _meta_bool(sim.metadata, "periodic_y", true),
-            )
+            per_2d = (sim.config.periodic[1], sim.config.periodic[2])
             step_multispecies_2d!(
                 ms, sim.fields, sim.basis, sim.grid, actual_dt;
                 N_sub_fields = n_sub_int, field_solver = field_solver, gamma_e = gamma_e, T_e = Te,
@@ -1459,7 +1468,7 @@ function step!(
                 halo_begin = halo_begin, halo_wait = halo_wait, timer = sim.timer
             )
         else
-            per_1d = _meta_bool(sim.metadata, "periodic_x", true)
+            per_1d = sim.config.periodic[1]
             step_multispecies_1d!(
                 ms, sim.fields, sim.basis, sim.grid, actual_dt;
                 N_sub_fields = n_sub_int, field_solver = field_solver, gamma_e = gamma_e, T_e = Te,
@@ -1499,8 +1508,8 @@ function step!(
     sim.step += 1
     sim.n_subcycles = n_sub_int
     if adapt_sparse
-        adapt_int = _meta_int(sim.metadata, "adapt_interval", 1)
-        f_prune_val = _meta_float(sim.metadata, "f_prune", 1.0e-8)
+        adapt_int = sim.config.adapt_interval
+        f_prune_val = sim.config.f_prune
         if f_prune_val > 0.0 && sim.step % adapt_int == 0
             adapt_sparse_blocks!(sim; activate = false, prune = true)
         end
@@ -1597,7 +1606,7 @@ function run_simulation!(
     sim.t = t_start
     cblist = callbacks === nothing ? AbstractCallback[] : (callbacks isa AbstractVector ? callbacks : [callbacks])
 
-    e0_dt = haskey(kwargs, :E0) ? kwargs[:E0] : _meta_ntuple3(sim.metadata, "E0", (0.0, 0.0, 0.0))
+    e0_dt = haskey(kwargs, :E0) ? kwargs[:E0] : sim.config.E0
     (e0_dt isa Tuple{Real, Real, Real} && all(isfinite, e0_dt)) ||
         throw(ArgumentError("E0 must be a finite 3-tuple of Real (got $(repr(e0_dt)))"))
     if t_start < t_end
@@ -1713,10 +1722,9 @@ function save_checkpoint(filepath::AbstractString, sim::Simulation; metadata::Ab
 end
 
 function write_vtk_fields(filepath::AbstractString, sim::Simulation)
-    part = get(sim.metadata, "partition", nothing)
+    part = sim.config.partition
     if part !== nothing && sim.grid isa PhaseGrid3D3V
-        gdims = get(sim.metadata, "global_dims", nothing)
-        return write_pvtr_fields(filepath, part, sim.grid, sim.basis, sim.fields; global_dims = gdims)
+        return write_pvtr_fields(filepath, part, sim.grid, sim.basis, sim.fields; global_dims = sim.config.global_dims)
     end
     return write_vtk_fields(filepath, sim.grid, sim.basis, sim.fields)
 end

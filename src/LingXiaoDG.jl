@@ -172,7 +172,7 @@ export IonSpecies, Proton, Alpha, Oxygen,
 
 include("simulation/Simulation.jl")
 using .SimulationModule
-export Simulation, step!, run_simulation!, adapt_sparse_blocks!, species_state,
+export Simulation, SimulationConfig, step!, run_simulation!, adapt_sparse_blocks!, species_state,
     AbstractCallback, VTKCallback, SummaryCallback,
     reset_timer!, print_timer
 
