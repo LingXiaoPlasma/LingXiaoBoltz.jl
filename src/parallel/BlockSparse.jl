@@ -13,11 +13,14 @@ export create_sparse_grid_1d3v,
     prune_empty_blocks!,
     reorder_and_compact_blocks!,
     get_active_block_ratio,
+    seed_maxwellian_blocks_1d!,
     seed_maxwellian_blocks_2d!,
     seed_maxwellian_blocks_3d!
 
 """
-    create_sparse_grid_1d3v(backend; Nx, Nv, x_bounds, v_bounds, max_blocks, initial_blocks, FT=Float32, FTF=Float64, Bx=1.0, qm=1.0, periodic_x=true)
+    create_sparse_grid_1d3v(backend; Nx, Nv, x_bounds, v_bounds, max_blocks, initial_blocks,
+        FT=Float32, FTF=Float64, Bx=1.0, qm=1.0, periodic_x=true, periodic_v=false,
+        low_storage=false, P=4, electron_model=:isothermal)
 
 Create a dynamically adaptive block-sparse 1D3V phase-space grid.
 Allocates a memory pool with capacity `max_blocks`, and initializes only `initial_blocks`.
@@ -35,8 +38,12 @@ function create_sparse_grid_1d3v(
         Bx::Real = 1.0,
         qm::Real = 1.0,
         periodic_x::Bool = true,
-        low_storage::Bool = false
+        periodic_v::Bool = false,
+        low_storage::Bool = false,
+        P::Int = 4,
+        electron_model::Symbol = :isothermal
     )
+    P >= 2 || throw(ArgumentError("P must be at least 2, got $P"))
     nvx, nvy, nvz = Nv isa Int ? (Nv, Nv, Nv) : Nv
     vb = v_bounds isa Tuple{Real, Real} ? (v_bounds, v_bounds, v_bounds) : v_bounds
 
@@ -51,20 +58,19 @@ function create_sparse_grid_1d3v(
 
     grid = PhaseGrid1D3V{FT}(xmin, dx, dx_inv, vmin, dv, dv_inv, FT(qm), FT(Bx))
 
-    f = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, max_blocks)
-    f0 = KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, max_blocks)
+    f = KernelAbstractions.zeros(backend, FT, P, P, P, P, max_blocks)
+    f0 = KernelAbstractions.zeros(backend, FT, P, P, P, P, max_blocks)
     rhs = low_storage ? KernelAbstractions.zeros(backend, FT, 0, 0, 0, 0, 0) :
-        KernelAbstractions.zeros(backend, FT, 4, 4, 4, 4, max_blocks)
+        KernelAbstractions.zeros(backend, FT, P, P, P, P, max_blocks)
 
-
-    f_bc_left = KernelAbstractions.zeros(backend, FT, 4, 4, 4, max_blocks)
-    f_bc_right = KernelAbstractions.zeros(backend, FT, 4, 4, 4, max_blocks)
+    f_bc_left = KernelAbstractions.zeros(backend, FT, P, P, P, max_blocks)
+    f_bc_right = KernelAbstractions.zeros(backend, FT, P, P, P, max_blocks)
 
     block_coords = KernelAbstractions.zeros(backend, Int32, 4, max_blocks)
     neighbors = KernelAbstractions.zeros(backend, Int32, 8, max_blocks)
 
     pool = PhaseSpacePool1D3V(f, f0, rhs, block_coords, neighbors, f_bc_left, f_bc_right)
-    fields = allocate_fields_1d(backend, Nx; FTF = FTF, Bx = Bx)
+    fields = allocate_fields_1d(backend, Nx; FTF = FTF, Bx = Bx, P = P, electron_model = electron_model)
 
     n_active = length(initial_blocks)
     @assert n_active <= max_blocks "Initial active blocks ($n_active) exceed max_blocks ($max_blocks)"
@@ -75,37 +81,47 @@ function create_sparse_grid_1d3v(
     if n_active > 0
         # Sort initial blocks by (ix, ivx, ivy, ivz)
         sorted_init = sort(initial_blocks, by = b -> (b[1], b[2], b[3], b[4]))
+        coords_h = zeros(Int32, 4, max_blocks)
         for (i, b_coord) in enumerate(sorted_init)
-            pool.block_coords[:, i] .= Int32.(b_coord)
+            coords_h[1, i] = Int32(b_coord[1])
+            coords_h[2, i] = Int32(b_coord[2])
+            coords_h[3, i] = Int32(b_coord[3])
+            coords_h[4, i] = Int32(b_coord[4])
         end
-        reorder_and_compact_blocks!(pool, manager, (nvx, nvy, nvz); periodic_x = periodic_x)
+        copyto!(pool.block_coords, coords_h)
+        reorder_and_compact_blocks!(
+            pool, manager, (nvx, nvy, nvz);
+            Nx = Nx, periodic_x = periodic_x, periodic_v = periodic_v
+        )
     end
 
     return grid, pool, fields, manager
 end
 
 """
-    reorder_and_compact_blocks!(pool, mgr, Nv; periodic_x=true, keep_indices=nothing)
+    reorder_and_compact_blocks!(pool, mgr, Nv; Nx=nothing, periodic_x=true, periodic_v=false, keep_indices=nothing)
 
 Compact active blocks to contiguous range `1:mgr.n_active`, sort by spatial cell `ix`
-to satisfy the memory ordering invariant (§5.3), and rebuild the 8-direction neighbor table.
+to satisfy the memory ordering invariant, and rebuild the 8-direction neighbor table.
 """
 function reorder_and_compact_blocks!(
         pool::PhaseSpacePool1D3V,
         mgr::BlockManager,
         Nv::NTuple{3, Int};
+        Nx::Union{Nothing, Int} = nothing,
         periodic_x::Bool = true,
+        periodic_v::Bool = false,
         keep_indices::Union{Nothing, Vector{Int}} = nothing
     )
     nvx, nvy, nvz = Nv
-    active_indices = keep_indices === nothing ? collect(1:mgr.n_active) : keep_indices
+    active_indices = keep_indices === nothing ? collect(1:mgr.n_active) : copy(keep_indices)
     N_new = length(active_indices)
     @assert N_new <= mgr.max_blocks
 
     if N_new == 0
         mgr.n_active = 0
-        pool.block_coords[:, :] .= 0
-        pool.neighbors[:, :] .= 0
+        fill!(pool.block_coords, Int32(0))
+        fill!(pool.neighbors, Int32(0))
         return nothing
     end
 
@@ -114,96 +130,100 @@ function reorder_and_compact_blocks!(
     sort!(active_indices, by = b -> (coords_host[1, b], coords_host[2, b], coords_host[3, b], coords_host[4, b]))
 
     # Compaction: reorder arrays if active_indices is not already 1:N_new
-    if active_indices != 1:N_new
+    if active_indices != collect(1:N_new)
         f_arr = Array(pool.f)
         f0_arr = Array(pool.f0)
 
-        coords_compact = coords_host[:, active_indices]
-        f_compact = f_arr[:, :, :, :, active_indices]
-        f0_compact = f0_arr[:, :, :, :, active_indices]
+        coords_new = zeros(Int32, 4, mgr.max_blocks)
+        coords_new[:, 1:N_new] .= @view coords_host[:, active_indices]
+        copyto!(pool.block_coords, coords_new)
 
-        # Copy back to pool
-        pool.block_coords[:, 1:N_new] .= coords_compact
-        pool.block_coords[:, (N_new + 1):mgr.max_blocks] .= 0
+        f_new = zero(f_arr)
+        f0_new = zero(f0_arr)
+        f_new[:, :, :, :, 1:N_new] .= @view f_arr[:, :, :, :, active_indices]
+        f0_new[:, :, :, :, 1:N_new] .= @view f0_arr[:, :, :, :, active_indices]
+        copyto!(pool.f, f_new)
+        copyto!(pool.f0, f0_new)
 
-        pool.f[:, :, :, :, 1:N_new] .= f_compact
-        pool.f[:, :, :, :, (N_new + 1):mgr.max_blocks] .= 0
-
-        pool.f0[:, :, :, :, 1:N_new] .= f0_compact
-        pool.f0[:, :, :, :, (N_new + 1):mgr.max_blocks] .= 0
-
-        pool.rhs[:, :, :, :, :] .= 0
+        if length(pool.rhs) > 0
+            fill!(pool.rhs, zero(eltype(pool.rhs)))
+        end
+        coords_host = coords_new
     end
+
+    fill!(pool.f_bc_left, zero(eltype(pool.f)))
+    fill!(pool.f_bc_right, zero(eltype(pool.f)))
 
     mgr.n_active = N_new
 
     # Rebuild 8-direction neighbor table
-    pool.neighbors[:, :] .= 0
-    coords_current = _host_array(pool.block_coords)
-    Nx = Int(maximum(@view coords_current[1, 1:N_new]))
+    actual_Nx = Nx === nothing ? Int(maximum(@view coords_host[1, 1:N_new])) : Nx
 
     # Hash table for O(1) coordinate lookup
     coord_map = Dict{NTuple{4, Int32}, Int32}()
+    sizehint!(coord_map, N_new)
     for b in 1:N_new
-        coord_map[(coords_current[1, b], coords_current[2, b], coords_current[3, b], coords_current[4, b])] = Int32(b)
+        coord_map[(coords_host[1, b], coords_host[2, b], coords_host[3, b], coords_host[4, b])] = Int32(b)
     end
 
+    neighbors_h = zeros(Int32, 8, mgr.max_blocks)
     for b in 1:N_new
-        ix = coords_current[1, b]
-        ivx = coords_current[2, b]
-        ivy = coords_current[3, b]
-        ivz = coords_current[4, b]
+        ix = coords_host[1, b]
+        ivx = coords_host[2, b]
+        ivy = coords_host[3, b]
+        ivz = coords_host[4, b]
 
         # 1: +x
-        ix_p = ix < Nx ? ix + 1 : (periodic_x ? 1 : 0)
-        if ix_p > 0 && haskey(coord_map, (Int32(ix_p), ivx, ivy, ivz))
-            pool.neighbors[1, b] = coord_map[(Int32(ix_p), ivx, ivy, ivz)]
+        ix_p = ix < actual_Nx ? ix + Int32(1) : (periodic_x ? Int32(1) : Int32(0))
+        if ix_p > 0
+            neighbors_h[1, b] = get(coord_map, (ix_p, ivx, ivy, ivz), Int32(0))
         end
 
         # 2: -x
-        ix_m = ix > 1 ? ix - 1 : (periodic_x ? Nx : 0)
-        if ix_m > 0 && haskey(coord_map, (Int32(ix_m), ivx, ivy, ivz))
-            pool.neighbors[2, b] = coord_map[(Int32(ix_m), ivx, ivy, ivz)]
+        ix_m = ix > 1 ? ix - Int32(1) : (periodic_x ? Int32(actual_Nx) : Int32(0))
+        if ix_m > 0
+            neighbors_h[2, b] = get(coord_map, (ix_m, ivx, ivy, ivz), Int32(0))
         end
 
-        # 3: +vx
-        if ivx < nvx && haskey(coord_map, (ix, Int32(ivx + 1), ivy, ivz))
-            pool.neighbors[3, b] = coord_map[(ix, Int32(ivx + 1), ivy, ivz)]
+        # 3 & 4: ±vx
+        ivx_p = ivx < nvx ? ivx + Int32(1) : (periodic_v ? Int32(1) : Int32(0))
+        ivx_m = ivx > 1 ? ivx - Int32(1) : (periodic_v ? Int32(nvx) : Int32(0))
+        if ivx_p > 0
+            neighbors_h[3, b] = get(coord_map, (ix, ivx_p, ivy, ivz), Int32(0))
+        end
+        if ivx_m > 0
+            neighbors_h[4, b] = get(coord_map, (ix, ivx_m, ivy, ivz), Int32(0))
         end
 
-        # 4: -vx
-        if ivx > 1 && haskey(coord_map, (ix, Int32(ivx - 1), ivy, ivz))
-            pool.neighbors[4, b] = coord_map[(ix, Int32(ivx - 1), ivy, ivz)]
+        # 5 & 6: ±vy
+        ivy_p = ivy < nvy ? ivy + Int32(1) : (periodic_v ? Int32(1) : Int32(0))
+        ivy_m = ivy > 1 ? ivy - Int32(1) : (periodic_v ? Int32(nvy) : Int32(0))
+        if ivy_p > 0
+            neighbors_h[5, b] = get(coord_map, (ix, ivx, ivy_p, ivz), Int32(0))
+        end
+        if ivy_m > 0
+            neighbors_h[6, b] = get(coord_map, (ix, ivx, ivy_m, ivz), Int32(0))
         end
 
-        # 5: +vy
-        if ivy < nvy && haskey(coord_map, (ix, ivx, Int32(ivy + 1), ivz))
-            pool.neighbors[5, b] = coord_map[(ix, ivx, Int32(ivy + 1), ivz)]
+        # 7 & 8: ±vz
+        ivz_p = ivz < nvz ? ivz + Int32(1) : (periodic_v ? Int32(1) : Int32(0))
+        ivz_m = ivz > 1 ? ivz - Int32(1) : (periodic_v ? Int32(nvz) : Int32(0))
+        if ivz_p > 0
+            neighbors_h[7, b] = get(coord_map, (ix, ivx, ivy, ivz_p), Int32(0))
         end
-
-        # 6: -vy
-        if ivy > 1 && haskey(coord_map, (ix, ivx, Int32(ivy - 1), ivz))
-            pool.neighbors[6, b] = coord_map[(ix, ivx, Int32(ivy - 1), ivz)]
-        end
-
-        # 7: +vz
-        if ivz < nvz && haskey(coord_map, (ix, ivx, ivy, Int32(ivz + 1)))
-            pool.neighbors[7, b] = coord_map[(ix, ivx, ivy, Int32(ivz + 1))]
-        end
-
-        # 8: -vz
-        if ivz > 1 && haskey(coord_map, (ix, ivx, ivy, Int32(ivz - 1)))
-            pool.neighbors[8, b] = coord_map[(ix, ivx, ivy, Int32(ivz - 1))]
+        if ivz_m > 0
+            neighbors_h[8, b] = get(coord_map, (ix, ivx, ivy, ivz_m), Int32(0))
         end
     end
 
+    copyto!(pool.neighbors, neighbors_h)
     return nothing
 end
 
 """
-    activate_halo_blocks!(pool, basis, grid, mgr, Nv; f_spawn=1e-7, periodic_x=true)
+    activate_halo_blocks!(pool, basis, grid, mgr, Nv; Nx=nothing, f_spawn=1e-7, periodic_x=true, periodic_v=false)
 
-Inspect boundary GLL faces of active velocity blocks.
+Inspect all 8 boundary GLL faces (`±x, ±vx, ±vy, ±vz`) of active 1D3V blocks.
 If any boundary face node exceeds `f_spawn` and the neighbor is inactive (0),
 dynamically activate the adjacent block from the pool and stitch neighbor connections.
 """
@@ -213,19 +233,26 @@ function activate_halo_blocks!(
         grid::PhaseGrid1D3V,
         mgr::BlockManager,
         Nv::NTuple{3, Int};
+        Nx::Union{Nothing, Int} = nothing,
         f_spawn::Real = 1.0e-7,
-        periodic_x::Bool = true
+        periodic_x::Bool = true,
+        periodic_v::Bool = false
     ) where {P}
     nvx, nvy, nvz = Nv
     n_act = mgr.n_active
+    n_act == 0 && return 0
+
     f_arr = _host_array(pool.f)
     coords = _host_array(pool.block_coords)
     neighbors = _host_array(pool.neighbors)
+
+    actual_Nx = Nx === nothing ? Int(maximum(@view coords[1, 1:n_act])) : Nx
 
     new_requests = Set{NTuple{4, Int32}}()
 
     # Set of currently active block coordinates for quick containment check
     active_set = Set{NTuple{4, Int32}}()
+    sizehint!(active_set, n_act)
     for b in 1:n_act
         push!(active_set, (coords[1, b], coords[2, b], coords[3, b], coords[4, b]))
     end
@@ -238,69 +265,67 @@ function activate_halo_blocks!(
         ivy = coords[3, b]
         ivz = coords[4, b]
 
-        # 1. +vx face (β = P)
-        if neighbors[3, b] == 0 && ivx < nvx
-            max_face = maximum(view(f_arr, P, :, :, :, b))
-            if max_face > spawn_val
-                target = (ix, Int32(ivx + 1), ivy, ivz)
-                if target ∉ active_set
-                    push!(new_requests, target)
-                end
+        # Spatial ±x faces (1, 2)
+        if neighbors[1, b] == 0
+            ix_p = ix < actual_Nx ? ix + Int32(1) : (periodic_x ? Int32(1) : Int32(0))
+            if ix_p > 0 && maximum(view(f_arr, :, :, :, P, b)) > spawn_val
+                t = (ix_p, ivx, ivy, ivz)
+                t ∉ active_set && push!(new_requests, t)
+            end
+        end
+        if neighbors[2, b] == 0
+            ix_m = ix > 1 ? ix - Int32(1) : (periodic_x ? Int32(actual_Nx) : Int32(0))
+            if ix_m > 0 && maximum(view(f_arr, :, :, :, 1, b)) > spawn_val
+                t = (ix_m, ivx, ivy, ivz)
+                t ∉ active_set && push!(new_requests, t)
             end
         end
 
-        # 2. -vx face (β = 1)
-        if neighbors[4, b] == 0 && ivx > 1
-            max_face = maximum(view(f_arr, 1, :, :, :, b))
-            if max_face > spawn_val
-                target = (ix, Int32(ivx - 1), ivy, ivz)
-                if target ∉ active_set
-                    push!(new_requests, target)
-                end
+        # Velocity ±vx faces (3, 4)
+        if neighbors[3, b] == 0
+            ivx_p = ivx < nvx ? ivx + Int32(1) : (periodic_v ? Int32(1) : Int32(0))
+            if ivx_p > 0 && maximum(view(f_arr, P, :, :, :, b)) > spawn_val
+                t = (ix, ivx_p, ivy, ivz)
+                t ∉ active_set && push!(new_requests, t)
+            end
+        end
+        if neighbors[4, b] == 0
+            ivx_m = ivx > 1 ? ivx - Int32(1) : (periodic_v ? Int32(nvx) : Int32(0))
+            if ivx_m > 0 && maximum(view(f_arr, 1, :, :, :, b)) > spawn_val
+                t = (ix, ivx_m, ivy, ivz)
+                t ∉ active_set && push!(new_requests, t)
             end
         end
 
-        # 3. +vy face (γ = P)
-        if neighbors[5, b] == 0 && ivy < nvy
-            max_face = maximum(view(f_arr, :, P, :, :, b))
-            if max_face > spawn_val
-                target = (ix, ivx, Int32(ivy + 1), ivz)
-                if target ∉ active_set
-                    push!(new_requests, target)
-                end
+        # Velocity ±vy faces (5, 6)
+        if neighbors[5, b] == 0
+            ivy_p = ivy < nvy ? ivy + Int32(1) : (periodic_v ? Int32(1) : Int32(0))
+            if ivy_p > 0 && maximum(view(f_arr, :, P, :, :, b)) > spawn_val
+                t = (ix, ivx, ivy_p, ivz)
+                t ∉ active_set && push!(new_requests, t)
+            end
+        end
+        if neighbors[6, b] == 0
+            ivy_m = ivy > 1 ? ivy - Int32(1) : (periodic_v ? Int32(nvy) : Int32(0))
+            if ivy_m > 0 && maximum(view(f_arr, :, 1, :, :, b)) > spawn_val
+                t = (ix, ivx, ivy_m, ivz)
+                t ∉ active_set && push!(new_requests, t)
             end
         end
 
-        # 4. -vy face (γ = 1)
-        if neighbors[6, b] == 0 && ivy > 1
-            max_face = maximum(view(f_arr, :, 1, :, :, b))
-            if max_face > spawn_val
-                target = (ix, ivx, Int32(ivy - 1), ivz)
-                if target ∉ active_set
-                    push!(new_requests, target)
-                end
+        # Velocity ±vz faces (7, 8)
+        if neighbors[7, b] == 0
+            ivz_p = ivz < nvz ? ivz + Int32(1) : (periodic_v ? Int32(1) : Int32(0))
+            if ivz_p > 0 && maximum(view(f_arr, :, :, P, :, b)) > spawn_val
+                t = (ix, ivx, ivy, ivz_p)
+                t ∉ active_set && push!(new_requests, t)
             end
         end
-
-        # 5. +vz face (δ = P)
-        if neighbors[7, b] == 0 && ivz < nvz
-            max_face = maximum(view(f_arr, :, :, P, :, b))
-            if max_face > spawn_val
-                target = (ix, ivx, ivy, Int32(ivz + 1))
-                if target ∉ active_set
-                    push!(new_requests, target)
-                end
-            end
-        end
-
-        # 6. -vz face (δ = 1)
-        if neighbors[8, b] == 0 && ivz > 1
-            max_face = maximum(view(f_arr, :, :, 1, :, b))
-            if max_face > spawn_val
-                target = (ix, ivx, ivy, Int32(ivz - 1))
-                if target ∉ active_set
-                    push!(new_requests, target)
-                end
+        if neighbors[8, b] == 0
+            ivz_m = ivz > 1 ? ivz - Int32(1) : (periodic_v ? Int32(nvz) : Int32(0))
+            if ivz_m > 0 && maximum(view(f_arr, :, :, 1, :, b)) > spawn_val
+                t = (ix, ivx, ivy, ivz_m)
+                t ∉ active_set && push!(new_requests, t)
             end
         end
     end
@@ -323,28 +348,33 @@ function activate_halo_blocks!(
     end
 
     # Allocate new blocks at the end of the active list
+    coords_full = Array(pool.block_coords)
     for target in requests_to_activate
         mgr.n_active += 1
         b_new = mgr.n_active
-        pool.block_coords[:, b_new] .= target
-        pool.f[:, :, :, :, b_new] .= 0
-        pool.f0[:, :, :, :, b_new] .= 0
-        if length(pool.rhs) > 0
-            pool.rhs[:, :, :, :, b_new] .= 0
-        end
+        coords_full[:, b_new] .= target
+    end
+    copyto!(pool.block_coords, coords_full)
+    selectdim(pool.f, 5, (n_act + 1):mgr.n_active) .= zero(eltype(pool.f))
+    selectdim(pool.f0, 5, (n_act + 1):mgr.n_active) .= zero(eltype(pool.f0))
+    if length(pool.rhs) > 0
+        selectdim(pool.rhs, 5, (n_act + 1):mgr.n_active) .= zero(eltype(pool.rhs))
     end
 
-    # Re-sort blocks to restore the ix-ordering invariant (§5.3) and stitch neighbors
-    reorder_and_compact_blocks!(pool, mgr, Nv; periodic_x = periodic_x)
+    # Re-sort blocks to restore the ix-ordering invariant and stitch neighbors
+    reorder_and_compact_blocks!(
+        pool, mgr, Nv;
+        Nx = actual_Nx, periodic_x = periodic_x, periodic_v = periodic_v
+    )
 
     return length(requests_to_activate)
 end
 
 """
-    prune_empty_blocks!(pool, basis, grid, mgr, Nv; f_prune=1e-8, periodic_x=true)
+    prune_empty_blocks!(pool, basis, grid, mgr, Nv; Nx=nothing, f_prune=1e-8, periodic_x=true, periodic_v=false)
 
-Prune blocks whose content is below `f_prune` and whose neighbors are also below `f_prune`.
-Returns `(n_pruned, pruned_mass)`.
+Prune 1D3V blocks whose content and all active neighbor peaks (across all 8 faces)
+are below `f_prune`. Returns `(n_pruned, pruned_mass)`.
 """
 function prune_empty_blocks!(
         pool::PhaseSpacePool1D3V,
@@ -352,10 +382,14 @@ function prune_empty_blocks!(
         grid::PhaseGrid1D3V,
         mgr::BlockManager,
         Nv::NTuple{3, Int};
+        Nx::Union{Nothing, Int} = nothing,
         f_prune::Real = 1.0e-8,
-        periodic_x::Bool = true
+        periodic_x::Bool = true,
+        periodic_v::Bool = false
     ) where {P}
     n_act = mgr.n_active
+    n_act == 0 && return (n_pruned = 0, pruned_mass = 0.0)
+
     f_arr = _host_array(pool.f)
     neighbors = _host_array(pool.neighbors)
 
@@ -370,9 +404,9 @@ function prune_empty_blocks!(
 
     for b in 1:n_act
         if block_peaks[b] < prune_val
-            # Check if all 6 velocity neighbors are also below threshold
+            # Check if all 8 spatial+velocity neighbors are also below threshold
             all_empty = true
-            for d in 3:8
+            for d in 1:8
                 nb = neighbors[d, b]
                 if nb > 0 && block_peaks[nb] >= prune_val
                     all_empty = false
@@ -408,9 +442,101 @@ function prune_empty_blocks!(
     end
 
     # Compact remaining blocks
-    reorder_and_compact_blocks!(pool, mgr, Nv; periodic_x = periodic_x, keep_indices = keep_indices)
+    reorder_and_compact_blocks!(
+        pool, mgr, Nv;
+        Nx = Nx, periodic_x = periodic_x, periodic_v = periodic_v, keep_indices = keep_indices
+    )
 
     return (n_pruned = n_pruned, pruned_mass = pruned_mass)
+end
+
+"""
+    seed_maxwellian_blocks_1d!(pool, mgr, basis, grid, Nx, Nv;
+        n0=1.0, u0=(0.0,0.0,0.0), vth=1.0, f_thresh=1e-6, include_halo=true,
+        periodic_x=true, periodic_v=false)
+
+Populate a sparse 1D3V pool directly with blocks whose shifted Maxwellian average exceeds
+`f_thresh` (plus a 1-block velocity halo when `include_halo=true`), without allocating a dense grid.
+"""
+function seed_maxwellian_blocks_1d!(
+        pool::PhaseSpacePool1D3V,
+        mgr::BlockManager,
+        basis::GLLBasis{P, FT},
+        grid::PhaseGrid1D3V{FT},
+        Nx::Int,
+        Nv::NTuple{3, Int};
+        n0::Real = 1.0,
+        u0 = (0.0, 0.0, 0.0),
+        vth::Real = 1.0,
+        f_thresh::Real = 1.0e-6,
+        include_halo::Bool = true,
+        periodic_x::Bool = true,
+        periodic_v::Bool = false
+    ) where {P, FT}
+    nvx, nvy, nvz = Nv
+    ξ = basis.ξ
+    w = basis.w
+    norm_c = FT(n0 / ((2 * π * vth^2)^1.5))
+    inv_2vth2 = FT(1 / (2 * vth^2))
+    ux, uy, uz = FT(u0[1]), FT(u0[2]), FT(u0[3])
+
+    core_v = Set{NTuple{3, Int}}()
+    for ivz in 1:nvz, ivy in 1:nvy, ivx in 1:nvx
+        f_avg = zero(FT)
+        for δ in 1:P, γ in 1:P, β in 1:P
+            vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
+            vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
+            vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
+            val = norm_c * exp(-((vx - ux)^2 + (vy - uy)^2 + (vz - uz)^2) * inv_2vth2)
+            f_avg += val * (w[β] * w[γ] * w[δ]) * FT(0.125)
+        end
+        if f_avg >= FT(f_thresh)
+            push!(core_v, (ivx, ivy, ivz))
+        end
+    end
+
+    active_v = copy(core_v)
+    if include_halo
+        for (ivx, ivy, ivz) in core_v
+            ivx < nvx && push!(active_v, (ivx + 1, ivy, ivz))
+            ivx > 1   && push!(active_v, (ivx - 1, ivy, ivz))
+            ivy < nvy && push!(active_v, (ivx, ivy + 1, ivz))
+            ivy > 1   && push!(active_v, (ivx, ivy - 1, ivz))
+            ivz < nvz && push!(active_v, (ivx, ivy, ivz + 1))
+            ivz > 1   && push!(active_v, (ivx, ivy, ivz - 1))
+        end
+    end
+
+    v_list = sort!(collect(active_v))
+    n_req = Nx * length(v_list)
+    @assert n_req <= mgr.max_blocks "seed_maxwellian_blocks_1d! requires $n_req blocks, but max_blocks = $(mgr.max_blocks)"
+
+    coords_h = zeros(Int32, 4, mgr.max_blocks)
+    f_h = zeros(FT, P, P, P, P, mgr.max_blocks)
+    b = 0
+    for ix in 1:Nx, (ivx, ivy, ivz) in v_list
+        b += 1
+        coords_h[1, b] = Int32(ix)
+        coords_h[2, b] = Int32(ivx)
+        coords_h[3, b] = Int32(ivy)
+        coords_h[4, b] = Int32(ivz)
+        for ax in 1:P, δ in 1:P, γ in 1:P, β in 1:P
+            vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
+            vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
+            vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
+            f_h[β, γ, δ, ax, b] = norm_c * exp(-((vx - ux)^2 + (vy - uy)^2 + (vz - uz)^2) * inv_2vth2)
+        end
+    end
+
+    mgr.n_active = b
+    copyto!(pool.block_coords, coords_h)
+    copyto!(pool.f, f_h)
+    copyto!(pool.f0, f_h)
+    reorder_and_compact_blocks!(
+        pool, mgr, Nv;
+        Nx = Nx, periodic_x = periodic_x, periodic_v = periodic_v
+    )
+    return b
 end
 
 """
@@ -1172,7 +1298,38 @@ function reorder_and_compact_blocks!(
         end
     end
 
+    max_bc_xr = size(pool.f_bc_x_right, 6)
+    max_bc_xl = size(pool.f_bc_x_left, 6)
+    max_bc_yr = size(pool.f_bc_y_right, 6)
+    max_bc_yl = size(pool.f_bc_y_left, 6)
+    max_bc_zr = size(pool.f_bc_z_right, 6)
+    max_bc_zl = size(pool.f_bc_z_left, 6)
+    if slot_xr > max_bc_xr || slot_xl > max_bc_xl ||
+            slot_yr > max_bc_yr || slot_yl > max_bc_yl ||
+            slot_zr > max_bc_zr || slot_zl > max_bc_zl
+        throw(
+            ArgumentError(
+                "3D3V sparse boundary slots exceeded compact buffer capacity: " *
+                    "x=($slot_xl/$max_bc_xl, $slot_xr/$max_bc_xr), " *
+                    "y=($slot_yl/$max_bc_yl, $slot_yr/$max_bc_yr), " *
+                    "z=($slot_zl/$max_bc_zl, $slot_zr/$max_bc_zr); increase max_blocks"
+            )
+        )
+    end
+
     copyto!(pool.neighbors, neighbors_h)
+    if !periodic_x
+        fill!(pool.f_bc_x_left, zero(eltype(pool.f)))
+        fill!(pool.f_bc_x_right, zero(eltype(pool.f)))
+    end
+    if !periodic_y
+        fill!(pool.f_bc_y_left, zero(eltype(pool.f)))
+        fill!(pool.f_bc_y_right, zero(eltype(pool.f)))
+    end
+    if !periodic_z
+        fill!(pool.f_bc_z_left, zero(eltype(pool.f)))
+        fill!(pool.f_bc_z_right, zero(eltype(pool.f)))
+    end
     return nothing
 end
 

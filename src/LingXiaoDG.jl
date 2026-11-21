@@ -149,6 +149,7 @@ export create_sparse_grid_1d3v,
     create_sparse_grid_2d3v,
     create_sparse_grid_3d3v,
     get_active_block_ratio,
+    seed_maxwellian_blocks_1d!,
     seed_maxwellian_blocks_2d!,
     seed_maxwellian_blocks_3d!
 
@@ -159,7 +160,7 @@ export save_checkpoint, load_checkpoint, write_vtk_fields, write_vtk_vdf,
 
 include("simulation/Simulation.jl")
 using .SimulationModule
-export Simulation, step!, run_simulation!,
+export Simulation, step!, run_simulation!, adapt_sparse_blocks!,
     AbstractCallback, VTKCallback, SummaryCallback,
     reset_timer!, print_timer
 

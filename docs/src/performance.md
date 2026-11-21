@@ -75,11 +75,9 @@ For localized kinetic distributions (solar wind foreshocks, electron beams, luna
    - `pool.neighbors` uses a signed convention: `nb > 0` for active interior block `nb`, `nb == 0` for an inactive/vacuum neighbor (`zero(FT)`), and `nb < 0` for boundary or MPI ghost slot `k = -nb`.
 2. **Mixed-Precision Phase Space (`FT = Float32, FTF = Float64`):**
    - Stores distribution registers (`pool.f`, `pool.f0`, `pool.f_bc_*`) in `Float32` while keeping electromagnetic fields (`Bx, By, Bz, Ex, Ey, Ez, psi`) and moment reductions (`n, ux, uy, uz`) in `Float64`.
-3. **1D3V / 2D3V / 3D3V Block-Sparse Velocity Grids (`sparse = true`):**
-   - Supported via `create_sparse_grid_1d3v`, `create_sparse_grid_2d3v`, `create_sparse_grid_3d3v`, or `Simulation(...; sparse = true)` (static seeded active-block layout during `step!`).
-   - Standalone experimental (`exp`) lifecycle helpers in `LingXiaoDG.BlockSparse` (not called automatically inside `step!`):
-     - `LingXiaoDG.BlockSparse.activate_halo_blocks!`: spawns adjacent blocks across velocity faces ($\pm v_x, \pm v_y, \pm v_z$) and spatial faces ($\pm x, \pm y, \pm z$; 10 faces in 2D3V, 12 faces in 3D3V) when face traces exceed $f_{\text{spawn}}$.
-     - `LingXiaoDG.BlockSparse.prune_empty_blocks!`: reclaims blocks whose peak falls below $f_{\text{prune}}$ and compacts active blocks in lexicographic `(ix, iy, iz, ivx, ivy, ivz)` order.
+3. **1D3V / 2D3V / 3D3V Block-Sparse Velocity Grids (`sparse = true`, `adapt_sparse = true`):**
+   - Supported via `create_sparse_grid_1d3v`, `create_sparse_grid_2d3v`, `create_sparse_grid_3d3v`, or `Simulation(...; sparse = true, adapt_sparse = true, adapt_interval = 1, f_spawn = 1e-6, f_prune = 1e-8)`.
+   - When `adapt_sparse = true`, `step!` automatically calls [`adapt_sparse_blocks!`](@ref) at the configured `adapt_interval` (activating adjacent blocks across all spatial and velocity faces before the step when face traces exceed $f_{\text{spawn}}$, and reclaiming empty blocks whose peak and neighbor peaks fall below $f_{\text{prune}}$ after the step while accumulating pruned mass into `sim.metadata["pruned_mass"]`).
 4. **Decoupled 3D3V Nodal GLL Velocity Degree (`Pv`):**
    - In 3D3V, `Simulation(...; P = 4, Pv = 3, sparse = true)` decouples the velocity GLL node count $P_v \in \{2, 3, 4\}$ from the spatial node count $P_x = P$, storing `pool.f` with shape `(Pv, Pv, Pv, Px, Px, Px, max_blocks)`.
    - Reduces per-block storage by $(4/3)^3 \approx 2.37\times$ at $P_v = 3$ ($1{,}728$ DOFs/block) and $(4/2)^3 = 8.0\times$ at $P_v = 2$ ($512$ DOFs/block).
@@ -450,7 +448,7 @@ All scenarios use `:lowstorage_rk2` ($N_{\text{reg}} = 2$). Distribution memory 
 
 Before running production 3D3V jobs at Scenarios C–D scale, account for these current implementation boundaries ([Support Matrix](support_matrix.md) §6):
 
-1. **Static vs. dynamic block sparsity:** `step!` currently preserves the seeded active-block layout (`sparse = true`). For flows whose bulk velocity or temperature shifts substantially during a run (e.g., strong shocks), call `LingXiaoDG.BlockSparse.activate_halo_blocks!` and `prune_empty_blocks!` periodically between steps, and budget `max_blocks` with 20–50 % headroom.
+1. **Dynamic block sparsity (`adapt_sparse = true`):** Pass `adapt_sparse = true` to `Simulation(...; sparse = true)` to automatically activate halo blocks and prune vacated blocks inside `step!` on a configurable `adapt_interval`, budgeting `max_blocks` with 20–50 % headroom for strong shocks or reconnection exhausts (not yet supported with distributed MPI `partition`).
 2. **Host-staged MPI face packing:** On CPU clusters, keep local subdomains at least $8^3$ spatial elements per rank so the surface-to-volume ratio limits halo overhead to $\lesssim 20\%$. On multi-GPU clusters, host-staged packing would saturate PCIe bandwidth; multi-GPU scaling requires device-resident contiguous face buffers and CUDA-aware MPI.
 3. **Partition divisibility & I/O:** `DomainPartition3D` requires even divisibility along each partitioned axis (`Nx % Px == 0`, etc.), and VTK output writes one file per rank without a `.pvtr` collection file; throttle snapshot cadence on high-rank runs to avoid filesystem bottlenecks.
 4. **Faraday subcycling ratio (`n_sub`):** In low-$\beta$, strongly magnetized regions ($\omega_{\text{whistler}} \gg \omega_{ci}$), `n_sub` grows as $B / (n \Delta x^2)$. Even with fused Faraday kernels, very large `n_sub` (> 50–100) can shift the dominant cost from Vlasov advection to field subcycling.

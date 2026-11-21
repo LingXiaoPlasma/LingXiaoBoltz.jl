@@ -10,7 +10,8 @@ using ..Grids: PhaseGrid1D3V, HybridFields1D, PhaseSpacePool1D3V, BlockManager,
     create_dense_grid_1d3v,
     PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V, create_dense_grid_2d3v,
     PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V, create_dense_grid_3d3v
-using ..BlockSparse: create_sparse_grid_1d3v, create_sparse_grid_2d3v, create_sparse_grid_3d3v
+using ..BlockSparse: create_sparse_grid_1d3v, create_sparse_grid_2d3v, create_sparse_grid_3d3v,
+    activate_halo_blocks!, prune_empty_blocks!
 using ..TimeIntegration: ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, ssp_rk2_lowstorage_hybrid_step!,
     ssp_rk2_lowstorage_poisson_step!,
     ssp_rk3_hybrid_step_2d!, ssp_rk2_lowstorage_hybrid_step_2d!,
@@ -28,7 +29,7 @@ using ..Workspace: StepWorkspace, create_step_workspace, validate_electron_model
 using ..ElectronClosure: initialize_electron_pressure!
 import ..IO: save_checkpoint, load_checkpoint, write_vtk_fields, write_vtk_vdf
 
-export Simulation, step!, run_simulation!, compute_faraday_nsub,
+export Simulation, step!, run_simulation!, adapt_sparse_blocks!, compute_faraday_nsub,
     AbstractCallback, VTKCallback, SummaryCallback,
     save_checkpoint, write_vtk_fields, write_vtk_vdf,
     reset_timer!, print_timer
@@ -195,6 +196,10 @@ function Simulation(
         collisions = nothing,
         ionosphere = nothing,
         limiter_mode::Symbol = :zhang_shu,
+        adapt_sparse::Bool = false,
+        adapt_interval::Int = 1,
+        f_spawn::Real = 1.0e-6,
+        f_prune::Real = 1.0e-8,
         partition = nothing
     )
     validate_electron_model(electron_model)
@@ -206,6 +211,20 @@ function Simulation(
         throw(ArgumentError("ionosphere must be nothing or an IonosphereCoupler (got $(typeof(ionosphere)))"))
     limiter_mode in (:zhang_shu, :subcell, :none) ||
         throw(ArgumentError("unknown limiter_mode = $(repr(limiter_mode)); expected :zhang_shu, :subcell, or :none"))
+    adapt_sparse && !sparse &&
+        throw(ArgumentError("adapt_sparse = true requires sparse = true"))
+    adapt_sparse && partition !== nothing &&
+        throw(ArgumentError("adapt_sparse = true is not supported with distributed partition"))
+    adapt_interval >= 1 ||
+        throw(ArgumentError("adapt_interval must be >= 1 (got $adapt_interval)"))
+    f_spawn_f = Float64(f_spawn)
+    f_prune_f = Float64(f_prune)
+    (isfinite(f_spawn_f) && f_spawn_f > 0.0) ||
+        throw(ArgumentError("f_spawn must be finite and > 0 (got $f_spawn)"))
+    (isfinite(f_prune_f) && f_prune_f >= 0.0) ||
+        throw(ArgumentError("f_prune must be finite and >= 0 (got $f_prune)"))
+    f_prune_f <= f_spawn_f ||
+        throw(ArgumentError("f_prune ($f_prune) must be <= f_spawn ($f_spawn)"))
     gamma_e >= 1 || throw(ArgumentError("gamma_e must be >= 1 (got $gamma_e)"))
     electron_mass >= 0 || throw(ArgumentError("electron_mass must be non-negative (got $electron_mass)"))
     electron_model === :inertial && electron_mass <= 0 &&
@@ -395,8 +414,7 @@ function Simulation(
         grid, pool, fields, mgr = res.grid, res.pool, res.fields, res.mgr
         Bx !== nothing && fill!(fields.Bx, FTF(Bx))
     elseif sparse
-        P == 4 || throw(ArgumentError("1D sparse grids currently require P = 4 (got P = $P)"))
-        nvx, nvy, nvz = Nv isa Integer ? (Nv, Nv, Nv) : Nv
+        nvx, nvy, nvz = Nv isa Integer ? (Int(Nv), Int(Nv), Int(Nv)) : (Int(Nv[1]), Int(Nv[2]), Int(Nv[3]))
         total_dense = Nx * nvx * nvy * nvz
         m_blocks = max_blocks === nothing ? min(total_dense, max(Nx * max_blocks_factor, 32)) : Int(max_blocks)
         init_blocks = initial_blocks === nothing ?
@@ -415,7 +433,10 @@ function Simulation(
             Bx = Bx === nothing ? 1.0 : Bx,
             qm = qm,
             periodic_x = periodic_x,
-            low_storage = low_storage
+            periodic_v = periodic_v,
+            low_storage = low_storage,
+            P = P,
+            electron_model = electron_model
         )
     else
         grid, pool, fields, mgr = create_dense_grid_1d3v(
@@ -442,6 +463,7 @@ function Simulation(
         fill!(fields.Ey, FTF(e0_f[2]))
         fill!(fields.Ez, FTF(e0_f[3]))
     end
+    nv_tuple = Nv isa Integer ? (Int(Nv), Int(Nv), Int(Nv)) : (Int(Nv[1]), Int(Nv[2]), Int(Nv[3]))
     meta = Dict{String, Any}(
         "Te" => Float64(Te), "gamma_e" => Float64(gamma_e),
         "electron_model" => electron_model,
@@ -454,7 +476,20 @@ function Simulation(
         "limiter_mode" => limiter_mode,
         "periodic_x" => Bool(periodic_x),
         "periodic_y" => Bool(periodic_y),
-        "periodic_z" => Bool(periodic_z)
+        "periodic_z" => Bool(periodic_z),
+        "periodic_v" => Bool(periodic_v),
+        "sparse" => Bool(sparse),
+        "adapt_sparse" => Bool(adapt_sparse),
+        "adapt_interval" => Int(adapt_interval),
+        "f_spawn" => f_spawn_f,
+        "f_prune" => f_prune_f,
+        "Nv" => nv_tuple,
+        "Nx" => Int(Nx),
+        "Ny" => actual_dim >= 2 ? Int(Ny === nothing ? Nx : (partition === nothing ? Ny : length(partition.iy_range))) : 1,
+        "Nz" => actual_dim == 3 ? Int(Nz === nothing ? Nx : (partition === nothing ? Nz : length(partition.iz_range))) : 1,
+        "pruned_mass" => 0.0,
+        "last_n_spawned" => 0,
+        "last_n_pruned" => 0
     )
 
     sim = Simulation{FT, FTF, typeof(grid), typeof(basis), typeof(fields), typeof(pool), typeof(mgr), typeof(backend)}(
@@ -493,6 +528,16 @@ end
     v = get(d, k, def)
     v isa Bool && return v
     throw(TypeError(:_meta_bool, k, Bool, v))
+end
+@inline function _meta_int(d::Dict{String, Any}, k::String, def::Int)
+    v = get(d, k, def)
+    v isa Int && return v
+    throw(TypeError(:_meta_int, k, Int, v))
+end
+@inline function _meta_ntuple3_int(d::Dict{String, Any}, k::String, def::NTuple{3, Int})
+    v = get(d, k, def)
+    v isa NTuple{3, Int} && return v
+    throw(TypeError(:_meta_ntuple3_int, k, NTuple{3, Int}, v))
 end
 @inline function _meta_ntuple3(d::Dict{String, Any}, k::String, def::NTuple{3, Float64})
     v = get(d, k, def)
@@ -950,18 +995,134 @@ function compute_faraday_nsub(
 end
 
 """
+    adapt_sparse_blocks!(sim::Simulation; activate=true, prune=true,
+                         f_spawn=sim.metadata["f_spawn"], f_prune=sim.metadata["f_prune"])
+
+Run dynamic block-sparse velocity/spatial halo activation and/or empty-block pruning on a
+`sparse = true` [`Simulation`](@ref). Invalidates cached collision cell maps in `sim.work`
+whenever the active block list changes, and accumulates any pruned mass into
+`sim.metadata["pruned_mass"]`. Returns `(n_spawned, n_pruned, pruned_mass)`.
+"""
+function adapt_sparse_blocks!(
+        sim::Simulation;
+        activate::Bool = true,
+        prune::Bool = true,
+        f_spawn::Real = _meta_float(sim.metadata, "f_spawn", 1.0e-6),
+        f_prune::Real = _meta_float(sim.metadata, "f_prune", 1.0e-8)
+    )
+    _meta_bool(sim.metadata, "sparse", false) ||
+        throw(ArgumentError("adapt_sparse_blocks! requires a Simulation created with sparse = true"))
+    f_spawn_f = Float64(f_spawn)
+    f_prune_f = Float64(f_prune)
+    (isfinite(f_spawn_f) && f_spawn_f > 0.0) ||
+        throw(ArgumentError("f_spawn must be finite and > 0 (got $f_spawn)"))
+    (isfinite(f_prune_f) && f_prune_f >= 0.0) ||
+        throw(ArgumentError("f_prune must be finite and >= 0 (got $f_prune)"))
+    (!activate || !prune || f_prune_f <= f_spawn_f) ||
+        throw(ArgumentError("f_prune ($f_prune) must be <= f_spawn ($f_spawn)"))
+
+    Nv = _meta_ntuple3_int(sim.metadata, "Nv", (0, 0, 0))
+    Nv[1] > 0 || throw(ArgumentError("Simulation metadata is missing valid Nv for sparse adaptation"))
+    px = _meta_bool(sim.metadata, "periodic_x", true)
+    py = _meta_bool(sim.metadata, "periodic_y", true)
+    pz = _meta_bool(sim.metadata, "periodic_z", true)
+    pv = _meta_bool(sim.metadata, "periodic_v", false)
+
+    n_spawned = 0
+    n_pruned = 0
+    pruned_mass = 0.0
+
+    @optional_timeit sim.timer "Sparse Adaptation" begin
+        if sim.grid isa PhaseGrid3D3V
+            Nx = size(sim.fields.n, 4)
+            Ny = size(sim.fields.n, 5)
+            Nz = size(sim.fields.n, 6)
+            if activate
+                n_spawned = activate_halo_blocks!(
+                    sim.pool, sim.basis, sim.grid, sim.mgr, Nv;
+                    Nx = Nx, Ny = Ny, Nz = Nz, f_spawn = f_spawn_f,
+                    periodic_x = px, periodic_y = py, periodic_z = pz, periodic_v = pv
+                )
+            end
+            if prune && f_prune_f > 0.0
+                res = prune_empty_blocks!(
+                    sim.pool, sim.basis, sim.grid, sim.mgr, Nv;
+                    Nx = Nx, Ny = Ny, Nz = Nz, f_prune = f_prune_f,
+                    periodic_x = px, periodic_y = py, periodic_z = pz, periodic_v = pv
+                )
+                n_pruned = res.n_pruned
+                pruned_mass = res.pruned_mass
+            end
+        elseif sim.grid isa PhaseGrid2D3V
+            Nx = size(sim.fields.n, 3)
+            Ny = size(sim.fields.n, 4)
+            if activate
+                n_spawned = activate_halo_blocks!(
+                    sim.pool, sim.basis, sim.grid, sim.mgr, Nv;
+                    Nx = Nx, Ny = Ny, f_spawn = f_spawn_f,
+                    periodic_x = px, periodic_y = py, periodic_v = pv
+                )
+            end
+            if prune && f_prune_f > 0.0
+                res = prune_empty_blocks!(
+                    sim.pool, sim.basis, sim.grid, sim.mgr, Nv;
+                    Nx = Nx, Ny = Ny, f_prune = f_prune_f,
+                    periodic_x = px, periodic_y = py, periodic_v = pv
+                )
+                n_pruned = res.n_pruned
+                pruned_mass = res.pruned_mass
+            end
+        else
+            Nx = size(sim.fields.n, 2)
+            if activate
+                n_spawned = activate_halo_blocks!(
+                    sim.pool, sim.basis, sim.grid, sim.mgr, Nv;
+                    Nx = Nx, f_spawn = f_spawn_f, periodic_x = px, periodic_v = pv
+                )
+            end
+            if prune && f_prune_f > 0.0
+                res = prune_empty_blocks!(
+                    sim.pool, sim.basis, sim.grid, sim.mgr, Nv;
+                    Nx = Nx, f_prune = f_prune_f, periodic_x = px, periodic_v = pv
+                )
+                n_pruned = res.n_pruned
+                pruned_mass = res.pruned_mass
+            end
+        end
+
+        if n_spawned > 0 || n_pruned > 0
+            sim.work.coll_offsets = nothing
+            sim.work.coll_blocks = nothing
+        end
+        if activate
+            sim.metadata["last_n_spawned"] = n_spawned
+        end
+        if prune
+            sim.metadata["last_n_pruned"] = n_pruned
+            if pruned_mass != 0.0
+                sim.metadata["pruned_mass"] = _meta_float(sim.metadata, "pruned_mass", 0.0) + pruned_mass
+            end
+        end
+    end
+
+    return (n_spawned = n_spawned, n_pruned = n_pruned, pruned_mass = pruned_mass)
+end
+
+"""
     step!(sim::Simulation; dt=nothing, cfl=sim.cfl, n_sub=5, c_sub=0.6, min_nsub=2, max_nsub=100_000,
           apply_limiter=true, limiter_mode=sim.metadata["limiter_mode"], boundary_cond=nothing,
           Te=sim.metadata["Te"], gamma_e=sim.metadata["gamma_e"],
           electron_model=sim.metadata["electron_model"],
           electron_mass=sim.metadata["electron_mass"],
           nu_en=sim.metadata["nu_en"], E0=nothing, un=sim.metadata["un"],
-          collisions=sim.metadata["collisions"], kwargs...)
+          collisions=sim.metadata["collisions"], ionosphere=sim.metadata["ionosphere"],
+          adapt_sparse=sim.metadata["adapt_sparse"], kwargs...)
 
 Advance the simulation by one time step. Pass `n_sub = :auto` to adapt the Faraday subcycle count
-to the instantaneous whistler/resistive/GLM CFL limit via [`compute_faraday_nsub`](@ref). Keyword
-overrides apply to this step without mutating `sim.metadata`; for `:quasineutral`, `qn_itmax` may
-also be passed in `kwargs...`.
+to the instantaneous whistler/resistive/GLM CFL limit via [`compute_faraday_nsub`](@ref). When
+`adapt_sparse = true` (on a `sparse = true` simulation), halo blocks are activated before and empty
+blocks pruned after steps matching `adapt_interval`. Keyword overrides apply to this step without
+mutating `sim.metadata`; for `:quasineutral`, `qn_itmax` may also be passed in `kwargs...`.
 """
 function step!(
         sim::Simulation;
@@ -985,6 +1146,7 @@ function step!(
         un::Tuple{Real, Real, Real} = _meta_ntuple3(sim.metadata, "un", (0.0, 0.0, 0.0)),
         collisions = _meta_bgk(sim.metadata, "collisions"),
         ionosphere = _meta_ionosphere(sim.metadata, "ionosphere"),
+        adapt_sparse::Bool = _meta_bool(sim.metadata, "adapt_sparse", false),
         kwargs...
     )
     validate_electron_model(electron_model)
@@ -1090,6 +1252,17 @@ function step!(
         1
     end
 
+    if adapt_sparse
+        _meta_bool(sim.metadata, "sparse", false) ||
+            throw(ArgumentError("adapt_sparse = true requires a Simulation created with sparse = true"))
+        (halo_begin === nothing && halo_wait === nothing) ||
+            throw(ArgumentError("adapt_sparse = true is not supported with distributed halo exchange"))
+        adapt_int = _meta_int(sim.metadata, "adapt_interval", 1)
+        if sim.step % adapt_int == 0
+            adapt_sparse_blocks!(sim; activate = true, prune = false)
+        end
+    end
+
     if sim.grid isa PhaseGrid3D3V
         _step_3d!(
             sim, actual_dt, n_sub_int, apply_limiter, limiter_mode,
@@ -1116,6 +1289,13 @@ function step!(
     sim.t += actual_dt
     sim.step += 1
     sim.n_subcycles = n_sub_int
+    if adapt_sparse
+        adapt_int = _meta_int(sim.metadata, "adapt_interval", 1)
+        f_prune_val = _meta_float(sim.metadata, "f_prune", 1.0e-8)
+        if f_prune_val > 0.0 && sim.step % adapt_int == 0
+            adapt_sparse_blocks!(sim; activate = false, prune = true)
+        end
+    end
     return actual_dt
 end
 

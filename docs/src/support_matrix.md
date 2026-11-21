@@ -89,7 +89,7 @@ Consequence: `docs/src/performance.md` publishes CPU numbers from CI and marks d
 | Immersed obstacles | — | ✓ | ✓ | `test_obstacles.jl`, `test_obstacle_shapes.jl` |
 | Magnetosphere–ionosphere coupling (`IonosphereCoupler`) | — | — | ✓ | `test_ionosphere_coupling.jl` |
 | Block-sparse velocity pool (`sparse = true`) | ✓ | ✓ | ✓ | `test_sparse.jl`, `test_lowstorage_rk.jl`, `test_io_simulation.jl` |
-| Dynamic velocity halo activation / pruning (`LingXiaoDG.BlockSparse`) | exp | exp | exp | `test_sparse.jl`, `test_3d3v_memory.jl` |
+| Dynamic velocity halo activation / pruning (`adapt_sparse = true`) | ✓ | ✓ | ✓ | `test_sparse.jl`, `test_3d3v_memory.jl` |
 | Decoupled velocity GLL degree `(Px, Pv)` | — | — | ✓ | `test_3d3v_memory.jl` |
 | Curvilinear mapping (`LingXiaoDG.Curvilinear`; 2D metric + x-advection, 3D metric only) | — | exp | exp | `test_curvilinear.jl` |
 | IMEX ARK steppers (`LingXiaoDG.IMEX`) | exp | exp | — | `test_imex.jl` |
@@ -182,7 +182,7 @@ This section consolidates the architectural, physical, numerical, and backend bo
 
 - **Uniform Cartesian meshes on `Simulation` / `step!`:** Main-driver simulations use uniform Cartesian elements; complex internal boundaries are represented via immersed volume-penalized obstacles (`SphericalObstacle`, infinite-length `CylindricalObstacle`, `EllipsoidalObstacle`) rather than body-fitted meshes. `LingXiaoDG.Curvilinear` provides standalone 2D/3D metric/GCL kernels and 2D spatial advection only (no 1D mapping, no 3D advection, unwired from `Simulation` and `FieldSolver`), and spatial adaptive mesh refinement (AMR) is not implemented.
 - **Compile-time degree range (`P ∈ {2,3,4,5}`) and 3D-only `Pv`:** Vlasov, moment, and limiter kernels are macro-instantiated only for `P ∈ {2,3,4,5}` (`P = 6` is not instantiated). Decoupled velocity node counts (`Pv < P`, `Pv ∈ {2,3,4}`) are implemented for 3D3V only; 1D3V and 2D3V pools require `Pv = P`.
-- **Static active-block layout inside `step!`:** Constructing `Simulation(...; sparse = true)` allocates a block-sparse velocity pool, but `step!` does not automatically call `LingXiaoDG.BlockSparse.activate_halo_blocks!` or `prune_empty_blocks!`. Dynamic block adaptation must be invoked manually between steps (`exp`), and dropping blocks below $f_{\text{prune}}$ truncates tenuous suprathermal tails unless thresholds are tuned below the beam density.
+- **Dynamic block-sparse adaptation (`adapt_sparse = true`):** Constructing `Simulation(...; sparse = true, adapt_sparse = true, adapt_interval = 1, f_spawn = 1e-6, f_prune = 1e-8)` automatically activates adjacent halo blocks before `step!` and prunes empty blocks after `step!`, tracking pruned mass in `sim.metadata["pruned_mass"]` (single-rank CPU/host-staged; not yet supported with distributed MPI `partition`). Dropping blocks below $f_{\text{prune}}$ truncates tenuous suprathermal tails unless thresholds are tuned below the beam density.
 - **6D Eulerian scaling:** Full 3D3V simulations discretize six dimensions directly; even with `Float32` distributions, `:lowstorage_rk2`, block sparsity, and `Pv = 2`, memory capacity limits spatial and velocity grid counts relative to particle-in-cell methods (see [Performance](performance.md) §3).
 
 ### 6.3 Standalone experimental submodules (`exp`)
