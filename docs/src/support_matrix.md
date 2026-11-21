@@ -44,7 +44,7 @@ the extra compile time and register pressure buy nothing the current physics nee
 | IMEX ARK steppers (`LingXiaoDG.IMEX`) | — | exp | exp | exp | — | `test/test_imex_degree.jl` |
 | CFL alleviation (`LingXiaoDG.CFLAlleviation`) | exp | exp | exp | exp | — | `test/test_cfl_degree.jl` |
 | Curvilinear metrics and GCL (`LingXiaoDG.Curvilinear`) | — | exp | exp | exp | — | `test/test_curvilinear_degree.jl` |
-| Multi-species entry points (`LingXiaoDG.MultiSpecies`) | exp | exp | exp | exp | — | `test/test_multispecies_3d.jl`, `test/test_parity_multispecies.jl` |
+| Multi-species ions (`species = [...]` in `Simulation` / `step!`) | ✓ | ✓ | ✓ | ✓ | — | `test/test_multispecies_3d.jl`, `test/test_parity_multispecies.jl`, `test/test_temporal_convergence.jl` |
 | Precompile workload (`PrecompileWorkload.jl`) | — | — | exp | — | — | `test/test_precompile.jl` |
 
 Every entry in the table above is parametric in the polynomial node count `P` (via `GLLBasis{P}`).
@@ -94,7 +94,7 @@ Consequence: `docs/src/performance.md` publishes CPU numbers from CI and marks d
 | Curvilinear mapping (`LingXiaoDG.Curvilinear`; 2D metric + x-advection, 3D metric only) | — | exp | exp | `test_curvilinear.jl` |
 | IMEX ARK steppers (`LingXiaoDG.IMEX`) | exp | exp | — | `test_imex.jl` |
 | CFL alleviation (LTS / Boris, `LingXiaoDG.CFLAlleviation`) | exp | exp | exp | `test_cfl_alleviation.jl`, `test_cfl_degree.jl` |
-| Multi-species (`LingXiaoDG.MultiSpecies`) | exp | exp | exp | `test_multispecies_3d.jl`, `test_parity_multispecies.jl` |
+| Multi-species ions (`species = [...]`) | ✓ | ✓ | ✓ | `test_multispecies_3d.jl`, `test_parity_multispecies.jl`, `test_temporal_convergence.jl` |
 
 ### 3.2 Electron models
 
@@ -189,7 +189,6 @@ This section consolidates the architectural, physical, numerical, and backend bo
 
 The following capabilities live in standalone submodules, are not re-exported from top-level `LingXiaoDG`, and cannot yet be driven through `Simulation` / `step!`:
 
-- **Multi-species ions (`LingXiaoDG.MultiSpecies`):** Uses dedicated `MultiSpeciesState{1D,2D,3D}` containers and `step_multispecies_{1d,2d,3d}!` drivers outside `Simulation`.
 - **Fokker–Planck & Coulomb collisions (`LingXiaoDG.Collisions`):** Standalone Dougherty and multi-species Landau/Coulomb operators, stepped manually or via standalone Strang helpers.
 - **IMEX, LTS & Boris integrators (`LingXiaoDG.IMEX`, `LingXiaoDG.CFLAlleviation`):** `imex_ark2_*` supports 1D3V and 2D3V only (`P ∈ {3,4,5}`, no 3D3V IMEX); `lts_*` velocity-shell stepping supports 1D3V and 2D3V without positivity limiters; Boris rotation is a standalone velocity-space operator.
 

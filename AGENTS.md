@@ -28,12 +28,11 @@ Every module and feature belongs to one of three tiers:
 
 ### Baseline Module Triage (Keep in Sync as Cleanup PRs Land)
 
-- **`(a)` Core `step!` path**: `core/*` (`BasisGLL`, `Grids`, `Workspace`, `Normalization`, `BackendServices`, `TimerUtils`), `kernels/*` (`KernelsVlasov`, `KernelsVlasov2D`, `KernelsVlasov3D`, `KernelsVlasovCPU`, `KernelsMoments`, `KernelsLimiter`), `fields/*` (`FieldSolver`, `FieldKernels`, `ElectronClosure`, `PoissonSolvers`, `FieldSplitting`), `physics/Boundaries.jl`, `physics/Obstacles.jl`, `numerics/TimeIntegration.jl`, `parallel/BlockSparse.jl` (including dynamic `adapt_sparse = true` halo activation and pruning wired into `Simulation` / `step!`), `simulation/*` (`Simulation`, `Diagnostics`, `IO`, `PrecompileWorkload`), and `GhostExchange` / `DomainPartition3D` / `DistributedHaloExchange` in `parallel/DistributedDomain.jl` (+ `ext/LingXiaoDGMPIExt.jl` ghost exchange).
+- **`(a)` Core `step!` path**: `core/*` (`BasisGLL`, `Grids`, `Workspace`, `Normalization`, `BackendServices`, `TimerUtils`), `kernels/*` (`KernelsVlasov`, `KernelsVlasov2D`, `KernelsVlasov3D`, `KernelsVlasovCPU`, `KernelsMoments`, `KernelsLimiter`), `fields/*` (`FieldSolver`, `FieldKernels`, `ElectronClosure`, `PoissonSolvers`, `FieldSplitting`), `physics/Boundaries.jl`, `physics/Obstacles.jl`, `physics/MultiSpecies.jl` (`species = [...]` wired into `Simulation` / `step!` across 1D3V/2D3V/3D3V), `numerics/TimeIntegration.jl`, `parallel/BlockSparse.jl` (including dynamic `adapt_sparse = true` halo activation and pruning wired into `Simulation` / `step!`), `simulation/*` (`Simulation`, `Diagnostics`, `IO`, `PrecompileWorkload`), and `GhostExchange` / `DomainPartition3D` / `DistributedHaloExchange` in `parallel/DistributedDomain.jl` (+ `ext/LingXiaoDGMPIExt.jl` ghost exchange).
 - **`(b)` Experimental / standalone (do not export from top-level `LingXiaoDG`)**:
   - `numerics/IMEX.jl` (standalone 1D3V/2D3V ARK steppers; not selectable via `Simulation`),
   - `numerics/CFLAlleviation.jl` (standalone LTS velocity-shell and Boris steppers),
   - `physics/Collisions.jl` (Dougherty and Coulomb operators; not wired into `Simulation`/`step!`),
-  - `physics/MultiSpecies.jl` (separate `MultiSpeciesState` and `step_multispecies_*!` API outside `Simulation`),
   - `numerics/Curvilinear.jl` (2D/3D metric/GCL kernels and 2D spatial advection `curvilinear_vlasov_x_advection_2d!`; no 1D mapping, no 3D advection, unwired from `Simulation` and `FieldSolver`).
 - **`(c)` Toy, facade, or superseded modules**: All baseline `(c)` modules (`SpatialAMR`, legacy 2D `HaloBuffer2D`/`SimulatedMPIComm`, volume-only `curvilinear_spatial_advection_rhs_2d!`, and `AdaptiveTimeStepping`) have been removed.
 

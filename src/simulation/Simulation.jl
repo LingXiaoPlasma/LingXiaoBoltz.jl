@@ -25,11 +25,16 @@ using ..PoissonSolvers: PoissonSolver2D, PoissonSolver3D,
     ssp_rk2_lowstorage_poisson_step_2d!, ssp_rk2_lowstorage_poisson_step_3d!
 using ..NeutralBGK: BGKCollisionOperator
 using ..IonosphereCoupling: IonosphereCoupler
+using ..MultiSpecies: IonSpecies, MultiSpeciesState, MultiSpeciesWorkspace,
+    create_multispecies_workspace,
+    compute_multispecies_moments_1d!, compute_multispecies_moments_2d!,
+    compute_multispecies_moments_3d!,
+    step_multispecies_1d!, step_multispecies_2d!, step_multispecies_3d!
 using ..Workspace: StepWorkspace, create_step_workspace, validate_electron_model
 using ..ElectronClosure: initialize_electron_pressure!
 import ..IO: save_checkpoint, load_checkpoint, write_vtk_fields, write_vtk_vdf, write_pvtr_fields
 
-export Simulation, step!, run_simulation!, adapt_sparse_blocks!, compute_faraday_nsub,
+export Simulation, step!, run_simulation!, adapt_sparse_blocks!, species_state, compute_faraday_nsub,
     AbstractCallback, VTKCallback, SummaryCallback,
     save_checkpoint, write_vtk_fields, write_vtk_vdf,
     reset_timer!, print_timer
@@ -195,6 +200,7 @@ function Simulation(
         un::Union{Nothing, NTuple{3, Real}} = nothing,
         collisions = nothing,
         ionosphere = nothing,
+        species = nothing,
         limiter_mode::Symbol = :zhang_shu,
         adapt_sparse::Bool = false,
         adapt_interval::Int = 1,
@@ -211,6 +217,24 @@ function Simulation(
         throw(ArgumentError("ionosphere must be nothing or an IonosphereCoupler (got $(typeof(ionosphere)))"))
     limiter_mode in (:zhang_shu, :subcell, :none) ||
         throw(ArgumentError("unknown limiter_mode = $(repr(limiter_mode)); expected :zhang_shu, :subcell, or :none"))
+    species_vec = if species === nothing
+        nothing
+    else
+        sp_raw = collect(species)
+        !isempty(sp_raw) || throw(ArgumentError("species must be non-empty when provided"))
+        all(s -> s isa IonSpecies, sp_raw) ||
+            throw(ArgumentError("every element of species must be an IonSpecies"))
+        stepper in (:ssprk3, :lowstorage_rk2) ||
+            throw(ArgumentError("multi-species Simulation requires stepper = :ssprk3 or :lowstorage_rk2 (got :$stepper)"))
+        !sparse || throw(ArgumentError("multi-species Simulation currently requires dense grids (sparse = false)"))
+        !adapt_sparse || throw(ArgumentError("multi-species Simulation does not support adapt_sparse = true"))
+        collisions === nothing ||
+            throw(ArgumentError("multi-species Simulation does not support single-species BGK collisions"))
+        ionosphere === nothing ||
+            throw(ArgumentError("multi-species Simulation does not support ionosphere coupling"))
+        [IonSpecies{FT}(s.name, FT(s.qm), FT(s.charge), FT(s.mass)) for s in sp_raw]
+    end
+    effective_qm = species_vec === nothing ? qm : species_vec[1].qm
     adapt_sparse && !sparse &&
         throw(ArgumentError("adapt_sparse = true requires sparse = true"))
     adapt_sparse && partition !== nothing &&
@@ -319,7 +343,7 @@ function Simulation(
                 initial_blocks = init_blocks,
                 FT = FT,
                 FTF = FTF,
-                qm = qm,
+                qm = effective_qm,
                 ch = ch,
                 cp = cp,
                 periodic_x = periodic_x,
@@ -344,7 +368,7 @@ function Simulation(
                 v_bounds = v_bounds,
                 FT = FT,
                 FTF = FTF,
-                qm = qm,
+                qm = effective_qm,
                 ch = ch,
                 cp = cp,
                 periodic_x = periodic_x,
@@ -380,7 +404,7 @@ function Simulation(
                 initial_blocks = init_blocks,
                 FT = FT,
                 FTF = FTF,
-                qm = qm,
+                qm = effective_qm,
                 ch = ch,
                 cp = cp,
                 periodic_x = periodic_x,
@@ -401,7 +425,7 @@ function Simulation(
                 v_bounds = v_bounds,
                 FT = FT,
                 FTF = FTF,
-                qm = qm,
+                qm = effective_qm,
                 ch = ch,
                 cp = cp,
                 periodic_x = periodic_x,
@@ -432,7 +456,7 @@ function Simulation(
             FT = FT,
             FTF = FTF,
             Bx = Bx === nothing ? 1.0 : Bx,
-            qm = qm,
+            qm = effective_qm,
             periodic_x = periodic_x,
             periodic_v = periodic_v,
             low_storage = low_storage,
@@ -449,13 +473,69 @@ function Simulation(
             FT = FT,
             FTF = FTF,
             Bx = Bx === nothing ? 1.0 : Bx,
-            qm = qm,
+            qm = effective_qm,
             periodic_x = periodic_x,
             periodic_v = periodic_v,
             low_storage = low_storage,
             P = P,
             electron_model = electron_model
         )
+    end
+
+    ms_state = nothing
+    ms_ws = nothing
+    if species_vec !== nothing
+        nsp = length(species_vec)
+        pools = Vector{typeof(pool)}(undef, nsp)
+        pools[1] = pool
+        mgrs_vec = actual_dim == 2 ? nothing : Vector{typeof(mgr)}(undef, nsp)
+        if mgrs_vec !== nothing
+            mgrs_vec[1] = mgr
+        end
+        for s in 2:nsp
+            sp_qm = species_vec[s].qm
+            if actual_dim == 3
+                res_s = create_dense_grid_3d3v(
+                    backend;
+                    Nx = Nx, Ny = actual_Ny, Nz = actual_Nz, Nv = Nv,
+                    x_bounds = actual_xb, y_bounds = actual_yb, z_bounds = actual_zb,
+                    v_bounds = v_bounds, FT = FT, FTF = FTF, qm = sp_qm, ch = ch, cp = cp,
+                    periodic_x = periodic_x, periodic_y = periodic_y, periodic_z = periodic_z,
+                    periodic_v = periodic_v, low_storage = low_storage, P = P, Pv = Pv,
+                    electron_model = electron_model
+                )
+                pools[s] = res_s.pool
+                mgrs_vec[s] = res_s.mgr
+            elseif actual_dim == 2
+                res_s = create_dense_grid_2d3v(
+                    backend;
+                    Nx = Nx, Ny = actual_Ny, Nv = Nv,
+                    x_bounds = x_bounds, y_bounds = actual_yb, v_bounds = v_bounds,
+                    FT = FT, FTF = FTF, qm = sp_qm, ch = ch, cp = cp,
+                    periodic_x = periodic_x, periodic_y = periodic_y, periodic_v = periodic_v,
+                    low_storage = low_storage, P = P, electron_model = electron_model
+                )
+                pools[s] = res_s.pool
+            else
+                _, pool_s, _, mgr_s = create_dense_grid_1d3v(
+                    backend;
+                    Nx = Nx, Nv = Nv, x_bounds = x_bounds, v_bounds = v_bounds,
+                    FT = FT, FTF = FTF, Bx = Bx === nothing ? 1.0 : Bx, qm = sp_qm,
+                    periodic_x = periodic_x, periodic_v = periodic_v,
+                    low_storage = low_storage, P = P, electron_model = electron_model
+                )
+                pools[s] = pool_s
+                mgrs_vec[s] = mgr_s
+            end
+        end
+        n_s = [zero(fields.n) for _ in 1:nsp]
+        ux_s = [zero(fields.ux) for _ in 1:nsp]
+        uy_s = [zero(fields.uy) for _ in 1:nsp]
+        uz_s = [zero(fields.uz) for _ in 1:nsp]
+        ms_state = actual_dim == 2 ?
+            MultiSpeciesState{2}(species_vec, pools, n_s, ux_s, uy_s, uz_s) :
+            MultiSpeciesState{actual_dim}(species_vec, pools, mgrs_vec, n_s, ux_s, uy_s, uz_s)
+        ms_ws = create_multispecies_workspace(fields)
     end
 
     initialize_electron_pressure!(fields, Te; gamma_e = gamma_e, electron_model = electron_model)
@@ -474,6 +554,8 @@ function Simulation(
         "un" => actual_un,
         "collisions" => collisions,
         "ionosphere" => ionosphere,
+        "multispecies" => ms_state,
+        "multispecies_ws" => ms_ws,
         "limiter_mode" => limiter_mode,
         "periodic_x" => Bool(periodic_x),
         "periodic_y" => Bool(periodic_y),
@@ -559,6 +641,26 @@ end
     v isa IonosphereCoupler && return v
     throw(TypeError(:_meta_ionosphere, k, Union{Nothing, IonosphereCoupler}, v))
 end
+@inline function _meta_multispecies(d::Dict{String, Any}, k::String = "multispecies")
+    v = get(d, k, nothing)
+    v === nothing && return nothing
+    v isa MultiSpeciesState && return v
+    throw(TypeError(:_meta_multispecies, k, Union{Nothing, MultiSpeciesState}, v))
+end
+@inline function _meta_multispecies_ws(d::Dict{String, Any}, k::String = "multispecies_ws")
+    v = get(d, k, nothing)
+    v === nothing && return nothing
+    v isa MultiSpeciesWorkspace && return v
+    throw(TypeError(:_meta_multispecies_ws, k, Union{Nothing, MultiSpeciesWorkspace}, v))
+end
+
+"""
+    species_state(sim::Simulation) -> Union{Nothing, MultiSpeciesState}
+
+Return the [`MultiSpeciesState`](@ref) attached to a multi-species [`Simulation`](@ref)
+(created via `Simulation(...; species = [...])`), or `nothing` for a single-species simulation.
+"""
+@inline species_state(sim::Simulation) = _meta_multispecies(sim.metadata)
 
 @inline function _get_poisson_solver_2d!(sim::Simulation)
     s = sim.work.poisson_solver
@@ -927,7 +1029,7 @@ function _step_1d!(
 end
 
 function _cfl_dt(sim::Simulation, cfl, E0, kwargs)
-    return if sim.grid isa PhaseGrid2D3V || sim.grid isa PhaseGrid3D3V
+    dt_base = if sim.grid isa PhaseGrid2D3V || sim.grid isa PhaseGrid3D3V
         compute_vlasov_dt(
             sim.grid, sim.fields, sim.basis;
             c_cfl = cfl,
@@ -939,6 +1041,15 @@ function _cfl_dt(sim::Simulation, cfl, E0, kwargs)
     else
         compute_vlasov_dt(sim.grid, sim.fields, sim.basis; c_cfl = cfl, E0 = E0)
     end
+    ms = _meta_multispecies(sim.metadata)
+    if ms !== nothing
+        max_qm = maximum(sp -> abs(sp.qm), ms.species)
+        q0 = abs(sim.grid.qm)
+        if max_qm > q0 && q0 > zero(q0)
+            dt_base *= q0 / max_qm
+        end
+    end
+    return dt_base
 end
 
 """
@@ -958,7 +1069,18 @@ end
 
 function _refresh_moments_if_empty!(sim::Simulation, nf::Real)
     if Float64(maximum(sim.fields.n)) <= 0.0 && sim.mgr.n_active > 0
-        if sim.grid isa PhaseGrid3D3V
+        ms = _meta_multispecies(sim.metadata)
+        if ms !== nothing
+            ms_ws = _meta_multispecies_ws(sim.metadata)
+            ub = ms_ws === nothing ? nothing : ms_ws.ubulk
+            if sim.grid isa PhaseGrid3D3V
+                compute_multispecies_moments_3d!(sim.fields, ms, sim.basis, sim.grid; ubulk = ub)
+            elseif sim.grid isa PhaseGrid2D3V
+                compute_multispecies_moments_2d!(sim.fields, ms, sim.basis, sim.grid; ubulk = ub)
+            else
+                compute_multispecies_moments_1d!(sim.fields, ms, sim.basis, sim.grid; ubulk = ub)
+            end
+        elseif sim.grid isa PhaseGrid3D3V
             compute_moments_3d!(sim.fields, sim.pool, sim.basis, sim.grid, sim.mgr.n_active; n_floor = nf)
         elseif sim.grid isa PhaseGrid2D3V
             compute_moments_2d!(sim.fields, sim.pool, sim.basis, sim.grid, sim.mgr.n_active; n_floor = nf)
@@ -1266,7 +1388,72 @@ function step!(
         end
     end
 
-    if sim.grid isa PhaseGrid3D3V
+    ms = _meta_multispecies(sim.metadata)
+    if ms !== nothing
+        collisions === nothing ||
+            throw(ArgumentError("multi-species Simulation does not support single-species BGK collisions"))
+        ionosphere === nothing ||
+            throw(ArgumentError("multi-species Simulation does not support ionosphere coupling"))
+        ms_ws = _meta_multispecies_ws(sim.metadata)
+        eta_val = get(kwargs, :eta, 0.0)
+        eta_h_val = get(kwargs, :eta_h, 0.0)
+        upw_val = get(kwargs, :upwind_fields, true)
+        upw_aw = get(kwargs, :upwind_alpha_w, 0.0)
+        nf_val = get(kwargs, :n_floor, 1.0e-4)
+        coulomb_op = get(kwargs, :coulomb, nothing)
+        coulomb_ws = get(kwargs, :coulomb_ws, nothing)
+        if sim.grid isa PhaseGrid3D3V
+            per_3d = (
+                _meta_bool(sim.metadata, "periodic_x", true),
+                _meta_bool(sim.metadata, "periodic_y", true),
+                _meta_bool(sim.metadata, "periodic_z", true),
+            )
+            step_multispecies_3d!(
+                ms, sim.fields, sim.basis, sim.grid, actual_dt;
+                N_sub_fields = n_sub_int, gamma_e = gamma_e, T_e = Te,
+                eta = eta_val, eta_h = eta_h_val,
+                electron_model = electron_model, electron_mass = electron_mass,
+                nu_en = nu_en, un = un, n_floor = nf_val,
+                stepper = sim.stepper, coulomb = coulomb_op, coulomb_ws = coulomb_ws,
+                ws = ms_ws, bcs = boundary_cond, obstacle = get(kwargs, :obstacle, nothing),
+                B0x = get(kwargs, :B0x, nothing), B0y = get(kwargs, :B0y, nothing), B0z = get(kwargs, :B0z, nothing),
+                periodic = per_3d, use_limiter = apply_limiter, limiter_mode = limiter_mode,
+                upwind_fields = upw_val, upwind_alpha_w = upw_aw,
+                halo_begin = halo_begin, halo_wait = halo_wait, timer = sim.timer
+            )
+        elseif sim.grid isa PhaseGrid2D3V
+            per_2d = (
+                _meta_bool(sim.metadata, "periodic_x", true),
+                _meta_bool(sim.metadata, "periodic_y", true),
+            )
+            step_multispecies_2d!(
+                ms, sim.fields, sim.basis, sim.grid, actual_dt;
+                N_sub_fields = n_sub_int, gamma_e = gamma_e, T_e = Te,
+                eta = eta_val, eta_h = eta_h_val,
+                electron_model = electron_model, electron_mass = electron_mass,
+                nu_en = nu_en, un = un, n_floor = nf_val,
+                stepper = sim.stepper, coulomb = coulomb_op, coulomb_ws = coulomb_ws,
+                ws = ms_ws, bcs = boundary_cond, obstacle = get(kwargs, :obstacle, nothing),
+                B0x = get(kwargs, :B0x, nothing), B0y = get(kwargs, :B0y, nothing), B0z = get(kwargs, :B0z, nothing),
+                periodic = per_2d, use_limiter = apply_limiter, limiter_mode = limiter_mode,
+                upwind_fields = upw_val, upwind_alpha_w = upw_aw,
+                halo_begin = halo_begin, halo_wait = halo_wait, timer = sim.timer
+            )
+        else
+            per_1d = _meta_bool(sim.metadata, "periodic_x", true)
+            step_multispecies_1d!(
+                ms, sim.fields, sim.basis, sim.grid, actual_dt;
+                N_sub_fields = n_sub_int, gamma_e = gamma_e, T_e = Te,
+                eta = eta_val, eta_h = eta_h_val,
+                electron_model = electron_model, electron_mass = electron_mass,
+                nu_en = nu_en, un = un, n_floor = nf_val,
+                stepper = sim.stepper, coulomb = coulomb_op, coulomb_ws = coulomb_ws,
+                ws = ms_ws, bc = boundary_cond, periodic = per_1d,
+                use_limiter = apply_limiter, limiter_mode = limiter_mode,
+                upwind_fields = upw_val, upwind_alpha_w = upw_aw, timer = sim.timer
+            )
+        end
+    elseif sim.grid isa PhaseGrid3D3V
         _step_3d!(
             sim, actual_dt, n_sub_int, apply_limiter, limiter_mode,
             boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass,

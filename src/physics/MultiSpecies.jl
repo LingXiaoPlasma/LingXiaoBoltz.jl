@@ -39,8 +39,25 @@ struct IonSpecies{FT}
     mass::FT
 end
 
+"""
+    Proton(FT=Float64) -> IonSpecies{FT}
+
+Construct a proton (`H⁺`, `qm = 1`, `charge = 1`, `mass = 1`) [`IonSpecies`](@ref).
+"""
 Proton(::Type{FT} = Float64) where {FT} = IonSpecies{FT}(:proton, FT(1.0), FT(1.0), FT(1.0))
+
+"""
+    Alpha(FT=Float64) -> IonSpecies{FT}
+
+Construct an alpha particle (`He²⁺`, `qm = 1/2`, `charge = 2`, `mass = 4`) [`IonSpecies`](@ref).
+"""
 Alpha(::Type{FT} = Float64) where {FT} = IonSpecies{FT}(:alpha, FT(0.5), FT(2.0), FT(4.0))
+
+"""
+    Oxygen(FT=Float64) -> IonSpecies{FT}
+
+Construct a singly ionized oxygen (`O⁺`, `qm = 1/16`, `charge = 1`, `mass = 16`) [`IonSpecies`](@ref).
+"""
 Oxygen(::Type{FT} = Float64) where {FT} = IonSpecies{FT}(:oxygen, FT(1 / 16), FT(1.0), FT(16.0))
 
 """
@@ -155,6 +172,12 @@ function MultiSpeciesWorkspace{FT, A}(u::NTuple{3, A}) where {FT, A}
     return MultiSpeciesWorkspace{FT, A, Nothing}(u, similar(u[1]), nothing)
 end
 
+"""
+    create_multispecies_workspace(fields) -> MultiSpeciesWorkspace
+
+Allocate reusable multi-species scratch buffers (`ubulk`, `msum`, and `step_work`) matching
+the shape and backend of `fields`.
+"""
 function create_multispecies_workspace(
         fields::Union{HybridFields1D, HybridFields2D, HybridFields3D}
     )
@@ -455,10 +478,13 @@ function _step_multispecies!(
         grid,
         dt::Real,
         opts;
+        stepper::Symbol = :lowstorage_rk2,
         coulomb::Union{Nothing, CoulombCollisionOperator} = nothing,
         coulomb_ws::Union{Nothing, CoulombWorkspace} = nothing,
         ws::Union{Nothing, MultiSpeciesWorkspace} = nothing
     ) where {ND, P, FT}
+    stepper in (:lowstorage_rk2, :ssprk3) ||
+        throw(ArgumentError("multi-species stepper must be :lowstorage_rk2 or :ssprk3 (got :$stepper)"))
     Δt = FT(dt)
     mws = ws === nothing ? create_multispecies_workspace(fields) : ws
     ubulk = mws.ubulk
@@ -470,23 +496,44 @@ function _step_multispecies!(
 
     nsp = length(state.species)
     cm = _CompositeMoments(state, basis, grid, ubulk, mws.msum)
-    if nsp == 1
-        hs = (_build_species_hybrid(dim, state, fields, basis, grid, opts, 1),)
-        _strang_hybrid_step!(Val(:lowstorage_rk2), hs, cm, Δt)
-    elseif nsp == 2
-        hs = ntuple(s -> _build_species_hybrid(dim, state, fields, basis, grid, opts, s), Val(2))
-        _strang_hybrid_step!(Val(:lowstorage_rk2), hs, cm, Δt)
-    elseif nsp == 3
-        hs = ntuple(s -> _build_species_hybrid(dim, state, fields, basis, grid, opts, s), Val(3))
-        _strang_hybrid_step!(Val(:lowstorage_rk2), hs, cm, Δt)
-    elseif nsp == 4
-        hs = ntuple(s -> _build_species_hybrid(dim, state, fields, basis, grid, opts, s), Val(4))
-        _strang_hybrid_step!(Val(:lowstorage_rk2), hs, cm, Δt)
+    if stepper === :ssprk3
+        if nsp == 1
+            hs = (_build_species_hybrid(dim, state, fields, basis, grid, opts, 1),)
+            _strang_hybrid_step!(Val(:ssprk3), hs, cm, Δt)
+        elseif nsp == 2
+            hs = ntuple(s -> _build_species_hybrid(dim, state, fields, basis, grid, opts, s), Val(2))
+            _strang_hybrid_step!(Val(:ssprk3), hs, cm, Δt)
+        elseif nsp == 3
+            hs = ntuple(s -> _build_species_hybrid(dim, state, fields, basis, grid, opts, s), Val(3))
+            _strang_hybrid_step!(Val(:ssprk3), hs, cm, Δt)
+        elseif nsp == 4
+            hs = ntuple(s -> _build_species_hybrid(dim, state, fields, basis, grid, opts, s), Val(4))
+            _strang_hybrid_step!(Val(:ssprk3), hs, cm, Δt)
+        else
+            hs_vec = [
+                _build_species_hybrid(dim, state, fields, basis, grid, opts, s) for s in 1:nsp
+            ]
+            _strang_hybrid_step!(Val(:ssprk3), hs_vec, cm, Δt)
+        end
     else
-        hs_vec = [
-            _build_species_hybrid(dim, state, fields, basis, grid, opts, s) for s in 1:nsp
-        ]
-        _strang_hybrid_step!(Val(:lowstorage_rk2), hs_vec, cm, Δt)
+        if nsp == 1
+            hs = (_build_species_hybrid(dim, state, fields, basis, grid, opts, 1),)
+            _strang_hybrid_step!(Val(:lowstorage_rk2), hs, cm, Δt)
+        elseif nsp == 2
+            hs = ntuple(s -> _build_species_hybrid(dim, state, fields, basis, grid, opts, s), Val(2))
+            _strang_hybrid_step!(Val(:lowstorage_rk2), hs, cm, Δt)
+        elseif nsp == 3
+            hs = ntuple(s -> _build_species_hybrid(dim, state, fields, basis, grid, opts, s), Val(3))
+            _strang_hybrid_step!(Val(:lowstorage_rk2), hs, cm, Δt)
+        elseif nsp == 4
+            hs = ntuple(s -> _build_species_hybrid(dim, state, fields, basis, grid, opts, s), Val(4))
+            _strang_hybrid_step!(Val(:lowstorage_rk2), hs, cm, Δt)
+        else
+            hs_vec = [
+                _build_species_hybrid(dim, state, fields, basis, grid, opts, s) for s in 1:nsp
+            ]
+            _strang_hybrid_step!(Val(:lowstorage_rk2), hs_vec, cm, Δt)
+        end
     end
 
     if cws !== nothing
@@ -522,21 +569,38 @@ function step_multispecies_1d!(
         gamma_e::Real = 5 / 3,
         T_e::Real = 0.5,
         eta::Real = 0.0,
+        eta_h::Real = 0.0,
+        electron_model::Symbol = :isothermal,
+        electron_mass::Real = 0.0,
+        nu_en::Real = 0.0,
+        un::NTuple{3, Real} = (0.0, 0.0, 0.0),
+        n_floor::Real = 1.0e-4,
+        stepper::Symbol = :lowstorage_rk2,
         coulomb::Union{Nothing, CoulombCollisionOperator} = nothing,
         coulomb_ws::Union{Nothing, CoulombWorkspace} = nothing,
         ws::Union{Nothing, MultiSpeciesWorkspace} = nothing,
         use_limiter::Bool = true,
-        upwind_fields::Bool = true
+        limiter_mode::Symbol = :zhang_shu,
+        upwind_fields::Bool = true,
+        upwind_alpha_w::Real = 0.0,
+        periodic::Bool = true,
+        bc = nothing,
+        timer = nothing
     ) where {P, FT}
     mws = ws === nothing ? create_multispecies_workspace(fields) : ws
     opts = (;
-        n_sub = N_sub_fields, Te = FT(T_e), electron_model = :isothermal, electron_mass = 0.0,
-        eta = FT(eta), upwind_fields = upwind_fields, n_floor = 1.0e-4, use_limiter = use_limiter, periodic = true, bc = nothing,
-        timer = nothing, work = mws.step_work, u_bulk = mws.ubulk,
+        n_sub = N_sub_fields, Te = FT(T_e), gamma_e = FT(gamma_e),
+        electron_model = electron_model, electron_mass = Float64(electron_mass),
+        nu_en = Float64(nu_en), un = (Float64(un[1]), Float64(un[2]), Float64(un[3])),
+        eta = FT(eta), eta_h = FT(eta_h), upwind_fields = upwind_fields,
+        upwind_alpha_w = FT(upwind_alpha_w), n_floor = Float64(n_floor),
+        use_limiter = use_limiter, limiter_mode = limiter_mode,
+        periodic = periodic, bc = bc,
+        timer = timer, work = mws.step_work, u_bulk = mws.ubulk,
     )
     return _step_multispecies!(
         Val(1), state, fields, basis, grid, dt, opts;
-        coulomb = coulomb, coulomb_ws = coulomb_ws, ws = mws
+        stepper = stepper, coulomb = coulomb, coulomb_ws = coulomb_ws, ws = mws
     )
 end
 
@@ -581,22 +645,45 @@ function step_multispecies_2d!(
         gamma_e::Real = 5 / 3,
         T_e::Real = 0.5,
         eta::Real = 0.0,
+        eta_h::Real = 0.0,
+        electron_model::Symbol = :isothermal,
+        electron_mass::Real = 0.0,
+        nu_en::Real = 0.0,
+        un::NTuple{3, Real} = (0.0, 0.0, 0.0),
+        n_floor::Real = 1.0e-4,
+        stepper::Symbol = :lowstorage_rk2,
         coulomb::Union{Nothing, CoulombCollisionOperator} = nothing,
         coulomb_ws::Union{Nothing, CoulombWorkspace} = nothing,
         ws::Union{Nothing, MultiSpeciesWorkspace} = nothing,
         use_limiter::Bool = true,
-        upwind_fields::Bool = true
+        limiter_mode::Symbol = :zhang_shu,
+        upwind_fields::Bool = true,
+        upwind_alpha_w::Real = 0.0,
+        periodic = true,
+        B0x = nothing,
+        B0y = nothing,
+        B0z = nothing,
+        obstacle = nothing,
+        bcs = nothing,
+        halo_begin = nothing,
+        halo_wait = nothing,
+        timer = nothing
     ) where {P, FT}
     mws = ws === nothing ? create_multispecies_workspace(fields) : ws
     opts = (;
-        n_sub = N_sub_fields, Te = FT(T_e), electron_model = :isothermal, electron_mass = 0.0,
-        eta = FT(eta), upwind_fields = upwind_fields, n_floor = 1.0e-4, use_limiter = use_limiter, periodic = true,
-        B0x = nothing, B0y = nothing, B0z = nothing, obstacle = nothing, bcs = nothing,
-        halo_begin = nothing, halo_wait = nothing, timer = nothing, work = mws.step_work, u_bulk = mws.ubulk,
+        n_sub = N_sub_fields, Te = FT(T_e), gamma_e = FT(gamma_e),
+        electron_model = electron_model, electron_mass = Float64(electron_mass),
+        nu_en = Float64(nu_en), un = (Float64(un[1]), Float64(un[2]), Float64(un[3])),
+        eta = FT(eta), eta_h = FT(eta_h), upwind_fields = upwind_fields,
+        upwind_alpha_w = FT(upwind_alpha_w), n_floor = Float64(n_floor),
+        use_limiter = use_limiter, limiter_mode = limiter_mode, periodic = periodic,
+        B0x = B0x, B0y = B0y, B0z = B0z, obstacle = obstacle, bcs = bcs,
+        halo_begin = halo_begin, halo_wait = halo_wait, timer = timer,
+        work = mws.step_work, u_bulk = mws.ubulk,
     )
     return _step_multispecies!(
         Val(2), state, fields, basis, grid, dt, opts;
-        coulomb = coulomb, coulomb_ws = coulomb_ws, ws = mws
+        stepper = stepper, coulomb = coulomb, coulomb_ws = coulomb_ws, ws = mws
     )
 end
 
@@ -640,29 +727,48 @@ function step_multispecies_3d!(
         grid::PhaseGrid3D3V{FT},
         dt::Real;
         N_sub_fields::Int = 4,
+        gamma_e::Real = 5 / 3,
         T_e::Real = 0.5,
         eta::Real = 0.0,
+        eta_h::Real = 0.0,
         electron_model::Symbol = :isothermal,
+        electron_mass::Real = 0.0,
+        nu_en::Real = 0.0,
+        un::NTuple{3, Real} = (0.0, 0.0, 0.0),
+        n_floor::Real = 1.0e-4,
+        stepper::Symbol = :lowstorage_rk2,
         coulomb::Union{Nothing, CoulombCollisionOperator} = nothing,
         coulomb_ws::Union{Nothing, CoulombWorkspace} = nothing,
         ws::Union{Nothing, MultiSpeciesWorkspace} = nothing,
         bcs::Union{Nothing, DomainBoundaries3D} = nothing,
         obstacle::Union{Nothing, AbstractObstacle} = nothing,
+        B0x = nothing,
+        B0y = nothing,
+        B0z = nothing,
+        periodic = true,
         use_limiter::Bool = true,
+        limiter_mode::Symbol = :zhang_shu,
         upwind_fields::Bool = true,
+        upwind_alpha_w::Real = 0.0,
         halo_begin = nothing,
-        halo_wait = nothing
+        halo_wait = nothing,
+        timer = nothing
     ) where {P, FT}
     mws = ws === nothing ? create_multispecies_workspace(fields) : ws
     opts = (;
-        n_sub = N_sub_fields, Te = FT(T_e), electron_model = electron_model, electron_mass = 0.0,
-        eta = FT(eta), upwind_fields = upwind_fields, n_floor = 1.0e-4, use_limiter = use_limiter, periodic = true,
-        B0x = nothing, B0y = nothing, B0z = nothing, obstacle = obstacle, bcs = bcs,
-        halo_begin = halo_begin, halo_wait = halo_wait, timer = nothing, work = mws.step_work, u_bulk = mws.ubulk,
+        n_sub = N_sub_fields, Te = FT(T_e), gamma_e = FT(gamma_e),
+        electron_model = electron_model, electron_mass = Float64(electron_mass),
+        nu_en = Float64(nu_en), un = (Float64(un[1]), Float64(un[2]), Float64(un[3])),
+        eta = FT(eta), eta_h = FT(eta_h), upwind_fields = upwind_fields,
+        upwind_alpha_w = FT(upwind_alpha_w), n_floor = Float64(n_floor),
+        use_limiter = use_limiter, limiter_mode = limiter_mode, periodic = periodic,
+        B0x = B0x, B0y = B0y, B0z = B0z, obstacle = obstacle, bcs = bcs,
+        halo_begin = halo_begin, halo_wait = halo_wait, timer = timer,
+        work = mws.step_work, u_bulk = mws.ubulk,
     )
     return _step_multispecies!(
         Val(3), state, fields, basis, grid, dt, opts;
-        coulomb = coulomb, coulomb_ws = coulomb_ws, ws = mws
+        stepper = stepper, coulomb = coulomb, coulomb_ws = coulomb_ws, ws = mws
     )
 end
 

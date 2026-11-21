@@ -179,7 +179,6 @@ end
         for submod in (
                 LingXiaoDG.CFLAlleviation,
                 LingXiaoDG.Collisions,
-                LingXiaoDG.MultiSpecies,
                 LingXiaoDG.Curvilinear,
                 LingXiaoDG.IMEX,
             )

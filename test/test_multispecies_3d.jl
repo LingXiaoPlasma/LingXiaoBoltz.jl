@@ -325,3 +325,168 @@ end
         @test all(isfinite, f3.n)
     end
 end
+
+@testset "Multi-Species Wired into Simulation / step! (1D3V, 2D3V, 3D3V)" begin
+    function _fill_ms_maxwell!(pool, grid, basis, P, dim, n0, u, θ)
+        coords = Array(pool.block_coords)
+        ξ = basis.ξ
+        norm_M = n0 / (2π * θ)^1.5
+        nb = size(pool.f, ndims(pool.f))
+        if dim == 1
+            for b in 1:nb
+                ivx, ivy, ivz = coords[2, b], coords[3, b], coords[4, b]
+                for ax in 1:P, δ in 1:P, γ in 1:P, β in 1:P
+                    vx = grid.vmin[1] + grid.dv[1] * (ivx - 1 + 0.5 * (ξ[β] + 1))
+                    vy = grid.vmin[2] + grid.dv[2] * (ivy - 1 + 0.5 * (ξ[γ] + 1))
+                    vz = grid.vmin[3] + grid.dv[3] * (ivz - 1 + 0.5 * (ξ[δ] + 1))
+                    pool.f[β, γ, δ, ax, b] = norm_M * exp(-((vx - u[1])^2 + (vy - u[2])^2 + (vz - u[3])^2) / (2θ))
+                end
+            end
+        elseif dim == 2
+            for b in 1:nb
+                ivx, ivy, ivz = coords[3, b], coords[4, b], coords[5, b]
+                for ay in 1:P, ax in 1:P, δ in 1:P, γ in 1:P, β in 1:P
+                    vx = grid.vmin[1] + grid.dv[1] * (ivx - 1 + 0.5 * (ξ[β] + 1))
+                    vy = grid.vmin[2] + grid.dv[2] * (ivy - 1 + 0.5 * (ξ[γ] + 1))
+                    vz = grid.vmin[3] + grid.dv[3] * (ivz - 1 + 0.5 * (ξ[δ] + 1))
+                    pool.f[β, γ, δ, ax, ay, b] = norm_M * exp(-((vx - u[1])^2 + (vy - u[2])^2 + (vz - u[3])^2) / (2θ))
+                end
+            end
+        else
+            for b in 1:nb
+                ivx, ivy, ivz = coords[4, b], coords[5, b], coords[6, b]
+                for az in 1:P, ay in 1:P, ax in 1:P, δ in 1:P, γ in 1:P, β in 1:P
+                    vx = grid.vmin[1] + grid.dv[1] * (ivx - 1 + 0.5 * (ξ[β] + 1))
+                    vy = grid.vmin[2] + grid.dv[2] * (ivy - 1 + 0.5 * (ξ[γ] + 1))
+                    vz = grid.vmin[3] + grid.dv[3] * (ivz - 1 + 0.5 * (ξ[δ] + 1))
+                    pool.f[β, γ, δ, ax, ay, az, b] = norm_M * exp(-((vx - u[1])^2 + (vy - u[2])^2 + (vz - u[3])^2) / (2θ))
+                end
+            end
+        end
+        return nothing
+    end
+
+    @testset "Argument Validation" begin
+        @test_throws ArgumentError Simulation(CPU(); dim = 1, Nx = 2, Nv = 2, species = IonSpecies{Float64}[])
+        @test_throws ArgumentError Simulation(CPU(); dim = 1, Nx = 2, Nv = 2, species = [Proton(), Alpha()], sparse = true)
+        @test_throws ArgumentError Simulation(CPU(); dim = 1, Nx = 2, Nv = 2, species = [Proton(), Alpha()], stepper = :poisson_rk2)
+        @test_throws ArgumentError Simulation(CPU(); dim = 1, Nx = 2, Nv = 2, species = [Proton(), Alpha()], stepper = :vlasov_rk3)
+    end
+
+    @testset "Single-Species Parity via Simulation(species = [Proton()])" begin
+        for stepper in (:lowstorage_rk2, :ssprk3)
+            sim_ref = Simulation(
+                CPU(); dim = 1, Nx = 4, Nv = (3, 3, 3),
+                x_bounds = (0.0, 2π), v_bounds = ((-3.0, 3.0), (-3.0, 3.0), (-3.0, 3.0)),
+                P = 3, Bx = 1.0, Te = 0.5, stepper = stepper
+            )
+            sim_ms = Simulation(
+                CPU(); dim = 1, Nx = 4, Nv = (3, 3, 3),
+                x_bounds = (0.0, 2π), v_bounds = ((-3.0, 3.0), (-3.0, 3.0), (-3.0, 3.0)),
+                P = 3, Bx = 1.0, Te = 0.5, stepper = stepper, species = [Proton()]
+            )
+            @test species_state(sim_ref) === nothing
+            @test species_state(sim_ms) isa MultiSpeciesState1D
+            ξ = sim_ref.basis.ξ
+            for ix in 1:4, ax in 1:3
+                x = sim_ref.grid.xmin + (ix - 1 + 0.5 * (ξ[ax] + 1)) * sim_ref.grid.dx
+                sim_ref.fields.By[ax, ix] = 0.1 * cos(x)
+                sim_ms.fields.By[ax, ix] = 0.1 * cos(x)
+            end
+            _fill_ms_maxwell!(sim_ref.pool, sim_ref.grid, sim_ref.basis, 3, 1, 1.0, (0.2, -0.1, 0.05), 0.5)
+            copyto!(sim_ms.pool.f, sim_ref.pool.f)
+
+            for _ in 1:3
+                step!(sim_ref; dt = 0.01, n_sub = 4, apply_limiter = false)
+                step!(sim_ms; dt = 0.01, n_sub = 4, apply_limiter = false)
+            end
+            @test sim_ms.pool.f ≈ sim_ref.pool.f rtol = 1.0e-12
+            @test sim_ms.fields.By ≈ sim_ref.fields.By rtol = 1.0e-12
+            @test sim_ms.fields.Ey ≈ sim_ref.fields.Ey rtol = 1.0e-12
+        end
+    end
+
+    @testset "1D3V Multi-Species Temporal Convergence via Simulation / step!" begin
+        function run_ms_1d(dt_val)
+            sim = Simulation(
+                CPU(); dim = 1, Nx = 4, Nv = (3, 3, 3),
+                x_bounds = (0.0, 2π), v_bounds = ((-4.0, 4.0), (-4.0, 4.0), (-4.0, 4.0)),
+                P = 3, Bx = 1.0, Te = 0.5, stepper = :lowstorage_rk2,
+                species = [Proton(), Alpha()]
+            )
+            ms = species_state(sim)
+            ξ = sim.basis.ξ
+            for ix in 1:4, ax in 1:3
+                x = sim.grid.xmin + (ix - 1 + 0.5 * (ξ[ax] + 1)) * sim.grid.dx
+                sim.fields.By[ax, ix] = 0.15 * cos(x)
+                sim.fields.Bz[ax, ix] = 0.10 * sin(x)
+            end
+            _fill_ms_maxwell!(ms.pools[1], sim.grid, sim.basis, 3, 1, 0.8, (0.2, 0.05, 0.0), 0.5)
+            _fill_ms_maxwell!(ms.pools[2], sim.grid, sim.basis, 3, 1, 0.1, (-0.1, 0.1, 0.0), 0.6)
+            n_steps = round(Int, 0.04 / dt_val)
+            for _ in 1:n_steps
+                step!(sim; dt = dt_val, n_sub = 4, apply_limiter = false)
+            end
+            return copy(ms.pools[1].f), copy(ms.pools[2].f), copy(sim.fields.By)
+        end
+
+        f1_ref, f2_ref, By_ref = run_ms_1d(0.0025)
+        f1_c, f2_c, By_c = run_ms_1d(0.02)
+        f1_f, f2_f, By_f = run_ms_1d(0.01)
+
+        order_f1 = log2(maximum(abs.(f1_c .- f1_ref)) / maximum(abs.(f1_f .- f1_ref)))
+        order_f2 = log2(maximum(abs.(f2_c .- f2_ref)) / maximum(abs.(f2_f .- f2_ref)))
+        order_By = log2(maximum(abs.(By_c .- By_ref)) / maximum(abs.(By_f .- By_ref)))
+        @test order_f1 >= 1.8
+        @test order_f2 >= 1.8
+        @test order_By >= 1.8
+    end
+
+    @testset "2D3V & 3D3V H+/O+ Velocity Separation & Mass Conservation via Simulation / step!" begin
+        # 2D3V
+        sim2 = Simulation(
+            CPU(); dim = 2, Nx = 2, Ny = 2, Nv = (2, 2, 2),
+            x_bounds = (0.0, 2.0), y_bounds = (0.0, 2.0),
+            v_bounds = ((-5.0, 5.0), (-5.0, 5.0), (-5.0, 5.0)),
+            periodic_v = true,
+            P = 3, Te = 0.5, stepper = :lowstorage_rk2,
+            species = [Proton(), Oxygen()]
+        )
+        ms2 = species_state(sim2)
+        fill!(sim2.fields.Bz, 1.0)
+        _fill_ms_maxwell!(ms2.pools[1], sim2.grid, sim2.basis, 3, 2, 0.9, (0.5, 0.0, 0.0), 0.35)
+        _fill_ms_maxwell!(ms2.pools[2], sim2.grid, sim2.basis, 3, 2, 0.1, (0.0, 0.0, 0.0), 0.35)
+        m2_0 = [compute_total_mass(p, sim2.basis, sim2.grid, size(p.f, 6)) for p in ms2.pools]
+        dt2 = step!(sim2; dt = 0.005, n_sub = 2, apply_limiter = false)
+        @test dt2 == 0.005
+        m2_1 = [compute_total_mass(p, sim2.basis, sim2.grid, size(p.f, 6)) for p in ms2.pools]
+        @test isapprox(m2_1[1], m2_0[1]; rtol = 1.0e-12)
+        @test isapprox(m2_1[2], m2_0[2]; rtol = 1.0e-12)
+        # Charge-weighted (Hall) vs mass-weighted (bulk) velocity separation for H+/O+
+        ms2_ws = sim2.metadata["multispecies_ws"]
+        @test abs(sum(sim2.fields.ux) / length(sim2.fields.ux)) >
+            2.0 * abs(sum(ms2_ws.ubulk[1]) / length(ms2_ws.ubulk[1]))
+
+        # 3D3V
+        sim3 = Simulation(
+            CPU(); dim = 3, Nx = 2, Ny = 2, Nz = 2, Nv = (2, 2, 2),
+            x_bounds = (0.0, 2.0), y_bounds = (0.0, 2.0), z_bounds = (0.0, 2.0),
+            v_bounds = ((-5.0, 5.0), (-5.0, 5.0), (-5.0, 5.0)),
+            periodic_v = true,
+            P = 3, Te = 0.5, stepper = :lowstorage_rk2,
+            species = [Proton(), Oxygen()]
+        )
+        ms3 = species_state(sim3)
+        fill!(sim3.fields.Bz, 1.0)
+        _fill_ms_maxwell!(ms3.pools[1], sim3.grid, sim3.basis, 3, 3, 0.9, (0.5, 0.0, 0.0), 0.35)
+        _fill_ms_maxwell!(ms3.pools[2], sim3.grid, sim3.basis, 3, 3, 0.1, (0.0, 0.0, 0.0), 0.35)
+        m3_0 = [compute_total_mass(p, sim3.basis, sim3.grid, m) for (p, m) in zip(ms3.pools, ms3.mgrs)]
+        step!(sim3; dt = 0.005, n_sub = 2, apply_limiter = false)
+        m3_1 = [compute_total_mass(p, sim3.basis, sim3.grid, m) for (p, m) in zip(ms3.pools, ms3.mgrs)]
+        @test isapprox(m3_1[1], m3_0[1]; rtol = 1.0e-12)
+        @test isapprox(m3_1[2], m3_0[2]; rtol = 1.0e-12)
+        ms3_ws = sim3.metadata["multispecies_ws"]
+        @test abs(sum(sim3.fields.ux) / length(sim3.fields.ux)) >
+            2.0 * abs(sum(ms3_ws.ubulk[1]) / length(ms3_ws.ubulk[1]))
+    end
+end

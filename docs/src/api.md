@@ -65,8 +65,8 @@ DistributedHaloExchange
 global_reduce
 ```
 
-Experimental standalone submodules (`LingXiaoDG.Collisions`, `LingXiaoDG.MultiSpecies`, `LingXiaoDG.IMEX`,
-`LingXiaoDG.CFLAlleviation`, `LingXiaoDG.Curvilinear`, and dynamic adaptation helpers in
+Experimental standalone submodules (`LingXiaoDG.Collisions`, `LingXiaoDG.IMEX`,
+`LingXiaoDG.CFLAlleviation`, `LingXiaoDG.Curvilinear`, and low-level adaptation helpers in
 `LingXiaoDG.BlockSparse`) are not exported at top level and are documented in
 [Submodule reference](#submodule-reference) below.
 

@@ -158,9 +158,21 @@ using .IO
 export save_checkpoint, load_checkpoint, write_vtk_fields, write_vtk_vdf, write_pvtr_fields,
     load_vtk_fields, load_vtk_vdf, VTKFieldData, VTKVDFData
 
+include("physics/Collisions.jl")
+using .Collisions
+
+include("physics/MultiSpecies.jl")
+using .MultiSpecies
+export IonSpecies, Proton, Alpha, Oxygen,
+    MultiSpeciesState, MultiSpeciesState1D, MultiSpeciesState2D, MultiSpeciesState3D,
+    MultiSpeciesWorkspace, create_multispecies_workspace,
+    compute_multispecies_moments_1d!, compute_multispecies_moments_2d!,
+    compute_multispecies_moments_3d!,
+    step_multispecies_1d!, step_multispecies_2d!, step_multispecies_3d!
+
 include("simulation/Simulation.jl")
 using .SimulationModule
-export Simulation, step!, run_simulation!, adapt_sparse_blocks!,
+export Simulation, step!, run_simulation!, adapt_sparse_blocks!, species_state,
     AbstractCallback, VTKCallback, SummaryCallback,
     reset_timer!, print_timer
 
@@ -179,17 +191,11 @@ export compute_total_mass, compute_total_momentum,
     resample_to_uniform_grid_2d,
     sample_trajectory_2d
 
-include("physics/Collisions.jl")
-using .Collisions
-
 include("parallel/DistributedDomain.jl")
 using .DistributedDomain
 export DomainPartition3D, create_domain_partition_3d,
     GhostExchange, create_ghost_exchange, pack_ghost_elements!, unpack_ghost_elements!,
     DistributedHaloExchange, halo_exchange!, global_reduce
-
-include("physics/MultiSpecies.jl")
-using .MultiSpecies
 
 include("numerics/Curvilinear.jl")
 using .Curvilinear
