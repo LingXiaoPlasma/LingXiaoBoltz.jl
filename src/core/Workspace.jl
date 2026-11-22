@@ -105,7 +105,7 @@ function create_step_workspace(backend, fields, pool)
         (make(), make(), make(), make()),
         (make(), make(), make(), make()),
         make(), make(), make(),
-        ntuple(_ -> make(), 12),
+        ntuple(_ -> make(), Val(12)),
         nothing, nothing,
         nothing, nothing, nothing,
         nothing, nothing, nothing, nothing, nothing, nothing
@@ -129,7 +129,7 @@ function create_field_workspace(fields::Union{HybridFields1D, HybridFields2D, Hy
         (make(), make(), make(), make()),
         (make(), make(), make(), make()),
         make(), make(), make(),
-        ntuple(_ -> make(), 12),
+        ntuple(_ -> make(), Val(12)),
         nothing, nothing,
         nothing, nothing, nothing,
         nothing, nothing, nothing, nothing, nothing, nothing

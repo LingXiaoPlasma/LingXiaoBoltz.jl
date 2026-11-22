@@ -347,6 +347,8 @@ function Simulation(
             throw(ArgumentError("multi-species Simulation supports only nothing or CoulombCollisionOperator for collisions (got $(typeof(collisions)))"))
         ionosphere === nothing ||
             throw(ArgumentError("multi-species Simulation does not support ionosphere coupling"))
+        ion_source === nothing ||
+            throw(ArgumentError("multi-species Simulation does not support ion_source"))
         [IonSpecies{FT}(s.name, FT(s.qm), FT(s.charge), FT(s.mass)) for s in sp_raw]
     end
     effective_qm = species_vec === nothing ? qm : species_vec[1].qm
@@ -1681,6 +1683,8 @@ function step!(
             throw(ArgumentError("multi-species Simulation supports only nothing or CoulombCollisionOperator for collisions (got $(typeof(collisions)))"))
         ionosphere === nothing ||
             throw(ArgumentError("multi-species Simulation does not support ionosphere coupling"))
+        ion_source === nothing ||
+            throw(ArgumentError("multi-species Simulation does not support ion_source"))
         ms_ws = sim.config.multispecies_ws
         eta_val = get(kwargs, :eta, 0.0)
         eta_h_val = get(kwargs, :eta_h, 0.0)
@@ -1695,7 +1699,9 @@ function step!(
                 ms, sim.fields, sim.basis, sim.grid, actual_dt;
                 N_sub_fields = n_sub_int, field_solver = field_solver, gamma_e = gamma_e, T_e = Te,
                 eta = eta_val, eta_h = eta_h_val,
-                electron_model = electron_model, electron_mass = electron_mass,
+                electron_model = electron_model,
+                cgl_isotropization_rate = sim.config.cgl_isotropization_rate,
+                electron_mass = electron_mass,
                 nu_en = nu_en, un = un, n_floor = nf_val,
                 stepper = sim.stepper, coulomb = coulomb_op, coulomb_ws = coulomb_ws,
                 ws = ms_ws, bcs = boundary_cond, obstacle = get(kwargs, :obstacle, nothing),
@@ -1710,7 +1716,9 @@ function step!(
                 ms, sim.fields, sim.basis, sim.grid, actual_dt;
                 N_sub_fields = n_sub_int, field_solver = field_solver, gamma_e = gamma_e, T_e = Te,
                 eta = eta_val, eta_h = eta_h_val,
-                electron_model = electron_model, electron_mass = electron_mass,
+                electron_model = electron_model,
+                cgl_isotropization_rate = sim.config.cgl_isotropization_rate,
+                electron_mass = electron_mass,
                 nu_en = nu_en, un = un, n_floor = nf_val,
                 stepper = sim.stepper, coulomb = coulomb_op, coulomb_ws = coulomb_ws,
                 ws = ms_ws, bcs = boundary_cond, obstacle = get(kwargs, :obstacle, nothing),
@@ -1725,7 +1733,9 @@ function step!(
                 ms, sim.fields, sim.basis, sim.grid, actual_dt;
                 N_sub_fields = n_sub_int, field_solver = field_solver, gamma_e = gamma_e, T_e = Te,
                 eta = eta_val, eta_h = eta_h_val,
-                electron_model = electron_model, electron_mass = electron_mass,
+                electron_model = electron_model,
+                cgl_isotropization_rate = sim.config.cgl_isotropization_rate,
+                electron_mass = electron_mass,
                 nu_en = nu_en, un = un, n_floor = nf_val,
                 stepper = sim.stepper, coulomb = coulomb_op, coulomb_ws = coulomb_ws,
                 ws = ms_ws, bc = boundary_cond, periodic = per_1d,

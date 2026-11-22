@@ -745,7 +745,7 @@ end
         @test_throws ArgumentError Simulation(CPU(); dim = 3, Nx = 2, Ny = 2, Nz = 2, Nv = 2, stepper = :quasineutral, nu_en = 5.0, electron_mass = 0.01, periodic_z = false)
         @test_throws ArgumentError Simulation(CPU(); dim = 1, Nx = 4, Nv = 2, stepper = :ssprk3, E0 = (0.1, 0.0, 0.0))
         @test_throws ArgumentError Simulation(CPU(); dim = 2, Nx = 2, Ny = 2, Nv = 2, stepper = :vlasov_rk3)
-        @test_throws ArgumentError Simulation(CPU(); dim = 1, Nx = 4, Nv = 2, sparse = true, P = 3)
+        @test Simulation(CPU(); dim = 1, Nx = 4, Nv = 2, sparse = true, P = 3).basis isa GLLBasis{3}
         sim_qn_v = Simulation(CPU(); dim = 1, Nx = 4, Nv = 2, Te = 0.2, electron_mass = 0.01, nu_en = 5.0, stepper = :quasineutral)
         @test_throws ArgumentError QuasineutralSolver2D(4, 4, 2π, 2π, sim_qn_v.basis; periodic = (false, true))
         @test_throws ArgumentError solve_quasineutral_1d!(sim_qn_v.fields, sim_qn_v.basis, sim_qn_v.grid; Te = 0.2, electron_mass = 0.01, nu_en = 5.0, periodic = false)

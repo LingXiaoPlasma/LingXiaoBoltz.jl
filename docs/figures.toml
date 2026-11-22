@@ -207,6 +207,6 @@ sources_hash = "0ff348022fe4fbf97ae63af59f0da1fa8155bf0b54af0bc0c19b76d8342267e7
     "docs/plotting_capabilities.jl" = "9ed72ac54dc6577025a731fc21a4c403805f5883ba6dc2812c8257a3d174f58f"
     "examples/demo_multispecies_3d.jl" = "4a94d89716020be90a4a0aa653990b5c158a41d2dd8ac83d17343beae2c3ca01"
 [meta]
-fingerprints_sha = "ba17a0cc29683a3724fd77c69bdedbe973758307bb122c45c81b86e273815437"
+fingerprints_sha = "3cfa50a1217d9a3b0a2ad6e36914fa6a6e46d402808a4303c9e64b4f658a843d"
 generated_by = "docs/generate_figures.jl"
 julia = "1.13.3"

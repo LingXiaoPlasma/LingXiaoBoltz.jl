@@ -499,9 +499,31 @@ function apply_domain_boundaries_2d!(
     if !_use_native_cpu(pool.f, fields.Bx)
         return _bc_2d_device!(fields, pool, basis, grid, bcs, n_active)
     end
-    Nx, Ny = size(fields.Bx, 3), size(fields.Bx, 4)
     Pv = size(pool.f, 1)
-    basis_v = Pv == P ? basis : gll_basis(Val(Pv), FT)
+    if Pv == P
+        return _apply_domain_boundaries_2d_host!(fields, pool, basis, basis, grid, bcs, n_active)
+    elseif Pv == 2
+        return _apply_domain_boundaries_2d_host!(fields, pool, basis, gll_basis(Val(2), FT), grid, bcs, n_active)
+    elseif Pv == 3
+        return _apply_domain_boundaries_2d_host!(fields, pool, basis, gll_basis(Val(3), FT), grid, bcs, n_active)
+    elseif Pv == 4
+        return _apply_domain_boundaries_2d_host!(fields, pool, basis, gll_basis(Val(4), FT), grid, bcs, n_active)
+    elseif Pv == 5
+        return _apply_domain_boundaries_2d_host!(fields, pool, basis, gll_basis(Val(5), FT), grid, bcs, n_active)
+    end
+    return _apply_domain_boundaries_2d_host!(fields, pool, basis, gll_basis(Val(Pv), FT), grid, bcs, n_active)
+end
+
+function _apply_domain_boundaries_2d_host!(
+        fields::HybridFields2D{FTF},
+        pool::PhaseSpacePool2D3V,
+        basis::GLLBasis{P, FT},
+        basis_v::GLLBasis{Pv, FT},
+        grid::PhaseGrid2D3V{FT},
+        bcs::DomainBoundaries2D,
+        n_active::Integer
+    ) where {P, Pv, FTF, FT}
+    Nx, Ny = size(fields.Bx, 3), size(fields.Bx, 4)
     ξ = basis_v.ξ
     wv = basis_v.w
     coords = pool.block_coords
@@ -1304,10 +1326,30 @@ function _apply_particle_boundaries_3d!(
     if !_use_native_cpu(pool.f)
         return _bc_3d_particles_device!(pool, basis, grid, bcs, n_active)
     end
+    Pv = size(pool.f, 1)
+    if Pv == P
+        return _apply_particle_boundaries_3d_host!(pool, basis, basis, grid, bcs, n_active)
+    elseif Pv == 2
+        return _apply_particle_boundaries_3d_host!(pool, basis, gll_basis(Val(2), FT), grid, bcs, n_active)
+    elseif Pv == 3
+        return _apply_particle_boundaries_3d_host!(pool, basis, gll_basis(Val(3), FT), grid, bcs, n_active)
+    elseif Pv == 4
+        return _apply_particle_boundaries_3d_host!(pool, basis, gll_basis(Val(4), FT), grid, bcs, n_active)
+    elseif Pv == 5
+        return _apply_particle_boundaries_3d_host!(pool, basis, gll_basis(Val(5), FT), grid, bcs, n_active)
+    end
+    return _apply_particle_boundaries_3d_host!(pool, basis, gll_basis(Val(Pv), FT), grid, bcs, n_active)
+end
 
+function _apply_particle_boundaries_3d_host!(
+        pool::PhaseSpacePool3D3V,
+        basis::GLLBasis{P, FT},
+        basis_v::GLLBasis{Pv, FT},
+        grid::PhaseGrid3D3V{FT},
+        bcs::DomainBoundaries3D,
+        n_active::Integer
+    ) where {P, Pv, FT}
     f = pool.f
-    Pv = size(f, 1)
-    basis_v = Pv == P ? basis : gll_basis(Val(Pv), FT)
     coords = pool.block_coords
     ξ = basis_v.ξ
     nblocks = Int(n_active)

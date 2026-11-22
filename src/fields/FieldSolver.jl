@@ -1251,6 +1251,13 @@ function _w_dot_nd(
         vx::AbstractArray{FTF, 4}, vy::AbstractArray{FTF, 4}, vz::AbstractArray{FTF, 4},
         w, ::Val{2}
     ) where {FTF}
+    if !_use_native_cpu(ux, vx)
+        P = size(ux, 1)
+        wt_host = FTF[FTF(w[ax]) * FTF(w[ay]) for ax in 1:P, ay in 1:P]
+        wt = similar(ux, P, P, 1, 1)
+        copyto!(wt, reshape(wt_host, P, P, 1, 1))
+        return FTF(sum(wt .* (ux .* vx .+ uy .* vy .+ uz .* vz)))
+    end
     s = zero(FTF)
     @inbounds for iy in axes(ux, 4), ix in axes(ux, 3), ay in axes(ux, 2)
         wy = FTF(w[ay])
@@ -1271,6 +1278,13 @@ function _w_dot_nd(
         vx::AbstractArray{FTF, 6}, vy::AbstractArray{FTF, 6}, vz::AbstractArray{FTF, 6},
         w, ::Val{3}
     ) where {FTF}
+    if !_use_native_cpu(ux, vx)
+        P = size(ux, 1)
+        wt_host = FTF[FTF(w[ax]) * FTF(w[ay]) * FTF(w[az]) for ax in 1:P, ay in 1:P, az in 1:P]
+        wt = similar(ux, P, P, P, 1, 1, 1)
+        copyto!(wt, reshape(wt_host, P, P, P, 1, 1, 1))
+        return FTF(sum(wt .* (ux .* vx .+ uy .* vy .+ uz .* vz)))
+    end
     s = zero(FTF)
     @inbounds for iz in axes(ux, 6), iy in axes(ux, 5), ix in axes(ux, 4), az in axes(ux, 3)
         wz = FTF(w[az])
@@ -1301,9 +1315,11 @@ function _curl_nd!(
         _spatial_derivative_gll_nd!(cy, uz, basis, invs[1], px, nd, Val(1))
         _spatial_derivative_gll_nd!(d1, uy, basis, invs[1], px, nd, Val(1))
         _spatial_derivative_gll_nd!(d2, ux, basis, invs[2], py, nd, Val(2))
-        @inbounds for i in eachindex(cx)
-            cy[i] = -cy[i]
-            cz[i] = d1[i] - d2[i]
+        let cy = cy, cz = cz, d1 = d1, d2 = d2
+            foreach_linear!(cx) do i
+                cy[i] = -cy[i]
+                cz[i] = d1[i] - d2[i]
+            end
         end
     else
         pz = _axis_periodic(per, Val(3))
@@ -1313,10 +1329,12 @@ function _curl_nd!(
         _spatial_derivative_gll_nd!(d4, uz, basis, invs[1], px, nd, Val(1))
         _spatial_derivative_gll_nd!(d5, uy, basis, invs[1], px, nd, Val(1))
         _spatial_derivative_gll_nd!(d6, ux, basis, invs[2], py, nd, Val(2))
-        @inbounds for i in eachindex(cx)
-            cx[i] = d1[i] - d2[i]
-            cy[i] = d3[i] - d4[i]
-            cz[i] = d5[i] - d6[i]
+        let cx = cx, cy = cy, cz = cz, d1 = d1, d2 = d2, d3 = d3, d4 = d4, d5 = d5, d6 = d6
+            foreach_linear!(cx) do i
+                cx[i] = d1[i] - d2[i]
+                cy[i] = d3[i] - d4[i]
+                cz[i] = d5[i] - d6[i]
+            end
         end
     end
     return nothing
@@ -1328,17 +1346,22 @@ function _apply_helmholtz_A_nd!(
         n_arr, me::FTF, nf::FTF, basis::GLLBasis, invs, per, nd::Val{ND}
     ) where {ND, FTF}
     _curl_nd!(cx, cy, cz, ux, uy, uz, d1, d2, d3, d4, d5, d6, basis, invs, per, nd)
-    @inbounds for i in eachindex(cx)
-        c = me / max(n_arr[i], nf)
-        cx[i] *= c
-        cy[i] *= c
-        cz[i] *= c
+    let cx = cx, cy = cy, cz = cz, n_arr = n_arr
+        foreach_linear!(cx) do i
+            local c
+            c = me / max(n_arr[i], nf)
+            cx[i] *= c
+            cy[i] *= c
+            cz[i] *= c
+        end
     end
     _curl_nd!(ox, oy, oz, cx, cy, cz, d1, d2, d3, d4, d5, d6, basis, invs, per, nd)
-    @inbounds for i in eachindex(ox)
-        ox[i] += ux[i]
-        oy[i] += uy[i]
-        oz[i] += uz[i]
+    let ox = ox, oy = oy, oz = oz, ux = ux, uy = uy, uz = uz
+        foreach_linear!(ox) do i
+            ox[i] += ux[i]
+            oy[i] += uy[i]
+            oz[i] += uz[i]
+        end
     end
     return nothing
 end
@@ -1355,13 +1378,16 @@ function _cg_inertial_helmholtz_nd!(
         Apx, Apy, Apz, dBx, dBy, dBz,
         cx, cy, cz, d1, d2, d3, d4, d5, d6, n_arr, me, nf, basis, invs, per, nd
     )
-    @inbounds for i in eachindex(rx)
-        rx[i] = dBx[i] - Apx[i]
-        ry[i] = dBy[i] - Apy[i]
-        rz[i] = dBz[i] - Apz[i]
-        px[i] = rx[i]
-        py[i] = ry[i]
-        pz[i] = rz[i]
+    let rx = rx, ry = ry, rz = rz, px = px, py = py, pz = pz,
+            dBx = dBx, dBy = dBy, dBz = dBz, Apx = Apx, Apy = Apy, Apz = Apz
+        foreach_linear!(rx) do i
+            rx[i] = dBx[i] - Apx[i]
+            ry[i] = dBy[i] - Apy[i]
+            rz[i] = dBz[i] - Apz[i]
+            px[i] = rx[i]
+            py[i] = ry[i]
+            pz[i] = rz[i]
+        end
     end
     rsold = _w_dot_nd(rx, ry, rz, rx, ry, rz, w, nd)
     tol_sq = FTF(1.0e-26) * max(one(FTF), _w_dot_nd(dBx, dBy, dBz, dBx, dBy, dBz, w, nd))
@@ -1374,32 +1400,41 @@ function _cg_inertial_helmholtz_nd!(
         pAp = _w_dot_nd(px, py, pz, Apx, Apy, Apz, w, nd)
         pAp <= zero(FTF) && break
         alpha = rsold / pAp
-        @inbounds for i in eachindex(dBx)
-            dBx[i] += alpha * px[i]
-            dBy[i] += alpha * py[i]
-            dBz[i] += alpha * pz[i]
-            rx[i] -= alpha * Apx[i]
-            ry[i] -= alpha * Apy[i]
-            rz[i] -= alpha * Apz[i]
+        let dBx = dBx, dBy = dBy, dBz = dBz, rx = rx, ry = ry, rz = rz,
+                px = px, py = py, pz = pz, Apx = Apx, Apy = Apy, Apz = Apz
+            foreach_linear!(dBx) do i
+                dBx[i] += alpha * px[i]
+                dBy[i] += alpha * py[i]
+                dBz[i] += alpha * pz[i]
+                rx[i] -= alpha * Apx[i]
+                ry[i] -= alpha * Apy[i]
+                rz[i] -= alpha * Apz[i]
+            end
         end
         rsnew = _w_dot_nd(rx, ry, rz, rx, ry, rz, w, nd)
         rsnew <= tol_sq && break
         beta = rsnew / rsold
-        @inbounds for i in eachindex(px)
-            px[i] = rx[i] + beta * px[i]
-            py[i] = ry[i] + beta * py[i]
-            pz[i] = rz[i] + beta * pz[i]
+        let px = px, py = py, pz = pz, rx = rx, ry = ry, rz = rz
+            foreach_linear!(px) do i
+                px[i] = rx[i] + beta * px[i]
+                py[i] = ry[i] + beta * py[i]
+                pz[i] = rz[i] + beta * pz[i]
+            end
         end
         rsold = rsnew
     end
 
     # Update E += (m_e / n) * (∇ × dB)
     _curl_nd!(cx, cy, cz, dBx, dBy, dBz, d1, d2, d3, d4, d5, d6, basis, invs, per, nd)
-    @inbounds for i in eachindex(fields.Ex)
-        c = me / max(n_arr[i], nf)
-        fields.Ex[i] += c * cx[i]
-        fields.Ey[i] += c * cy[i]
-        fields.Ez[i] += c * cz[i]
+    Ex, Ey, Ez = fields.Ex, fields.Ey, fields.Ez
+    let Ex = Ex, Ey = Ey, Ez = Ez, cx = cx, cy = cy, cz = cz, n_arr = n_arr
+        foreach_linear!(Ex) do i
+            local c
+            c = me / max(n_arr[i], nf)
+            Ex[i] += c * cx[i]
+            Ey[i] += c * cy[i]
+            Ez[i] += c * cz[i]
+        end
     end
     return nothing
 end

@@ -21,12 +21,13 @@ Full documentation, tutorials, and verification benchmarks are available in the 
 
 ## Key Features
 
-- **Multi-Dimensional Phase Space:** 1D3V, 2D3V, and 3D3V simulations with selectable polynomial order, positivity-preserving limiters, and optional block-sparse velocity grids.
-- **Hybrid & Electrostatic Physics:** Kinetic Vlasov ions coupled either to fluid electrons (Hall term, isothermal/adiabatic/anisotropic CGL pressure closures, resistivity, optional electron inertia, and divergence-cleaned magnetic fields) or to Poisson electrostatics.
-- **Boundaries & Obstacles:** Periodic, inflow, outflow, and conducting-wall domain boundaries across 1D–3D, plus background field splitting and immersed spherical, cylindrical, and ellipsoidal obstacles.
-- **Parallel & GPU Execution:** Multi-threaded CPU execution, GPU acceleration via `KernelAbstractions.jl` and `CUDA.jl`, and 3D distributed-memory domain decomposition via `MPI.jl`.
-- **Checkpointing & Visualization:** Portable JLD2 checkpoint/restart, conservation and phase-space slice diagnostics, and ParaView `.vtr` export for macroscopic fields and 3D velocity distributions.
-- **Experimental Extensions:** Standalone submodule prototypes for multi-species plasmas, Dougherty and Coulomb collisions, curvilinear meshes, and IMEX / local-time-stepping / Boris integrators (see the [Support Matrix](https://henry2004y.github.io/LingXiaoDG.jl/dev/support_matrix/) for validated vs. experimental status).
+- **Multi-Dimensional Phase Space:** 1D3V, 2D3V, and 3D3V simulations with selectable polynomial order (`P ∈ {2,3,4,5}`), decoupled velocity degree `(Px, Pv)` in 2D3V/3D3V, positivity-preserving limiters (`:zhang_shu`, `:subcell`, `:moment_preserving`), and block-sparse velocity grids with optional dynamic halo adaptation (`adapt_sparse = true`).
+- **Hybrid, Collisional & Electrostatic Physics:** Kinetic Vlasov ions (single- or multi-species) coupled to fluid electrons (Hall term, isothermal, adiabatic, dynamic `:pe`, double-adiabatic `:cgl` with firehose/mirror isotropization, `:inertial` electron inertia, resistivity, and Dedner GLM divergence cleaning), fixed-neutral BGK / Dougherty / cross-species Coulomb collisions, photoionization & charge-exchange sources (`IonNeutralSource`), and electrostatic Poisson / E-region `:quasineutral` solvers.
+- **Time Integration & CFL Alleviation:** Explicit SSP-RK3, low-storage 2-register RK2, implicit midpoint Hall–Faraday (`field_solver = :implicit_midpoint`), plus wired IMEX (`:imex_ark2`), local time stepping (`:lts`), and Boris–Strang (`:boris_strang`) steppers.
+- **Boundaries, Obstacles & MI Coupling:** Periodic, inflow, outflow, and conducting-wall domain boundaries across 1D–3D, background field splitting, immersed spherical/cylindrical/ellipsoidal obstacles, and 3D magnetosphere–ionosphere coupling (`IonosphereCoupler`).
+- **Parallel & GPU Execution:** Multi-threaded CPU execution, GPU acceleration via `KernelAbstractions.jl` and `CUDA.jl`, and 2D/3D distributed-memory domain decomposition via `MPI.jl`.
+- **Checkpointing & Visualization:** Portable JLD2 checkpoint/restart, conservation and phase-space slice diagnostics, and ParaView `.vtr` / parallel `.pvtr` export for macroscopic fields and 3D velocity distributions.
+- **Experimental Extensions:** Standalone 2D/3D curvilinear metric/GCL and 2D spatial advection prototype in `LingXiaoDG.Curvilinear` (see the [Support Matrix](https://henry2004y.github.io/LingXiaoDG.jl/dev/support_matrix/) for validated vs. experimental status).
 
 ---
 

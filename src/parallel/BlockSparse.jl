@@ -1003,15 +1003,19 @@ function prune_empty_blocks!(
 
     Pv = size(f_arr, 1)
     FT = eltype(basis.w)
-    basis_v = Pv == P ? basis : gll_basis(Val(Pv), FT)
-    w = basis.w
-    wv = basis_v.w
     jac = (grid.dx * 0.5) * (grid.dy * 0.5) * (grid.dv[1] * grid.dv[2] * grid.dv[3] * 0.125)
-    pruned_mass = 0.0
-    for b in pruned_indices
-        for ay in 1:P, ax in 1:P, δ in 1:Pv, γ in 1:Pv, β in 1:Pv
-            pruned_mass += f_arr[β, γ, δ, ax, ay, b] * (wv[β] * wv[γ] * wv[δ] * w[ax] * w[ay]) * jac
-        end
+    pruned_mass = if Pv == P
+        _pruned_mass_2d(f_arr, pruned_indices, basis.w, basis.w, jac, Val(P), Val(P))
+    elseif Pv == 2
+        _pruned_mass_2d(f_arr, pruned_indices, basis.w, gll_basis(Val(2), FT).w, jac, Val(P), Val(2))
+    elseif Pv == 3
+        _pruned_mass_2d(f_arr, pruned_indices, basis.w, gll_basis(Val(3), FT).w, jac, Val(P), Val(3))
+    elseif Pv == 4
+        _pruned_mass_2d(f_arr, pruned_indices, basis.w, gll_basis(Val(4), FT).w, jac, Val(P), Val(4))
+    elseif Pv == 5
+        _pruned_mass_2d(f_arr, pruned_indices, basis.w, gll_basis(Val(5), FT).w, jac, Val(P), Val(5))
+    else
+        throw(ArgumentError("Unsupported velocity polynomial node count Pv = $Pv (expected 2..5)"))
     end
 
     reorder_and_compact_blocks!(
@@ -1021,6 +1025,17 @@ function prune_empty_blocks!(
         keep_indices = keep_indices
     )
     return (n_pruned = length(pruned_indices), pruned_mass = pruned_mass)
+end
+
+function _pruned_mass_2d(f_arr, pruned_indices, w, wv, jac::Float64, ::Val{P}, ::Val{Pv}) where {P, Pv}
+    pruned_mass = 0.0
+    @inbounds for b in pruned_indices
+        for ay in 1:P, ax in 1:P, δ in 1:Pv, γ in 1:Pv, β in 1:Pv
+            pruned_mass += Float64(f_arr[β, γ, δ, ax, ay, b]) *
+                Float64(wv[β] * wv[γ] * wv[δ] * w[ax] * w[ay]) * jac
+        end
+    end
+    return pruned_mass
 end
 
 # ==============================================================================
@@ -1583,16 +1598,19 @@ function prune_empty_blocks!(
 
     Pv = size(f_arr, 1)
     FT = eltype(basis.w)
-    basis_v = Pv == P ? basis : gll_basis(Val(Pv), FT)
-    w = basis.w
-    wv = basis_v.w
     jac = (grid.dx * 0.5) * (grid.dy * 0.5) * (grid.dz * 0.5) * (grid.dv[1] * grid.dv[2] * grid.dv[3] * 0.125)
-    pruned_mass = 0.0
-    for b in pruned_indices
-        for az in 1:P, ay in 1:P, ax in 1:P, δ in 1:Pv, γ in 1:Pv, β in 1:Pv
-            pruned_mass += f_arr[β, γ, δ, ax, ay, az, b] *
-                (wv[β] * wv[γ] * wv[δ] * w[ax] * w[ay] * w[az]) * jac
-        end
+    pruned_mass = if Pv == P
+        _pruned_mass_3d(f_arr, pruned_indices, basis.w, basis.w, jac, Val(P), Val(P))
+    elseif Pv == 2
+        _pruned_mass_3d(f_arr, pruned_indices, basis.w, gll_basis(Val(2), FT).w, jac, Val(P), Val(2))
+    elseif Pv == 3
+        _pruned_mass_3d(f_arr, pruned_indices, basis.w, gll_basis(Val(3), FT).w, jac, Val(P), Val(3))
+    elseif Pv == 4
+        _pruned_mass_3d(f_arr, pruned_indices, basis.w, gll_basis(Val(4), FT).w, jac, Val(P), Val(4))
+    elseif Pv == 5
+        _pruned_mass_3d(f_arr, pruned_indices, basis.w, gll_basis(Val(5), FT).w, jac, Val(P), Val(5))
+    else
+        throw(ArgumentError("Unsupported velocity polynomial node count Pv = $Pv (expected 2..5)"))
     end
 
     reorder_and_compact_blocks!(
@@ -1603,6 +1621,17 @@ function prune_empty_blocks!(
         keep_indices = keep_indices
     )
     return (n_pruned = length(pruned_indices), pruned_mass = pruned_mass)
+end
+
+function _pruned_mass_3d(f_arr, pruned_indices, w, wv, jac::Float64, ::Val{P}, ::Val{Pv}) where {P, Pv}
+    pruned_mass = 0.0
+    @inbounds for b in pruned_indices
+        for az in 1:P, ay in 1:P, ax in 1:P, δ in 1:Pv, γ in 1:Pv, β in 1:Pv
+            pruned_mass += Float64(f_arr[β, γ, δ, ax, ay, az, b]) *
+                Float64(wv[β] * wv[γ] * wv[δ] * w[ax] * w[ay] * w[az]) * jac
+        end
+    end
+    return pruned_mass
 end
 
 """

@@ -109,5 +109,10 @@ using LingXiaoDG
         @test all(isfinite, sim.pool.f)
         @test m1 > m0
         @test minimum(sim.pool.f) >= -1.0e-4
+
+        @test_throws ArgumentError Simulation(
+            CPU(); dim = 1, Nx = 2, Nv = 2, species = [Proton(), Alpha()],
+            ion_source = IonNeutralSource(; photoionization_rate = 0.1, Tn = 0.5)
+        )
     end
 end

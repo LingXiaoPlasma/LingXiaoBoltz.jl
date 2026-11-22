@@ -572,6 +572,7 @@ function step_multispecies_1d!(
         eta::Real = 0.0,
         eta_h::Real = 0.0,
         electron_model::Symbol = :isothermal,
+        cgl_isotropization_rate::Real = 0.0,
         electron_mass::Real = 0.0,
         nu_en::Real = 0.0,
         un::NTuple{3, Real} = (0.0, 0.0, 0.0),
@@ -591,7 +592,9 @@ function step_multispecies_1d!(
     mws = ws === nothing ? create_multispecies_workspace(fields) : ws
     opts = (;
         n_sub = N_sub_fields, field_solver = field_solver, Te = FT(T_e), gamma_e = FT(gamma_e),
-        electron_model = electron_model, electron_mass = Float64(electron_mass),
+        electron_model = electron_model,
+        cgl_isotropization_rate = Float64(cgl_isotropization_rate),
+        electron_mass = Float64(electron_mass),
         nu_en = Float64(nu_en), un = (Float64(un[1]), Float64(un[2]), Float64(un[3])),
         eta = FT(eta), eta_h = FT(eta_h), upwind_fields = upwind_fields,
         upwind_alpha_w = FT(upwind_alpha_w), n_floor = Float64(n_floor),
@@ -649,6 +652,7 @@ function step_multispecies_2d!(
         eta::Real = 0.0,
         eta_h::Real = 0.0,
         electron_model::Symbol = :isothermal,
+        cgl_isotropization_rate::Real = 0.0,
         electron_mass::Real = 0.0,
         nu_en::Real = 0.0,
         un::NTuple{3, Real} = (0.0, 0.0, 0.0),
@@ -674,7 +678,9 @@ function step_multispecies_2d!(
     mws = ws === nothing ? create_multispecies_workspace(fields) : ws
     opts = (;
         n_sub = N_sub_fields, field_solver = field_solver, Te = FT(T_e), gamma_e = FT(gamma_e),
-        electron_model = electron_model, electron_mass = Float64(electron_mass),
+        electron_model = electron_model,
+        cgl_isotropization_rate = Float64(cgl_isotropization_rate),
+        electron_mass = Float64(electron_mass),
         nu_en = Float64(nu_en), un = (Float64(un[1]), Float64(un[2]), Float64(un[3])),
         eta = FT(eta), eta_h = FT(eta_h), upwind_fields = upwind_fields,
         upwind_alpha_w = FT(upwind_alpha_w), n_floor = Float64(n_floor),
@@ -735,6 +741,7 @@ function step_multispecies_3d!(
         eta::Real = 0.0,
         eta_h::Real = 0.0,
         electron_model::Symbol = :isothermal,
+        cgl_isotropization_rate::Real = 0.0,
         electron_mass::Real = 0.0,
         nu_en::Real = 0.0,
         un::NTuple{3, Real} = (0.0, 0.0, 0.0),
@@ -760,7 +767,9 @@ function step_multispecies_3d!(
     mws = ws === nothing ? create_multispecies_workspace(fields) : ws
     opts = (;
         n_sub = N_sub_fields, field_solver = field_solver, Te = FT(T_e), gamma_e = FT(gamma_e),
-        electron_model = electron_model, electron_mass = Float64(electron_mass),
+        electron_model = electron_model,
+        cgl_isotropization_rate = Float64(cgl_isotropization_rate),
+        electron_mass = Float64(electron_mass),
         nu_en = Float64(nu_en), un = (Float64(un[1]), Float64(un[2]), Float64(un[3])),
         eta = FT(eta), eta_h = FT(eta_h), upwind_fields = upwind_fields,
         upwind_alpha_w = FT(upwind_alpha_w), n_floor = Float64(n_floor),
