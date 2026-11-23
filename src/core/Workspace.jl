@@ -6,7 +6,8 @@ using ..Grids: HybridFields2D, PhaseSpacePool2D3V
 using ..Grids: HybridFields3D, PhaseSpacePool3D3V
 
 export StepWorkspace, create_step_workspace, create_field_workspace,
-    collision_workspace!, collision_cell_map!, inertia_workspace!, cgl_workspace!,
+    collision_workspace!, collision_rhs_buffer!, collision_stage_buffer!,
+    collision_cell_map!, inertia_workspace!, cgl_workspace!,
     validate_electron_model, refresh_adiabatic_pressure!
 
 """
@@ -73,6 +74,7 @@ mutable struct StepWorkspace{FT, A, F}
     d_extra::NTuple{12, A}
     R_raw::Union{Nothing, F}
     coll_bufs::Union{Nothing, NTuple{3, F}}
+    coll_k::Union{Nothing, F}
     A_solve::Union{Nothing, Matrix{FT}}
     J_prev::Union{Nothing, NTuple{3, A}}   # current density at the previous sub-step (inertia)
     cgl_pdiv::Union{Nothing, NTuple{3, A}} # CGL pressure-divergence scratch (Ppx, Ppy, Ppz)
@@ -106,7 +108,7 @@ function create_step_workspace(backend, fields, pool)
         (make(), make(), make(), make()),
         make(), make(), make(),
         ntuple(_ -> make(), Val(12)),
-        nothing, nothing,
+        nothing, nothing, nothing,
         nothing, nothing, nothing,
         nothing, nothing, nothing, nothing, nothing, nothing
     )
@@ -130,7 +132,7 @@ function create_field_workspace(fields::Union{HybridFields1D, HybridFields2D, Hy
         (make(), make(), make(), make()),
         make(), make(), make(),
         ntuple(_ -> make(), Val(12)),
-        nothing, nothing,
+        nothing, nothing, nothing,
         nothing, nothing, nothing,
         nothing, nothing, nothing, nothing, nothing, nothing
     )
@@ -195,6 +197,39 @@ function collision_workspace!(work::StepWorkspace{FT}, pool, n_active::Integer) 
         work.A_solve = A
     end
     return R, B[1], B[2], B[3], A
+end
+
+"""
+    collision_rhs_buffer!(work::StepWorkspace, pool, n_active) -> R_raw
+
+Lazily allocate and return the host-side `R_raw` scratch array shaped like `pool.f`
+restricted to `n_active` blocks. Used only when `compute_dougherty_collisions!` cannot
+write directly into its output `rhs` (e.g. `accumulate = true` or device arrays).
+"""
+function collision_rhs_buffer!(work::StepWorkspace, pool, n_active::Integer)
+    dims = (size(pool.f)[1:(ndims(pool.f) - 1)]..., Int(n_active))
+    R = work.R_raw
+    if R === nothing || size(R) != dims
+        R = similar(pool.f, dims)
+        work.R_raw = R
+    end
+    return R
+end
+
+"""
+    collision_stage_buffer!(work::StepWorkspace, pool) -> k_buf
+
+Lazily allocate and return a single `pool.f`-shaped stage buffer on `work.coll_k`.
+Used by `dougherty_collision_step!` only for `low_storage = true` pools where `pool.rhs`
+is empty; 3-register pools reuse `pool.rhs` directly with zero extra memory.
+"""
+function collision_stage_buffer!(work::StepWorkspace, pool)
+    k = work.coll_k
+    if k === nothing || size(k) != size(pool.f)
+        k = similar(pool.f)
+        work.coll_k = k
+    end
+    return k
 end
 
 @inline _linear_spatial_cell(coords::AbstractMatrix{<:Integer}, b::Int, ::NTuple{1, Int}) = Int(coords[1, b])

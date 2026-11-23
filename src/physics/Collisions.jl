@@ -9,7 +9,8 @@ using ..Grids: PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V
 using ..TimeIntegration: ssp_rk2_lowstorage_hybrid_step!,
     ssp_rk2_lowstorage_hybrid_step_2d!,
     ssp_rk2_lowstorage_hybrid_step_3d!
-using ..Workspace: StepWorkspace, collision_workspace!, collision_cell_map!
+using ..Workspace: StepWorkspace, collision_workspace!, collision_rhs_buffer!,
+    collision_stage_buffer!, collision_cell_map!
 using ..TimerUtils: @_cpu_batch, @_fast_bcast!, @_fma, _host_array
 
 export DoughertyCollisionOperator,
@@ -813,14 +814,15 @@ function compute_dougherty_collisions!(
     cond_est = op.vth_floor * 1.0e-12
     conservative = op.conservative
 
+    direct_write = !accumulate && rhs isa Array && rhs !== f_arr
     if work === nothing
         offsets, cell_blocks = collision_cell_map!(
             Vector{Int32}(undef, Nx + 1), Vector{Int32}(undef, n_act), coords, n_act, (Nx,)
         )
-        R_raw = zeros(FT, size(f_arr, 1), size(f_arr, 2), size(f_arr, 3), size(f_arr, 4), n_act)
+        R_raw = direct_write ? rhs : zeros(FT, size(f_arr, 1), size(f_arr, 2), size(f_arr, 3), size(f_arr, 4), n_act)
     else
         offsets, cell_blocks = collision_cell_map!(work, coords, n_act, (Nx,))
-        R_raw, _, _, _, _ = collision_workspace!(work, pool, n_act)
+        R_raw = direct_write ? rhs : collision_rhs_buffer!(work, pool, n_act)
     end
 
     @_cpu_batch for ix in 1:Nx
@@ -831,7 +833,7 @@ function compute_dougherty_collisions!(
         )
     end
 
-    _apply_collision_rhs!(rhs, R_raw, n_act, accumulate)
+    direct_write || _apply_collision_rhs!(rhs, R_raw, n_act, accumulate)
     return nothing
 end
 
@@ -886,14 +888,15 @@ function compute_dougherty_collisions!(
     cond_est = op.vth_floor * 1.0e-12
     conservative = op.conservative
 
+    direct_write = !accumulate && rhs isa Array && rhs !== f_arr
     if work === nothing
         offsets, cell_blocks = collision_cell_map!(
             Vector{Int32}(undef, n_cells + 1), Vector{Int32}(undef, n_act), coords, n_act, (Nx, Ny)
         )
-        R_raw = zeros(FT, size(f_arr, 1), size(f_arr, 2), size(f_arr, 3), size(f_arr, 4), size(f_arr, 5), n_act)
+        R_raw = direct_write ? rhs : zeros(FT, size(f_arr, 1), size(f_arr, 2), size(f_arr, 3), size(f_arr, 4), size(f_arr, 5), n_act)
     else
         offsets, cell_blocks = collision_cell_map!(work, coords, n_act, (Nx, Ny))
-        R_raw, _, _, _, _ = collision_workspace!(work, pool, n_act)
+        R_raw = direct_write ? rhs : collision_rhs_buffer!(work, pool, n_act)
     end
 
     @_cpu_batch for cell_idx in 1:n_cells
@@ -904,7 +907,7 @@ function compute_dougherty_collisions!(
         )
     end
 
-    _apply_collision_rhs!(rhs, R_raw, n_act, accumulate)
+    direct_write || _apply_collision_rhs!(rhs, R_raw, n_act, accumulate)
     return nothing
 end
 
@@ -960,17 +963,18 @@ function compute_dougherty_collisions!(
     cond_est = op.vth_floor * 1.0e-12
     conservative = op.conservative
 
+    direct_write = !accumulate && rhs isa Array && rhs !== f_arr
     if work === nothing
         offsets, cell_blocks = collision_cell_map!(
             Vector{Int32}(undef, n_cells + 1), Vector{Int32}(undef, n_act), coords, n_act, (Nx, Ny, Nz)
         )
-        R_raw = zeros(
+        R_raw = direct_write ? rhs : zeros(
             FT, size(f_arr, 1), size(f_arr, 2), size(f_arr, 3),
             size(f_arr, 4), size(f_arr, 5), size(f_arr, 6), n_act
         )
     else
         offsets, cell_blocks = collision_cell_map!(work, coords, n_act, (Nx, Ny, Nz))
-        R_raw, _, _, _, _ = collision_workspace!(work, pool, n_act)
+        R_raw = direct_write ? rhs : collision_rhs_buffer!(work, pool, n_act)
     end
 
     @_cpu_batch for cell_idx in 1:n_cells
@@ -981,13 +985,23 @@ function compute_dougherty_collisions!(
         )
     end
 
-    _apply_collision_rhs!(rhs, R_raw, n_act, accumulate)
+    direct_write || _apply_collision_rhs!(rhs, R_raw, n_act, accumulate)
     return nothing
 end
 
 # ==============================================================================
 # 4. Pure Collision Steppers (SSP-RK2)
 # ==============================================================================
+
+@inline function _dougherty_stage_k(pool, work::Union{Nothing, StepWorkspace})
+    if length(pool.rhs) == length(pool.f)
+        return pool.rhs
+    elseif work === nothing
+        return similar(pool.f)
+    else
+        return collision_stage_buffer!(work, pool)
+    end
+end
 
 """
     dougherty_collision_step!(pool, basis, grid, mgr, dt; op=DoughertyCollisionOperator())
@@ -1007,19 +1021,14 @@ function dougherty_collision_step!(
     ) where {A5, FT}
     n_act = _n_active(mgr)
     sub_dt = FT(dt) / FT(n_sub)
-    if work === nothing
-        k1 = similar(pool.f)
-        k2 = similar(pool.f)
-        f_orig = similar(pool.f)
-    else
-        _, k1, k2, f_orig, _ = collision_workspace!(work, pool, n_act)
-    end
+    f_orig = pool.f0
+    k = _dougherty_stage_k(pool, work)
     for _ in 1:n_sub
-        compute_dougherty_collisions!(k1, pool, basis, grid, mgr; op = op, accumulate = false, work = work)
+        compute_dougherty_collisions!(k, pool, basis, grid, mgr; op = op, accumulate = false, work = work)
         _copy_active_coll!(f_orig, pool.f, n_act)
-        _axpy_active_coll!(pool.f, k1, sub_dt, n_act)
-        compute_dougherty_collisions!(k2, pool, basis, grid, mgr; op = op, accumulate = false, work = work)
-        _rk2_comb_active_coll!(pool.f, f_orig, k2, sub_dt, n_act)
+        _axpy_active_coll!(pool.f, k, sub_dt, n_act)
+        compute_dougherty_collisions!(k, pool, basis, grid, mgr; op = op, accumulate = false, work = work)
+        _rk2_comb_active_coll!(pool.f, f_orig, k, sub_dt, n_act)
     end
     return nothing
 end
@@ -1036,19 +1045,14 @@ function dougherty_collision_step!(
     ) where {FT}
     n_act = _n_active(mgr)
     sub_dt = FT(dt) / FT(n_sub)
-    if work === nothing
-        k1 = similar(pool.f)
-        k2 = similar(pool.f)
-        f_orig = similar(pool.f)
-    else
-        _, k1, k2, f_orig, _ = collision_workspace!(work, pool, n_act)
-    end
+    f_orig = pool.f0
+    k = _dougherty_stage_k(pool, work)
     for _ in 1:n_sub
-        compute_dougherty_collisions!(k1, pool, basis, grid, mgr; op = op, accumulate = false, work = work)
+        compute_dougherty_collisions!(k, pool, basis, grid, mgr; op = op, accumulate = false, work = work)
         _copy_active_coll!(f_orig, pool.f, n_act)
-        _axpy_active_coll!(pool.f, k1, sub_dt, n_act)
-        compute_dougherty_collisions!(k2, pool, basis, grid, mgr; op = op, accumulate = false, work = work)
-        _rk2_comb_active_coll!(pool.f, f_orig, k2, sub_dt, n_act)
+        _axpy_active_coll!(pool.f, k, sub_dt, n_act)
+        compute_dougherty_collisions!(k, pool, basis, grid, mgr; op = op, accumulate = false, work = work)
+        _rk2_comb_active_coll!(pool.f, f_orig, k, sub_dt, n_act)
     end
     return nothing
 end
@@ -1065,19 +1069,14 @@ function dougherty_collision_step!(
     ) where {FT}
     n_act = _n_active(mgr)
     sub_dt = FT(dt) / FT(n_sub)
-    if work === nothing
-        k1 = similar(pool.f)
-        k2 = similar(pool.f)
-        f_orig = similar(pool.f)
-    else
-        _, k1, k2, f_orig, _ = collision_workspace!(work, pool, n_act)
-    end
+    f_orig = pool.f0
+    k = _dougherty_stage_k(pool, work)
     for _ in 1:n_sub
-        compute_dougherty_collisions!(k1, pool, basis, grid, mgr; op = op, accumulate = false, work = work)
+        compute_dougherty_collisions!(k, pool, basis, grid, mgr; op = op, accumulate = false, work = work)
         _copy_active_coll!(f_orig, pool.f, n_act)
-        _axpy_active_coll!(pool.f, k1, sub_dt, n_act)
-        compute_dougherty_collisions!(k2, pool, basis, grid, mgr; op = op, accumulate = false, work = work)
-        _rk2_comb_active_coll!(pool.f, f_orig, k2, sub_dt, n_act)
+        _axpy_active_coll!(pool.f, k, sub_dt, n_act)
+        compute_dougherty_collisions!(k, pool, basis, grid, mgr; op = op, accumulate = false, work = work)
+        _rk2_comb_active_coll!(pool.f, f_orig, k, sub_dt, n_act)
     end
     return nothing
 end
@@ -1375,9 +1374,8 @@ struct CoulombWorkspace{FT, A, R, H}
     K::Matrix{FT}
     f_all::Vector{H}      # host copies of the species distributions (aliases for host arrays)
     rhs_host::Vector{H}   # host accumulation buffers for the operator
-    rhs::Vector{A}
-    k2::Vector{A}
-    f0::Vector{A}
+    rhs::Vector{A}        # reused across SSP-RK2 stages; aliases pool.rhs when available
+    f0::Vector{A}         # aliases pool.f0
 end
 
 
@@ -1415,6 +1413,8 @@ function create_coulomb_workspace(state)
     # arrays on every call; for device arrays they are real host buffers, allocated once.
     H = Array{FT, ndims(f1)}
     host_buf() = f1 isa Array ? f1 : Array{FT}(undef, size(f1))
+    rhs_bufs = A[length(pools[s].rhs) == length(pools[s].f) ? pools[s].rhs : similar(pools[s].f) for s in 1:S]
+    f0_bufs = A[pools[s].f0 for s in 1:S]
     return CoulombWorkspace{FT, A, R, H}(
         blocks,
         zeros(FT, S), zeros(FT, S), fill(false, S),
@@ -1422,8 +1422,7 @@ function create_coulomb_workspace(state)
         zeros(FT, S), zeros(FT, 3, S), zeros(FT, S), zeros(FT, S),
         zeros(FT, 4, 4),
         H[host_buf() for _ in 1:S], H[host_buf() for _ in 1:S],
-        [similar(f1) for _ in 1:S], [similar(f1) for _ in 1:S],
-        [similar(f1) for _ in 1:S]
+        rhs_bufs, f0_bufs
     )
 end
 
@@ -1968,11 +1967,11 @@ function coulomb_collision_step!(
             _copy_active_coll!(work.f0[s], fs, nact)
             _axpy_active_coll!(fs, work.rhs[s], sub_dt, nact)
         end
-        compute_coulomb_collisions!(work.k2, state, basis, grid; op = op, ws = work)
+        compute_coulomb_collisions!(work.rhs, state, basis, grid; op = op, ws = work)
         for s in 1:S
             fs = pools[s].f
             nact = size(fs, ndims(fs))
-            _rk2_comb_active_coll!(fs, work.f0[s], work.k2[s], sub_dt, nact)
+            _rk2_comb_active_coll!(fs, work.f0[s], work.rhs[s], sub_dt, nact)
         end
     end
     return nothing

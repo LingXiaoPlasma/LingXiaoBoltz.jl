@@ -173,19 +173,21 @@ function MultiSpeciesWorkspace{FT, A}(u::NTuple{3, A}) where {FT, A}
 end
 
 """
-    create_multispecies_workspace(fields) -> MultiSpeciesWorkspace
+    create_multispecies_workspace(fields; step_work=nothing) -> MultiSpeciesWorkspace
 
 Allocate reusable multi-species scratch buffers (`ubulk`, `msum`, and `step_work`) matching
-the shape and backend of `fields`.
+the shape and backend of `fields`. Pass an existing `step_work::StepWorkspace` to share
+field-solver scratch with a [`Simulation`](@ref) instead of allocating a duplicate.
 """
 function create_multispecies_workspace(
-        fields::Union{HybridFields1D, HybridFields2D, HybridFields3D}
+        fields::Union{HybridFields1D, HybridFields2D, HybridFields3D};
+        step_work::Union{Nothing, StepWorkspace} = nothing
     )
     FT = eltype(fields.n)
     # Seed with the charge-weighted velocity so the very first step is well defined;
     # the moments update overwrites it with the mass-weighted value.
     u = (copy(fields.ux), copy(fields.uy), copy(fields.uz))
-    sw = create_field_workspace(fields)
+    sw = step_work === nothing ? create_field_workspace(fields) : step_work
     return MultiSpeciesWorkspace{FT, typeof(u[1]), typeof(sw)}(u, similar(u[1]), sw)
 end
 

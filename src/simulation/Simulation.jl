@@ -683,6 +683,8 @@ function Simulation(
         )
     end
 
+    work = create_step_workspace(backend, fields, pool)
+
     ms_state = nothing
     ms_ws = nothing
     if species_vec !== nothing
@@ -736,11 +738,11 @@ function Simulation(
         ms_state = actual_dim == 2 ?
             MultiSpeciesState{2}(species_vec, pools, n_s, ux_s, uy_s, uz_s) :
             MultiSpeciesState{actual_dim}(species_vec, pools, mgrs_vec, n_s, ux_s, uy_s, uz_s)
-        ms_ws = create_multispecies_workspace(fields)
+        ms_ws = create_multispecies_workspace(fields; step_work = work)
     end
     coulomb_ws = (ms_state !== nothing && collisions isa CoulombCollisionOperator) ?
         create_coulomb_workspace(ms_state) : nothing
-    imex_ws = stepper === :imex_ark2 ? create_imex_workspace(pool, fields, basis) : nothing
+    imex_ws = stepper === :imex_ark2 ? create_imex_workspace(pool, fields, basis; step_work = work) : nothing
     shells = stepper === :lts ? classify_velocity_shells(grid, pool, mgr; r_core = r_core) : nothing
 
     initialize_electron_pressure!(fields, Te; gamma_e = gamma_e, electron_model = electron_model)
@@ -817,7 +819,6 @@ function Simulation(
         "global_dims" => actual_dim == 3 ? global_dims_3d : (actual_dim == 2 ? global_dims_2d : nothing)
     )
 
-    work = create_step_workspace(backend, fields, pool)
     sim = Simulation{FT, FTF, typeof(grid), typeof(basis), typeof(fields), typeof(pool), typeof(mgr), typeof(backend), typeof(work), typeof(cfg)}(
         grid, basis, fields, pool, mgr, backend, work,
         zero(FT), 0, zero(FT), FT(cfl), 1, stepper, cfg, meta, TimerOutput()

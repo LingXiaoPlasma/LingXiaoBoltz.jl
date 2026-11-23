@@ -154,8 +154,8 @@ struct IMEXWorkspace{FT, A, SW <: StepWorkspace}
     f_star::A
     f_stage::A
     T::A
-    k_exp::NTuple{4, A}
-    k_imp::NTuple{4, A}
+    k_exp::Vector{A}
+    k_imp::Vector{A}
     step_work::SW
     lu_mats::Array{FT, 3}
     lu_ipiv::Matrix{LinearAlgebra.BlasInt}
@@ -169,31 +169,36 @@ struct IMEXWorkspace{FT, A, SW <: StepWorkspace}
 end
 
 """
-    create_imex_workspace(pool, fields, basis; krylov_memory=40)
+    create_imex_workspace(pool, fields, basis; krylov_memory=40, step_work=nothing)
 
 Allocate a reusable [`IMEXWorkspace`](@ref) matching `pool`, `fields`, and `basis`.
-Pre-populates stage buffers, coupled field workspace, CSR spatial cell map, in-place
-LAPACK LU storage, and persistent `GmresWorkspace` instances for every distinct
-velocity-block count present in `pool`.
+Reuses `pool.f0` and `pool.rhs` (when present) as stage registers, sizes in-place LAPACK
+LU storage to a single spatial node (`max_vblocks_per_cell` instead of all spatial cells),
+and pre-populates persistent `GmresWorkspace` instances for every distinct velocity-block
+count present in `pool`. Pass `step_work` to share a [`StepWorkspace`](@ref) with a
+[`Simulation`](@ref).
 """
-function create_imex_workspace(pool, fields, basis::GLLBasis{P}; krylov_memory::Int = 40) where {P}
+function create_imex_workspace(
+        pool,
+        fields,
+        basis::GLLBasis{P};
+        krylov_memory::Int = 40,
+        step_work::Union{Nothing, StepWorkspace} = nothing
+    ) where {P}
     FT = eltype(pool.f)
     nd = _imex_ndim(fields)
     N = P * P * P
-    n_nodes = P^nd
     max_blocks = size(pool.f, ndims(pool.f))
 
-    f_n = _zeros_like(pool.f)
+    f_n = pool.f0
     f_star = _zeros_like(pool.f)
-    f_stage = _zeros_like(pool.f)
-    T = _zeros_like(pool.f)
-    k_exp = ntuple(_ -> _zeros_like(pool.f), 4)
-    k_imp = ntuple(_ -> _zeros_like(pool.f), 4)
-    step_work = create_step_workspace(get_backend(pool.f), fields, pool)
+    f_stage = length(pool.rhs) == length(pool.f) ? pool.rhs : _zeros_like(pool.f)
+    T = f_stage
+    k_exp = typeof(f_star)[_zeros_like(pool.f), _zeros_like(pool.f)]
+    k_imp = typeof(f_star)[]
+    sw = step_work === nothing ? create_step_workspace(get_backend(pool.f), fields, pool) : step_work
 
     is_host = pool.f isa Array
-    lu_mats = is_host ? Array{FT, 3}(undef, N, N, n_nodes * max_blocks) : Array{FT, 3}(undef, 0, 0, 0)
-    lu_ipiv = is_host ? Matrix{LinearAlgebra.BlasInt}(undef, N, n_nodes * max_blocks) : Matrix{LinearAlgebra.BlasInt}(undef, 0, 0)
     b_rhs = Vector{FT}(undef, N)
     x_sol = Vector{FT}(undef, N)
 
@@ -203,6 +208,7 @@ function create_imex_workspace(pool, fields, basis::GLLBasis{P}; krylov_memory::
     gmres_ws = Dict{Int, GmresWorkspace{FT, FT, Vector{FT}}}()
     gmres_rhs = Dict{Int, Vector{FT}}()
 
+    max_cell_blocks = max(1, cld(max_blocks, max(n_cells, 1)))
     if is_host && n_cells > 0
         # Count active blocks currently configured in `pool.block_coords` to pre-warm Krylov storage
         coords = _host_array(pool.block_coords)
@@ -214,20 +220,26 @@ function create_imex_workspace(pool, fields, basis::GLLBasis{P}; krylov_memory::
         if n_act_cur > 0
             ncells_tup = nd == 1 ? (n_cells,) : (size(fields.By, 3), size(fields.By, 4))
             collision_cell_map!(cell_offsets, cell_blocks, coords, n_act_cur, ncells_tup)
+            cell_max = 1
             for cell in 1:n_cells
                 cnt = Int(cell_offsets[cell + 1]) - Int(cell_offsets[cell])
                 cnt > 0 || continue
+                cnt > cell_max && (cell_max = cnt)
                 n = N * cnt
                 if !haskey(gmres_ws, n)
                     gmres_ws[n] = GmresWorkspace(n, n, Vector{FT}; memory = krylov_memory)
                     gmres_rhs[n] = zeros(FT, n)
                 end
             end
+            max_cell_blocks = cell_max
         end
     end
 
-    return IMEXWorkspace{FT, typeof(f_n), typeof(step_work)}(
-        f_n, f_star, f_stage, T, k_exp, k_imp, step_work,
+    lu_mats = is_host ? Array{FT, 3}(undef, N, N, max_cell_blocks) : Array{FT, 3}(undef, 0, 0, 0)
+    lu_ipiv = is_host ? Matrix{LinearAlgebra.BlasInt}(undef, N, max_cell_blocks) : Matrix{LinearAlgebra.BlasInt}(undef, 0, 0)
+
+    return IMEXWorkspace{FT, typeof(f_n), typeof(sw)}(
+        f_n, f_star, f_stage, T, k_exp, k_imp, sw,
         lu_mats, lu_ipiv, b_rhs, x_sol, cell_offsets, cell_blocks,
         gmres_ws, gmres_rhs, krylov_memory
     )
@@ -1239,37 +1251,33 @@ end
     return m
 end
 
-# In-place LU factorization of the block-local matrices into `lu_mats[:, :, slot]` and
-# `lu_ipiv[:, slot]`, one per (spatial node, active block); slot index `s + P^ND * (b - 1)`.
-function _imex_block_lus!(
+# In-place LU factorization of the block-local matrices for a single spatial node `sp`
+# across `blocks` into `lu_mats[:, :, k]` and `lu_ipiv[:, k]` (`k = 1:length(blocks)`).
+function _imex_block_lus_node!(
         lu_mats::Array{FT, 3},
         lu_ipiv::Matrix{LinearAlgebra.BlasInt},
         fields,
         pool,
         grid,
         basis::GLLBasis{P, FT},
-        n_act::Int,
+        blocks,
+        sp,
         c_dt::FT,
         nd_val::Val{ND}
     ) where {P, FT <: LinearAlgebra.BlasReal, ND}
-    n_nodes = P^ND
     coords = pool.block_coords
-    @inbounds for b in 1:n_act
+    @inbounds for (k, b_raw) in enumerate(blocks)
+        b = Int(b_raw)
         ix, iy, iv = _imex_block_index(coords, b, nd_val)
-        base_slot = n_nodes * (b - 1)
-        for s in 1:n_nodes
-            sp = _imex_sp_tuple(s, Val(P), nd_val)
-            e_b = _imex_node_fields(fields, grid, sp, ix, iy, FT)
-            slot = s + base_slot
-            A_view = @view lu_mats[:, :, slot]
-            _imex_local_matrix!(A_view, basis, grid, iv, e_b, c_dt)
-            LAPACK.getrf!(A_view, @view(lu_ipiv[:, slot]))
-        end
+        e_b = _imex_node_fields(fields, grid, sp, ix, iy, FT)
+        A_view = @view lu_mats[:, :, k]
+        _imex_local_matrix!(A_view, basis, grid, iv, e_b, c_dt)
+        LAPACK.getrf!(A_view, @view(lu_ipiv[:, k]))
     end
     return nothing
 end
 
-# One sweep over the (spatial node, block) pairs in `node_range × blocks`.
+# One sweep over `blocks` at a single spatial node `sp`, reading pre-factored LU slots `1:length(blocks)`.
 function _imex_block_sweep!(
         y,
         x,
@@ -1284,76 +1292,69 @@ function _imex_block_sweep!(
         basis::GLLBasis{P, FT},
         c_dt::FT,
         blocks,
-        s_start::Int,
-        s_end::Int,
+        sp,
         nd_val::Val{ND}
     ) where {P, FT <: LinearAlgebra.BlasReal, ND}
     winv = basis.w_inv; ξ = basis.ξ
     coords = pool.block_coords; neighbors = pool.neighbors
     no = 2 * ND  # neighbour rows (no + 1, ..., no + 6) are the ±vx, ±vy, ±vz faces
-    n_nodes = P^ND
     P2 = P * P
     s2_vx = c_dt * FT(2) * grid.dv_inv[1]
     s2_vy = c_dt * FT(2) * grid.dv_inv[2]
     s2_vz = c_dt * FT(2) * grid.dv_inv[3]
     change = zero(FT)
-    @inbounds for b_raw in blocks
+    @inbounds for (k, b_raw) in enumerate(blocks)
         b = Int(b_raw)
         ix, iy, iv = _imex_block_index(coords, b, nd_val)
         nb_px = Int(neighbors[no + 1, b]); nb_mx = Int(neighbors[no + 2, b])
         nb_py = Int(neighbors[no + 3, b]); nb_my = Int(neighbors[no + 4, b])
         nb_pz = Int(neighbors[no + 5, b]); nb_mz = Int(neighbors[no + 6, b])
-        base_slot = n_nodes * (b - 1)
-        for s in s_start:s_end
-            sp = _imex_sp_tuple(s, Val(P), nd_val)
-            ex, ey, ez, bx, by, bz = _imex_node_fields(fields, grid, sp, ix, iy, FT)
-            for δ in 1:P
-                vz = _imex_vel(grid.vmin[3], grid.dv[3], ξ, iv[3], δ, FT)
-                for γ in 1:P
-                    vy = _imex_vel(grid.vmin[2], grid.dv[2], ξ, iv[2], γ, FT)
-                    ax = _imex_acc(grid.qm, ex, ey, ez, bx, by, bz, zero(FT), vy, vz)[1]
-                    for β in 1:P
-                        row = β + P * (γ - 1) + P2 * (δ - 1)
-                        val = rhs === nothing ? zero(FT) : _imex_get(rhs, β, γ, δ, sp, b)
-                        vx = _imex_vel(grid.vmin[1], grid.dv[1], ξ, iv[1], β, FT)
-                        _, ay, az = _imex_acc(grid.qm, ex, ey, ez, bx, by, bz, vx, vy, vz)
+        ex, ey, ez, bx, by, bz = _imex_node_fields(fields, grid, sp, ix, iy, FT)
+        for δ in 1:P
+            vz = _imex_vel(grid.vmin[3], grid.dv[3], ξ, iv[3], δ, FT)
+            for γ in 1:P
+                vy = _imex_vel(grid.vmin[2], grid.dv[2], ξ, iv[2], γ, FT)
+                ax = _imex_acc(grid.qm, ex, ey, ez, bx, by, bz, zero(FT), vy, vz)[1]
+                for β in 1:P
+                    row = β + P * (γ - 1) + P2 * (δ - 1)
+                    val = rhs === nothing ? zero(FT) : _imex_get(rhs, β, γ, δ, sp, b)
+                    vx = _imex_vel(grid.vmin[1], grid.dv[1], ξ, iv[1], β, FT)
+                    _, ay, az = _imex_acc(grid.qm, ex, ey, ez, bx, by, bz, vx, vy, vz)
 
-                        # Inflow across the block faces, from the neighbour's facing nodes.
-                        if β == P && ax < zero(FT)
-                            fp = nb_px == 0 ? zero(FT) : _imex_get(x, 1, γ, δ, sp, nb_px)
-                            val -= s2_vx * ax * fp * winv[P]
-                        elseif β == 1 && ax > zero(FT)
-                            fm = nb_mx == 0 ? zero(FT) : _imex_get(x, P, γ, δ, sp, nb_mx)
-                            val += s2_vx * ax * fm * winv[1]
-                        end
-                        if γ == P && ay < zero(FT)
-                            fp = nb_py == 0 ? zero(FT) : _imex_get(x, β, 1, δ, sp, nb_py)
-                            val -= s2_vy * ay * fp * winv[P]
-                        elseif γ == 1 && ay > zero(FT)
-                            fm = nb_my == 0 ? zero(FT) : _imex_get(x, β, P, δ, sp, nb_my)
-                            val += s2_vy * ay * fm * winv[1]
-                        end
-                        if δ == P && az < zero(FT)
-                            fp = nb_pz == 0 ? zero(FT) : _imex_get(x, β, γ, 1, sp, nb_pz)
-                            val -= s2_vz * az * fp * winv[P]
-                        elseif δ == 1 && az > zero(FT)
-                            fm = nb_mz == 0 ? zero(FT) : _imex_get(x, β, γ, P, sp, nb_mz)
-                            val += s2_vz * az * fm * winv[1]
-                        end
-                        b_rhs[row] = val
+                    # Inflow across the block faces, from the neighbour's facing nodes.
+                    if β == P && ax < zero(FT)
+                        fp = nb_px == 0 ? zero(FT) : _imex_get(x, 1, γ, δ, sp, nb_px)
+                        val -= s2_vx * ax * fp * winv[P]
+                    elseif β == 1 && ax > zero(FT)
+                        fm = nb_mx == 0 ? zero(FT) : _imex_get(x, P, γ, δ, sp, nb_mx)
+                        val += s2_vx * ax * fm * winv[1]
                     end
+                    if γ == P && ay < zero(FT)
+                        fp = nb_py == 0 ? zero(FT) : _imex_get(x, β, 1, δ, sp, nb_py)
+                        val -= s2_vy * ay * fp * winv[P]
+                    elseif γ == 1 && ay > zero(FT)
+                        fm = nb_my == 0 ? zero(FT) : _imex_get(x, β, P, δ, sp, nb_my)
+                        val += s2_vy * ay * fm * winv[1]
+                    end
+                    if δ == P && az < zero(FT)
+                        fp = nb_pz == 0 ? zero(FT) : _imex_get(x, β, γ, 1, sp, nb_pz)
+                        val -= s2_vz * az * fp * winv[P]
+                    elseif δ == 1 && az > zero(FT)
+                        fm = nb_mz == 0 ? zero(FT) : _imex_get(x, β, γ, P, sp, nb_mz)
+                        val += s2_vz * az * fm * winv[1]
+                    end
+                    b_rhs[row] = val
                 end
             end
+        end
 
-            copyto!(x_sol, b_rhs)
-            slot = s + base_slot
-            LAPACK.getrs!('N', @view(lu_mats[:, :, slot]), @view(lu_ipiv[:, slot]), x_sol)
+        copyto!(x_sol, b_rhs)
+        LAPACK.getrs!('N', @view(lu_mats[:, :, k]), @view(lu_ipiv[:, k]), x_sol)
 
-            for δ in 1:P, γ in 1:P, β in 1:P
-                xv = x_sol[β + P * (γ - 1) + P2 * (δ - 1)]
-                change = max(change, abs(xv - _imex_get(x, β, γ, δ, sp, b)))
-                _imex_set!(y, xv, β, γ, δ, sp, b)
-            end
+        for δ in 1:P, γ in 1:P, β in 1:P
+            xv = x_sol[β + P * (γ - 1) + P2 * (δ - 1)]
+            change = max(change, abs(xv - _imex_get(x, β, γ, δ, sp, b)))
+            _imex_set!(y, xv, β, γ, δ, sp, b)
         end
     end
     return change
@@ -1425,7 +1426,7 @@ function LinearAlgebra.mul!(y::AbstractVector, op::_ImexNodeOperator{FT}, x::Abs
     _imex_scatter!(op.T, x, c.blocks, c.sp, Val(P))
     _imex_block_sweep!(
         op.T, op.T, nothing, c.lu_mats, c.lu_ipiv, c.b_rhs, c.x_sol,
-        c.fields, c.pool, c.grid, c.basis, c.c_dt, c.blocks, c.s, c.s, c.nd_val
+        c.fields, c.pool, c.grid, c.basis, c.c_dt, c.blocks, c.sp, c.nd_val
     )
     _imex_gather!(y, op.T, c.blocks, c.sp, Val(P))
     @inbounds for i in eachindex(y)
@@ -1451,10 +1452,7 @@ function _imex_solve_host_gmres!(
     n_act = mgr.n_active
     n_nodes = P^ND
     P3 = P * P * P
-    _imex_block_lus!(ws.lu_mats, ws.lu_ipiv, fields, pool, grid, basis, n_act, c_dt, nd_val)
-    _imex_copy_active!(f_stage, f_star, n_act)
     T = ws.T
-    _imex_copy_active!(T, f_star, n_act)
 
     n_cells = ND == 1 ? size(fields.By, 2) : size(fields.By, 3) * size(fields.By, 4)
     ncells_tup = ND == 1 ? (size(fields.By, 2),) : (size(fields.By, 3), size(fields.By, 4))
@@ -1483,12 +1481,13 @@ function _imex_solve_host_gmres!(
 
         for s in 1:n_nodes
             sp = _imex_sp_tuple(s, Val(P), nd_val)
+            _imex_block_lus_node!(ws.lu_mats, ws.lu_ipiv, fields, pool, grid, basis, blocks, sp, c_dt, nd_val)
             fill!(grhs, zero(FT))
             # Preconditioned right-hand side S(0; f*).
             _imex_scatter!(T, grhs, blocks, sp, Val(P))
             _imex_block_sweep!(
                 T, T, f_star, ws.lu_mats, ws.lu_ipiv, ws.b_rhs, ws.x_sol,
-                fields, pool, grid, basis, c_dt, blocks, s, s, nd_val
+                fields, pool, grid, basis, c_dt, blocks, sp, nd_val
             )
             _imex_gather!(grhs, T, blocks, sp, Val(P))
             ctx = _ImexSweepCtx(
@@ -1532,21 +1531,33 @@ function _imex_solve_host!(
     )
     solver === :gauss_seidel || throw(ArgumentError("solver must be :gmres or :gauss_seidel (got :$solver)"))
     n_act = mgr.n_active
-    _imex_block_lus!(ws_eff.lu_mats, ws_eff.lu_ipiv, fields, pool, grid, basis, n_act, c_dt_ft, nd_val)
     node_count = P^ND
+    n_cells = ND == 1 ? size(fields.By, 2) : size(fields.By, 3) * size(fields.By, 4)
+    ncells_tup = ND == 1 ? (size(fields.By, 2),) : (size(fields.By, 3), size(fields.By, 4))
+    collision_cell_map!(ws_eff.cell_offsets, ws_eff.cell_blocks, pool.block_coords, n_act, ncells_tup)
     _imex_copy_active!(f_stage, f_star, n_act)
     tol = FT(sweep_tol) * max(_imex_max_abs(f_star, n_act), floatmin(FT))
-    change = zero(FT)
-    blocks = 1:n_act
-    for _ in 1:n_sweeps
-        change = _imex_block_sweep!(
-            f_stage, f_stage, f_star, ws_eff.lu_mats, ws_eff.lu_ipiv, ws_eff.b_rhs, ws_eff.x_sol,
-            fields, pool, grid, basis, c_dt_ft, blocks, 1, node_count, nd_val
-        )
-        # Gauss–Seidel converges geometrically; stop once a sweep changes nothing.
-        change <= tol && return f_stage
+    max_change = zero(FT)
+    for cell in 1:n_cells
+        b_start = Int(ws_eff.cell_offsets[cell])
+        b_end = Int(ws_eff.cell_offsets[cell + 1]) - 1
+        b_start <= b_end || continue
+        blocks = @view ws_eff.cell_blocks[b_start:b_end]
+        for s in 1:node_count
+            sp = _imex_sp_tuple(s, Val(P), nd_val)
+            _imex_block_lus_node!(ws_eff.lu_mats, ws_eff.lu_ipiv, fields, pool, grid, basis, blocks, sp, c_dt_ft, nd_val)
+            change = zero(FT)
+            for _ in 1:n_sweeps
+                change = _imex_block_sweep!(
+                    f_stage, f_stage, f_star, ws_eff.lu_mats, ws_eff.lu_ipiv, ws_eff.b_rhs, ws_eff.x_sol,
+                    fields, pool, grid, basis, c_dt_ft, blocks, sp, nd_val
+                )
+                change <= tol && break
+            end
+            max_change = max(max_change, change)
+        end
     end
-    _imex_nonconvergence_warning(n_sweeps, change, tol)
+    max_change <= tol || _imex_nonconvergence_warning(n_sweeps, max_change, tol)
     return f_stage
 end
 
@@ -1673,16 +1684,17 @@ function imex_ark2_vlasov_step_1d!(
         f_n = copy(pool.f)
         k1_exp = _zeros_like(pool.f)
         k2_exp = _zeros_like(pool.f)
-        k2_imp = _zeros_like(pool.f)
         f_star = _zeros_like(pool.f)
         f_stage = _zeros_like(pool.f)
+        k2_imp = f_star
     else
         f_n = ws.f_n
         k1_exp = ws.k_exp[1]
         k2_exp = ws.k_exp[2]
-        k2_imp = ws.k_imp[2]
         f_star = ws.f_star
         f_stage = ws.f_stage
+        # Stage 2's f_star is dead before k2_imp is evaluated; _imex_stage3_pred! updates f_star in-place.
+        k2_imp = f_star
         _imex_copy_active!(f_n, pool.f, n_act)
     end
 
@@ -1806,6 +1818,12 @@ function imex_ark3_vlasov_step_1d!(
         f_stage = _zeros_like(pool.f)
     else
         f_n = ws.f_n
+        while length(ws.k_exp) < s
+            push!(ws.k_exp, _zeros_like(pool.f))
+        end
+        while length(ws.k_imp) < s
+            push!(ws.k_imp, _zeros_like(pool.f))
+        end
         k_exp = ws.k_exp
         k_imp = ws.k_imp
         f_star = ws.f_star
@@ -1883,16 +1901,17 @@ function imex_ark2_vlasov_step_2d!(
         f_n = copy(pool.f)
         k1_exp = _zeros_like(pool.f)
         k2_exp = _zeros_like(pool.f)
-        k2_imp = _zeros_like(pool.f)
         f_star = _zeros_like(pool.f)
         f_stage = _zeros_like(pool.f)
+        k2_imp = f_star
     else
         f_n = ws.f_n
         k1_exp = ws.k_exp[1]
         k2_exp = ws.k_exp[2]
-        k2_imp = ws.k_imp[2]
         f_star = ws.f_star
         f_stage = ws.f_stage
+        # Stage 2's f_star is dead before k2_imp is evaluated; _imex_stage3_pred! updates f_star in-place.
+        k2_imp = f_star
         _imex_copy_active!(f_n, pool.f, n_act)
     end
 
