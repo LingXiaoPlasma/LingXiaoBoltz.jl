@@ -46,9 +46,9 @@ function setup_mi_magnetosphere_3d(;
         y_bounds::Tuple{Real, Real} = (-4.5, 4.5),
         z_bounds::Tuple{Real, Real} = (-4.5, 4.5),
         vmax::Real = 3.5,
-        r_ib::Real = 1.4,
-        r_iono::Real = 0.9,
-        r_fac::Real = 1.6,
+        r_ib::Real = 1.2,
+        r_iono::Real = 0.6,
+        r_fac::Real = 2.0,
         dipole_moment::Tuple{Real, Real, Real} = (0.0, 0.0, -5.0),
         conductance::AbstractConductanceModel = SolarEUVConductance(;
             sigma_P_day = 8.0, sigma_H_day = 12.0,
@@ -58,8 +58,8 @@ function setup_mi_magnetosphere_3d(;
         particle_bc::Symbol = :ionosphere,
         n_ib::Real = 1.0,
         T_ib::Real = 0.3,
-        n_theta::Int = 20,
-        n_phi::Int = 40,
+        n_theta::Int = 36,
+        n_phi::Int = 48,
         n_sw::Real = 1.0,
         u_sw::Real = 1.0,
         T_sw::Real = 0.3,
@@ -127,16 +127,40 @@ function setup_mi_magnetosphere_3d(;
         z_min = OutflowBoundary(), z_max = OutflowBoundary()
     )
 
-    # 3. Initial perturbation B1: southward IMF + Region-1-like dawn-dusk current sheet
-    #    (B1x ~ cos(0.7 y) exp(-0.12(x²+y²)) drives downward FAC at dawn and upward FAC at dusk)
+    # 3. Initial perturbation B1: southward IMF + analytically dipole-aligned Region 1 / Region 2
+    #    Birkeland current twist B_φ = g(L, φ) / (r sin θ) with g(L, φ) = A0 exp(-((L - L0)/ΔL)²) sin(φ),
+    #    where L = r / sin²θ. Its curl J = ∇ × B1 is strictly parallel to B0 (J × B0 ≡ 0) with:
+    #      - Region 1 (L > L0, poleward): downward FAC at dawn (-y), upward FAC at dusk (+y)
+    #      - Region 2 (L < L0, equatorward): opposite-sense upward at dawn, downward at dusk
+    L0 = 4.5
+    dL = 1.8
+    A0 = 0.45
     ξ = basis.ξ
     for iz in 1:Nz, iy in 1:Ny, ix in 1:Nx, az in 1:P, ay in 1:P, ax in 1:P
         x = Float64(grid.xmin) + (ix - 1) * Float64(grid.dx) + 0.5 * (Float64(ξ[ax]) + 1.0) * Float64(grid.dx)
         y = Float64(grid.ymin) + (iy - 1) * Float64(grid.dy) + 0.5 * (Float64(ξ[ay]) + 1.0) * Float64(grid.dy)
-        env = exp(-0.12 * (x^2 + y^2))
-        fields.Bx[ax, ay, az, ix, iy, iz] = FTF(B_imf[1] + 0.25 * cos(0.7 * y) * env)
-        fields.By[ax, ay, az, ix, iy, iz] = FTF(B_imf[2])
-        fields.Bz[ax, ay, az, ix, iy, iz] = FTF(B_imf[3])
+        z = Float64(grid.zmin) + (iz - 1) * Float64(grid.dz) + 0.5 * (Float64(ξ[az]) + 1.0) * Float64(grid.dz)
+        rho = hypot(x, y)
+        r = hypot(rho, z)
+        b1x = Float64(B_imf[1])
+        b1y = Float64(B_imf[2])
+        b1z = Float64(B_imf[3])
+        if r > 0.35 * r_ib && rho > 1.0e-6
+            sin_th = rho / r
+            L = r / (sin_th * sin_th)
+            # Smoothly taper inside r_ib to avoid core singularity
+            w_r = 0.5 * (1.0 + tanh((r - 0.8 * r_ib) / (0.2 * r_ib)))
+            sin_phi = y / rho
+            cos_phi = x / rho
+            g_val = A0 * exp(-((L - L0) / dL)^2) * sin_phi * w_r
+            b_phi = g_val / rho
+            # φ̂ = (-sin φ, cos φ, 0)
+            b1x += -b_phi * sin_phi
+            b1y += b_phi * cos_phi
+        end
+        fields.Bx[ax, ay, az, ix, iy, iz] = FTF(b1x)
+        fields.By[ax, ay, az, ix, iy, iz] = FTF(b1y)
+        fields.Bz[ax, ay, az, ix, iy, iz] = FTF(b1z)
         fields.psi[ax, ay, az, ix, iy, iz] = zero(FTF)
     end
 
@@ -216,9 +240,9 @@ function run_demo_ionosphere_coupling(;
     )
     for (label, cond) in models
         c = IonosphereCoupler(;
-            r_ib = 1.4, r_iono = 0.9, r_fac = 1.6,
+            r_ib = 1.2, r_iono = 0.6, r_fac = 2.0,
             dipole_moment = (0.0, 0.0, -5.0),
-            n_theta = 20, n_phi = 40,
+            n_theta = 36, n_phi = 48,
             conductance = cond, omega_rot = 0.0
         )
         update_ionosphere!(c, fields, basis, grid; B0x = B0x, B0y = B0y, B0z = B0z, work = sim.work)

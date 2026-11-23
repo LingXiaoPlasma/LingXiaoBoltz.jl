@@ -155,13 +155,13 @@ sources_hash = "1d5f5586c7264cb49f34d2715104bb6df43f70ef30f07e61cfa609990070d28f
 
 [figures.fig_ionosphere_coupling]
 params = "run_demo_ionosphere_coupling(n_steps = 6, dt = 0.005)"
-png_sha = "f7d2c29f69b5325010cea4667defa66cd0538b73122c4f2c72d55600b6e6ce65"
+png_sha = "2882bd4f0fad038ef4fd564faafaba2dc444913733b828eb629c283c6d9f482c"
 sources = ["examples/demo_ionosphere_coupling.jl", "docs/generate_mi_figure.jl"]
-sources_hash = "f4d214a20df176449a7c011f6d198dd2e42b8dac0437fc196dca111b35f00073"
+sources_hash = "ee0d266ca2ded9afcc10df93d484c69716ffac4220ae3a0e470d7a0ff5622f4c"
 
     [figures.fig_ionosphere_coupling.source_shas]
-    "docs/generate_mi_figure.jl" = "49fe0ebed61295cc688ee89ea223fefb451c6cb7ab147bc6b6f86afd597c2f97"
-    "examples/demo_ionosphere_coupling.jl" = "66af9e36893a66a85ad81c9d33c2240ce15396875efedb14578c0340b3528a6f"
+    "docs/generate_mi_figure.jl" = "4303331aafea9a360ca22c0af7871d8fea0caa70aa344e793411ee616eb6fb51"
+    "examples/demo_ionosphere_coupling.jl" = "b6bc86ead1e65e6411a0d9578cd3347ab3dc15bb70d54019f21403866748824d"
 
 [figures.fig_lunar_wake_3d]
 params = "run_lunar_wake_3d(n_steps = 10, vtk_interval = 10)"
@@ -208,5 +208,5 @@ sources_hash = "0ff348022fe4fbf97ae63af59f0da1fa8155bf0b54af0bc0c19b76d8342267e7
     "examples/demo_multispecies_3d.jl" = "4a94d89716020be90a4a0aa653990b5c158a41d2dd8ac83d17343beae2c3ca01"
 [meta]
 fingerprints_sha = "3cfa50a1217d9a3b0a2ad6e36914fa6a6e46d402808a4303c9e64b4f658a843d"
-generated_by = "docs/generate_figures.jl"
+generated_by = "docs/generate_mi_figure.jl"
 julia = "1.13.3"

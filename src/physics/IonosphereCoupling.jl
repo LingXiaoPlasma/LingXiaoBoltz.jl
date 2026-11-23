@@ -224,8 +224,11 @@ mutable struct IonosphereCoupler{FT <: AbstractFloat, C <: AbstractConductanceMo
     n_theta::Int
     n_phi::Int
     theta_max::FT
+    fac_theta_max::FT
     use_dip_angle::Bool
-    sin_I_floor::FT
+    sigma_0_ratio::FT
+    neutralize_fac::Bool
+    damp_radial_B1::Bool
     conductance::C
     omega_rot::FT
     particle_bc::Symbol
@@ -265,10 +268,14 @@ function IonosphereCoupler(;
         dipole_moment::Tuple{Real, Real, Real} = (0.0, 0.0, -5.0),
         n_theta::Int = 24,
         n_phi::Int = 48,
+        theta_max::Real = 0.5 * pi,
+        fac_theta_max::Real = deg2rad(70.0),
         conductance::AbstractConductanceModel = UniformConductance(5.0, 0.0),
         omega_rot::Real = 0.0,
         use_dip_angle::Bool = true,
-        sin_I_floor::Real = 0.1,
+        sigma_0_ratio::Real = 1000.0,
+        neutralize_fac::Bool = true,
+        damp_radial_B1::Bool = true,
         particle_bc::Symbol = :ionosphere,
         n_ib::Real = 1.0,
         T_ib::Real = 0.2,
@@ -291,9 +298,13 @@ function IonosphereCoupler(;
     n_theta >= 4 || throw(ArgumentError("n_theta must be >= 4 (got $n_theta)"))
     (n_phi >= 8 && iseven(n_phi)) ||
         throw(ArgumentError("n_phi must be an even integer >= 8 (got $n_phi)"))
+    (isfinite(theta_max) && 0 < theta_max <= 0.5 * pi + 1.0e-12) ||
+        throw(ArgumentError("theta_max must satisfy 0 < theta_max <= π/2 (got $theta_max)"))
+    (isfinite(fac_theta_max) && 0 < fac_theta_max <= 0.5 * pi) ||
+        throw(ArgumentError("fac_theta_max must satisfy 0 < fac_theta_max <= π/2 (got $fac_theta_max)"))
     isfinite(omega_rot) || throw(ArgumentError("omega_rot must be finite (got $omega_rot)"))
-    (isfinite(sin_I_floor) && 0 < sin_I_floor <= 1) ||
-        throw(ArgumentError("sin_I_floor must satisfy 0 < sin_I_floor <= 1 (got $sin_I_floor)"))
+    (isfinite(sigma_0_ratio) && sigma_0_ratio > 0) ||
+        throw(ArgumentError("sigma_0_ratio must be finite and > 0 (got $sigma_0_ratio)"))
     particle_bc in _VALID_IONO_PARTICLE_BC ||
         throw(ArgumentError("invalid particle_bc = $(repr(particle_bc)); expected one of $_VALID_IONO_PARTICLE_BC"))
     (isfinite(n_ib) && n_ib > 0) || throw(ArgumentError("n_ib must be finite and > 0 (got $n_ib)"))
@@ -308,12 +319,13 @@ function IonosphereCoupler(;
     M0 = norm(m)
     e1, e2, e3 = _dipole_frame(m)
 
-    ratio = clamp(sqrt(FT(r_iono) / r_fac_f), zero(FT), one(FT))
-    theta_max = asin(ratio)
+    theta_max_f = min(FT(theta_max), FT(0.5 * pi))
+    fac_theta_max_f = FT(fac_theta_max)
 
     return IonosphereCoupler{FT, typeof(conductance)}(
         c, FT(r_ib), FT(r_iono), r_fac_f, r_core_f, m, M0, e1, e2, e3,
-        n_theta, n_phi, theta_max, use_dip_angle, FT(sin_I_floor),
+        n_theta, n_phi, theta_max_f, fac_theta_max_f, use_dip_angle, FT(sigma_0_ratio),
+        neutralize_fac, damp_radial_B1,
         conductance, FT(omega_rot), particle_bc, FT(n_ib), FT(T_ib), FT(u_max),
         couple_interval, update_per_stage, FT(rtol), maxiter, 0, false,
         zeros(FT, n_theta, n_phi), zeros(FT, n_theta, n_phi),
@@ -505,7 +517,7 @@ struct _FACSamplePoint{P, FT}
     wx::SVector{P, FT}
     wy::SVector{P, FT}
     wz::SVector{P, FT}
-    b_scale::FT         # B0(R_I, θ_I) / B0(r_FAC, θ_FAC)
+    b_scale::FT         # B0(R_I, θ_I) / B0(r_FAC, θ_FAC) * low-latitude taper
     sin_I::FT           # dipole dip factor sin(I) at ionosphere (N > 0, S < 0)
 end
 
@@ -585,11 +597,21 @@ function _build_fac_sample_point(
     θ_I = is_north ? alpha_I : FT(pi) - alpha_I
     sin_aI = sin(alpha_I)
     sin_aF = sqrt(coupler.r_fac / coupler.r_iono) * sin_aI
-    if sin_aF >= one(FT)
+    sin_fac_max = sin(coupler.fac_theta_max)
+    if sin_aF >= sin_fac_max
         z = zero(SVector{P, FT})
         return _FACSamplePoint{P, FT}(false, 1, 1, 1, z, z, z, zero(FT), zero(FT))
     end
     alpha_F = asin(sin_aF)
+    # Smooth C¹ taper over the last 5° poleward of fac_theta_max to avoid equatorial grazing artifacts
+    taper_width = min(FT(deg2rad(5.0)), FT(0.25) * coupler.fac_theta_max)
+    taper_start = coupler.fac_theta_max - taper_width
+    w_taper = if alpha_F <= taper_start || taper_width <= eps(FT)
+        one(FT)
+    else
+        s = (alpha_F - taper_start) / taper_width
+        FT(0.5) * (one(FT) + cos(FT(pi) * s))
+    end
     θ_F = is_north ? alpha_F : FT(pi) - alpha_F
     cos_tF = cos(θ_F)
     sin_tF = sin(θ_F)
@@ -624,7 +646,7 @@ function _build_fac_sample_point(
 
     b_I = _dipole_B0_mag(coupler.M0, coupler.r_iono, cos(θ_I))
     b_F = _dipole_B0_mag(coupler.M0, coupler.r_fac, cos_tF)
-    b_scale = b_I / b_F
+    b_scale = (b_I / b_F) * w_taper
     sin_I = _dipole_sin_I(cos(θ_I))
 
     return _FACSamplePoint{P, FT}(true, ix, iy, iz, wx, wy, wz, b_scale, sin_I)
@@ -895,10 +917,18 @@ function _fill_conductance_and_tensor!(
                 has_hall = true
             end
             if coupler.use_dip_angle
-                abs_sin_I = max(abs(_dipole_sin_I(cos_t)), coupler.sin_I_floor)
-                op.s_aa[i, j] = sp / (abs_sin_I * abs_sin_I)
-                op.s_ap[i, j] = sh / abs_sin_I
-                op.s_pp[i, j] = sp
+                # Goodman (1995) / Ridley et al. (2004, Eq. 5-9) spherical-shell conductance tensor
+                # with finite field-aligned conductance Σ_0 = sigma_0_ratio * Σ_P.
+                # Smoothly recovers Σ_P/sin²I, Σ_H/|sin I|, Σ_P at high latitudes and
+                # Cowling conductivity Σ_P + Σ_H²/Σ_P at the magnetic equator (sin I → 0).
+                abs_sin_I = abs(_dipole_sin_I(cos_t))
+                sin2_I = abs_sin_I * abs_sin_I
+                cos2_I = max(zero(FT), one(FT) - sin2_I)
+                s0 = coupler.sigma_0_ratio * sp
+                denom = s0 * sin2_I + sp * cos2_I
+                op.s_aa[i, j] = (s0 * sp) / denom
+                op.s_ap[i, j] = (s0 * sh * abs_sin_I) / denom
+                op.s_pp[i, j] = sp + (sh * sh * cos2_I) / denom
             else
                 op.s_aa[i, j] = sp
                 op.s_ap[i, j] = sh
@@ -924,10 +954,29 @@ function _solve_hemisphere_potential!(
     dph = op.dphi
     sin_c = op.sin_c
 
+    # Enforce hemispheric net-current neutrality ∫ J_r dA = 0 over active FAC cells
+    # (matching BATS-R-US / RIM current closure so net monopole error does not leak to the equator)
+    jr_shift = zero(FT)
+    if coupler.neutralize_fac
+        net_I = zero(FT)
+        area_act = zero(FT)
+        @inbounds for j in 1:np, i in 1:nt
+            if Jr[i, j] != zero(FT)
+                a_ij = sin_c[i] * dth * dph
+                net_I += a_ij * Jr[i, j]
+                area_act += a_ij
+            end
+        end
+        if area_act > floatmin(FT)
+            jr_shift = net_I / area_act
+        end
+    end
+
     rhs_norm = zero(FT)
     @inbounds for j in 1:np, i in 1:nt
         k = _lin_idx(i, j, nt)
-        v = r_i2 * sin_c[i] * dth * dph * Jr[i, j]
+        jr_val = Jr[i, j] != zero(FT) ? (Jr[i, j] - jr_shift) : zero(FT)
+        v = r_i2 * sin_c[i] * dth * dph * jr_val
         rhs_vec[k] = v
         rhs_norm += v * v
         sol_vec[k] = Phi[i, j]
@@ -1176,6 +1225,8 @@ function apply_ionosphere_fields_3d!(
     cache = _get_or_build_cache!(coupler, grid, basis, fields)
 
     Ex, Ey, Ez, psi = fields.Ex, fields.Ey, fields.Ez, fields.psi
+    Bx, By, Bz = fields.Bx, fields.By, fields.Bz
+    damp_br = coupler.damp_radial_B1
     nodes = cache.ib_nodes
     E_ib = cache.E_ib
     @inbounds for idx in eachindex(nodes)
@@ -1188,6 +1239,19 @@ function apply_ionosphere_fields_3d!(
         Ey[ax, ay, az, ix, iy, iz] = w * Ey[ax, ay, az, ix, iy, iz] + chi * FTF(e[2])
         Ez[ax, ay, az, ix, iy, iz] = w * Ez[ax, ay, az, ix, iy, iz] + chi * FTF(e[3])
         psi[ax, ay, az, ix, iy, iz] *= w
+        if damp_br
+            # BATS-R-US inner boundary: damp radial B1_r -> 0 (fixed radial dipole flux)
+            # while leaving tangential B1_t floating so FACs close cleanly.
+            rh = nd.r_hat
+            rx, ry, rz = FTF(rh[1]), FTF(rh[2]), FTF(rh[3])
+            br = Bx[ax, ay, az, ix, iy, iz] * rx +
+                By[ax, ay, az, ix, iy, iz] * ry +
+                Bz[ax, ay, az, ix, iy, iz] * rz
+            c_br = chi * br
+            Bx[ax, ay, az, ix, iy, iz] -= c_br * rx
+            By[ax, ay, az, ix, iy, iz] -= c_br * ry
+            Bz[ax, ay, az, ix, iy, iz] -= c_br * rz
+        end
     end
     return nothing
 end

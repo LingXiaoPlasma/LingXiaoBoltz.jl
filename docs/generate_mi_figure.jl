@@ -20,43 +20,59 @@ function plot_ionosphere_coupling(res, outpath::AbstractString)
     dth = coupler.theta_max / nt
     dph = 2 * pi / np
 
-    # Build periodic polar dial grid (r_dial = sin(θ_I) / sin(θ_max) ∈ [0, 1])
-    # x_dial = cos(φ) * r_dial (Sun at -x / left, Midnight at +x / right)
-    # y_dial = sin(φ) * r_dial (Dusk at +y / top, Dawn at -y / bottom)
-    alphas = [(i - 0.5) * dth for i in 1:nt]
+    # Plot northern polar dial down to 50° magnetic latitude (colatitude θ_I ∈ [0°, 40°]),
+    # matching standard BATS-R-US / RIM polar dial convention, and close the pole (α = 0)
+    # so there is no white hole at the center.
+    th_dial_max = deg2rad(40.0)
+    alphas_all = [(i - 0.5) * dth for i in 1:nt]
+    i_max = something(findlast(a -> a <= th_dial_max, alphas_all), nt)
     phis = vcat([(j - 1) * dph for j in 1:np], [2 * pi])
-    r_max = sin(coupler.theta_max)
+    nr = i_max + 1
 
-    X = zeros(Float64, nt, np + 1)
-    Y = zeros(Float64, nt, np + 1)
-    Jpar_plot = zeros(Float64, nt, np + 1)
-    Phi_plot = zeros(Float64, nt, np + 1)
+    X = zeros(Float64, nr, np + 1)
+    Y = zeros(Float64, nr, np + 1)
+    Jpar_plot = zeros(Float64, nr, np + 1)
+    Phi_plot = zeros(Float64, nr, np + 1)
+
+    j_pole = sum(@view coupler.Jpar_N[1, :]) / np
+    p_pole = sum(@view coupler.Phi_N[1, :]) / np
 
     for j in 1:(np + 1)
         j_src = j <= np ? j : 1
         ph = phis[j]
         cp, sp = cos(ph), sin(ph)
-        for i in 1:nt
-            rr = sin(alphas[i]) / r_max
-            X[i, j] = rr * cp
-            Y[i, j] = rr * sp
-            Jpar_plot[i, j] = coupler.Jpar_N[i, j_src]
-            Phi_plot[i, j] = coupler.Phi_N[i, j_src]
+        X[1, j] = 0.0
+        Y[1, j] = 0.0
+        Jpar_plot[1, j] = j_pole
+        Phi_plot[1, j] = p_pole
+        for ii in 1:i_max
+            rr = alphas_all[ii] / th_dial_max
+            X[ii + 1, j] = rr * cp
+            Y[ii + 1, j] = rr * sp
+            Jpar_plot[ii + 1, j] = coupler.Jpar_N[ii, j_src]
+            Phi_plot[ii + 1, j] = coupler.Phi_N[ii, j_src]
         end
     end
 
     fig = Figure(; size = (1180, 920), fontsize = 17)
     set2 = Makie.to_colormap(:Set2_8)
 
-    # Helper for polar dial guides
+    # Helper for BATS-R-US / RIM-style polar dial guides (80°, 70°, 60°, 50° MLAT)
     function add_polar_guides!(ax)
         th_ring = range(0, 2 * pi; length = 200)
-        for frac in (0.33, 0.67, 1.0)
+        for mlat in (80, 70, 60, 50)
+            frac = (90 - mlat) / 40.0
             lines!(
                 ax, frac .* cos.(th_ring), frac .* sin.(th_ring);
-                color = (:gray45, frac == 1.0 ? 0.9 : 0.45),
-                linestyle = frac == 1.0 ? :solid : :dash, linewidth = frac == 1.0 ? 1.4 : 0.9
+                color = (:gray35, mlat == 50 ? 0.95 : 0.45),
+                linestyle = mlat == 50 ? :solid : :dash, linewidth = mlat == 50 ? 1.4 : 0.9
             )
+            if mlat in (80, 70, 60)
+                text!(
+                    ax, frac * cos(deg2rad(45.0)) + 0.02, frac * sin(deg2rad(45.0)) + 0.02;
+                    text = "$(mlat)°", fontsize = 11, color = :gray25
+                )
+            end
         end
         lines!(ax, [-1.0, 1.0], [0.0, 0.0]; color = (:gray45, 0.4), linestyle = :dot, linewidth = 0.9)
         lines!(ax, [0.0, 0.0], [-1.0, 1.0]; color = (:gray45, 0.4), linestyle = :dot, linewidth = 0.9)
@@ -71,7 +87,7 @@ function plot_ionosphere_coupling(res, outpath::AbstractString)
     end
 
     # (a) Northern Polar Dial: Mapped Field-Aligned Current J_∥,I
-    ax1 = Axis(fig[1, 1]; title = L"(a) Northern Ionosphere FAC $J_{\parallel,I}$ (Solar EUV)", aspect = DataAspect())
+    ax1 = Axis(fig[1, 1]; title = L"(a) Northern Ionosphere FAC $J_{\parallel,I}$ (Region 1 / 2)", aspect = DataAspect())
     jlim = max(maximum(abs, Jpar_plot), 1.0e-6)
     hm1 = surface!(
         ax1, X, Y, zeros(size(X)); color = Jpar_plot, colormap = Reverse(:RdBu),

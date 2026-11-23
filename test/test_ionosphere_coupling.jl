@@ -85,8 +85,10 @@ using LingXiaoDG
                 r_ib = r_ib, r_iono = r_iono, r_fac = r_ib,
                 dipole_moment = (0.0, 0.0, -5.0),
                 n_theta = n_theta, n_phi = n_phi,
+                theta_max = asin(sqrt(r_iono / r_ib)),
                 conductance = conductance,
                 use_dip_angle = use_dip_angle,
+                neutralize_fac = false,
                 rtol = 1.0e-12, maxiter = 2000
             )
             op = LingXiaoDG.IonosphereCoupling._build_shell_operator(coupler)
@@ -100,23 +102,33 @@ using LingXiaoDG
                 r_hat = SVector(sin(a) * cos(p), sin(a) * sin(p), cos(a))
                 sp, _ = LingXiaoDG.IonosphereCoupling._eval_conductance(conductance, a, p, r_hat, 0.0)
                 if use_dip_angle
-                    si = max(abs(LingXiaoDG.IonosphereCoupling._dipole_sin_I(cos(a))), coupler.sin_I_floor)
-                    return sp / (si * si)
+                    si = abs(LingXiaoDG.IonosphereCoupling._dipole_sin_I(cos(a)))
+                    s2 = si * si; c2 = max(0.0, 1.0 - s2)
+                    s0 = coupler.sigma_0_ratio * sp
+                    return (s0 * sp) / (s0 * s2 + sp * c2)
                 end
                 return sp
             end
             s_ap_fn(a, p) = begin
                 r_hat = SVector(sin(a) * cos(p), sin(a) * sin(p), cos(a))
-                _, sh = LingXiaoDG.IonosphereCoupling._eval_conductance(conductance, a, p, r_hat, 0.0)
+                sp, sh = LingXiaoDG.IonosphereCoupling._eval_conductance(conductance, a, p, r_hat, 0.0)
                 if use_dip_angle
-                    si = max(abs(LingXiaoDG.IonosphereCoupling._dipole_sin_I(cos(a))), coupler.sin_I_floor)
-                    return sh / si
+                    si = abs(LingXiaoDG.IonosphereCoupling._dipole_sin_I(cos(a)))
+                    s2 = si * si; c2 = max(0.0, 1.0 - s2)
+                    s0 = coupler.sigma_0_ratio * sp
+                    return (s0 * sh * si) / (s0 * s2 + sp * c2)
                 end
                 return sh
             end
             s_pp_fn(a, p) = begin
                 r_hat = SVector(sin(a) * cos(p), sin(a) * sin(p), cos(a))
-                sp, _ = LingXiaoDG.IonosphereCoupling._eval_conductance(conductance, a, p, r_hat, 0.0)
+                sp, sh = LingXiaoDG.IonosphereCoupling._eval_conductance(conductance, a, p, r_hat, 0.0)
+                if use_dip_angle
+                    si = abs(LingXiaoDG.IonosphereCoupling._dipole_sin_I(cos(a)))
+                    s2 = si * si; c2 = max(0.0, 1.0 - s2)
+                    s0 = coupler.sigma_0_ratio * sp
+                    return sp + (sh * sh * c2) / (s0 * s2 + sp * c2)
+                end
                 return sp
             end
 
@@ -386,6 +398,45 @@ using LingXiaoDG
         update_ionosphere!(c_gap1, fields, basis, grid; B0x = B0x, B0y = B0y, B0z = B0z, work = sim.work)
         update_ionosphere!(c_gap2, fields, basis, grid; B0x = B0x, B0y = B0y, B0z = B0z, work = sim.work)
         @test maximum(abs, c_gap2.Jpar_N) > 4.0 * maximum(abs, c_gap1.Jpar_N)
+
+        # 5. BATS-R-US/RIM features: low-latitude FAC cutoff, net-current neutralization, radial B1 damping
+        # Low-latitude cells equatorward of asin(sqrt(r_iono/r_fac)*sin(fac_theta_max)) must have Jpar == 0
+        @test all(iszero, @view c_nohall.Jpar_N[end, :])
+
+        # Net-current neutralization: adding a constant monopole to active Jr leaves Phi unchanged
+        c_neut = IonosphereCoupler(;
+            r_ib = 1.4, r_iono = 0.9, r_fac = 1.6,
+            dipole_moment = (0.0, 0.0, -5.0), n_theta = 16, n_phi = 32,
+            conductance = UniformConductance(5.0, 0.0), neutralize_fac = true
+        )
+        update_ionosphere!(c_neut, fields, basis, grid; B0x = B0x, B0y = B0y, B0z = B0z, work = sim.work)
+        phi_orig = copy(c_neut.Phi_N)
+        for idx in eachindex(c_neut.Jr_N)
+            c_neut.Jr_N[idx] != 0.0 && (c_neut.Jr_N[idx] += 0.5)
+        end
+        LingXiaoDG.IonosphereCoupling._solve_hemisphere_potential!(
+            c_neut.Phi_N, c_neut.Phi_tot_N, c_neut.Jr_N,
+            c_neut.cache.op_N, c_neut.cache.precond_N, c_neut.cache.rhs_vec, c_neut.cache.sol_vec,
+            c_neut.cache.cg_ws, c_neut.cache.gmres_ws, c_neut, false
+        )
+        @test maximum(abs, c_neut.Phi_N .- phi_orig) < 1.0e-7
+
+        # Radial B1 damping: inside core (chi == 1), B1_r is zeroed while tangential B1_t is preserved
+        fields_b = deepcopy(fields)
+        fill!(fields_b.Bx, 1.0); fill!(fields_b.By, 0.0); fill!(fields_b.Bz, 0.0)
+        apply_ionosphere_fields_3d!(fields_b, c_neut, grid, basis; work = sim.work)
+        for nd in c_neut.cache.ib_nodes
+            if nd.chi >= 0.999
+                bvec = SVector(
+                    fields_b.Bx[nd.ax, nd.ay, nd.az, nd.ix, nd.iy, nd.iz],
+                    fields_b.By[nd.ax, nd.ay, nd.az, nd.ix, nd.iy, nd.iz],
+                    fields_b.Bz[nd.ax, nd.ay, nd.az, nd.ix, nd.iy, nd.iz]
+                )
+                @test abs(dot(bvec, nd.r_hat)) < 1.0e-12
+                b_tang_expected = SVector(1.0, 0.0, 0.0) - dot(SVector(1.0, 0.0, 0.0), nd.r_hat) * nd.r_hat
+                @test isapprox(bvec, b_tang_expected; atol = 1.0e-12)
+            end
+        end
     end
 
     @testset "Coupled Ionospheric Particle BC (P ∈ {2,3,4,5}, Dense & Sparse)" begin
