@@ -113,7 +113,11 @@ using LingXiaoDG
     end
 
     @testset "Directional Outer Domain Boundaries (2D)" begin
-        res2d = create_dense_grid_2d3v(backend; Nx = 6, Ny = 6, Nv = (4, 4, 4), x_bounds = (-3.0, 3.0), y_bounds = (-3.0, 3.0))
+        res2d = create_dense_grid_2d3v(
+            backend; Nx = 6, Ny = 6, Nv = (4, 4, 4),
+            x_bounds = (-3.0, 3.0), y_bounds = (-3.0, 3.0),
+            periodic_x = false, periodic_y = true
+        )
         pool = res2d.pool
         fields = res2d.fields
         grid = res2d.grid
@@ -154,7 +158,9 @@ using LingXiaoDG
             end
         end
         @test b_inflow > 0
-        @test any(pool.f_bc_x_left[:, :, :, :, b_inflow] .> 0.0)
+        slot_inflow = -Int(pool.neighbors[2, b_inflow])
+        @test slot_inflow > 0
+        @test any(pool.f_bc_x_left[:, :, :, :, slot_inflow] .> 0.0)
     end
 
     @testset "Insulating Obstacle BC (∇²E = 0)" begin

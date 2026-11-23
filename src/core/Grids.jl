@@ -268,7 +268,29 @@ struct PhaseSpacePool{
     rhs::AF
     block_coords::AI
     neighbors::AI
-    f_bc::BCTuple
+    f_bc::Base.RefValue{BCTuple}
+    function PhaseSpacePool{ND, AF, AI, AFace, BCTuple}(
+            f::AF, f0::AF, rhs::AF, block_coords::AI, neighbors::AI, f_bc::Base.RefValue{BCTuple}
+        ) where {
+            ND,
+            AF <: AbstractArray{<:AbstractFloat},
+            AI <: AbstractMatrix{Int32},
+            AFace <: AbstractArray{<:AbstractFloat},
+            BCTuple <: Tuple,
+        }
+        return new{ND, AF, AI, AFace, BCTuple}(f, f0, rhs, block_coords, neighbors, f_bc)
+    end
+    function PhaseSpacePool{ND, AF, AI, AFace, BCTuple}(
+            f::AF, f0::AF, rhs::AF, block_coords::AI, neighbors::AI, f_bc::BCTuple
+        ) where {
+            ND,
+            AF <: AbstractArray{<:AbstractFloat},
+            AI <: AbstractMatrix{Int32},
+            AFace <: AbstractArray{<:AbstractFloat},
+            BCTuple <: Tuple,
+        }
+        return new{ND, AF, AI, AFace, BCTuple}(f, f0, rhs, block_coords, neighbors, Ref(f_bc))
+    end
 end
 
 const PhaseSpacePool1D3V{A5 <: AbstractArray{<:AbstractFloat, 5}, AI <: AbstractMatrix{Int32}, A4 <: AbstractArray{<:AbstractFloat, 4}} =
@@ -329,25 +351,27 @@ PhaseSpacePool3D3V(
 )
 
 @inline function Base.getproperty(p::PhaseSpacePool{ND}, s::Symbol) where {ND}
-    if ND == 1
+    if s === :f_bc
+        return getfield(p, :f_bc)[]
+    elseif ND == 1
         if s === :f_bc_left
-            return getfield(p, :f_bc)[1]
+            return getfield(p, :f_bc)[][1]
         elseif s === :f_bc_right
-            return getfield(p, :f_bc)[2]
+            return getfield(p, :f_bc)[][2]
         end
     else
         if s === :f_bc_x_left
-            return getfield(p, :f_bc)[1]
+            return getfield(p, :f_bc)[][1]
         elseif s === :f_bc_x_right
-            return getfield(p, :f_bc)[2]
+            return getfield(p, :f_bc)[][2]
         elseif s === :f_bc_y_left
-            return getfield(p, :f_bc)[3]
+            return getfield(p, :f_bc)[][3]
         elseif s === :f_bc_y_right
-            return getfield(p, :f_bc)[4]
+            return getfield(p, :f_bc)[][4]
         elseif ND == 3 && s === :f_bc_z_left
-            return getfield(p, :f_bc)[5]
+            return getfield(p, :f_bc)[][5]
         elseif ND == 3 && s === :f_bc_z_right
-            return getfield(p, :f_bc)[6]
+            return getfield(p, :f_bc)[][6]
         end
     end
     return getfield(p, s)
@@ -371,10 +395,44 @@ function Adapt.adapt_structure(to, p::PhaseSpacePool{ND}) where {ND}
     rhs = Adapt.adapt(to, getfield(p, :rhs))
     bc = Adapt.adapt(to, getfield(p, :block_coords))
     nb = Adapt.adapt(to, getfield(p, :neighbors))
-    f_bc = map(a -> Adapt.adapt(to, a), getfield(p, :f_bc))
+    f_bc = map(a -> Adapt.adapt(to, a), getfield(p, :f_bc)[])
     return PhaseSpacePool{ND, typeof(f), typeof(bc), eltype(f_bc), typeof(f_bc)}(
         f, f0, rhs, bc, nb, f_bc
     )
+end
+
+"""
+    ensure_bc_capacity!(pool::PhaseSpacePool{ND}, req::NTuple{M, Int})
+
+Grow any boundary-trace buffer `pool.f_bc[i]` whose trailing face-slot dimension is smaller
+than `req[i]` on `pool.f`'s backend. No-op with zero allocations when all buffers already
+meet the requested capacities.
+"""
+function ensure_bc_capacity!(pool::PhaseSpacePool{ND}, req::NTuple{M, Int}) where {ND, M}
+    f_bc_ref = getfield(pool, :f_bc)
+    f_bc = f_bc_ref[]
+    needs_resize = false
+    for i in 1:M
+        a = f_bc[i]
+        if size(a, ndims(a)) < req[i]
+            needs_resize = true
+            break
+        end
+    end
+    needs_resize || return nothing
+    backend = get_backend(pool.f)
+    FT = eltype(pool.f)
+    new_f_bc = ntuple(Val(M)) do i
+        a = f_bc[i]
+        nd = ndims(a)
+        if size(a, nd) < req[i]
+            KernelAbstractions.zeros(backend, FT, size(a)[1:(nd - 1)]..., req[i])
+        else
+            a
+        end
+    end
+    f_bc_ref[] = new_f_bc
+    return nothing
 end
 
 # ==============================================================================
@@ -491,15 +549,21 @@ function _build_dense_topology(
             cp = c[d] == nd ? (per ? 1 : 0) : c[d] + 1
             cm = c[d] == 1 ? (per ? nd : 0) : c[d] - 1
 
-            # Spatial non-periodic boundaries in 3D use negative boundary ghost slots (-slot)
-            if ND == 3 && d <= 3 && (cp == 0 || cm == 0)
+            # Spatial non-periodic boundaries in 1D/2D/3D use negative compact ghost slots (-slot)
+            if d <= ND && (cp == 0 || cm == 0)
                 v_lin = (ivx - 1) + nvx * ((ivy - 1) + nvy * (ivz - 1))
-                slot = if d == 1
-                    Int32(iy + Ny * ((iz - 1) + Nz * v_lin))
-                elseif d == 2
-                    Int32(ix + Nx * ((iz - 1) + Nz * v_lin))
+                slot = if ND == 1
+                    Int32(v_lin + 1)
+                elseif ND == 2
+                    d == 1 ? Int32(iy + Ny * v_lin) : Int32(ix + Nx * v_lin)
                 else
-                    Int32(ix + Nx * ((iy - 1) + Ny * v_lin))
+                    if d == 1
+                        Int32(iy + Ny * ((iz - 1) + Nz * v_lin))
+                    elseif d == 2
+                        Int32(ix + Nx * ((iz - 1) + Nz * v_lin))
+                    else
+                        Int32(ix + Nx * ((iy - 1) + Ny * v_lin))
+                    end
                 end
                 neighbors_h[2 * d - 1, b] = cp == 0 ? -slot : Int32(b + (cp - c[d]) * strides[d])
                 neighbors_h[2 * d, b] = cm == 0 ? -slot : Int32(b + (cm - c[d]) * strides[d])
@@ -560,23 +624,26 @@ function _create_dense_grid(
     rhs = low_storage ? KernelAbstractions.zeros(backend, FT, ntuple(_ -> 0, Val(ND + 4))...) :
         KernelAbstractions.zeros(backend, FT, node_dims..., total_blocks)
 
+    nv_tot = nv[1] * nv[2] * nv[3]
     f_bc = if ND == 1
+        nx_c = periodic_x[1] ? 1 : max(1, nv_tot)
         (
-            KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, total_blocks),
-            KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, total_blocks),
+            KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, nx_c),
+            KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, nx_c),
         )
     elseif ND == 2
+        nx_c = periodic_x[1] ? 1 : max(1, spatial_N[2] * nv_tot)
+        ny_c = periodic_x[2] ? 1 : max(1, spatial_N[1] * nv_tot)
         (
-            KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, P, total_blocks),
-            KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, P, total_blocks),
-            KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, P, total_blocks),
-            KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, P, total_blocks),
+            KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, P, nx_c),
+            KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, P, nx_c),
+            KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, P, ny_c),
+            KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, P, ny_c),
         )
     else
-        nv_tot = nv[1] * nv[2] * nv[3]
-        nx_c = spatial_N[2] * spatial_N[3] * nv_tot
-        ny_c = spatial_N[1] * spatial_N[3] * nv_tot
-        nz_c = spatial_N[1] * spatial_N[2] * nv_tot
+        nx_c = periodic_x[1] ? 1 : max(1, spatial_N[2] * spatial_N[3] * nv_tot)
+        ny_c = periodic_x[2] ? 1 : max(1, spatial_N[1] * spatial_N[3] * nv_tot)
+        nz_c = periodic_x[3] ? 1 : max(1, spatial_N[1] * spatial_N[2] * nv_tot)
         (
             KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, P, P, nx_c),
             KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, P, P, nx_c),

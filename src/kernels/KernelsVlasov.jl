@@ -135,15 +135,15 @@ macro _vlasov_1d_kernels(P)
                         Lvz = Lvz - flux_L * winv[1]
                     end
 
-                    # Direction x (index α)
+                    # Direction x (index α); `nb < 0` indexes compact `f_bc_{left,right}` slot `-nb`, `nb == 0` is vacuum
                     if α == $P
                         nb = neighbors[1, b]
-                        fp = nb == 0 ? f_bc_right[β, γ, δ, b] : f[β, γ, δ, 1, nb]
+                        fp = nb > 0 ? f[β, γ, δ, 1, nb] : (nb < 0 ? f_bc_right[β, γ, δ, -nb] : zero(FT))
                         flux_R = upwind_flux(vx, sh[β, γ, δ, $P], fp)
                         Lx = Lx + flux_R * winv[$P]
                     elseif α == 1
                         nb = neighbors[2, b]
-                        fm = nb == 0 ? f_bc_left[β, γ, δ, b] : f[β, γ, δ, $P, nb]
+                        fm = nb > 0 ? f[β, γ, δ, $P, nb] : (nb < 0 ? f_bc_left[β, γ, δ, -nb] : zero(FT))
                         flux_L = upwind_flux(vx, fm, sh[β, γ, δ, 1])
                         Lx = Lx - flux_L * winv[1]
                     end
@@ -260,12 +260,12 @@ macro _vlasov_1d_kernels(P)
 
                     if α == $P
                         nb = neighbors[1, b]
-                        fp = nb == 0 ? f_bc_right[β, γ, δ, b] : f_src[β, γ, δ, 1, nb]
+                        fp = nb > 0 ? f_src[β, γ, δ, 1, nb] : (nb < 0 ? f_bc_right[β, γ, δ, -nb] : zero(FT))
                         flux_R = upwind_flux(vx, sh[β, γ, δ, $P], fp)
                         Lx = Lx + flux_R * winv[$P]
                     elseif α == 1
                         nb = neighbors[2, b]
-                        fm = nb == 0 ? f_bc_left[β, γ, δ, b] : f_src[β, γ, δ, $P, nb]
+                        fm = nb > 0 ? f_src[β, γ, δ, $P, nb] : (nb < 0 ? f_bc_left[β, γ, δ, -nb] : zero(FT))
                         flux_L = upwind_flux(vx, fm, sh[β, γ, δ, 1])
                         Lx = Lx - flux_L * winv[1]
                     end

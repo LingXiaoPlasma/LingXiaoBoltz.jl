@@ -104,9 +104,11 @@ include(joinpath(@__DIR__, "..", "examples", "gem_reconnection.jl"))
                 vy = grid.vmin[2] + grid.dv[2] * (coords[4, b] - 1 + 0.5 * (ξ[γ] + 1.0))
                 vz = grid.vmin[3] + grid.dv[3] * (coords[5, b] - 1 + 0.5 * (ξ[δ] + 1.0))
                 if iy == 1 && vy > 0.0
-                    @test isapprox(pool.f_bc_y_left[β, γ, δ, ax, b], f_test(vx, -vy, vz); atol = 1.0e-10)
+                    slot_yl = -Int(pool.neighbors[4, b])
+                    @test isapprox(pool.f_bc_y_left[β, γ, δ, ax, slot_yl], f_test(vx, -vy, vz); atol = 1.0e-10)
                 elseif iy == Ny && vy < 0.0
-                    @test isapprox(pool.f_bc_y_right[β, γ, δ, ax, b], f_test(vx, -vy, vz); atol = 1.0e-10)
+                    slot_yr = -Int(pool.neighbors[3, b])
+                    @test isapprox(pool.f_bc_y_right[β, γ, δ, ax, slot_yr], f_test(vx, -vy, vz); atol = 1.0e-10)
                 end
             end
         end

@@ -107,6 +107,76 @@ using LinearAlgebra
         @test norm(@view sim3.pool.f0[:, :, :, :, :, :, 1:sim3.mgr.n_active]) > 0
     end
 
+    @testset "Compact f_bc_* Buffers Across 1D3V/2D3V/3D3V (Periodic & Non-Periodic)" begin
+        _pool_bytes(p) = sizeof(p.f) + sizeof(p.f0) + sizeof(p.rhs) +
+            sizeof(p.block_coords) + sizeof(p.neighbors) + sum(sizeof, p.f_bc)
+
+        # 1D3V periodic vs non-periodic
+        sim1_per = Simulation(
+            CPU(); dim = 1, Nx = 8, Nv = (3, 3, 3), P = 3,
+            x_bounds = (0.0, 1.0), v_bounds = ((-3.0, 3.0), (-3.0, 3.0), (-3.0, 3.0)),
+            periodic_x = true, stepper = :ssprk3
+        )
+        @test size(sim1_per.pool.f_bc_left) == (3, 3, 3, 1)
+        @test size(sim1_per.pool.f_bc_right) == (3, 3, 3, 1)
+        @test _pool_bytes(sim1_per.pool) / sizeof(sim1_per.pool.f) < 3.1
+
+        sim1_open = Simulation(
+            CPU(); dim = 1, Nx = 8, Nv = (3, 3, 3), P = 3,
+            x_bounds = (0.0, 1.0), v_bounds = ((-3.0, 3.0), (-3.0, 3.0), (-3.0, 3.0)),
+            periodic_x = false, stepper = :lowstorage_rk2
+        )
+        @test size(sim1_open.pool.f_bc_left) == (3, 3, 3, 27)
+        @test size(sim1_open.pool.f_bc_right) == (3, 3, 3, 27)
+        @test _pool_bytes(sim1_open.pool) / sizeof(sim1_open.pool.f) < 2.2
+
+        # 2D3V periodic vs mixed periodic/open
+        sim2_per = Simulation(
+            CPU(); dim = 2, Nx = 8, Ny = 6, Nv = (2, 2, 2), P = 3,
+            x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0),
+            v_bounds = ((-3.0, 3.0), (-3.0, 3.0), (-3.0, 3.0)),
+            periodic_x = true, periodic_y = true, stepper = :ssprk3
+        )
+        @test size(sim2_per.pool.f_bc_x_left) == (3, 3, 3, 3, 1)
+        @test size(sim2_per.pool.f_bc_y_right) == (3, 3, 3, 3, 1)
+        @test _pool_bytes(sim2_per.pool) / sizeof(sim2_per.pool.f) < 3.1
+
+        sim2_mix = Simulation(
+            CPU(); dim = 2, Nx = 8, Ny = 6, Nv = (2, 2, 2), P = 3,
+            x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0),
+            v_bounds = ((-3.0, 3.0), (-3.0, 3.0), (-3.0, 3.0)),
+            periodic_x = false, periodic_y = true, stepper = :lowstorage_rk2
+        )
+        @test size(sim2_mix.pool.f_bc_x_left) == (3, 3, 3, 3, 6 * 8)
+        @test size(sim2_mix.pool.f_bc_x_right) == (3, 3, 3, 3, 6 * 8)
+        @test size(sim2_mix.pool.f_bc_y_left) == (3, 3, 3, 3, 1)
+        @test size(sim2_mix.pool.f_bc_y_right) == (3, 3, 3, 3, 1)
+        @test _pool_bytes(sim2_mix.pool) / sizeof(sim2_mix.pool.f) < 2.15
+
+        # 3D3V periodic shrinks all six ghost arrays to trailing dim 1
+        sim3_per = Simulation(
+            CPU(); dim = 3, Nx = 4, Ny = 4, Nz = 4, Nv = (2, 2, 2), P = 3,
+            x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), z_bounds = (0.0, 1.0),
+            v_bounds = ((-3.0, 3.0), (-3.0, 3.0), (-3.0, 3.0)),
+            periodic_x = true, periodic_y = true, periodic_z = true, stepper = :ssprk3
+        )
+        for a in sim3_per.pool.f_bc
+            @test size(a) == (3, 3, 3, 3, 3, 1)
+        end
+        @test _pool_bytes(sim3_per.pool) / sizeof(sim3_per.pool.f) < 3.05
+
+        # Fault-sensitive check: non-zero ghost trace on non-periodic 1D & 2D faces drives flux
+        sim2_mix.pool.f .= 0.0
+        sim2_mix.pool.f0 .= 0.0
+        sim2_mix.pool.f_bc_x_left .= 1.0
+        dest2 = similar(sim2_mix.pool.f)
+        vlasov_dg_stage_update_2d!(
+            dest2, sim2_mix.pool.f, sim2_mix.pool.f0, 0.0, 1.0, 1.0e-3,
+            sim2_mix.pool, sim2_mix.fields, sim2_mix.basis, sim2_mix.grid, sim2_mix.mgr.n_active
+        )
+        @test maximum(abs, dest2) > 0.0
+    end
+
     @testset "Decoupled (Px, Pv) Nodal GLL + 3D3V Block Sparsity & CPU/KA Parity" begin
         Nx, Ny, Nz = 2, 2, 2
         Nv = (6, 6, 6)

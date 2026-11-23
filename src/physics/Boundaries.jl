@@ -3,7 +3,7 @@ module Boundaries
 using StaticArrays
 using ..BasisGLL
 using ..Grids
-using ..Grids: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V
+using ..Grids: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V, ensure_bc_capacity!
 using ..Grids: PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V
 using KernelAbstractions
 using ..KernelsVlasovCPU: _use_native_cpu
@@ -120,6 +120,25 @@ Apply boundary conditions to fields and boundary elements.
 Fills `pool.f_bc_left` and `pool.f_bc_right` for boundary faces, and enforces
 boundary values on `fields.By` and `fields.Bz`.
 """
+@inline function _ghost_slot_1d(
+        neighbors, dir::Int, b::Int, ivx::Int, ivy::Int, ivz::Int, nvx::Int, nvy::Int
+    )
+    nb = @inbounds neighbors[dir, b]
+    nb < 0 && return Int(-nb)
+    return 1 + (ivx - 1) + nvx * ((ivy - 1) + nvy * (ivz - 1))
+end
+
+@inline function _ghost_slot_2d(
+        neighbors, dir::Int, b::Int, ax::Int,
+        ix::Int, iy::Int, ivx::Int, ivy::Int, ivz::Int,
+        Nx::Int, Ny::Int, nvx::Int, nvy::Int
+    )
+    nb = @inbounds neighbors[dir, b]
+    nb < 0 && return Int(-nb)
+    v_lin = (ivx - 1) + nvx * ((ivy - 1) + nvy * (ivz - 1))
+    return ax == 1 ? (iy + Ny * v_lin) : (ix + Nx * v_lin)
+end
+
 function apply_boundary_conditions!(
         fields::HybridFields1D{FTF},
         pool::PhaseSpacePool1D3V,
@@ -133,16 +152,28 @@ function apply_boundary_conditions!(
     Nx = size(fields.By, 2)
     total_blocks = size(pool.block_coords, 2)
     coords = pool.block_coords
+    neighbors = pool.neighbors
     ξ = basis.ξ
 
     # 1. Update electromagnetic field boundaries
     apply_boundary_conditions_fields!(fields, bc)
+    (bc.left == :periodic && bc.right == :periodic) && return nothing
 
     # 2. Update phase-space boundary buffers
     # Determine nvx, nvy, nvz from block_coords
     nvx = Int(maximum(@view coords[2, :]))
     nvy = Int(maximum(@view coords[3, :]))
     nvz = Int(maximum(@view coords[4, :]))
+    nv_tot = nvx * nvy * nvz
+    if (bc.left != :periodic && size(pool.f_bc_left, 4) == 1 && nv_tot > 1) ||
+            (bc.right != :periodic && size(pool.f_bc_right, 4) == 1 && nv_tot > 1)
+        ensure_bc_capacity!(
+            pool,
+            (bc.left != :periodic ? nv_tot : 1, bc.right != :periodic ? nv_tot : 1)
+        )
+    end
+    f_bc_left = pool.f_bc_left
+    f_bc_right = pool.f_bc_right
 
     # Precalculate inflow constants
     vth2 = FT(2) * bc.vth_sw^2
@@ -157,6 +188,7 @@ function apply_boundary_conditions!(
 
         # Left boundary face (ix == 1)
         if ix == 1 && bc.left != :periodic
+            slot = _ghost_slot_1d(neighbors, 2, b, ivx, ivy, ivz, nvx, nvy)
             if bc.left == :inflow
                 for δ in 1:P, γ in 1:P, β in 1:P
                     vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
@@ -165,14 +197,14 @@ function apply_boundary_conditions!(
 
                     if vx > zero(FT)
                         dist2 = (vx - u_sw[1])^2 + (vy - u_sw[2])^2 + (vz - u_sw[3])^2
-                        pool.f_bc_left[β, γ, δ, b] = norm_const * exp(-dist2 / vth2)
+                        f_bc_left[β, γ, δ, slot] = norm_const * exp(-dist2 / vth2)
                     else
-                        pool.f_bc_left[β, γ, δ, b] = zero(FT)
+                        f_bc_left[β, γ, δ, slot] = zero(FT)
                     end
                 end
             elseif bc.left == :outflow
                 for δ in 1:P, γ in 1:P, β in 1:P
-                    pool.f_bc_left[β, γ, δ, b] = pool.f[β, γ, δ, 1, b]
+                    f_bc_left[β, γ, δ, slot] = pool.f[β, γ, δ, 1, b]
                 end
             elseif bc.left == :reflecting
                 for δ in 1:P, γ in 1:P, β in 1:P
@@ -190,12 +222,12 @@ function apply_boundary_conditions!(
                             for k in 1:P
                                 f_val += wts[k] * pool.f[k, γ, δ, 1, b_target]
                             end
-                            pool.f_bc_left[β, γ, δ, b] = max(zero(FT), f_val)
+                            f_bc_left[β, γ, δ, slot] = max(zero(FT), f_val)
                         else
-                            pool.f_bc_left[β, γ, δ, b] = zero(FT)
+                            f_bc_left[β, γ, δ, slot] = zero(FT)
                         end
                     else
-                        pool.f_bc_left[β, γ, δ, b] = pool.f[β, γ, δ, 1, b]
+                        f_bc_left[β, γ, δ, slot] = pool.f[β, γ, δ, 1, b]
                     end
                 end
             end
@@ -203,6 +235,7 @@ function apply_boundary_conditions!(
 
         # Right boundary face (ix == Nx)
         if ix == Nx && bc.right != :periodic
+            slot = _ghost_slot_1d(neighbors, 1, b, ivx, ivy, ivz, nvx, nvy)
             if bc.right == :inflow
                 for δ in 1:P, γ in 1:P, β in 1:P
                     vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
@@ -211,14 +244,14 @@ function apply_boundary_conditions!(
 
                     if vx < zero(FT)
                         dist2 = (vx - u_sw[1])^2 + (vy - u_sw[2])^2 + (vz - u_sw[3])^2
-                        pool.f_bc_right[β, γ, δ, b] = norm_const * exp(-dist2 / vth2)
+                        f_bc_right[β, γ, δ, slot] = norm_const * exp(-dist2 / vth2)
                     else
-                        pool.f_bc_right[β, γ, δ, b] = zero(FT)
+                        f_bc_right[β, γ, δ, slot] = zero(FT)
                     end
                 end
             elseif bc.right == :outflow
                 for δ in 1:P, γ in 1:P, β in 1:P
-                    pool.f_bc_right[β, γ, δ, b] = pool.f[β, γ, δ, P, b]
+                    f_bc_right[β, γ, δ, slot] = pool.f[β, γ, δ, P, b]
                 end
             elseif bc.right == :reflecting
                 for δ in 1:P, γ in 1:P, β in 1:P
@@ -238,12 +271,12 @@ function apply_boundary_conditions!(
                             for k in 1:P
                                 f_val += wts[k] * pool.f[k, γ, δ, P, b_target]
                             end
-                            pool.f_bc_right[β, γ, δ, b] = max(zero(FT), f_val)
+                            f_bc_right[β, γ, δ, slot] = max(zero(FT), f_val)
                         else
-                            pool.f_bc_right[β, γ, δ, b] = zero(FT)
+                            f_bc_right[β, γ, δ, slot] = zero(FT)
                         end
                     else
-                        pool.f_bc_right[β, γ, δ, b] = pool.f[β, γ, δ, P, b]
+                        f_bc_right[β, γ, δ, slot] = pool.f[β, γ, δ, P, b]
                     end
                 end
             end
@@ -530,6 +563,36 @@ function _apply_domain_boundaries_2d_host!(
 
     # 1. Update Electromagnetic Field Boundaries
     apply_domain_boundaries_2d_fields!(fields, bcs)
+    if bcs.x_min isa PeriodicBoundary && bcs.x_max isa PeriodicBoundary &&
+            bcs.y_min isa PeriodicBoundary && bcs.y_max isa PeriodicBoundary
+        return nothing
+    end
+
+    Nvx = Int(maximum(@view coords[3, 1:n_active]))
+    Nvy = Int(maximum(@view coords[4, 1:n_active]))
+    Nvz = Int(maximum(@view coords[5, 1:n_active]))
+    nv_tot = Nvx * Nvy * Nvz
+    nx_face = Ny * nv_tot
+    ny_face = Nx * nv_tot
+    if (!(bcs.x_min isa PeriodicBoundary) && size(pool.f_bc_x_left, 5) == 1 && nx_face > 1) ||
+            (!(bcs.x_max isa PeriodicBoundary) && size(pool.f_bc_x_right, 5) == 1 && nx_face > 1) ||
+            (!(bcs.y_min isa PeriodicBoundary) && size(pool.f_bc_y_left, 5) == 1 && ny_face > 1) ||
+            (!(bcs.y_max isa PeriodicBoundary) && size(pool.f_bc_y_right, 5) == 1 && ny_face > 1)
+        ensure_bc_capacity!(
+            pool,
+            (
+                !(bcs.x_min isa PeriodicBoundary) ? nx_face : 1,
+                !(bcs.x_max isa PeriodicBoundary) ? nx_face : 1,
+                !(bcs.y_min isa PeriodicBoundary) ? ny_face : 1,
+                !(bcs.y_max isa PeriodicBoundary) ? ny_face : 1,
+            )
+        )
+    end
+    neighbors = pool.neighbors
+    f_bc_x_left = pool.f_bc_x_left
+    f_bc_x_right = pool.f_bc_x_right
+    f_bc_y_left = pool.f_bc_y_left
+    f_bc_y_right = pool.f_bc_y_right
 
     # 2. Update Kinetic Distribution Function Buffers
     norm_const_xmin = if bcs.x_min isa InflowBoundary
@@ -537,9 +600,6 @@ function _apply_domain_boundaries_2d_host!(
         u0 = SVector{3, FT}(bcs.x_min.u0)
         T0 = FT(bcs.x_min.T0)
         vth2 = FT(2) * T0
-        Nvx = maximum(@view coords[3, 1:n_active])
-        Nvy = maximum(@view coords[4, 1:n_active])
-        Nvz = maximum(@view coords[5, 1:n_active])
         qx = zero(FT)
         for ivx in 1:Nvx, β in 1:Pv
             vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
@@ -569,9 +629,6 @@ function _apply_domain_boundaries_2d_host!(
         u0 = SVector{3, FT}(bcs.x_max.u0)
         T0 = FT(bcs.x_max.T0)
         vth2 = FT(2) * T0
-        Nvx = maximum(@view coords[3, 1:n_active])
-        Nvy = maximum(@view coords[4, 1:n_active])
-        Nvz = maximum(@view coords[5, 1:n_active])
         qx = zero(FT)
         for ivx in 1:Nvx, β in 1:Pv
             vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
@@ -596,11 +653,6 @@ function _apply_domain_boundaries_2d_host!(
         zero(FT)
     end
 
-    has_wall = (bcs.x_min isa ConductingWallBoundary) || (bcs.x_max isa ConductingWallBoundary) ||
-        (bcs.y_min isa ConductingWallBoundary) || (bcs.y_max isa ConductingWallBoundary)
-    Nvx = has_wall ? Int(maximum(@view coords[3, 1:n_active])) : 0
-    Nvy = has_wall ? Int(maximum(@view coords[4, 1:n_active])) : 0
-
     for b in 1:n_active
         ix = Int(coords[1, b])
         iy = Int(coords[2, b])
@@ -610,6 +662,7 @@ function _apply_domain_boundaries_2d_host!(
 
         # Left X boundary face (ix == 1)
         if ix == 1 && !(bcs.x_min isa PeriodicBoundary)
+            slot = _ghost_slot_2d(neighbors, 2, b, 1, ix, iy, ivx, ivy, ivz, Nx, Ny, Nvx, Nvy)
             if bcs.x_min isa InflowBoundary
                 u0 = SVector{3, FT}(bcs.x_min.u0)
                 T0 = FT(bcs.x_min.T0)
@@ -620,14 +673,14 @@ function _apply_domain_boundaries_2d_host!(
                     vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
                     if vx > zero(FT)
                         dist2 = (vx - u0[1])^2 + (vy - u0[2])^2 + (vz - u0[3])^2
-                        pool.f_bc_x_left[β, γ, δ, ay, b] = norm_const_xmin * exp(-dist2 / vth2)
+                        f_bc_x_left[β, γ, δ, ay, slot] = norm_const_xmin * exp(-dist2 / vth2)
                     else
-                        pool.f_bc_x_left[β, γ, δ, ay, b] = zero(FT)
+                        f_bc_x_left[β, γ, δ, ay, slot] = zero(FT)
                     end
                 end
             elseif bcs.x_min isa OutflowBoundary
                 for ay in 1:P, δ in 1:Pv, γ in 1:Pv, β in 1:Pv
-                    pool.f_bc_x_left[β, γ, δ, ay, b] = pool.f[β, γ, δ, 1, ay, b]
+                    f_bc_x_left[β, γ, δ, ay, slot] = pool.f[β, γ, δ, 1, ay, b]
                 end
             elseif bcs.x_min isa ConductingWallBoundary
                 for ay in 1:P, δ in 1:Pv, γ in 1:Pv, β in 1:Pv
@@ -643,12 +696,12 @@ function _apply_domain_boundaries_2d_host!(
                             for k in 1:Pv
                                 f_val += wts[k] * pool.f[k, γ, δ, 1, ay, b_t]
                             end
-                            pool.f_bc_x_left[β, γ, δ, ay, b] = max(zero(FT), f_val)
+                            f_bc_x_left[β, γ, δ, ay, slot] = max(zero(FT), f_val)
                         else
-                            pool.f_bc_x_left[β, γ, δ, ay, b] = zero(FT)
+                            f_bc_x_left[β, γ, δ, ay, slot] = zero(FT)
                         end
                     else
-                        pool.f_bc_x_left[β, γ, δ, ay, b] = pool.f[β, γ, δ, 1, ay, b]
+                        f_bc_x_left[β, γ, δ, ay, slot] = pool.f[β, γ, δ, 1, ay, b]
                     end
                 end
             end
@@ -656,6 +709,7 @@ function _apply_domain_boundaries_2d_host!(
 
         # Right X boundary face (ix == Nx)
         if ix == Nx && !(bcs.x_max isa PeriodicBoundary)
+            slot = _ghost_slot_2d(neighbors, 1, b, 1, ix, iy, ivx, ivy, ivz, Nx, Ny, Nvx, Nvy)
             if bcs.x_max isa InflowBoundary
                 u0 = SVector{3, FT}(bcs.x_max.u0)
                 T0 = FT(bcs.x_max.T0)
@@ -666,14 +720,14 @@ function _apply_domain_boundaries_2d_host!(
                     vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
                     if vx < zero(FT)
                         dist2 = (vx - u0[1])^2 + (vy - u0[2])^2 + (vz - u0[3])^2
-                        pool.f_bc_x_right[β, γ, δ, ay, b] = norm_const_xmax * exp(-dist2 / vth2)
+                        f_bc_x_right[β, γ, δ, ay, slot] = norm_const_xmax * exp(-dist2 / vth2)
                     else
-                        pool.f_bc_x_right[β, γ, δ, ay, b] = zero(FT)
+                        f_bc_x_right[β, γ, δ, ay, slot] = zero(FT)
                     end
                 end
             elseif bcs.x_max isa OutflowBoundary
                 for ay in 1:P, δ in 1:Pv, γ in 1:Pv, β in 1:Pv
-                    pool.f_bc_x_right[β, γ, δ, ay, b] = pool.f[β, γ, δ, P, ay, b]
+                    f_bc_x_right[β, γ, δ, ay, slot] = pool.f[β, γ, δ, P, ay, b]
                 end
             elseif bcs.x_max isa ConductingWallBoundary
                 for ay in 1:P, δ in 1:Pv, γ in 1:Pv, β in 1:Pv
@@ -689,12 +743,12 @@ function _apply_domain_boundaries_2d_host!(
                             for k in 1:Pv
                                 f_val += wts[k] * pool.f[k, γ, δ, P, ay, b_t]
                             end
-                            pool.f_bc_x_right[β, γ, δ, ay, b] = max(zero(FT), f_val)
+                            f_bc_x_right[β, γ, δ, ay, slot] = max(zero(FT), f_val)
                         else
-                            pool.f_bc_x_right[β, γ, δ, ay, b] = zero(FT)
+                            f_bc_x_right[β, γ, δ, ay, slot] = zero(FT)
                         end
                     else
-                        pool.f_bc_x_right[β, γ, δ, ay, b] = pool.f[β, γ, δ, P, ay, b]
+                        f_bc_x_right[β, γ, δ, ay, slot] = pool.f[β, γ, δ, P, ay, b]
                     end
                 end
             end
@@ -702,9 +756,10 @@ function _apply_domain_boundaries_2d_host!(
 
         # Bottom Y boundary face (iy == 1)
         if iy == 1 && !(bcs.y_min isa PeriodicBoundary)
+            slot = _ghost_slot_2d(neighbors, 4, b, 2, ix, iy, ivx, ivy, ivz, Nx, Ny, Nvx, Nvy)
             if bcs.y_min isa OutflowBoundary
                 for ax in 1:P, δ in 1:Pv, γ in 1:Pv, β in 1:Pv
-                    pool.f_bc_y_left[β, γ, δ, ax, b] = pool.f[β, γ, δ, ax, 1, b]
+                    f_bc_y_left[β, γ, δ, ax, slot] = pool.f[β, γ, δ, ax, 1, b]
                 end
             elseif bcs.y_min isa ConductingWallBoundary
                 for ax in 1:P, δ in 1:Pv, γ in 1:Pv, β in 1:Pv
@@ -720,12 +775,12 @@ function _apply_domain_boundaries_2d_host!(
                             for k in 1:Pv
                                 f_val += wts[k] * pool.f[β, k, δ, ax, 1, b_t]
                             end
-                            pool.f_bc_y_left[β, γ, δ, ax, b] = max(zero(FT), f_val)
+                            f_bc_y_left[β, γ, δ, ax, slot] = max(zero(FT), f_val)
                         else
-                            pool.f_bc_y_left[β, γ, δ, ax, b] = zero(FT)
+                            f_bc_y_left[β, γ, δ, ax, slot] = zero(FT)
                         end
                     else
-                        pool.f_bc_y_left[β, γ, δ, ax, b] = pool.f[β, γ, δ, ax, 1, b]
+                        f_bc_y_left[β, γ, δ, ax, slot] = pool.f[β, γ, δ, ax, 1, b]
                     end
                 end
             end
@@ -733,9 +788,10 @@ function _apply_domain_boundaries_2d_host!(
 
         # Top Y boundary face (iy == Ny)
         if iy == Ny && !(bcs.y_max isa PeriodicBoundary)
+            slot = _ghost_slot_2d(neighbors, 3, b, 2, ix, iy, ivx, ivy, ivz, Nx, Ny, Nvx, Nvy)
             if bcs.y_max isa OutflowBoundary
                 for ax in 1:P, δ in 1:Pv, γ in 1:Pv, β in 1:Pv
-                    pool.f_bc_y_right[β, γ, δ, ax, b] = pool.f[β, γ, δ, ax, P, b]
+                    f_bc_y_right[β, γ, δ, ax, slot] = pool.f[β, γ, δ, ax, P, b]
                 end
             elseif bcs.y_max isa ConductingWallBoundary
                 for ax in 1:P, δ in 1:Pv, γ in 1:Pv, β in 1:Pv
@@ -751,12 +807,12 @@ function _apply_domain_boundaries_2d_host!(
                             for k in 1:Pv
                                 f_val += wts[k] * pool.f[β, k, δ, ax, P, b_t]
                             end
-                            pool.f_bc_y_right[β, γ, δ, ax, b] = max(zero(FT), f_val)
+                            f_bc_y_right[β, γ, δ, ax, slot] = max(zero(FT), f_val)
                         else
-                            pool.f_bc_y_right[β, γ, δ, ax, b] = zero(FT)
+                            f_bc_y_right[β, γ, δ, ax, slot] = zero(FT)
                         end
                     else
-                        pool.f_bc_y_right[β, γ, δ, ax, b] = pool.f[β, γ, δ, ax, P, b]
+                        f_bc_y_right[β, γ, δ, ax, slot] = pool.f[β, γ, δ, ax, P, b]
                     end
                 end
             end
@@ -1361,6 +1417,28 @@ function _apply_particle_boundaries_3d_host!(
     nvz = Int(maximum(@view coords[6, 1:n_active]))
     N = (Nx, Ny, Nz)
     nv = (nvx, nvy, nvz)
+    nv_tot = nvx * nvy * nvz
+    nx_face = Ny * Nz * nv_tot
+    ny_face = Nx * Nz * nv_tot
+    nz_face = Nx * Ny * nv_tot
+    if (!(bcs.x_min isa PeriodicBoundary) && size(pool.f_bc_x_left, 6) == 1 && nx_face > 1) ||
+            (!(bcs.x_max isa PeriodicBoundary) && size(pool.f_bc_x_right, 6) == 1 && nx_face > 1) ||
+            (!(bcs.y_min isa PeriodicBoundary) && size(pool.f_bc_y_left, 6) == 1 && ny_face > 1) ||
+            (!(bcs.y_max isa PeriodicBoundary) && size(pool.f_bc_y_right, 6) == 1 && ny_face > 1) ||
+            (!(bcs.z_min isa PeriodicBoundary) && size(pool.f_bc_z_left, 6) == 1 && nz_face > 1) ||
+            (!(bcs.z_max isa PeriodicBoundary) && size(pool.f_bc_z_right, 6) == 1 && nz_face > 1)
+        ensure_bc_capacity!(
+            pool,
+            (
+                !(bcs.x_min isa PeriodicBoundary) ? nx_face : 1,
+                !(bcs.x_max isa PeriodicBoundary) ? nx_face : 1,
+                !(bcs.y_min isa PeriodicBoundary) ? ny_face : 1,
+                !(bcs.y_max isa PeriodicBoundary) ? ny_face : 1,
+                !(bcs.z_min isa PeriodicBoundary) ? nz_face : 1,
+                !(bcs.z_max isa PeriodicBoundary) ? nz_face : 1,
+            )
+        )
+    end
 
     norm_xl = bcs.x_min isa InflowBoundary ? _inflow_norm(bcs.x_min, grid, basis_v, nvx, nvy, nvz) : zero(FT)
     norm_xr = bcs.x_max isa InflowBoundary ? _inflow_norm(bcs.x_max, grid, basis_v, nvx, nvy, nvz) : zero(FT)
@@ -1527,7 +1605,7 @@ function _bc_1d_fields_device!(fields, bc)
 end
 
 @kernel function _bc_1d_ghost_kernel!(
-        f_bc_left, f_bc_right, @Const(f), @Const(coords), left::Int, right::Int,
+        f_bc_left, f_bc_right, @Const(f), @Const(coords), @Const(neighbors), left::Int, right::Int,
         Nx::Int, nvx::Int, nvy::Int, vmin, dv, dv_inv, u_sw, vth2::FT, norm_const::FT,
         basis::GLLBasis{P, FT}
     ) where {P, FT}
@@ -1537,18 +1615,19 @@ end
         β = (vn - 1) % P + 1; γ = ((vn - 1) ÷ P) % P + 1; δ = (vn - 1) ÷ (P * P) + 1
         ix = Int(coords[1, b]); ivx = Int(coords[2, b]); ivy = Int(coords[3, b]); ivz = Int(coords[4, b])
         if ix == 1 && left != 0
+            slot = _ghost_slot_1d(neighbors, 2, b, ivx, ivy, ivz, nvx, nvy)
             if left == 1
                 vx = vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
                 vy = vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
                 vz = vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
                 if vx > zero(FT)
                     dist2 = (vx - u_sw[1])^2 + (vy - u_sw[2])^2 + (vz - u_sw[3])^2
-                    f_bc_left[β, γ, δ, b] = norm_const * exp(-dist2 / vth2)
+                    f_bc_left[β, γ, δ, slot] = norm_const * exp(-dist2 / vth2)
                 else
-                    f_bc_left[β, γ, δ, b] = zero(FT)
+                    f_bc_left[β, γ, δ, slot] = zero(FT)
                 end
             elseif left == 2
-                f_bc_left[β, γ, δ, b] = f[β, γ, δ, 1, b]
+                f_bc_left[β, γ, δ, slot] = f[β, γ, δ, 1, b]
             elseif left == 3
                 vx = vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
                 if vx > zero(FT)
@@ -1563,28 +1642,29 @@ end
                         for k in 1:P
                             f_val += wts[k] * f[k, γ, δ, 1, b_target]
                         end
-                        f_bc_left[β, γ, δ, b] = max(zero(FT), f_val)
+                        f_bc_left[β, γ, δ, slot] = max(zero(FT), f_val)
                     else
-                        f_bc_left[β, γ, δ, b] = zero(FT)
+                        f_bc_left[β, γ, δ, slot] = zero(FT)
                     end
                 else
-                    f_bc_left[β, γ, δ, b] = f[β, γ, δ, 1, b]
+                    f_bc_left[β, γ, δ, slot] = f[β, γ, δ, 1, b]
                 end
             end
         end
         if ix == Nx && right != 0
+            slot = _ghost_slot_1d(neighbors, 1, b, ivx, ivy, ivz, nvx, nvy)
             if right == 1
                 vx = vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
                 vy = vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
                 vz = vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
                 if vx < zero(FT)
                     dist2 = (vx - u_sw[1])^2 + (vy - u_sw[2])^2 + (vz - u_sw[3])^2
-                    f_bc_right[β, γ, δ, b] = norm_const * exp(-dist2 / vth2)
+                    f_bc_right[β, γ, δ, slot] = norm_const * exp(-dist2 / vth2)
                 else
-                    f_bc_right[β, γ, δ, b] = zero(FT)
+                    f_bc_right[β, γ, δ, slot] = zero(FT)
                 end
             elseif right == 2
-                f_bc_right[β, γ, δ, b] = f[β, γ, δ, P, b]
+                f_bc_right[β, γ, δ, slot] = f[β, γ, δ, P, b]
             elseif right == 3
                 vx = vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
                 if vx < zero(FT)
@@ -1599,12 +1679,12 @@ end
                         for k in 1:P
                             f_val += wts[k] * f[k, γ, δ, P, b_target]
                         end
-                        f_bc_right[β, γ, δ, b] = max(zero(FT), f_val)
+                        f_bc_right[β, γ, δ, slot] = max(zero(FT), f_val)
                     else
-                        f_bc_right[β, γ, δ, b] = zero(FT)
+                        f_bc_right[β, γ, δ, slot] = zero(FT)
                     end
                 else
-                    f_bc_right[β, γ, δ, b] = f[β, γ, δ, P, b]
+                    f_bc_right[β, γ, δ, slot] = f[β, γ, δ, P, b]
                 end
             end
         end
@@ -1615,12 +1695,20 @@ function _bc_1d_device!(fields, pool, basis::GLLBasis{P, FT}, grid, bc) where {P
     be = get_backend(pool.f)
     left, right = _face_code(bc.left), _face_code(bc.right)
     _bc_1d_fields_kernel!(be)(fields.By, fields.Bz, left, right, bc.B_sw; ndrange = 1)
+    (left == 0 && right == 0) && return nothing
     coords_h = Array(pool.block_coords)
-    nvx = Int(maximum(@view coords_h[2, :])); nvy = Int(maximum(@view coords_h[3, :]))
+    nvx = Int(maximum(@view coords_h[2, :]))
+    nvy = Int(maximum(@view coords_h[3, :]))
+    nvz = Int(maximum(@view coords_h[4, :]))
+    nv_tot = nvx * nvy * nvz
+    if (left != 0 && size(pool.f_bc_left, 4) == 1 && nv_tot > 1) ||
+            (right != 0 && size(pool.f_bc_right, 4) == 1 && nv_tot > 1)
+        ensure_bc_capacity!(pool, (left != 0 ? nv_tot : 1, right != 0 ? nv_tot : 1))
+    end
     vth2 = FT(2) * bc.vth_sw^2
     norm_const = FT(bc.n_sw / ((2 * π * bc.vth_sw^2)^1.5))
     _bc_1d_ghost_kernel!(be)(
-        pool.f_bc_left, pool.f_bc_right, pool.f, pool.block_coords, left, right,
+        pool.f_bc_left, pool.f_bc_right, pool.f, pool.block_coords, pool.neighbors, left, right,
         size(fields.By, 2), nvx, nvy, grid.vmin, grid.dv, grid.dv_inv, bc.u_sw, vth2, norm_const, basis;
         ndrange = (P^3, size(pool.block_coords, 2))
     )
@@ -1712,7 +1800,7 @@ function _bc_2d_fields_device!(fields, bcs)
 end
 
 @kernel function _bc_2d_ghost_kernel!(
-        fxl, fxr, fyl, fyr, @Const(f), @Const(coords), codes, Nx::Int, Ny::Int,
+        fxl, fxr, fyl, fyr, @Const(f), @Const(coords), @Const(neighbors), codes, Nx::Int, Ny::Int,
         Nvx::Int, Nvy::Int, vmin, dv, dv_inv, par_l, par_r, norm_l::FT, norm_r::FT,
         basis_v::GLLBasis{Pv, FT}, ::Val{P}
     ) where {P, Pv, FT}
@@ -1724,6 +1812,7 @@ end
         ivx = Int(coords[3, b]); ivy = Int(coords[4, b]); ivz = Int(coords[5, b])
         # x faces (a = ay)
         if ix == 1 && codes[1] != 0
+            slot = _ghost_slot_2d(neighbors, 2, b, 1, ix, iy, ivx, ivy, ivz, Nx, Ny, Nvx, Nvy)
             if codes[1] == 1
                 u0 = par_l[2]; vth2 = FT(2) * par_l[3]
                 vx = vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
@@ -1731,12 +1820,12 @@ end
                 vz = vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
                 if vx > zero(FT)
                     dist2 = (vx - u0[1])^2 + (vy - u0[2])^2 + (vz - u0[3])^2
-                    fxl[β, γ, δ, a, b] = norm_l * exp(-dist2 / vth2)
+                    fxl[β, γ, δ, a, slot] = norm_l * exp(-dist2 / vth2)
                 else
-                    fxl[β, γ, δ, a, b] = zero(FT)
+                    fxl[β, γ, δ, a, slot] = zero(FT)
                 end
             elseif codes[1] == 2
-                fxl[β, γ, δ, a, b] = f[β, γ, δ, 1, a, b]
+                fxl[β, γ, δ, a, slot] = f[β, γ, δ, 1, a, b]
             elseif codes[1] == 3
                 vx = vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
                 if vx > zero(FT)
@@ -1750,16 +1839,17 @@ end
                         for k in 1:Pv
                             f_val += wts[k] * f[k, γ, δ, 1, a, b_t]
                         end
-                        fxl[β, γ, δ, a, b] = max(zero(FT), f_val)
+                        fxl[β, γ, δ, a, slot] = max(zero(FT), f_val)
                     else
-                        fxl[β, γ, δ, a, b] = zero(FT)
+                        fxl[β, γ, δ, a, slot] = zero(FT)
                     end
                 else
-                    fxl[β, γ, δ, a, b] = f[β, γ, δ, 1, a, b]
+                    fxl[β, γ, δ, a, slot] = f[β, γ, δ, 1, a, b]
                 end
             end
         end
         if ix == Nx && codes[2] != 0
+            slot = _ghost_slot_2d(neighbors, 1, b, 1, ix, iy, ivx, ivy, ivz, Nx, Ny, Nvx, Nvy)
             if codes[2] == 1
                 u0 = par_r[2]; vth2 = FT(2) * par_r[3]
                 vx = vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
@@ -1767,12 +1857,12 @@ end
                 vz = vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
                 if vx < zero(FT)
                     dist2 = (vx - u0[1])^2 + (vy - u0[2])^2 + (vz - u0[3])^2
-                    fxr[β, γ, δ, a, b] = norm_r * exp(-dist2 / vth2)
+                    fxr[β, γ, δ, a, slot] = norm_r * exp(-dist2 / vth2)
                 else
-                    fxr[β, γ, δ, a, b] = zero(FT)
+                    fxr[β, γ, δ, a, slot] = zero(FT)
                 end
             elseif codes[2] == 2
-                fxr[β, γ, δ, a, b] = f[β, γ, δ, P, a, b]
+                fxr[β, γ, δ, a, slot] = f[β, γ, δ, P, a, b]
             elseif codes[2] == 3
                 vx = vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
                 if vx < zero(FT)
@@ -1786,19 +1876,20 @@ end
                         for k in 1:Pv
                             f_val += wts[k] * f[k, γ, δ, P, a, b_t]
                         end
-                        fxr[β, γ, δ, a, b] = max(zero(FT), f_val)
+                        fxr[β, γ, δ, a, slot] = max(zero(FT), f_val)
                     else
-                        fxr[β, γ, δ, a, b] = zero(FT)
+                        fxr[β, γ, δ, a, slot] = zero(FT)
                     end
                 else
-                    fxr[β, γ, δ, a, b] = f[β, γ, δ, P, a, b]
+                    fxr[β, γ, δ, a, slot] = f[β, γ, δ, P, a, b]
                 end
             end
         end
         # y faces (a = ax): outflow and conducting wall
         if iy == 1 && codes[3] != 0
+            slot = _ghost_slot_2d(neighbors, 4, b, 2, ix, iy, ivx, ivy, ivz, Nx, Ny, Nvx, Nvy)
             if codes[3] == 2
-                fyl[β, γ, δ, a, b] = f[β, γ, δ, a, 1, b]
+                fyl[β, γ, δ, a, slot] = f[β, γ, δ, a, 1, b]
             elseif codes[3] == 3
                 vy = vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
                 if vy > zero(FT)
@@ -1812,18 +1903,19 @@ end
                         for k in 1:Pv
                             f_val += wts[k] * f[β, k, δ, a, 1, b_t]
                         end
-                        fyl[β, γ, δ, a, b] = max(zero(FT), f_val)
+                        fyl[β, γ, δ, a, slot] = max(zero(FT), f_val)
                     else
-                        fyl[β, γ, δ, a, b] = zero(FT)
+                        fyl[β, γ, δ, a, slot] = zero(FT)
                     end
                 else
-                    fyl[β, γ, δ, a, b] = f[β, γ, δ, a, 1, b]
+                    fyl[β, γ, δ, a, slot] = f[β, γ, δ, a, 1, b]
                 end
             end
         end
         if iy == Ny && codes[4] != 0
+            slot = _ghost_slot_2d(neighbors, 3, b, 2, ix, iy, ivx, ivy, ivz, Nx, Ny, Nvx, Nvy)
             if codes[4] == 2
-                fyr[β, γ, δ, a, b] = f[β, γ, δ, a, P, b]
+                fyr[β, γ, δ, a, slot] = f[β, γ, δ, a, P, b]
             elseif codes[4] == 3
                 vy = vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
                 if vy < zero(FT)
@@ -1837,12 +1929,12 @@ end
                         for k in 1:Pv
                             f_val += wts[k] * f[β, k, δ, a, P, b_t]
                         end
-                        fyr[β, γ, δ, a, b] = max(zero(FT), f_val)
+                        fyr[β, γ, δ, a, slot] = max(zero(FT), f_val)
                     else
-                        fyr[β, γ, δ, a, b] = zero(FT)
+                        fyr[β, γ, δ, a, slot] = zero(FT)
                     end
                 else
-                    fyr[β, γ, δ, a, b] = f[β, γ, δ, a, P, b]
+                    fyr[β, γ, δ, a, slot] = f[β, γ, δ, a, P, b]
                 end
             end
         end
@@ -1887,8 +1979,26 @@ function _bc_2d_device!(fields, pool, basis::GLLBasis{P, FT}, grid, bcs, n_activ
     norm_l = _inflow_norm_2d(bcs.x_min, grid, basis_v, Nvx, Nvy, Nvz)
     norm_r = _inflow_norm_2d(bcs.x_max, grid, basis_v, Nvx, Nvy, Nvz)
     Nx, Ny = size(fields.Bx, 3), size(fields.Bx, 4)
+    nv_tot = Nvx * Nvy * Nvz
+    nx_face = Ny * nv_tot
+    ny_face = Nx * nv_tot
+    if (codes[1] != 0 && size(pool.f_bc_x_left, 5) == 1 && nx_face > 1) ||
+            (codes[2] != 0 && size(pool.f_bc_x_right, 5) == 1 && nx_face > 1) ||
+            (codes[3] != 0 && size(pool.f_bc_y_left, 5) == 1 && ny_face > 1) ||
+            (codes[4] != 0 && size(pool.f_bc_y_right, 5) == 1 && ny_face > 1)
+        ensure_bc_capacity!(
+            pool,
+            (
+                codes[1] != 0 ? nx_face : 1,
+                codes[2] != 0 ? nx_face : 1,
+                codes[3] != 0 ? ny_face : 1,
+                codes[4] != 0 ? ny_face : 1,
+            )
+        )
+    end
     _bc_2d_ghost_kernel!(get_backend(pool.f))(
-        pool.f_bc_x_left, pool.f_bc_x_right, pool.f_bc_y_left, pool.f_bc_y_right, pool.f, pool.block_coords,
+        pool.f_bc_x_left, pool.f_bc_x_right, pool.f_bc_y_left, pool.f_bc_y_right,
+        pool.f, pool.block_coords, pool.neighbors,
         codes, Nx, Ny, Nvx, Nvy, grid.vmin, grid.dv, grid.dv_inv, _inflow_par(bcs.x_min, FT), _inflow_par(bcs.x_max, FT),
         norm_l, norm_r, basis_v, Val(P); ndrange = (Pv^3, P, n_active)
     )
@@ -2051,6 +2161,28 @@ function _bc_3d_particles_device!(pool, basis::GLLBasis{P, FT}, grid, bcs, n_act
     coords_h = Array(@view pool.block_coords[:, 1:n_active])
     N = (Int(maximum(@view coords_h[1, :])), Int(maximum(@view coords_h[2, :])), Int(maximum(@view coords_h[3, :])))
     nv = (Int(maximum(@view coords_h[4, :])), Int(maximum(@view coords_h[5, :])), Int(maximum(@view coords_h[6, :])))
+    nv_tot = nv[1] * nv[2] * nv[3]
+    nx_face = N[2] * N[3] * nv_tot
+    ny_face = N[1] * N[3] * nv_tot
+    nz_face = N[1] * N[2] * nv_tot
+    if (codes[1] != 0 && size(pool.f_bc_x_left, 6) == 1 && nx_face > 1) ||
+            (codes[2] != 0 && size(pool.f_bc_x_right, 6) == 1 && nx_face > 1) ||
+            (codes[3] != 0 && size(pool.f_bc_y_left, 6) == 1 && ny_face > 1) ||
+            (codes[4] != 0 && size(pool.f_bc_y_right, 6) == 1 && ny_face > 1) ||
+            (codes[5] != 0 && size(pool.f_bc_z_left, 6) == 1 && nz_face > 1) ||
+            (codes[6] != 0 && size(pool.f_bc_z_right, 6) == 1 && nz_face > 1)
+        ensure_bc_capacity!(
+            pool,
+            (
+                codes[1] != 0 ? nx_face : 1,
+                codes[2] != 0 ? nx_face : 1,
+                codes[3] != 0 ? ny_face : 1,
+                codes[4] != 0 ? ny_face : 1,
+                codes[5] != 0 ? nz_face : 1,
+                codes[6] != 0 ? nz_face : 1,
+            )
+        )
+    end
     norms = map(bc -> bc isa InflowBoundary ? _inflow_norm(bc, grid, basis_v, nv...) : zero(FT), faces)
     pars = map(bc -> _inflow_par(bc, FT), faces)
     bufs = (pool.f_bc_x_left, pool.f_bc_x_right, pool.f_bc_y_left, pool.f_bc_y_right, pool.f_bc_z_left, pool.f_bc_z_right)

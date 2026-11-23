@@ -1,5 +1,6 @@
 module DistributedDomain
 
+using ..Grids: ensure_bc_capacity!
 using ..TimerUtils: @_cpu_batch
 
 export DomainPartition2D, create_domain_partition_2d,
@@ -203,33 +204,19 @@ function create_ghost_exchange(
     # blocks touching a face are exchanged, so each buffer is sized by that count rather
     # than by every block in the pool.
     blocks = _face_block_lists(pool, dim)
-    if dim == 3
-        neigh_h = Array(pool.neighbors)
-        changed = false
-        for i in 1:6
-            nbr6[i] >= 0 || continue
-            dir = isodd(i) ? i + 1 : i - 1
-            for (k, b) in enumerate(blocks[i])
-                neigh_h[dir, b] = -Int32(k)
-                changed = true
-            end
+    req = ntuple(i -> nbr6[i] >= 0 ? max(1, length(blocks[i])) : 1, Val(2 * dim))
+    ensure_bc_capacity!(pool, req)
+    neigh_h = Array(pool.neighbors)
+    changed = false
+    for i in 1:(2 * dim)
+        nbr6[i] >= 0 || continue
+        dir = isodd(i) ? i + 1 : i - 1
+        for (k, b) in enumerate(blocks[i])
+            neigh_h[dir, b] = -Int32(k)
+            changed = true
         end
-        changed && copyto!(pool.neighbors, neigh_h)
-    elseif dim == 2
-        # In 2D3V, kernels read `f_bc_*[..., b]` whenever `neighbors[dir, b] == 0`.
-        # Clear any local periodic wrap on active MPI faces so the received ghost trace is used.
-        neigh_h = Array(pool.neighbors)
-        changed = false
-        for i in 1:4
-            nbr6[i] >= 0 || continue
-            dir = isodd(i) ? i + 1 : i - 1
-            for b in blocks[i]
-                neigh_h[dir, b] = Int32(0)
-                changed = true
-            end
-        end
-        changed && copyto!(pool.neighbors, neigh_h)
     end
+    changed && copyto!(pool.neighbors, neigh_h)
     face_dims = dim == 1 ? (Pv, Pv, Pv) :
         dim == 2 ? (Pv, Pv, Pv, Px) :
         (Pv, Pv, Pv, Px, Px)
@@ -390,46 +377,33 @@ function pack_ghost_elements!(ex::GhostExchange, pool)
 end
 
 @inline function _unpack_blocks_host!(
-        dst::Array{FT}, src::Array{FT}, blocks::Vector{Int}, compact::Bool
+        dst::Array{FT}, src::Array{FT}, blocks::Vector{Int}
     ) where {FT}
     nf = length(blocks)
     nf == 0 && return nothing
     n_elem_per_block = length(src) ÷ nf
-    if compact
-        # Compact 3D3V ghost buffers share the exact contiguous layout of `src` on 1:nf.
-        @_cpu_batch for k in 1:nf
-            off = (k - 1) * n_elem_per_block
-            @inbounds @simd for idx in 1:n_elem_per_block
-                dst[off + idx] = src[off + idx]
-            end
-        end
-    else
-        @_cpu_batch for k in 1:nf
-            @inbounds b = blocks[k]
-            src_off = (k - 1) * n_elem_per_block
-            dst_off = (b - 1) * n_elem_per_block
-            @inbounds @simd for idx in 1:n_elem_per_block
-                dst[dst_off + idx] = src[src_off + idx]
-            end
+    # Compact ghost buffers share the exact contiguous layout of `src` on 1:nf.
+    @_cpu_batch for k in 1:nf
+        off = (k - 1) * n_elem_per_block
+        @inbounds @simd for idx in 1:n_elem_per_block
+            dst[off + idx] = src[off + idx]
         end
     end
     return nothing
 end
 
-function _unpack_planes!(planes::Tuple, ex::GhostExchange, n_pool_blocks::Int)
+function _unpack_planes!(planes::Tuple, ex::GhostExchange)
     for i in 1:length(planes)
         (ex.nbr[i] >= 0 && !isempty(ex.blocks[i])) || continue
         dst = planes[i]
         src = ex.recv[i]
-        nd_dst = ndims(dst)
-        compact = size(dst, nd_dst) < n_pool_blocks || ex.dim == 3
         if dst isa Array && src isa Array
-            _unpack_blocks_host!(dst, src, ex.blocks[i], compact)
+            _unpack_blocks_host!(dst, src, ex.blocks[i])
         else
+            nd_dst = ndims(dst)
             nd_src = ndims(src)
-            for (k, b) in enumerate(ex.blocks[i])
-                dst_idx = compact ? k : b
-                copyto!(selectdim(dst, nd_dst, dst_idx), selectdim(src, nd_src, k))
+            for k in 1:length(ex.blocks[i])
+                copyto!(selectdim(dst, nd_dst, k), selectdim(src, nd_src, k))
             end
         end
     end
@@ -443,7 +417,6 @@ Write the received neighbour traces into the ghost planes of `pool`.  A face wit
 neighbour (`nbr == -1`) keeps whatever the physical boundary conditions produced.
 """
 function unpack_ghost_elements!(pool, ex::GhostExchange)
-    n_pool_blocks = size(pool.f, ndims(pool.f))
     if ex.dim == 3
         _unpack_planes!(
             (
@@ -451,15 +424,15 @@ function unpack_ghost_elements!(pool, ex::GhostExchange)
                 pool.f_bc_y_left, pool.f_bc_y_right,
                 pool.f_bc_z_left, pool.f_bc_z_right,
             ),
-            ex, n_pool_blocks
+            ex
         )
     elseif ex.dim == 2
         _unpack_planes!(
             (pool.f_bc_x_left, pool.f_bc_x_right, pool.f_bc_y_left, pool.f_bc_y_right),
-            ex, n_pool_blocks
+            ex
         )
     else
-        _unpack_planes!((pool.f_bc_left, pool.f_bc_right), ex, n_pool_blocks)
+        _unpack_planes!((pool.f_bc_left, pool.f_bc_right), ex)
     end
     return nothing
 end

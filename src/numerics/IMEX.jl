@@ -351,10 +351,10 @@ using variable-degree SBP differentiation and upwind numerical surface fluxes.
             end
             Lx *= vx
             if α == P
-                fp = nb_right == 0 ? f_bc_right[β, γ, δ, b] : f_arr[β, γ, δ, 1, nb_right]
+                fp = nb_right > 0 ? f_arr[β, γ, δ, 1, nb_right] : (nb_right < 0 ? f_bc_right[β, γ, δ, -nb_right] : zero(FT))
                 Lx += upwind(vx, f_arr[β, γ, δ, P, b], fp) * winv[P]
             elseif α == 1
-                fm = nb_left == 0 ? f_bc_left[β, γ, δ, b] : f_arr[β, γ, δ, P, nb_left]
+                fm = nb_left > 0 ? f_arr[β, γ, δ, P, nb_left] : (nb_left < 0 ? f_bc_left[β, γ, δ, -nb_left] : zero(FT))
                 Lx -= upwind(vx, fm, f_arr[β, γ, δ, 1, b]) * winv[1]
             end
             rhs[β, γ, δ, α, b] = scale_x * Lx
@@ -404,11 +404,11 @@ function imex_spatial_advection_rhs_1d!(
             # Surface terms in x (faces 1 & 2)
             if α == length(basis.ξ)
                 nb = neighbors[1, b]
-                fp = nb == 0 ? f_bc_right[β, γ, δ, b] : f_arr[β, γ, δ, 1, nb]
+                fp = nb > 0 ? f_arr[β, γ, δ, 1, nb] : (nb < 0 ? f_bc_right[β, γ, δ, -nb] : zero(_FT))
                 Lx += upwind(vx, f_arr[β, γ, δ, length(basis.ξ), b], fp) * winv[length(basis.ξ)]
             elseif α == 1
                 nb = neighbors[2, b]
-                fm = nb == 0 ? f_bc_left[β, γ, δ, b] : f_arr[β, γ, δ, length(basis.ξ), nb]
+                fm = nb > 0 ? f_arr[β, γ, δ, length(basis.ξ), nb] : (nb < 0 ? f_bc_left[β, γ, δ, -nb] : zero(_FT))
                 Lx -= upwind(vx, fm, f_arr[β, γ, δ, 1, b]) * winv[1]
             end
 
@@ -661,18 +661,18 @@ F_exp(f) = - (v_x ∂f/∂x + v_y ∂f/∂y)
 
                 f_cur = f_arr[β, γ, δ, ax, ay, b]
                 if ax == P
-                    fp = nb_xr == 0 ? f_bc_x_right[β, γ, δ, ay, b] : f_arr[β, γ, δ, 1, ay, nb_xr]
+                    fp = nb_xr > 0 ? f_arr[β, γ, δ, 1, ay, nb_xr] : (nb_xr < 0 ? f_bc_x_right[β, γ, δ, ay, -nb_xr] : zero(FT))
                     Lx += upwind(vx, f_cur, fp) * winv[P]
                 elseif ax == 1
-                    fm = nb_xl == 0 ? f_bc_x_left[β, γ, δ, ay, b] : f_arr[β, γ, δ, P, ay, nb_xl]
+                    fm = nb_xl > 0 ? f_arr[β, γ, δ, P, ay, nb_xl] : (nb_xl < 0 ? f_bc_x_left[β, γ, δ, ay, -nb_xl] : zero(FT))
                     Lx -= upwind(vx, fm, f_cur) * winv[1]
                 end
 
                 if ay == P
-                    fp = nb_yr == 0 ? f_bc_y_right[β, γ, δ, ax, b] : f_arr[β, γ, δ, ax, 1, nb_yr]
+                    fp = nb_yr > 0 ? f_arr[β, γ, δ, ax, 1, nb_yr] : (nb_yr < 0 ? f_bc_y_right[β, γ, δ, ax, -nb_yr] : zero(FT))
                     Ly += upwind(vy, f_cur, fp) * winv[P]
                 elseif ay == 1
-                    fm = nb_yl == 0 ? f_bc_y_left[β, γ, δ, ax, b] : f_arr[β, γ, δ, ax, P, nb_yl]
+                    fm = nb_yl > 0 ? f_arr[β, γ, δ, ax, P, nb_yl] : (nb_yl < 0 ? f_bc_y_left[β, γ, δ, ax, -nb_yl] : zero(FT))
                     Ly -= upwind(vy, fm, f_cur) * winv[1]
                 end
 
@@ -730,22 +730,22 @@ function imex_spatial_advection_rhs_2d!(
             # Spatial faces in x (faces 1 & 2)
             if ax == length(basis.ξ)
                 nb = neighbors[1, b]
-                fp = nb == 0 ? f_bc_x_right[β, γ, δ, ay, b] : f_arr[β, γ, δ, 1, ay, nb]
+                fp = nb > 0 ? f_arr[β, γ, δ, 1, ay, nb] : (nb < 0 ? f_bc_x_right[β, γ, δ, ay, -nb] : zero(_FT))
                 Lx += upwind(vx, f_arr[β, γ, δ, length(basis.ξ), ay, b], fp) * winv[length(basis.ξ)]
             elseif ax == 1
                 nb = neighbors[2, b]
-                fm = nb == 0 ? f_bc_x_left[β, γ, δ, ay, b] : f_arr[β, γ, δ, length(basis.ξ), ay, nb]
+                fm = nb > 0 ? f_arr[β, γ, δ, length(basis.ξ), ay, nb] : (nb < 0 ? f_bc_x_left[β, γ, δ, ay, -nb] : zero(_FT))
                 Lx -= upwind(vx, fm, f_arr[β, γ, δ, 1, ay, b]) * winv[1]
             end
 
             # Spatial faces in y (faces 3 & 4)
             if ay == length(basis.ξ)
                 nb = neighbors[3, b]
-                fp = nb == 0 ? f_bc_y_right[β, γ, δ, ax, b] : f_arr[β, γ, δ, ax, 1, nb]
+                fp = nb > 0 ? f_arr[β, γ, δ, ax, 1, nb] : (nb < 0 ? f_bc_y_right[β, γ, δ, ax, -nb] : zero(_FT))
                 Ly += upwind(vy, f_arr[β, γ, δ, ax, length(basis.ξ), b], fp) * winv[length(basis.ξ)]
             elseif ay == 1
                 nb = neighbors[4, b]
-                fm = nb == 0 ? f_bc_y_left[β, γ, δ, ax, b] : f_arr[β, γ, δ, ax, length(basis.ξ), nb]
+                fm = nb > 0 ? f_arr[β, γ, δ, ax, length(basis.ξ), nb] : (nb < 0 ? f_bc_y_left[β, γ, δ, ax, -nb] : zero(_FT))
                 Ly -= upwind(vy, fm, f_arr[β, γ, δ, ax, 1, b]) * winv[1]
             end
 

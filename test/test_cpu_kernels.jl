@@ -14,9 +14,10 @@ using LingXiaoDG
 
 const _K2 = LingXiaoDG.KernelsVlasovCPU
 
-function _random_2d(P; seed = 1)
+function _random_2d(P; seed = 1, periodic = true)
     sim = Simulation(
         CPU(); dim = 2, Nx = 3, Ny = 2, Nv = (2, 3, 2), P = P,
+        periodic_x = periodic, periodic_y = periodic,
         x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0))
     )
     p, F, rng = sim.pool, sim.fields, Xoshiro(seed)
@@ -482,7 +483,7 @@ end
     append!(cases2, [DomainBoundaries2D(; y_min = fc, y_max = fc) for fc in faces[2:3]])
     push!(cases2, DomainBoundaries2D(; x_min = inflow, x_max = OutflowBoundary(), y_min = OutflowBoundary(), y_max = OutflowBoundary()))
     for bcs in cases2
-        sim = _random_2d(4; seed = 3)
+        sim = _random_2d(4; seed = 3, periodic = false)
         has_inflow = any(fc -> fc isa InflowBoundary, (bcs.x_min, bcs.x_max, bcs.y_min, bcs.y_max))
         @test _ka_vs_host(
             sim, () -> apply_domain_boundaries_2d!(sim.fields, sim.pool, sim.basis, sim.grid, bcs, size(sim.pool.f, 6));

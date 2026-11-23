@@ -4,6 +4,7 @@ using KernelAbstractions
 using StaticArrays
 using ..BasisGLL
 using ..Grids
+using ..Grids: ensure_bc_capacity!
 using ..TimerUtils: _host_array
 
 export create_sparse_grid_1d3v,
@@ -63,8 +64,9 @@ function create_sparse_grid_1d3v(
     rhs = low_storage ? KernelAbstractions.zeros(backend, FT, 0, 0, 0, 0, 0) :
         KernelAbstractions.zeros(backend, FT, P, P, P, P, max_blocks)
 
-    f_bc_left = KernelAbstractions.zeros(backend, FT, P, P, P, max_blocks)
-    f_bc_right = KernelAbstractions.zeros(backend, FT, P, P, P, max_blocks)
+    n_bc_x = periodic_x ? 1 : max(1, min(nvx * nvy * nvz, max_blocks))
+    f_bc_left = KernelAbstractions.zeros(backend, FT, P, P, P, n_bc_x)
+    f_bc_right = KernelAbstractions.zeros(backend, FT, P, P, P, n_bc_x)
 
     block_coords = KernelAbstractions.zeros(backend, Int32, 4, max_blocks)
     neighbors = KernelAbstractions.zeros(backend, Int32, 8, max_blocks)
@@ -153,12 +155,9 @@ function reorder_and_compact_blocks!(
         coords_host = coords_new
     end
 
-    fill!(pool.f_bc_left, zero(eltype(pool.f)))
-    fill!(pool.f_bc_right, zero(eltype(pool.f)))
-
     mgr.n_active = N_new
 
-    # Rebuild 8-direction neighbor table
+    # Rebuild 8-direction neighbor table (signed boundary slots on non-periodic ±x faces)
     actual_Nx = Nx === nothing ? Int(maximum(@view coords_host[1, 1:N_new])) : Nx
 
     # Hash table for O(1) coordinate lookup
@@ -169,6 +168,8 @@ function reorder_and_compact_blocks!(
     end
 
     neighbors_h = zeros(Int32, 8, mgr.max_blocks)
+    slot_xr = Int32(0)
+    slot_xl = Int32(0)
     for b in 1:N_new
         ix = coords_host[1, b]
         ivx = coords_host[2, b]
@@ -176,14 +177,20 @@ function reorder_and_compact_blocks!(
         ivz = coords_host[4, b]
 
         # 1: +x
-        ix_p = ix < actual_Nx ? ix + Int32(1) : (periodic_x ? Int32(1) : Int32(0))
-        if ix_p > 0
+        if ix == actual_Nx && !periodic_x
+            slot_xr += Int32(1)
+            neighbors_h[1, b] = -slot_xr
+        else
+            ix_p = ix == actual_Nx ? Int32(1) : ix + Int32(1)
             neighbors_h[1, b] = get(coord_map, (ix_p, ivx, ivy, ivz), Int32(0))
         end
 
         # 2: -x
-        ix_m = ix > 1 ? ix - Int32(1) : (periodic_x ? Int32(actual_Nx) : Int32(0))
-        if ix_m > 0
+        if ix == 1 && !periodic_x
+            slot_xl += Int32(1)
+            neighbors_h[2, b] = -slot_xl
+        else
+            ix_m = ix == 1 ? Int32(actual_Nx) : ix - Int32(1)
             neighbors_h[2, b] = get(coord_map, (ix_m, ivx, ivy, ivz), Int32(0))
         end
 
@@ -218,7 +225,12 @@ function reorder_and_compact_blocks!(
         end
     end
 
+    ensure_bc_capacity!(pool, (max(1, Int(slot_xl)), max(1, Int(slot_xr))))
     copyto!(pool.neighbors, neighbors_h)
+    if !periodic_x
+        fill!(pool.f_bc_left, zero(eltype(pool.f)))
+        fill!(pool.f_bc_right, zero(eltype(pool.f)))
+    end
     return nothing
 end
 
@@ -625,10 +637,13 @@ function create_sparse_grid_2d3v(
     rhs = low_storage ? KernelAbstractions.zeros(backend, FT, 0, 0, 0, 0, 0, 0) :
         KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, P, P, mblocks)
 
-    f_bc_x_left = KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, P, mblocks)
-    f_bc_x_right = KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, P, mblocks)
-    f_bc_y_left = KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, P, mblocks)
-    f_bc_y_right = KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, P, mblocks)
+    n_bc_x = periodic_x ? 1 : max(1, min(Int(Ny) * nvx * nvy * nvz, mblocks, max(cld(4 * mblocks, max(1, Int(Nx))), 1024)))
+    n_bc_y = periodic_y ? 1 : max(1, min(Int(Nx) * nvx * nvy * nvz, mblocks, max(cld(4 * mblocks, max(1, Int(Ny))), 1024)))
+
+    f_bc_x_left = KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, P, n_bc_x)
+    f_bc_x_right = KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, P, n_bc_x)
+    f_bc_y_left = KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, P, n_bc_y)
+    f_bc_y_right = KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, P, n_bc_y)
 
     block_coords = KernelAbstractions.zeros(backend, Int32, 5, mblocks)
     neighbors = KernelAbstractions.zeros(backend, Int32, 10, mblocks)
@@ -724,11 +739,6 @@ function reorder_and_compact_blocks!(
         coords_host = coords_new
     end
 
-    fill!(pool.f_bc_x_left, zero(eltype(pool.f)))
-    fill!(pool.f_bc_x_right, zero(eltype(pool.f)))
-    fill!(pool.f_bc_y_left, zero(eltype(pool.f)))
-    fill!(pool.f_bc_y_right, zero(eltype(pool.f)))
-
     mgr.n_active = N_new
 
     actual_Nx = Nx === nothing ? Int(maximum(@view coords_host[1, 1:N_new])) : Nx
@@ -741,6 +751,8 @@ function reorder_and_compact_blocks!(
     end
 
     neighbors_h = zeros(Int32, 10, mgr.max_blocks)
+    slot_xr = Int32(0); slot_xl = Int32(0)
+    slot_yr = Int32(0); slot_yl = Int32(0)
     for b in 1:N_new
         ix = coords_host[1, b]
         iy = coords_host[2, b]
@@ -749,22 +761,34 @@ function reorder_and_compact_blocks!(
         ivz = coords_host[5, b]
 
         # 1 & 2: ±x
-        ix_p = ix < actual_Nx ? ix + Int32(1) : (periodic_x ? Int32(1) : Int32(0))
-        ix_m = ix > 1 ? ix - Int32(1) : (periodic_x ? Int32(actual_Nx) : Int32(0))
-        if ix_p > 0
+        if ix == actual_Nx && !periodic_x
+            slot_xr += Int32(1)
+            neighbors_h[1, b] = -slot_xr
+        else
+            ix_p = ix == actual_Nx ? Int32(1) : ix + Int32(1)
             neighbors_h[1, b] = get(coord_map, (ix_p, iy, ivx, ivy, ivz), Int32(0))
         end
-        if ix_m > 0
+        if ix == 1 && !periodic_x
+            slot_xl += Int32(1)
+            neighbors_h[2, b] = -slot_xl
+        else
+            ix_m = ix == 1 ? Int32(actual_Nx) : ix - Int32(1)
             neighbors_h[2, b] = get(coord_map, (ix_m, iy, ivx, ivy, ivz), Int32(0))
         end
 
         # 3 & 4: ±y
-        iy_p = iy < actual_Ny ? iy + Int32(1) : (periodic_y ? Int32(1) : Int32(0))
-        iy_m = iy > 1 ? iy - Int32(1) : (periodic_y ? Int32(actual_Ny) : Int32(0))
-        if iy_p > 0
+        if iy == actual_Ny && !periodic_y
+            slot_yr += Int32(1)
+            neighbors_h[3, b] = -slot_yr
+        else
+            iy_p = iy == actual_Ny ? Int32(1) : iy + Int32(1)
             neighbors_h[3, b] = get(coord_map, (ix, iy_p, ivx, ivy, ivz), Int32(0))
         end
-        if iy_m > 0
+        if iy == 1 && !periodic_y
+            slot_yl += Int32(1)
+            neighbors_h[4, b] = -slot_yl
+        else
+            iy_m = iy == 1 ? Int32(actual_Ny) : iy - Int32(1)
             neighbors_h[4, b] = get(coord_map, (ix, iy_m, ivx, ivy, ivz), Int32(0))
         end
 
@@ -799,7 +823,16 @@ function reorder_and_compact_blocks!(
         end
     end
 
+    ensure_bc_capacity!(pool, (max(1, Int(slot_xl)), max(1, Int(slot_xr)), max(1, Int(slot_yl)), max(1, Int(slot_yr))))
     copyto!(pool.neighbors, neighbors_h)
+    if !periodic_x
+        fill!(pool.f_bc_x_left, zero(eltype(pool.f)))
+        fill!(pool.f_bc_x_right, zero(eltype(pool.f)))
+    end
+    if !periodic_y
+        fill!(pool.f_bc_y_left, zero(eltype(pool.f)))
+        fill!(pool.f_bc_y_right, zero(eltype(pool.f)))
+    end
     return nothing
 end
 
@@ -1108,9 +1141,9 @@ function create_sparse_grid_3d3v(
     rhs = low_storage ? KernelAbstractions.zeros(backend, FT, 0, 0, 0, 0, 0, 0, 0) :
         KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, P, P, P, mblocks)
 
-    n_bc_x = min(Int(Ny) * Int(Nz) * nvx * nvy * nvz, mblocks, max(cld(4 * mblocks, max(1, Int(Nx))), 4096))
-    n_bc_y = min(Int(Nx) * Int(Nz) * nvx * nvy * nvz, mblocks, max(cld(4 * mblocks, max(1, Int(Ny))), 4096))
-    n_bc_z = min(Int(Nx) * Int(Ny) * nvx * nvy * nvz, mblocks, max(cld(4 * mblocks, max(1, Int(Nz))), 4096))
+    n_bc_x = periodic_x ? 1 : max(1, min(Int(Ny) * Int(Nz) * nvx * nvy * nvz, mblocks, max(cld(4 * mblocks, max(1, Int(Nx))), 4096)))
+    n_bc_y = periodic_y ? 1 : max(1, min(Int(Nx) * Int(Nz) * nvx * nvy * nvz, mblocks, max(cld(4 * mblocks, max(1, Int(Ny))), 4096)))
+    n_bc_z = periodic_z ? 1 : max(1, min(Int(Nx) * Int(Ny) * nvx * nvy * nvz, mblocks, max(cld(4 * mblocks, max(1, Int(Nz))), 4096)))
 
     f_bc_x_left = KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, P, P, n_bc_x)
     f_bc_x_right = KernelAbstractions.zeros(backend, FT, Pv, Pv, Pv, P, P, n_bc_x)
@@ -1332,24 +1365,14 @@ function reorder_and_compact_blocks!(
         end
     end
 
-    max_bc_xr = size(pool.f_bc_x_right, 6)
-    max_bc_xl = size(pool.f_bc_x_left, 6)
-    max_bc_yr = size(pool.f_bc_y_right, 6)
-    max_bc_yl = size(pool.f_bc_y_left, 6)
-    max_bc_zr = size(pool.f_bc_z_right, 6)
-    max_bc_zl = size(pool.f_bc_z_left, 6)
-    if slot_xr > max_bc_xr || slot_xl > max_bc_xl ||
-            slot_yr > max_bc_yr || slot_yl > max_bc_yl ||
-            slot_zr > max_bc_zr || slot_zl > max_bc_zl
-        throw(
-            ArgumentError(
-                "3D3V sparse boundary slots exceeded compact buffer capacity: " *
-                    "x=($slot_xl/$max_bc_xl, $slot_xr/$max_bc_xr), " *
-                    "y=($slot_yl/$max_bc_yl, $slot_yr/$max_bc_yr), " *
-                    "z=($slot_zl/$max_bc_zl, $slot_zr/$max_bc_zr); increase max_blocks"
-            )
+    ensure_bc_capacity!(
+        pool,
+        (
+            max(1, Int(slot_xl)), max(1, Int(slot_xr)),
+            max(1, Int(slot_yl)), max(1, Int(slot_yr)),
+            max(1, Int(slot_zl)), max(1, Int(slot_zr)),
         )
-    end
+    )
 
     copyto!(pool.neighbors, neighbors_h)
     if !periodic_x

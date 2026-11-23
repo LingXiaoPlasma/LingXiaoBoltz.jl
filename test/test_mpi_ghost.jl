@@ -97,10 +97,12 @@ end
     # the DG fluxes and are therefore not part of the contract.
     @test !isempty(exa.blocks[2])
     for (k, b) in enumerate(exb.blocks[1])
-        @test all(poolb.f_bc_left[:, :, :, b] .== 1.0)
+        @test poolb.neighbors[2, b] == -Int32(k)
+        @test all(poolb.f_bc_left[:, :, :, k] .== 1.0)
     end
     for (k, b) in enumerate(exa.blocks[2])
-        @test all(poola.f_bc_right[:, :, :, b] .== poolb.f[:, :, :, 1, exb.blocks[1][k]])
+        @test poola.neighbors[1, b] == -Int32(k)
+        @test all(poola.f_bc_right[:, :, :, k] .== poolb.f[:, :, :, 1, exb.blocks[1][k]])
     end
     @test !any(poola.f_bc_right .== 5.5)
 end
@@ -138,7 +140,8 @@ end
         ok = true
         for b in 1:size(cb, 2)
             cb[1, b] == 1 || continue          # B's low-face blocks
-            ok &= all(poolb.f_bc_left[:, :, :, b] .== 5.0)
+            slot = -Int(poolb.neighbors[2, b])
+            ok &= slot > 0 && all(poolb.f_bc_left[:, :, :, slot] .== 5.0)
         end
         ok
     end
@@ -471,11 +474,11 @@ end
     exb = create_ghost_exchange(poolb; nbr = (0, 1, 0, 1))
     @test exa.dim == 2
     @test size(exa.send[1]) == (2, 2, 2, 4, length(exa.blocks[1]))
-    # Local periodic wrap must be cleared on active MPI faces so kernels read f_bc_*
-    @test all(poolb.neighbors[2, b] == 0 for b in exb.blocks[1])
-    @test all(poola.neighbors[1, b] == 0 for b in exa.blocks[2])
-    @test all(poolb.neighbors[4, b] == 0 for b in exb.blocks[3])
-    @test all(poola.neighbors[3, b] == 0 for b in exa.blocks[4])
+    # Local periodic wrap must be replaced with compact negative slots on active MPI faces
+    @test all(poolb.neighbors[2, b] == -Int32(k) for (k, b) in enumerate(exb.blocks[1]))
+    @test all(poola.neighbors[1, b] == -Int32(k) for (k, b) in enumerate(exa.blocks[2]))
+    @test all(poolb.neighbors[4, b] == -Int32(k) for (k, b) in enumerate(exb.blocks[3]))
+    @test all(poola.neighbors[3, b] == -Int32(k) for (k, b) in enumerate(exa.blocks[4]))
 
     pack_ghost_elements!(exa, poola)
     copyto!(exb.recv[1], exa.send[2])
@@ -485,11 +488,11 @@ end
     @test (@allocated pack_ghost_elements!(exa, poola)) == 0
     @test (@allocated unpack_ghost_elements!(poolb, exb)) == 0
 
-    for (k, b) in enumerate(exb.blocks[1]), ay in 1:4, δ in 1:2, γ in 1:2, β in 1:2
-        @test poolb.f_bc_x_left[β, γ, δ, ay, b] == poola.f[β, γ, δ, 4, ay, exa.blocks[2][k]]
+    for (k, _) in enumerate(exb.blocks[1]), ay in 1:4, δ in 1:2, γ in 1:2, β in 1:2
+        @test poolb.f_bc_x_left[β, γ, δ, ay, k] == poola.f[β, γ, δ, 4, ay, exa.blocks[2][k]]
     end
-    for (k, b) in enumerate(exb.blocks[3]), ax in 1:4, δ in 1:2, γ in 1:2, β in 1:2
-        @test poolb.f_bc_y_left[β, γ, δ, ax, b] == poola.f[β, γ, δ, ax, 4, exa.blocks[4][k]]
+    for (k, _) in enumerate(exb.blocks[3]), ax in 1:4, δ in 1:2, γ in 1:2, β in 1:2
+        @test poolb.f_bc_y_left[β, γ, δ, ax, k] == poola.f[β, γ, δ, ax, 4, exa.blocks[4][k]]
     end
 
     # 4. 2D3V partitioned Simulation + step! + .pvtr export

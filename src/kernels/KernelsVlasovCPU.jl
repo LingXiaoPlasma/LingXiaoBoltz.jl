@@ -174,12 +174,12 @@ end
                     # Conservative GLL sub-cell upwind FV on obstacle cut elements:
                     # telescopes to exact element-boundary fluxes while eliminating
                     # high-order Gibbs ringing across the immersed r = R discontinuity.
-                    fl_x = ax == 1 ? (n_xm == 0 ? _row5(f_bc_x_left, γ, δ, ay, b, vp) : _row(f, γ, δ, P, ay, n_xm, vp)) : _row(f, γ, δ, ax - 1, ay, b, vp)
-                    fr_x = ax == P ? (n_xp == 0 ? _row5(f_bc_x_right, γ, δ, ay, b, vp) : _row(f, γ, δ, 1, ay, n_xp, vp)) : _row(f, γ, δ, ax + 1, ay, b, vp)
+                    fl_x = ax == 1 ? (n_xm > 0 ? _row(f, γ, δ, P, ay, n_xm, vp) : (n_xm < 0 ? _row5(f_bc_x_left, γ, δ, ay, -n_xm, vp) : z)) : _row(f, γ, δ, ax - 1, ay, b, vp)
+                    fr_x = ax == P ? (n_xp > 0 ? _row(f, γ, δ, 1, ay, n_xp, vp) : (n_xp < 0 ? _row5(f_bc_x_right, γ, δ, ay, -n_xp, vp) : z)) : _row(f, γ, δ, ax + 1, ay, b, vp)
                     Lx = (_upwind(vx, own, fr_x) .- _upwind(vx, fl_x, own)) .* winvx[ax]
 
-                    fl_y = ay == 1 ? (n_ym == 0 ? _row5(f_bc_y_left, γ, δ, ax, b, vp) : _row(f, γ, δ, ax, P, n_ym, vp)) : _row(f, γ, δ, ax, ay - 1, b, vp)
-                    fr_y = ay == P ? (n_yp == 0 ? _row5(f_bc_y_right, γ, δ, ax, b, vp) : _row(f, γ, δ, ax, 1, n_yp, vp)) : _row(f, γ, δ, ax, ay + 1, b, vp)
+                    fl_y = ay == 1 ? (n_ym > 0 ? _row(f, γ, δ, ax, P, n_ym, vp) : (n_ym < 0 ? _row5(f_bc_y_left, γ, δ, ax, -n_ym, vp) : z)) : _row(f, γ, δ, ax, ay - 1, b, vp)
+                    fr_y = ay == P ? (n_yp > 0 ? _row(f, γ, δ, ax, 1, n_yp, vp) : (n_yp < 0 ? _row5(f_bc_y_right, γ, δ, ax, -n_yp, vp) : z)) : _row(f, γ, δ, ax, ay + 1, b, vp)
                     Ly = (_upwind(vyv, own, fr_y) .- _upwind(vyv, fl_y, own)) .* winvx[ay]
                 else
                     Lx = z
@@ -193,17 +193,21 @@ end
                     end
                     Ly = Ly .* vy
                     if ax == P
-                        nbr = n_xp == 0 ? _row5(f_bc_x_right, γ, δ, ay, b, vp) : _row(f, γ, δ, 1, ay, n_xp, vp)
+                        nbr = n_xp > 0 ? _row(f, γ, δ, 1, ay, n_xp, vp) :
+                            (n_xp < 0 ? _row5(f_bc_x_right, γ, δ, ay, -n_xp, vp) : z)
                         Lx = Lx .+ _upwind(vx, own, nbr) .* winvx[P]
                     elseif ax == 1
-                        nbr = n_xm == 0 ? _row5(f_bc_x_left, γ, δ, ay, b, vp) : _row(f, γ, δ, P, ay, n_xm, vp)
+                        nbr = n_xm > 0 ? _row(f, γ, δ, P, ay, n_xm, vp) :
+                            (n_xm < 0 ? _row5(f_bc_x_left, γ, δ, ay, -n_xm, vp) : z)
                         Lx = Lx .- _upwind(vx, nbr, own) .* winvx[1]
                     end
                     if ay == P
-                        nbr = n_yp == 0 ? _row5(f_bc_y_right, γ, δ, ax, b, vp) : _row(f, γ, δ, ax, 1, n_yp, vp)
+                        nbr = n_yp > 0 ? _row(f, γ, δ, ax, 1, n_yp, vp) :
+                            (n_yp < 0 ? _row5(f_bc_y_right, γ, δ, ax, -n_yp, vp) : z)
                         Ly = Ly .+ _upwind(vyv, own, nbr) .* winvx[P]
                     elseif ay == 1
-                        nbr = n_ym == 0 ? _row5(f_bc_y_left, γ, δ, ax, b, vp) : _row(f, γ, δ, ax, P, n_ym, vp)
+                        nbr = n_ym > 0 ? _row(f, γ, δ, ax, P, n_ym, vp) :
+                            (n_ym < 0 ? _row5(f_bc_y_left, γ, δ, ax, -n_ym, vp) : z)
                         Ly = Ly .- _upwind(vyv, nbr, own) .* winvx[1]
                     end
                 end
@@ -1088,10 +1092,12 @@ end
                     Lvz = Lvz .- _upwind(a_z, nbr, own) .* winv[1]
                 end
                 if α == P
-                    nbr = n_xp == 0 ? _row(f_bc_right, γ, δ, b, vp) : _row(f, γ, δ, 1, n_xp, vp)
+                    nbr = n_xp > 0 ? _row(f, γ, δ, 1, n_xp, vp) :
+                        (n_xp < 0 ? _row(f_bc_right, γ, δ, -n_xp, vp) : z)
                     Lx = Lx .+ _upwind(vx, own, nbr) .* winv[P]
                 elseif α == 1
-                    nbr = n_xm == 0 ? _row(f_bc_left, γ, δ, b, vp) : _row(f, γ, δ, P, n_xm, vp)
+                    nbr = n_xm > 0 ? _row(f, γ, δ, P, n_xm, vp) :
+                        (n_xm < 0 ? _row(f_bc_left, γ, δ, -n_xm, vp) : z)
                     Lx = Lx .- _upwind(vx, nbr, own) .* winv[1]
                 end
 
