@@ -1,12 +1,12 @@
 [deps]
 BenchmarkTools = "6e4b80f9-dd63-53aa-95a3-0cdb28fa8baf"
 KernelAbstractions = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
-LingXiaoDG = "ad36db83-4690-44aa-b366-887931071af7"
+LingXiaoBoltz = "ad36db83-4690-44aa-b366-887931071af7"
 
 [sources]
-LingXiaoDG = {path = ".."}
+LingXiaoBoltz = {path = ".."}
 
 [compat]
 BenchmarkTools = "1"
 KernelAbstractions = "0.9, 0.10"
-LingXiaoDG = "0.1"
+LingXiaoBoltz = "0.1"

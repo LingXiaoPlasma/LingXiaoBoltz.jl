@@ -1,6 +1,6 @@
 using Test
-using LingXiaoDG
-using LingXiaoDG.CFLAlleviation, LingXiaoDG.Collisions, LingXiaoDG.Curvilinear, LingXiaoDG.IMEX, LingXiaoDG.MultiSpecies
+using LingXiaoBoltz
+using LingXiaoBoltz.CFLAlleviation, LingXiaoBoltz.Collisions, LingXiaoBoltz.Curvilinear, LingXiaoBoltz.IMEX, LingXiaoBoltz.MultiSpecies
 using KernelAbstractions
 
 # ---------------------------------------------------------------------------

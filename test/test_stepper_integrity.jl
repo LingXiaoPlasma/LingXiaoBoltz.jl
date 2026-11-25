@@ -1,8 +1,8 @@
 using Test
 using Random
 using KernelAbstractions
-using LingXiaoDG
-using LingXiaoDG.CFLAlleviation
+using LingXiaoBoltz
+using LingXiaoBoltz.CFLAlleviation
 
 # ==============================================================================
 # Stepper integrity

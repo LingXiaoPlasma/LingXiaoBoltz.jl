@@ -10,7 +10,7 @@
 
 ENV["LINGXIAODG_PHYSICS_TIER"] = get(ENV, "LINGXIAODG_PHYSICS_TIER", "full")
 
-using LingXiaoDG
+using LingXiaoBoltz
 using KernelAbstractions
 using LinearAlgebra
 

@@ -1,6 +1,6 @@
 using Test
 using KernelAbstractions
-using LingXiaoDG
+using LingXiaoBoltz
 
 @testset "PhaseGrid1D3V & PhaseSpacePool1D3V" begin
     backend = CPU()

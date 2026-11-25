@@ -15,7 +15,7 @@
 # Nothing here allocates in the step loop beyond the sampled history.
 # ==============================================================================
 
-using LingXiaoDG
+using LingXiaoBoltz
 using KernelAbstractions
 using LinearAlgebra
 
@@ -37,7 +37,7 @@ end
     DeckSpec
 
 Numerical + physical specification of one deck. All temperatures are in
-LingXiaoDG hybrid units (`v_A = Ω_ci = d_i = m_i = 1`), so `T_e = 1` means
+LingXiaoBoltz hybrid units (`v_A = Ω_ci = d_i = m_i = 1`), so `T_e = 1` means
 `c_s = 1` for the isothermal closure.
 """
 struct DeckSpec

@@ -1,9 +1,9 @@
-# Automated figure generation pipeline for LingXiaoDG.jl documentation
+# Automated figure generation pipeline for LingXiaoBoltz.jl documentation
 # Executes fast, focused physical demonstrations and renders publication-quality
 # figures with CairoMakie for the interactive tutorials.
 
 using Pkg
-using LingXiaoDG
+using LingXiaoBoltz
 using CairoMakie
 
 include(joinpath(@__DIR__, "plotting.jl"))
@@ -15,7 +15,7 @@ include(joinpath(@__DIR__, "figure_manifest.jl"))
 mkpath(FIGURES_DIR)
 
 println("="^75)
-println("LingXiaoDG.jl Documentation Figure Generation Pipeline")
+println("LingXiaoBoltz.jl Documentation Figure Generation Pipeline")
 println("Target output directory: ", FIGURES_DIR)
 println("="^75)
 

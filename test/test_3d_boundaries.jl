@@ -1,7 +1,7 @@
 using Test
 using KernelAbstractions
 using StaticArrays
-using LingXiaoDG
+using LingXiaoBoltz
 
 # ==============================================================================
 # Six-face 3D domain boundaries and distribution-function ghosts

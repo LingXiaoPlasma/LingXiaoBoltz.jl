@@ -1,4 +1,4 @@
-# LingXiaoDG.jl Demonstration: 3D domain partition with MPI ghost exchange
+# LingXiaoBoltz.jl Demonstration: 3D domain partition with MPI ghost exchange
 #
 # Physics: none — this is a 3D3V configuration with a piecewise-constant
 # distribution function per rank, run to exercise the distributed machinery:
@@ -17,7 +17,7 @@
 #
 # Smoke: LINGXIAODG_EXAMPLE_STEPS=2 julia --project examples/demo_mpi_partition_3d.jl
 
-using LingXiaoDG
+using LingXiaoBoltz
 using KernelAbstractions
 using Printf
 
@@ -92,8 +92,8 @@ function run_distributed()
     # One GhostExchange object, reused every step; the neighbour table comes from
     # the partition, with -1 marking a physical face.
     ex = create_ghost_exchange(sim.pool; nbr = part.neighbors)
-    halo_begin = () -> LingXiaoDG.mpi_ghost_exchange_begin!(ex, sim.pool, part, comm)
-    halo_wait = tok -> LingXiaoDG.mpi_ghost_exchange_end!(ex, sim.pool, comm, tok)
+    halo_begin = () -> LingXiaoBoltz.mpi_ghost_exchange_begin!(ex, sim.pool, part, comm)
+    halo_wait = tok -> LingXiaoBoltz.mpi_ghost_exchange_end!(ex, sim.pool, comm, tok)
 
     # One warm-up step: `fields.n` is populated by the moment reduction inside step!,
     # so a mass computed before it would read the uninitialised array.

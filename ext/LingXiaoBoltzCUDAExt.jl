@@ -1,10 +1,10 @@
-module LingXiaoDGCUDAExt
+module LingXiaoBoltzCUDAExt
 
-using LingXiaoDG
+using LingXiaoBoltz
 using CUDA
 using KernelAbstractions
 
-import LingXiaoDG.BackendServices: device_workspace, pinned_buffer, stage_to_host!,
+import LingXiaoBoltz.BackendServices: device_workspace, pinned_buffer, stage_to_host!,
     device_synchronize, device_kind
 
 # ------------------------------------------------------------------------------
@@ -49,4 +49,4 @@ device_synchronize(::CUDABackend) = CUDA.synchronize()
 
 device_kind(::CUDABackend) = CUDA.functional() ? "CUDA ($(CUDA.name(CUDA.device())))" : "CUDA (unavailable)"
 
-end # module LingXiaoDGCUDAExt
+end # module LingXiaoBoltzCUDAExt

@@ -4,10 +4,10 @@ In magnetized kinetic plasma simulations, explicit time steps are severely const
 
 $$\Delta t \le \frac{C_{\text{CFL}}}{2p+1} \frac{\Delta v}{\Omega_{ci} v_{\max}}$$
 
-When resolving diffuse shock foreshocks or magnetic reconnection outflows where $v_{\max} \sim 6\text{--}8\,v_A$, this condition forces an extremely small time step on the entire phase-space grid. `LingXiaoDG.jl` provides two experimental standalone algorithmic strategies in `LingXiaoDG.CFLAlleviation` (`exp` in the [Support Matrix](support_matrix.md)) to study lifting this bottleneck.
+When resolving diffuse shock foreshocks or magnetic reconnection outflows where $v_{\max} \sim 6\text{--}8\,v_A$, this condition forces an extremely small time step on the entire phase-space grid. `LingXiaoBoltz.jl` provides two experimental standalone algorithmic strategies in `LingXiaoBoltz.CFLAlleviation` (`exp` in the [Support Matrix](support_matrix.md)) to study lifting this bottleneck.
 
 > [!IMPORTANT]
-> **Experimental (`exp`):** `LingXiaoDG.CFLAlleviation` is a standalone submodule not wired into `Simulation` / `step!`, and its symbols are not exported from top-level `LingXiaoDG`. Import them explicitly with `using LingXiaoDG.CFLAlleviation`.
+> **Experimental (`exp`):** `LingXiaoBoltz.CFLAlleviation` is a standalone submodule not wired into `Simulation` / `step!`, and its symbols are not exported from top-level `LingXiaoBoltz`. Import them explicitly with `using LingXiaoBoltz.CFLAlleviation`.
 
 ---
 
@@ -23,8 +23,8 @@ step the tail needs wastes work.
 centre: **core** ($|v| \le r_\text{core}$) and **tail** ($|v| > r_\text{core}$).
 
 ```julia
-using LingXiaoDG
-using LingXiaoDG.CFLAlleviation
+using LingXiaoBoltz
+using LingXiaoBoltz.CFLAlleviation
 
 shells = classify_velocity_shells(grid, pool, mgr; r_core = 1.5)
 println("core blocks: ", shells.n_core, ", tail blocks: ", shells.n_tail)
@@ -90,7 +90,7 @@ $$\theta = \Omega_{ci}(\mathbf{x}) \Delta t, \qquad \hat{\mathbf{b}} = \frac{\ma
 The rotated distribution is projected back onto the GLL velocity nodes by Lagrange interpolation of the current basis degree (exact for quadratics at the default $P = 4$; the lookup follows `basis.ξ`, so it is correct at every supported degree):
 
 ```julia
-using LingXiaoDG.CFLAlleviation
+using LingXiaoBoltz.CFLAlleviation
 
 # Execute second-order Boris Strang split step
 boris_strang_step_1d!(pool, fields, basis, grid, mgr; dt = dt, work = sim.work)

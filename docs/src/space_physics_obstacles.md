@@ -1,6 +1,6 @@
 # 3D Space Physics & Immersed Obstacles
 
-LingXiaoDG.jl provides a full 3D3V (6-dimensional phase space) discontinuous Galerkin framework coupled with SBP-SAT Dedner GLM electrodynamics, magnetic field splitting, immersed obstacles, and open inflow/outflow domain boundaries for global space physics simulations.
+LingXiaoBoltz.jl provides a full 3D3V (6-dimensional phase space) discontinuous Galerkin framework coupled with SBP-SAT Dedner GLM electrodynamics, magnetic field splitting, immersed obstacles, and open inflow/outflow domain boundaries for global space physics simulations.
 
 ---
 
@@ -8,7 +8,7 @@ LingXiaoDG.jl provides a full 3D3V (6-dimensional phase space) discontinuous Gal
 
 In planetary and space plasma simulations, planetary bodies possess intense intrinsic magnetic fields (e.g., dipole fields, crustal fields) that can be several orders of magnitude stronger than the interplanetary magnetic field (IMF) or induced dynamic fields.
 
-To eliminate numerical errors associated with discretizing curl-free static fields, LingXiaoDG.jl splits the total magnetic field:
+To eliminate numerical errors associated with discretizing curl-free static fields, LingXiaoBoltz.jl splits the total magnetic field:
 $$\mathbf{B}(\mathbf{x}, t) = \mathbf{B}_0(\mathbf{x}) + \mathbf{B}_1(\mathbf{x}, t)$$
 
 where:
@@ -29,7 +29,7 @@ Notice that only the dynamic current $\mathbf{J}_1 = \nabla \times \mathbf{B}_1$
   $$\mathbf{B}_0(\mathbf{r}) = \frac{3 (\mathbf{m} \cdot \mathbf{r}) \mathbf{r} - r^2 \mathbf{m}}{(r^2 + r_0^2)^{5/2}}$$
 
 ```julia
-using LingXiaoDG
+using LingXiaoBoltz
 
 # Create a planetary magnetic dipole centered at the origin
 dipole = DipoleField(
@@ -57,7 +57,7 @@ Planetary bodies (such as planets, moons, asteroids, or spacecraft) are modeled 
 ### Regularized Hall Weighting in Deep Cavities
 When ions are absorbed inside an obstacle or in deep lunar wakes, density drops toward zero ($n \to 0$). Standard hybrid models divide by $n$, causing numerical division-by-zero catastrophe.
 
-LingXiaoDG.jl regularizes the Hall and electron pressure terms via:
+LingXiaoBoltz.jl regularizes the Hall and electron pressure terms via:
 $$w_{\text{hall}} = \frac{n}{n^2 + n_{\text{cutoff}}^2}$$
 
 - When $n \gg n_{\text{cutoff}}$, $w_{\text{hall}} \approx \frac{1}{n}$ (exact physical Hall physics).

@@ -1,6 +1,6 @@
 using Test
 using KernelAbstractions
-using LingXiaoDG
+using LingXiaoBoltz
 
 @testset "IO: Checkpointing and VTK Export" begin
     backend = CPU()

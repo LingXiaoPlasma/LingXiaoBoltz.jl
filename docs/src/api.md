@@ -1,6 +1,6 @@
 # API Reference
 
-This page documents every type, struct and function across `LingXiaoDG.jl`. Every exported name
+This page documents every type, struct and function across `LingXiaoBoltz.jl`. Every exported name
 carries a docstring; `docs/check_api_coverage.jl` enforces that, and `docs/check_pages.jl` enforces
 that every submodule is listed below.
 
@@ -67,44 +67,44 @@ DistributedHaloExchange
 global_reduce
 ```
 
-Experimental standalone submodules (`LingXiaoDG.Curvilinear` and low-level adaptation helpers in
-`LingXiaoDG.BlockSparse`) are not exported at top level and are documented in
+Experimental standalone submodules (`LingXiaoBoltz.Curvilinear` and low-level adaptation helpers in
+`LingXiaoBoltz.BlockSparse`) are not exported at top level and are documented in
 [Submodule reference](#submodule-reference) below.
 
 ## Submodule reference
 
 ```@autodocs
 Modules = [
-    LingXiaoDG,
-    LingXiaoDG.Normalization,
-    LingXiaoDG.BasisGLL,
-    LingXiaoDG.Grids,
-    LingXiaoDG.Workspace,
-    LingXiaoDG.BackendServices,
-    LingXiaoDG.KernelsVlasov,
-    LingXiaoDG.KernelsVlasov2D,
-    LingXiaoDG.KernelsVlasov3D,
-    LingXiaoDG.FieldSolver,
-    LingXiaoDG.ElectronClosure,
-    LingXiaoDG.KernelsLimiter,
-    LingXiaoDG.KernelsMoments,
-    LingXiaoDG.Boundaries,
-    LingXiaoDG.FieldSplitting,
-    LingXiaoDG.Obstacles,
-    LingXiaoDG.IonosphereCoupling,
-    LingXiaoDG.PoissonSolvers,
-    LingXiaoDG.TimeIntegration,
-    LingXiaoDG.CFLAlleviation,
-    LingXiaoDG.IMEX,
-    LingXiaoDG.Curvilinear,
-    LingXiaoDG.Diagnostics,
-    LingXiaoDG.BlockSparse,
-    LingXiaoDG.IO,
-    LingXiaoDG.SimulationModule,
-    LingXiaoDG.DistributedDomain,
-    LingXiaoDG.Collisions,
-    LingXiaoDG.NeutralBGK,
-    LingXiaoDG.IonSources,
-    LingXiaoDG.MultiSpecies
+    LingXiaoBoltz,
+    LingXiaoBoltz.Normalization,
+    LingXiaoBoltz.BasisGLL,
+    LingXiaoBoltz.Grids,
+    LingXiaoBoltz.Workspace,
+    LingXiaoBoltz.BackendServices,
+    LingXiaoBoltz.KernelsVlasov,
+    LingXiaoBoltz.KernelsVlasov2D,
+    LingXiaoBoltz.KernelsVlasov3D,
+    LingXiaoBoltz.FieldSolver,
+    LingXiaoBoltz.ElectronClosure,
+    LingXiaoBoltz.KernelsLimiter,
+    LingXiaoBoltz.KernelsMoments,
+    LingXiaoBoltz.Boundaries,
+    LingXiaoBoltz.FieldSplitting,
+    LingXiaoBoltz.Obstacles,
+    LingXiaoBoltz.IonosphereCoupling,
+    LingXiaoBoltz.PoissonSolvers,
+    LingXiaoBoltz.TimeIntegration,
+    LingXiaoBoltz.CFLAlleviation,
+    LingXiaoBoltz.IMEX,
+    LingXiaoBoltz.Curvilinear,
+    LingXiaoBoltz.Diagnostics,
+    LingXiaoBoltz.BlockSparse,
+    LingXiaoBoltz.IO,
+    LingXiaoBoltz.SimulationModule,
+    LingXiaoBoltz.DistributedDomain,
+    LingXiaoBoltz.Collisions,
+    LingXiaoBoltz.NeutralBGK,
+    LingXiaoBoltz.IonSources,
+    LingXiaoBoltz.MultiSpecies
 ]
 ```

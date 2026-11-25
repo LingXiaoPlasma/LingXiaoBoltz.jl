@@ -12,7 +12,7 @@
 # - Compact face-proportional boundary ghost buffers
 # ==============================================================================
 
-using LingXiaoDG
+using LingXiaoBoltz
 using KernelAbstractions
 using StaticArrays
 using LinearAlgebra

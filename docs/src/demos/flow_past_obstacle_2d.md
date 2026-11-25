@@ -1,6 +1,6 @@
 # Demo 4: 2D Supersonic Solar Wind Flow Past the Moon (Wake & Wave Formation)
 
-This tutorial demonstrates 2D3V kinetic hybrid modeling of supersonic magnetized solar wind flowing past an unmagnetized absorbing obstacle (the Moon) in `LingXiaoDG.jl`. 
+This tutorial demonstrates 2D3V kinetic hybrid modeling of supersonic magnetized solar wind flowing past an unmagnetized absorbing obstacle (the Moon) in `LingXiaoBoltz.jl`. 
 
 This canonical planetary interaction models the absorption of solar wind ions on the lunar dayside and the downstream formation of an expansive plasma void (the lunar wake). Thermal electron and ion pressure drive ambipolar expansion from the flanks into the void, forming an oblique **V-shaped lunar Mach cone refilling wave** and a central magnetic field enhancement.
 
@@ -27,7 +27,7 @@ $$\Omega_{\text{Moon}} = \left\{ (x, y) \;\middle|\; \sqrt{(x - x_c)^2 + (y - y_
 We configure the 2D3V simulation using `setup_flow_past_obstacle_2d`:
 
 ```julia
-using LingXiaoDG
+using LingXiaoBoltz
 using KernelAbstractions
 
 # 1. Initialize 2D3V Lunar Wake Simulation

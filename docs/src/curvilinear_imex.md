@@ -13,7 +13,7 @@ Both are degree-parameterised and neither is a default code path ([Support Matri
 a spatial order-of-accuracy gate on a periodic wavy mesh (`test/test_curvilinear.jl`).
 
 > [!IMPORTANT]
-> **Experimental (`exp`):** `LingXiaoDG.Curvilinear` and `LingXiaoDG.IMEX` are standalone submodules not wired into `Simulation` / `step!`, and their symbols are not exported from top-level `LingXiaoDG`. Import them explicitly with `using LingXiaoDG.Curvilinear` and `using LingXiaoDG.IMEX`.
+> **Experimental (`exp`):** `LingXiaoBoltz.Curvilinear` and `LingXiaoBoltz.IMEX` are standalone submodules not wired into `Simulation` / `step!`, and their symbols are not exported from top-level `LingXiaoBoltz`. Import them explicitly with `using LingXiaoBoltz.Curvilinear` and `using LingXiaoBoltz.IMEX`.
 
 ---
 
@@ -38,7 +38,7 @@ All are callable as `map(ξ, η)` and are subtypes of `AbstractCurvilinearMappin
 ### 1.2 Metrics and the GCL identity
 
 ```julia
-using LingXiaoDG, LingXiaoDG.Curvilinear
+using LingXiaoBoltz, LingXiaoBoltz.Curvilinear
 
 basis  = gll_basis(Val(4), Float64)
 map    = AnnularSectorMapping2D(r_min = 1.0, r_max = 4.0, theta_min = 0.0, theta_max = 0.5π)
@@ -122,7 +122,7 @@ velocity line. The implicit treatment is what removes the gyrofrequency CFL rest
 ### 2.2 Tableaus and steppers
 
 ```julia
-using LingXiaoDG.IMEX
+using LingXiaoBoltz.IMEX
 
 t2 = ars222()      # 2nd order, 2 implicit stages, L-stable
 t3 = ars443()      # 3rd order, 4 stages (ARS(3,4,3)), L-stable

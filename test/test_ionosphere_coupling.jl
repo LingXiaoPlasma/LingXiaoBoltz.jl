@@ -2,7 +2,7 @@ using Test
 using LinearAlgebra
 using StaticArrays
 using KernelAbstractions
-using LingXiaoDG
+using LingXiaoBoltz
 
 @testset "3D3V Magnetosphere–Ionosphere Coupling" begin
     backend = CPU()
@@ -91,8 +91,8 @@ using LingXiaoDG
                 neutralize_fac = false,
                 rtol = 1.0e-12, maxiter = 2000
             )
-            op = LingXiaoDG.IonosphereCoupling._build_shell_operator(coupler)
-            has_hall = LingXiaoDG.IonosphereCoupling._fill_conductance_and_tensor!(
+            op = LingXiaoBoltz.IonosphereCoupling._build_shell_operator(coupler)
+            has_hall = LingXiaoBoltz.IonosphereCoupling._fill_conductance_and_tensor!(
                 op, coupler.SigmaP_N, coupler.SigmaH_N, coupler, true, 0.0
             )
             th_max = coupler.theta_max
@@ -100,9 +100,9 @@ using LingXiaoDG
 
             s_aa_fn(a, p) = begin
                 r_hat = SVector(sin(a) * cos(p), sin(a) * sin(p), cos(a))
-                sp, _ = LingXiaoDG.IonosphereCoupling._eval_conductance(conductance, a, p, r_hat, 0.0)
+                sp, _ = LingXiaoBoltz.IonosphereCoupling._eval_conductance(conductance, a, p, r_hat, 0.0)
                 if use_dip_angle
-                    si = abs(LingXiaoDG.IonosphereCoupling._dipole_sin_I(cos(a)))
+                    si = abs(LingXiaoBoltz.IonosphereCoupling._dipole_sin_I(cos(a)))
                     s2 = si * si; c2 = max(0.0, 1.0 - s2)
                     s0 = coupler.sigma_0_ratio * sp
                     return (s0 * sp) / (s0 * s2 + sp * c2)
@@ -111,9 +111,9 @@ using LingXiaoDG
             end
             s_ap_fn(a, p) = begin
                 r_hat = SVector(sin(a) * cos(p), sin(a) * sin(p), cos(a))
-                sp, sh = LingXiaoDG.IonosphereCoupling._eval_conductance(conductance, a, p, r_hat, 0.0)
+                sp, sh = LingXiaoBoltz.IonosphereCoupling._eval_conductance(conductance, a, p, r_hat, 0.0)
                 if use_dip_angle
-                    si = abs(LingXiaoDG.IonosphereCoupling._dipole_sin_I(cos(a)))
+                    si = abs(LingXiaoBoltz.IonosphereCoupling._dipole_sin_I(cos(a)))
                     s2 = si * si; c2 = max(0.0, 1.0 - s2)
                     s0 = coupler.sigma_0_ratio * sp
                     return (s0 * sh * si) / (s0 * s2 + sp * c2)
@@ -122,9 +122,9 @@ using LingXiaoDG
             end
             s_pp_fn(a, p) = begin
                 r_hat = SVector(sin(a) * cos(p), sin(a) * sin(p), cos(a))
-                sp, sh = LingXiaoDG.IonosphereCoupling._eval_conductance(conductance, a, p, r_hat, 0.0)
+                sp, sh = LingXiaoBoltz.IonosphereCoupling._eval_conductance(conductance, a, p, r_hat, 0.0)
                 if use_dip_angle
-                    si = abs(LingXiaoDG.IonosphereCoupling._dipole_sin_I(cos(a)))
+                    si = abs(LingXiaoBoltz.IonosphereCoupling._dipole_sin_I(cos(a)))
                     s2 = si * si; c2 = max(0.0, 1.0 - s2)
                     s0 = coupler.sigma_0_ratio * sp
                     return sp + (sh * sh * c2) / (s0 * s2 + sp * c2)
@@ -143,13 +143,13 @@ using LingXiaoDG
             end
 
             n_dof = n_theta * n_phi
-            precond = LingXiaoDG.IonosphereCoupling._DiagPrecond{Float64}(ones(n_dof))
+            precond = LingXiaoBoltz.IonosphereCoupling._DiagPrecond{Float64}(ones(n_dof))
             rhs_vec = zeros(n_dof)
             sol_vec = zeros(n_dof)
-            cg_ws = LingXiaoDG.IonosphereCoupling.Krylov.CgWorkspace(n_dof, n_dof, Vector{Float64})
-            gmres_ws = LingXiaoDG.IonosphereCoupling.Krylov.GmresWorkspace(n_dof, n_dof, Vector{Float64}; memory = 30)
+            cg_ws = LingXiaoBoltz.IonosphereCoupling.Krylov.CgWorkspace(n_dof, n_dof, Vector{Float64})
+            gmres_ws = LingXiaoBoltz.IonosphereCoupling.Krylov.GmresWorkspace(n_dof, n_dof, Vector{Float64}; memory = 30)
 
-            LingXiaoDG.IonosphereCoupling._solve_hemisphere_potential!(
+            LingXiaoBoltz.IonosphereCoupling._solve_hemisphere_potential!(
                 coupler.Phi_N, coupler.Phi_tot_N, coupler.Jr_N,
                 op, precond, rhs_vec, sol_vec, cg_ws, gmres_ws, coupler, has_hall
             )
@@ -215,7 +215,7 @@ using LingXiaoDG
         )
 
         # Populate non-axisymmetric potential on both hemispheres directly and map to 3D
-        cache = LingXiaoDG.IonosphereCoupling._get_or_build_cache!(coupler, grid, basis, fields)
+        cache = LingXiaoBoltz.IonosphereCoupling._get_or_build_cache!(coupler, grid, basis, fields)
         dth, dph = cache.op_N.dtheta, cache.op_N.dphi
         for j in 1:coupler.n_phi, i in 1:coupler.n_theta
             a = (i - 0.5) * dth
@@ -224,7 +224,7 @@ using LingXiaoDG
             coupler.Phi_tot_N[i, j] = val
             coupler.Phi_tot_S[i, j] = -0.8 * val
         end
-        LingXiaoDG.IonosphereCoupling._map_potential_to_3d!(cache, coupler)
+        LingXiaoBoltz.IonosphereCoupling._map_potential_to_3d!(cache, coupler)
 
         max_orth_err = 0.0
         n_nonzero = 0
@@ -249,7 +249,7 @@ using LingXiaoDG
             coupler.Phi_tot_N[i, j] = corot_fac * s * s
             coupler.Phi_tot_S[i, j] = corot_fac * s * s
         end
-        LingXiaoDG.IonosphereCoupling._map_potential_to_3d!(cache, coupler)
+        LingXiaoBoltz.IonosphereCoupling._map_potential_to_3d!(cache, coupler)
 
         max_corot_err = 0.0
         n_checked = 0
@@ -414,7 +414,7 @@ using LingXiaoDG
         for idx in eachindex(c_neut.Jr_N)
             c_neut.Jr_N[idx] != 0.0 && (c_neut.Jr_N[idx] += 0.5)
         end
-        LingXiaoDG.IonosphereCoupling._solve_hemisphere_potential!(
+        LingXiaoBoltz.IonosphereCoupling._solve_hemisphere_potential!(
             c_neut.Phi_N, c_neut.Phi_tot_N, c_neut.Jr_N,
             c_neut.cache.op_N, c_neut.cache.precond_N, c_neut.cache.rhs_vec, c_neut.cache.sol_vec,
             c_neut.cache.cg_ws, c_neut.cache.gmres_ws, c_neut, false
@@ -468,7 +468,7 @@ using LingXiaoDG
                 n_theta = 16, n_phi = 32,
                 particle_bc = :ionosphere, n_ib = 2.5, T_ib = 0.5, u_max = 1.5
             )
-            cache = LingXiaoDG.IonosphereCoupling._get_or_build_cache!(coupler, grid, basis, fields)
+            cache = LingXiaoBoltz.IonosphereCoupling._get_or_build_cache!(coupler, grid, basis, fields)
             # Assign a known non-zero drift velocity to all IB nodes
             u_target = SVector(0.3, -0.2, 0.15)
             fill!(cache.u_ib, u_target)

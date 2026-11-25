@@ -1,5 +1,5 @@
 using Test
-using LingXiaoDG
+using LingXiaoBoltz
 
 @testset "Normalization" begin
     units = HybridUnits() # Default solar wind values

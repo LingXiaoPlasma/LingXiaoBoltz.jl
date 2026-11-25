@@ -1,8 +1,8 @@
 using Test
 using KernelAbstractions
 using StaticArrays
-using LingXiaoDG
-using LingXiaoDG.CFLAlleviation, LingXiaoDG.MultiSpecies
+using LingXiaoBoltz
+using LingXiaoBoltz.CFLAlleviation, LingXiaoBoltz.MultiSpecies
 
 @testset "Parity & Multi-Species" begin
     backend = CPU()

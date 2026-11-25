@@ -603,7 +603,7 @@ end
 Fully self-consistent hybrid-Vlasov time step coupling kinetic ions and fluid electromagnetic fields.
 Strang splitting of the field and particle sub-flows, second order in `dt`: a subcycled
 Faraday/Ohm half step, an SSP-RK3 Vlasov step with `B` frozen, and a second field half step
-(see [`_strang_hybrid_step!`](@ref LingXiaoDG.TimeIntegration._strang_hybrid_step!)).
+(see [`_strang_hybrid_step!`](@ref LingXiaoBoltz.TimeIntegration._strang_hybrid_step!)).
 """
 function ssp_rk3_hybrid_step!(
         pool::PhaseSpacePool1D3V,

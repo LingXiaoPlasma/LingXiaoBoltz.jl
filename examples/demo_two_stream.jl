@@ -1,4 +1,4 @@
-# LingXiaoDG.jl Demonstration 6: Counter-Streaming Beam (Two-Stream) Instability
+# LingXiaoBoltz.jl Demonstration 6: Counter-Streaming Beam (Two-Stream) Instability
 # Physics: Electrostatic instability driven by counter-streaming electron beams in the
 # 1D1V Vlasov-Poisson system, benchmarked against JuliaVlasov/VlasovSolvers.jl.
 #
@@ -10,7 +10,7 @@
 
 include(joinpath(@__DIR__, "example_utils.jl"))
 
-using LingXiaoDG
+using LingXiaoBoltz
 using KernelAbstractions
 
 """

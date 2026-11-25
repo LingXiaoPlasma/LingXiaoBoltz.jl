@@ -1,6 +1,6 @@
 # 2D Planetary Magnetosphere & Day-Side Reconnection
 
-This benchmark demonstrates the 2D3V kinetic-fluid modeling of a supersonic solar wind interacting with a magnetized planet in `LingXiaoDG.jl`.
+This benchmark demonstrates the 2D3V kinetic-fluid modeling of a supersonic solar wind interacting with a magnetized planet in `LingXiaoBoltz.jl`.
 
 The simulation captures the fundamental macroscopic and kinetic structures of planetary magnetospheres:
 - A detached **collisionless bow shock** decelerating and deflecting the incoming supersonic solar wind.
@@ -64,7 +64,7 @@ The planetary interior is represented as an immersed spherical obstacle of radiu
   $$f(\mathbf{x} \in \Omega_B, \mathbf{v}, t) = 0$$
 - **Electromagnetic Field Condition (`field_bc = :conducting` or `:dielectric`):**
   On high-order DG Cartesian grids, a naive knife-edge boolean clamp ($\mathbf{E} = \mathbf{0}, \mathbf{B}_1 = \mathbf{0}$) introduces an unresolved step discontinuity cutting across elements, creating severe Gibbs ringing in $\nabla \times \mathbf{E}$ and triggering spurious whistler checkerboard patches in $B_z$.
-  `LingXiaoDG.jl` resolves this using **Smooth Brinkman Volume Penalization (VPM)**:
+  `LingXiaoBoltz.jl` resolves this using **Smooth Brinkman Volume Penalization (VPM)**:
   A $C^1$ interior mollifier $\chi(r) \in [0, 1]$ smoothly ramps over transition thickness $\delta = \min(R_B, 1.5 \max(\Delta x, \Delta y))$ from 0 at the physical surface $r = R_B$ to 1 in the deep core $r \le R_B - \delta$:
   $$\chi(r) = \begin{cases} 1, & r \le R_B - \delta \\ \frac{1}{2} \left[1 + \cos\left(\pi \frac{r - (R_B - \delta)}{\delta}\right)\right], & R_B - \delta < r < R_B \\ 0, & r \ge R_B \end{cases}$$
   Electric fields and divergence-cleaning potential are smoothly damped via $\mathbf{E} \leftarrow (1 - \chi) \mathbf{E}$, $\psi \leftarrow (1 - \chi) \psi$, completely eliminating Gibbs ringing in $\nabla \times \mathbf{E}$.
@@ -82,7 +82,7 @@ Steep gradients at the bow shock and strong planetary dipole fields near $r \gtr
 
 Simulating a 2D global magnetosphere to quasi-steady state ($t \sim 20\text{--}40$) requires $\sim 500\text{--}1000$ steps across millions of phase-space degrees of freedom ($4 \times 4$ spatial nodes $\times 4^3$ velocity nodes per active block). While suitable for research workstations and cluster runs, executing a full simulation during routine test passes is computationally intensive.
 
-Consequently, `LingXiaoDG.jl` provides:
+Consequently, `LingXiaoBoltz.jl` provides:
 1. **Interactive Benchmark Script (`examples/magnetosphere_2d.jl`):** A standalone script parameterized by dipole moment $M$, grid resolution $(N_x, N_y)$, and velocity blocks $(N_{vx}, N_{vy}, N_{vz})$.
 2. **Precomputed Publication Figure:** Pre-rendered and embedded in documentation.
 3. **Lightweight Verification Test:** A 3-step regression test in `test/test_magnetosphere_2d.jl` completing in $< 3\text{ seconds}$ during `Pkg.test()`.
@@ -92,11 +92,11 @@ Consequently, `LingXiaoDG.jl` provides:
 ## 3. Running the Benchmark
 
 ```julia
-using LingXiaoDG
+using LingXiaoBoltz
 using KernelAbstractions
 
 # Include example script
-include(joinpath(pkgdir(LingXiaoDG), "examples", "magnetosphere_2d.jl"))
+include(joinpath(pkgdir(LingXiaoBoltz), "examples", "magnetosphere_2d.jl"))
 
 # 1. Configure and run 2D magnetosphere simulation
 res = run_magnetosphere_2d(

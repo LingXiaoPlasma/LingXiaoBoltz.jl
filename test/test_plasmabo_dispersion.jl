@@ -1,6 +1,6 @@
 using Test
 using PlasmaBO
-using LingXiaoDG
+using LingXiaoBoltz
 
 @testset "Linear Kinetic Dispersion with PlasmaBO.jl" begin
     # Reference space plasma parameters
@@ -39,8 +39,8 @@ using LingXiaoDG
     # Weakly damped mode
     @test abs(gamma_num) / omega_num < 0.01
 
-    # 2. Conversion to normalized LingXiaoDG hybrid units
-    # In LingXiaoDG, Omega_ci = 1, v_A = 1, d_i = 1
+    # 2. Conversion to normalized LingXiaoBoltz hybrid units
+    # In LingXiaoBoltz, Omega_ci = 1, v_A = 1, d_i = 1
     omega_norm = omega_num / Omega_ci
     k_norm = k_low * d_i
     v_phase_norm = omega_norm / k_norm

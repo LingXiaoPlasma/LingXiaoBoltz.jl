@@ -1,4 +1,4 @@
-module LingXiaoDG
+module LingXiaoBoltz
 
 include("core/TimerUtils.jl")
 
@@ -242,4 +242,4 @@ using .Curvilinear
 
 include("simulation/PrecompileWorkload.jl")
 
-end # module LingXiaoDG
+end # module LingXiaoBoltz

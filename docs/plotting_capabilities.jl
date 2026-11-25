@@ -8,7 +8,7 @@
 module PlottingCapabilityRecipes
 
 using CairoMakie
-using LingXiaoDG
+using LingXiaoBoltz
 
 const SET2 = Makie.to_colormap(:Set2_8)
 

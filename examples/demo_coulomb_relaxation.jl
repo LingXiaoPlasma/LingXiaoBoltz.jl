@@ -1,4 +1,4 @@
-# LingXiaoDG.jl Demonstration: cross-species Coulomb temperature relaxation
+# LingXiaoBoltz.jl Demonstration: cross-species Coulomb temperature relaxation
 #
 # Physics: two ion species (H+ and O++) with different initial temperatures in a
 # uniform plasma, evolved by the cross-species Coulomb operator alone. Coulomb
@@ -19,8 +19,8 @@
 # Run:   julia --project examples/demo_coulomb_relaxation.jl
 # Smoke: LINGXIAODG_EXAMPLE_STEPS=3 julia --project examples/demo_coulomb_relaxation.jl
 
-using LingXiaoDG
-using LingXiaoDG.Collisions, LingXiaoDG.MultiSpecies
+using LingXiaoBoltz
+using LingXiaoBoltz.Collisions, LingXiaoBoltz.MultiSpecies
 using KernelAbstractions
 
 include(joinpath(@__DIR__, "example_utils.jl"))

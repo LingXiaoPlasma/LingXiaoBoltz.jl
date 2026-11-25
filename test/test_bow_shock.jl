@@ -1,7 +1,7 @@
 using Test
 using KernelAbstractions
 using StaticArrays
-using LingXiaoDG
+using LingXiaoBoltz
 
 include(joinpath(@__DIR__, "..", "examples", "bow_shock.jl"))
 

@@ -1,6 +1,6 @@
 # Demo 6: Counter-Streaming Beam (Two-Stream) Instability
 
-This tutorial demonstrates the classic counter-streaming electron beam (two-stream) instability in `LingXiaoDG.jl`, benchmarked against the standard electrostatic Vlasov-Poisson problem formulation in [`JuliaVlasov/VlasovSolvers.jl`](https://github.com/JuliaVlasov/VlasovSolvers.jl).
+This tutorial demonstrates the classic counter-streaming electron beam (two-stream) instability in `LingXiaoBoltz.jl`, benchmarked against the standard electrostatic Vlasov-Poisson problem formulation in [`JuliaVlasov/VlasovSolvers.jl`](https://github.com/JuliaVlasov/VlasovSolvers.jl).
 
 The two-stream instability is one of the most celebrated and ubiquitous kinetic instabilities in plasma physics and astrophysics. When two streams of charged particles interpenetrate, free kinetic energy stored in their relative drift feeds unstable electrostatic waves, leading to rapid exponential wave growth over several orders of magnitude, particle trapping, and the roll-up of iconic **phase-space vortices (BGK holes)**.
 
@@ -32,7 +32,7 @@ $$f_0(v_x) = \frac{1}{2 \sqrt{2\pi} v_{\text{th}}} \left[ \exp\left(-\frac{(v_x 
 We configure the 1D kinetic simulation with `setup_two_stream`:
 
 ```julia
-using LingXiaoDG
+using LingXiaoBoltz
 using KernelAbstractions
 
 # Physical parameters: k = 0.5, drift v0 = 1.3, thermal vth = 0.35, α = 0.05

@@ -1,6 +1,6 @@
 # Demo 3: Canonical 1D Shock Tubes — Sod (HD) & Brio–Wu (MHD)
 
-This tutorial compares `LingXiaoDG.jl`'s 1D3V kinetic-ion / fluid-electron hybrid Vlasov–Maxwell solver against two classical Riemann benchmarks using the adiabatic indices of the original papers:
+This tutorial compares `LingXiaoBoltz.jl`'s 1D3V kinetic-ion / fluid-electron hybrid Vlasov–Maxwell solver against two classical Riemann benchmarks using the adiabatic indices of the original papers:
 
 1. **Sod Hydrodynamic Shock Tube** ([Sod, 1978](https://doi.org/10.1016/0021-9991(78)90023-2), $\gamma = 1.4$, $\mathbf{B} = \mathbf{0}$): An unmagnetized plasma expanding across an $8\times$ density and $10\times$ pressure jump on $x \in [-0.5, 0.5]$ to $t = 0.2$, compared against the **exact analytical 1D compressible Euler Riemann solution**.
 2. **Brio–Wu Coplanar MHD Shock Tube** ([Brio & Wu, 1988](https://doi.org/10.1016/0021-9991(88)90120-9), $\gamma = 2.0$, $B_x = 0.75$): A magnetized Riemann problem with tangential field reversal $B_y: +1 \to -1$ on a macro-scale domain $x \in [-L/2, L/2]$ ($L \gg d_i$) evolved to scaled time $t / L = 0.1$ with automatic whistler-CFL Faraday subcycling (`n_sub = :auto`), compared against a **converged 1D ideal-MHD reference**.
@@ -16,7 +16,7 @@ Both benchmarks share the canonical Sod density and total pressure jumps across 
 - **Right State ($x > 0$):**
   $$n_R = 0.125, \qquad \mathbf{u}_R = \mathbf{0}, \qquad P_{\text{tot},R} = 0.1$$
 
-In `LingXiaoDG.jl`, electrons obey the barotropic adiabatic fluid closure $P_e(n) = T_{e0}\,n^{\gamma_e}$ (`electron_model = :adiabatic`), while kinetic ions are initialized as a discrete-quadrature-normalized Maxwellian carrying the remaining thermal pressure $P_i(x, 0) = P_{\text{tot}}(x, 0) - P_e(x, 0)$ so that $\int f_i\,d^3\mathbf{v} = n(x, 0)$ to machine precision.
+In `LingXiaoBoltz.jl`, electrons obey the barotropic adiabatic fluid closure $P_e(n) = T_{e0}\,n^{\gamma_e}$ (`electron_model = :adiabatic`), while kinetic ions are initialized as a discrete-quadrature-normalized Maxwellian carrying the remaining thermal pressure $P_i(x, 0) = P_{\text{tot}}(x, 0) - P_e(x, 0)$ so that $\int f_i\,d^3\mathbf{v} = n(x, 0)$ to machine precision.
 
 ### Benchmark A: Unmagnetized Sod Shock Tube ($\gamma = 1.4$, $\mathbf{B} = \mathbf{0}$)
 
@@ -40,7 +40,7 @@ Adding the normal field $B_x = 0.75$ and reversing the transverse field $B_{y,L}
 In the rarefied right state ($n_R = 0.125, |\mathbf{B}_R| = 1.25$), the Hall whistler frequency $\omega_w \propto (|\mathbf{B}| / n)\,k_{\max}^2$ is $10\times$ stiffer than in a unit-density plasma. Passing `n_sub = :auto` to `run_simulation!` invokes `compute_faraday_nsub` each step to choose an even SSP-RK3 Faraday subcycle count satisfying the whistler, resistive, and advective CFL bounds, while `PostStage1D` enforces open outflow field boundary conditions across every Faraday RK sub-stage:
 
 ```julia
-using LingXiaoDG
+using LingXiaoBoltz
 using KernelAbstractions
 
 include("examples/demo_shock_tube.jl")

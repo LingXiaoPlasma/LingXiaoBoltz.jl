@@ -1,6 +1,6 @@
 using Test
-using LingXiaoDG
-using LingXiaoDG.Curvilinear
+using LingXiaoBoltz
+using LingXiaoBoltz.Curvilinear
 
 # ==============================================================================
 # Curvilinear degree criterion

@@ -1,5 +1,5 @@
 # ==============================================================================
-# LingXiaoDG.jl Demonstration: 3D3V Magnetosphere–Ionosphere (M-I) Coupling
+# LingXiaoBoltz.jl Demonstration: 3D3V Magnetosphere–Ionosphere (M-I) Coupling
 # ==============================================================================
 #
 # Showcases the self-consistent 3D3V thin-shell ionospheric inner boundary
@@ -18,7 +18,7 @@
 # Run:   julia --project=. examples/demo_ionosphere_coupling.jl
 # Smoke: LINGXIAODG_EXAMPLE_STEPS=2 julia --project=. examples/demo_ionosphere_coupling.jl
 
-using LingXiaoDG
+using LingXiaoBoltz
 using KernelAbstractions
 using LinearAlgebra
 using Printf

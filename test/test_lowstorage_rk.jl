@@ -1,6 +1,6 @@
 using Test
 using KernelAbstractions
-using LingXiaoDG
+using LingXiaoBoltz
 
 @testset "Low-Storage 2-Register Integrator" begin
     backend = CPU()

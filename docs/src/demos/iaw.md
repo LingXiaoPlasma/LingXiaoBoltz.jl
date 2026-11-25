@@ -1,7 +1,7 @@
 # Ion Acoustic Wave in an Unmagnetised Hybrid Plasma
 
 This tutorial runs a **hybrid-kinetic ion acoustic wave (IAW)**: kinetic ions, massless
-isothermal electrons, and **no magnetic field**. It is the LingXiaoDG counterpart of the FLEKS /
+isothermal electrons, and **no magnetic field**. It is the LingXiaoBoltz counterpart of the FLEKS /
 Hybrid-VPIC `iaw` deck, and it isolates one term of the generalized Ohm's law.
 
 Because $\mathbf B = 0$, the motional term $-\mathbf u\times\mathbf B$ and the Hall term
@@ -48,12 +48,12 @@ where $Z(\zeta)$ is the plasma dispersion function. While the cold-ion ($T_i \to
 
 $$\omega_r = 0.5968\,\Omega_{ci} \quad \left(T_{\text{iaw}} = \frac{2\pi}{\omega_r} \approx 10.53\,\Omega_{ci}^{-1}\right), \qquad \gamma = -0.0932\,\Omega_{ci}.$$
 
-At $c_s/v_{thi} \approx 1.732$ the mode is strongly damped ($\lvert\gamma\rvert/\omega_r \approx 0.156$), decaying by two orders of magnitude over $50\,\Omega_{ci}^{-1}$ ($\sim 4.75$ wave periods). In hybrid-PIC simulations (`FLEKS`), macroparticle shot noise floors the $L_2$ norm after $t \approx 22\,\Omega_{ci}^{-1}$; in `LingXiaoDG.jl`, the Eulerian DG representation follows the standing-wave envelope cleanly through all nine half-periods to $t = 50\,\Omega_{ci}^{-1}$.
+At $c_s/v_{thi} \approx 1.732$ the mode is strongly damped ($\lvert\gamma\rvert/\omega_r \approx 0.156$), decaying by two orders of magnitude over $50\,\Omega_{ci}^{-1}$ ($\sim 4.75$ wave periods). In hybrid-PIC simulations (`FLEKS`), macroparticle shot noise floors the $L_2$ norm after $t \approx 22\,\Omega_{ci}^{-1}$; in `LingXiaoBoltz.jl`, the Eulerian DG representation follows the standing-wave envelope cleanly through all nine half-periods to $t = 50\,\Omega_{ci}^{-1}$.
 
 ## 3. Running the demo
 
 ```julia
-using LingXiaoDG
+using LingXiaoBoltz
 using KernelAbstractions
 
 # 16 spatial elements, 32x4x4 velocity blocks (P = 4), T_e = 1, T_i = 1/3, B = 0

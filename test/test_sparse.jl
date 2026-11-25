@@ -1,7 +1,7 @@
 using Test
 using KernelAbstractions
-using LingXiaoDG
-using LingXiaoDG.BlockSparse: activate_halo_blocks!, prune_empty_blocks!
+using LingXiaoBoltz
+using LingXiaoBoltz.BlockSparse: activate_halo_blocks!, prune_empty_blocks!
 
 @testset "Dynamic Block-Sparse Velocity Grid" begin
     backend = CPU()

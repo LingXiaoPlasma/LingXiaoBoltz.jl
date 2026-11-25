@@ -1,7 +1,7 @@
 using Test
-using LingXiaoDG
+using LingXiaoBoltz
 
-@testset "LingXiaoDG.jl Test Suite" begin
+@testset "LingXiaoBoltz.jl Test Suite" begin
     @testset "Normalization" begin
         include("test_normalization.jl")
     end

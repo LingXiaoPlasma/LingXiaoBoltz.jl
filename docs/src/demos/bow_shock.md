@@ -5,7 +5,7 @@ cannot be replaced by a fluid closure: the shock is supported by **ion reflectio
 cross-shock potential, and the downstream state is populated by gyro-phase-bunched crescent
 distributions that no Maxwellian can reproduce.
 
-`LingXiaoDG.jl` runs this configuration in 2D3V with a hybrid ion/fluid-electron model, so the
+`LingXiaoBoltz.jl` runs this configuration in 2D3V with a hybrid ion/fluid-electron model, so the
 reflected population and the transverse rippling of the shock front are resolved without particle
 noise.
 

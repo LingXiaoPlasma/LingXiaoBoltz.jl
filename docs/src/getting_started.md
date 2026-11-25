@@ -1,41 +1,41 @@
-# Getting Started with LingXiaoDG.jl
+# Getting Started with LingXiaoBoltz.jl
 
-This guide walks you through installing `LingXiaoDG.jl`, selecting compute backends (CPU/GPU), the basic simulation workflow, and exporting results for visualization.
+This guide walks you through installing `LingXiaoBoltz.jl`, selecting compute backends (CPU/GPU), the basic simulation workflow, and exporting results for visualization.
 
 ---
 
 ## Installation
 
-`LingXiaoDG.jl` is implemented in pure Julia. To install the development version from GitHub, open the Julia REPL and enter Pkg mode by pressing `]`:
+`LingXiaoBoltz.jl` is implemented in pure Julia. To install the development version from GitHub, open the Julia REPL and enter Pkg mode by pressing `]`:
 
 ```julia
-pkg> add https://github.com/henry2004y/LingXiaoDG.jl.git
+pkg> add https://github.com/henry2004y/LingXiaoBoltz.jl.git
 ```
 
 Or programmatically:
 
 ```julia
 using Pkg
-Pkg.add(url="https://github.com/henry2004y/LingXiaoDG.jl.git")
+Pkg.add(url="https://github.com/henry2004y/LingXiaoBoltz.jl.git")
 ```
 
 ---
 
 ## Compute Hardware & GPU Acceleration
 
-`LingXiaoDG.jl` computational kernels are written using `KernelAbstractions.jl`. By default, simulations run on multi-threaded CPUs using `CPU()`:
+`LingXiaoBoltz.jl` computational kernels are written using `KernelAbstractions.jl`. By default, simulations run on multi-threaded CPUs using `CPU()`:
 
 ```julia
-using LingXiaoDG
+using LingXiaoBoltz
 backend = CPU()
 ```
 
-To run on a GPU accelerator, import your vendor package and pass its backend. `LingXiaoDG.jl` ships one
+To run on a GPU accelerator, import your vendor package and pass its backend. `LingXiaoBoltz.jl` ships one
 package extension, for NVIDIA CUDA, which provides device workspace allocation, pinned host staging and
 device identification:
 
 ```julia
-using CUDA, LingXiaoDG
+using CUDA, LingXiaoBoltz
 backend = CUDA.CUDABackend()
 ```
 
@@ -48,7 +48,7 @@ Other vendors are reached through `KernelAbstractions.jl` directly — no packag
 shipped for them. Bring your own vendor package and pass its backend:
 
 ```julia
-using AMDGPU, LingXiaoDG
+using AMDGPU, LingXiaoBoltz
 backend = AMDGPU.ROCBackend()      # likewise Metal.MetalBackend(), oneAPI.oneAPIBackend()
 ```
 
@@ -61,13 +61,13 @@ backend = AMDGPU.ROCBackend()      # likewise Metal.MetalBackend(), oneAPI.oneAP
 
 ## Basic Simulation Workflow
 
-Running a simulation in `LingXiaoDG.jl` follows a four-step pipeline:
+Running a simulation in `LingXiaoBoltz.jl` follows a four-step pipeline:
 
 ### 1. Configure the Simulation
 Choose your compute backend and define spatial and velocity domain bounds, element counts, polynomial degree, and CFL limit:
 
 ```julia
-using LingXiaoDG
+using LingXiaoBoltz
 
 # Create a simulation instance (e.g., 1D3V hybrid system)
 sim = Simulation(
@@ -144,8 +144,8 @@ sim = Simulation(
 ```
 
 Experimental standalone capabilities (collisions, multi-species, IMEX, LTS/Boris, and curvilinear
-metrics) live in submodules (`LingXiaoDG.Collisions`, `LingXiaoDG.MultiSpecies`, `LingXiaoDG.IMEX`,
-`LingXiaoDG.CFLAlleviation`, `LingXiaoDG.Curvilinear`) and are marked `exp` in the
+metrics) live in submodules (`LingXiaoBoltz.Collisions`, `LingXiaoBoltz.MultiSpecies`, `LingXiaoBoltz.IMEX`,
+`LingXiaoBoltz.CFLAlleviation`, `LingXiaoBoltz.Curvilinear`) and are marked `exp` in the
 [Support Matrix](support_matrix.md).
 
 ---

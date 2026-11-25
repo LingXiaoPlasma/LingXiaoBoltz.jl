@@ -1,7 +1,7 @@
 using Test
 using KernelAbstractions
 using StaticArrays
-using LingXiaoDG
+using LingXiaoBoltz
 
 @testset "Exact Discrete Conservation Diagnostics" begin
     backend = CPU()

@@ -1,9 +1,9 @@
-module LingXiaoDGMPIExt
+module LingXiaoBoltzMPIExt
 
 using MPI
-using LingXiaoDG
-using LingXiaoDG.DistributedDomain: GhostExchange
-import LingXiaoDG.DistributedDomain: pack_ghost_elements!, unpack_ghost_elements!,
+using LingXiaoBoltz
+using LingXiaoBoltz.DistributedDomain: GhostExchange
+import LingXiaoBoltz.DistributedDomain: pack_ghost_elements!, unpack_ghost_elements!,
     mpi_ghost_exchange!, mpi_ghost_exchange_begin!, mpi_ghost_exchange_end!, global_reduce
 
 """
@@ -71,4 +71,4 @@ function mpi_ghost_exchange!(
     return nothing
 end
 
-end # module LingXiaoDGMPIExt
+end # module LingXiaoBoltzMPIExt

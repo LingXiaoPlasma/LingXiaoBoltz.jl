@@ -1,4 +1,4 @@
-# LingXiaoDG.jl Demonstration: Choosing the Polynomial Degree P
+# LingXiaoBoltz.jl Demonstration: Choosing the Polynomial Degree P
 #
 # Physics: a 1D3V free-streaming configuration with a uniform distribution
 # function. Nothing physical happens -- f must stay exactly constant -- so the
@@ -13,7 +13,7 @@
 # Run:   julia --project examples/demo_degree.jl
 # Smoke: LINGXIAODG_EXAMPLE_STEPS=2 julia --project examples/demo_degree.jl
 
-using LingXiaoDG
+using LingXiaoBoltz
 using KernelAbstractions
 
 include(joinpath(@__DIR__, "example_utils.jl"))

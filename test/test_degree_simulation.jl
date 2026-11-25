@@ -1,5 +1,5 @@
 using Test
-using LingXiaoDG
+using LingXiaoBoltz
 using KernelAbstractions
 
 # ==============================================================================

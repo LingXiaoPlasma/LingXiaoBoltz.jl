@@ -29,7 +29,7 @@ The canonical Geospace Environmental Modeling (GEM) challenge (Birn et al., 2001
 ## Runnable Julia Code
 
 ```julia
-using LingXiaoDG
+using LingXiaoBoltz
 
 # Create 2D3V hybrid simulation (periodic in x, conducting walls in y)
 sim = Simulation(
@@ -100,7 +100,7 @@ res = run_gem_reconnection(; t_end = 25.0, outdir = "gem_output")
 
 ## Physical Verification & Results
 
-Below is the GEM reconnection state computed with `LingXiaoDG.jl`, showing the in-plane magnetic topology, out-of-plane Hall quadrupole $B_z$, and time evolution of the 2D reconnection rate $E_R(t)$ and reconnected flux $\Delta\psi(t)$:
+Below is the GEM reconnection state computed with `LingXiaoBoltz.jl`, showing the in-plane magnetic topology, out-of-plane Hall quadrupole $B_z$, and time evolution of the 2D reconnection rate $E_R(t)$ and reconnected flux $\Delta\psi(t)$:
 
 ![GEM Magnetic Reconnection Simulation](../assets/figures/fig_gem_reconnection.png)
 

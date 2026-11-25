@@ -1,4 +1,4 @@
-# LingXiaoDG.jl Demonstration 4: 2D Supersonic Solar Wind Flow Past the Moon (Wake & Wave Formation)
+# LingXiaoBoltz.jl Demonstration 4: 2D Supersonic Solar Wind Flow Past the Moon (Wake & Wave Formation)
 # Physics: Super-Alfvénic solar wind interacting with an unmagnetized absorbing obstacle (the Moon).
 #
 # Observables:
@@ -9,7 +9,7 @@
 
 include(joinpath(@__DIR__, "example_utils.jl"))
 
-using LingXiaoDG
+using LingXiaoBoltz
 using KernelAbstractions
 
 """

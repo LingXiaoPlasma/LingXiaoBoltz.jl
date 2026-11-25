@@ -19,7 +19,7 @@
 # published number.
 # ==============================================================================
 
-using LingXiaoDG
+using LingXiaoBoltz
 using KernelAbstractions
 using Random
 using Printf

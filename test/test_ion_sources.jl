@@ -1,6 +1,6 @@
 using Test
 using KernelAbstractions
-using LingXiaoDG
+using LingXiaoBoltz
 
 @testset "Ion-Neutral Sources: Photoionization & Charge Exchange" begin
     @testset "Validation & ExosphereProfile" begin

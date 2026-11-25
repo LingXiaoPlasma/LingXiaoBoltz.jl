@@ -1,6 +1,6 @@
 # Physical Validations & Verification Benchmarks
 
-`LingXiaoDG.jl` has been verified against canonical physical benchmarks, laboratory plasma physics problems, and analytical kinetic dispersion theory.
+`LingXiaoBoltz.jl` has been verified against canonical physical benchmarks, laboratory plasma physics problems, and analytical kinetic dispersion theory.
 
 > [!NOTE]
 > For computational performance profiling, memory footprint benchmarks, and automated continuous performance tracking with `AirspeedVelocity.jl`, see the [Computational Performance & Scaling](performance.md) page.
@@ -78,7 +78,7 @@ The shock compression and ion phase space dynamics rendered directly by the `Cai
 
 ## 3. Kinetic Dispersion Parity with PlasmaBO.jl
 
-`LingXiaoDG.jl` is tested against the linear kinetic dispersion solver [PlasmaBO.jl](https://github.com/plasma-physics/PlasmaBO.jl):
+`LingXiaoBoltz.jl` is tested against the linear kinetic dispersion solver [PlasmaBO.jl](https://github.com/plasma-physics/PlasmaBO.jl):
 
 - **Ion Cyclotron & Fast Magnetosonic Modes:**
   Small-amplitude magnetic and density perturbations are initialized across wavenumber $k_\parallel d_i \in [0.1, 1.5]$.

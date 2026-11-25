@@ -1,7 +1,7 @@
 #!/usr/bin/env julia
 # docs/check_api_coverage.jl — exported-symbol docstring coverage gate.
 #
-# Every name exported by `LingXiaoDG` must resolve to a docstring, or be listed in
+# Every name exported by `LingXiaoBoltz` must resolve to a docstring, or be listed in
 # `docs/api_allowlist.txt` with a justification comment. The allowlist may only
 # shrink: `ALLOWLIST_CEILING` is the hard cap enforced here, and the point of the
 # gate is that a newly exported symbol cannot land undocumented.
@@ -11,7 +11,7 @@
 # Exit:  0 = pass, 1 = uncovered symbols outside the allowlist, or the allowlist
 #        exceeds the ceiling.
 
-using LingXiaoDG
+using LingXiaoBoltz
 
 const ALLOWLIST_CEILING = 20
 const ALLOWLIST_PATH = joinpath(@__DIR__, "api_allowlist.txt")
@@ -19,16 +19,16 @@ const ALLOWLIST_PATH = joinpath(@__DIR__, "api_allowlist.txt")
 """
     exported_names() -> Vector{Symbol}
 
-All exported names of `LingXiaoDG`.
+All exported names of `LingXiaoBoltz`.
 """
-exported_names() = sort([n for n in names(LingXiaoDG) if Base.isexported(LingXiaoDG, n)])
+exported_names() = sort([n for n in names(LingXiaoBoltz) if Base.isexported(LingXiaoBoltz, n)])
 
 """
     undocumented() -> Vector{Symbol}
 
 Exported names with no docstring attached.
 
-The lookup goes through `Base.Docs.doc` rather than `Base.Docs.meta(LingXiaoDG)`, because most exports
+The lookup goes through `Base.Docs.doc` rather than `Base.Docs.meta(LingXiaoBoltz)`, because most exports
 are *re-exports* of symbols documented in a submodule (`BasisGLL`, `Collisions`, …); `meta` on the
 root module would report every one of them as undocumented. An undocumented binding renders as the
 "No documentation found" Markdown stub, which is what the string test detects.
@@ -39,7 +39,7 @@ end
 
 has_docstring(name::Symbol) = !occursin(
     "No documentation found",
-    lowercase(string(Base.Docs.doc(Base.Docs.Binding(LingXiaoDG, name))))
+    lowercase(string(Base.Docs.doc(Base.Docs.Binding(LingXiaoBoltz, name))))
 )
 
 """

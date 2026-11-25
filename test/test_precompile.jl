@@ -1,6 +1,6 @@
 using Test
-using LingXiaoDG
-using LingXiaoDG.IMEX
+using LingXiaoBoltz
+using LingXiaoBoltz.IMEX
 using KernelAbstractions
 
 @testset "Precompilation Workflow & TTFX Optimization" begin

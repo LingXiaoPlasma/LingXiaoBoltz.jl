@@ -8,7 +8,7 @@
 # less data rather than to schedule better.
 # ==============================================================================
 
-using LingXiaoDG
+using LingXiaoBoltz
 using KernelAbstractions
 using MPI
 using Printf
@@ -40,19 +40,19 @@ function main()
         sim.pool.f .= 0.1 * (RANK + 1)
         ex = create_ghost_exchange(sim.pool; nbr = part.neighbors)
 
-        LingXiaoDG.mpi_ghost_exchange!(ex, sim.pool, part, COMM)
+        LingXiaoBoltz.mpi_ghost_exchange!(ex, sim.pool, part, COMM)
         MPI.Barrier(COMM)
         t_full = @elapsed for _ in 1:REPS
-            LingXiaoDG.mpi_ghost_exchange!(ex, sim.pool, part, COMM)
+            LingXiaoBoltz.mpi_ghost_exchange!(ex, sim.pool, part, COMM)
         end
 
         t_pack = @elapsed for _ in 1:REPS
-            LingXiaoDG.pack_ghost_elements!(ex, sim.pool)
+            LingXiaoBoltz.pack_ghost_elements!(ex, sim.pool)
         end
 
-        LingXiaoDG.mpi_ghost_exchange!(ex, sim.pool, part, COMM)
+        LingXiaoBoltz.mpi_ghost_exchange!(ex, sim.pool, part, COMM)
         t_unpack = @elapsed for _ in 1:REPS
-            LingXiaoDG.unpack_ghost_elements!(sim.pool, ex)
+            LingXiaoBoltz.unpack_ghost_elements!(sim.pool, ex)
         end
 
         t_full /= REPS

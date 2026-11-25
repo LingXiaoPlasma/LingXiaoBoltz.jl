@@ -442,7 +442,7 @@ end
 
 Callback handed to the time steppers.  `halo_exchange!` packs the ghost elements, runs the
 non-blocking MPI exchange and unpacks the received traces; the MPI implementation lives in
-`ext/LingXiaoDGMPIExt.jl`.
+`ext/LingXiaoBoltzMPIExt.jl`.
 """
 struct DistributedHaloExchange{P, E, C, PL}
     partition::P
@@ -490,7 +490,7 @@ the value is returned unchanged, so serial and distributed callers share one cod
 total_mass = global_reduce(compute_total_mass(sim.pool, ...), comm)
 ```
 
-The MPI method lives in `ext/LingXiaoDGMPIExt.jl`; without MPI loaded only the `nothing`
+The MPI method lives in `ext/LingXiaoBoltzMPIExt.jl`; without MPI loaded only the `nothing`
 method exists, which is exactly the serial behaviour.
 """
 global_reduce(value::Real, ::Nothing) = value

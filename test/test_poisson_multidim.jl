@@ -2,7 +2,7 @@ using Test
 using KernelAbstractions
 using StaticArrays
 using LinearAlgebra
-using LingXiaoDG
+using LingXiaoBoltz
 
 @testset "Multidimensional (2D & 3D) High-Order Poisson Solvers" begin
     backend = CPU()

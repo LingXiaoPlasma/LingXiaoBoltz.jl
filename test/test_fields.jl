@@ -1,6 +1,6 @@
 using Test
 using KernelAbstractions
-using LingXiaoDG
+using LingXiaoBoltz
 
 @testset "1D & 2D DG-GLL Field Derivatives, Ohm Solver & Faraday RHS" begin
     backend = CPU()
@@ -399,11 +399,11 @@ using LingXiaoDG
         @test fluct2(f2) < 0.9 * E2_0
 
         # Host vs KernelAbstractions device kernel parity (bitwise)
-        LingXiaoDG.KernelsVlasovCPU._FORCE_KA_CPU[] = true
+        LingXiaoBoltz.KernelsVlasovCPU._FORCE_KA_CPU[] = true
         try
             solve_fields_subcycled_2d!(f2_ka, basis, g2, 0.05; n_sub = 20, upwind_fields = true, periodic = true, work = nothing)
         finally
-            LingXiaoDG.KernelsVlasovCPU._FORCE_KA_CPU[] = false
+            LingXiaoBoltz.KernelsVlasovCPU._FORCE_KA_CPU[] = false
         end
         @test isapprox(f2.Bx, f2_ka.Bx; rtol = 1.0e-13, atol = 1.0e-14)
         @test isapprox(f2.By, f2_ka.By; rtol = 1.0e-13, atol = 1.0e-14)

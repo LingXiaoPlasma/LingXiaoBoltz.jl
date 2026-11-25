@@ -1,4 +1,4 @@
-# LingXiaoDG.jl Demonstration 3: Canonical 1D Shock Tubes — Sod (HD) & Brio–Wu (MHD)
+# LingXiaoBoltz.jl Demonstration 3: Canonical 1D Shock Tubes — Sod (HD) & Brio–Wu (MHD)
 #
 # Compares the 1D3V kinetic-ion / fluid-electron hybrid Vlasov–Maxwell solver against
 # two classic Riemann benchmarks using the adiabatic indices of the original papers:
@@ -18,7 +18,7 @@
 
 include(joinpath(@__DIR__, "example_utils.jl"))
 
-using LingXiaoDG
+using LingXiaoBoltz
 using KernelAbstractions
 using StaticArrays
 
@@ -756,7 +756,7 @@ function run_demo_shock_tube(;
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__
-    print_header("LingXiaoDG.jl Demo 3: Sod (HD, γ = 1.4) & Brio–Wu (MHD, γ = 2.0) Shock Tubes")
+    print_header("LingXiaoBoltz.jl Demo 3: Sod (HD, γ = 1.4) & Brio–Wu (MHD, γ = 2.0) Shock Tubes")
     res = run_demo_shock_tube()
     println(
         "  [Sod HD, γ = 1.4, t = $(round(res.sod.t_final, digits = 3))] " *

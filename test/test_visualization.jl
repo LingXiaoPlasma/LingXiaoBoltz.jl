@@ -1,6 +1,6 @@
 using Test
 using KernelAbstractions
-using LingXiaoDG
+using LingXiaoBoltz
 
 @testset "Visualization: VTK Ingestion and Fidelity Tests" begin
     backend = CPU()

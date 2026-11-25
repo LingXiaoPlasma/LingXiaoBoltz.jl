@@ -1,7 +1,7 @@
 using Test
 using Random
 using KernelAbstractions
-using LingXiaoDG
+using LingXiaoBoltz
 
 # ==============================================================================
 # Native CPU Vlasov kernels
@@ -12,7 +12,7 @@ using LingXiaoDG
 # random data with random fields and ghost planes, at every supported degree.
 # ==============================================================================
 
-const _K2 = LingXiaoDG.KernelsVlasovCPU
+const _K2 = LingXiaoBoltz.KernelsVlasovCPU
 
 function _random_2d(P; seed = 1, periodic = true)
     sim = Simulation(
@@ -118,7 +118,7 @@ end
     obs2 = SphericalObstacle(; center = (0.5, 0.5, 0.0), radius = 0.35, field_bc = :insulating)
     for P in (2, 3, 4, 5)
         sim_m = _random_2d(P; seed = 61 + P)
-        mask2 = LingXiaoDG.Obstacles._get_obstacle_spatial_mask(sim_m.fields, obs2, sim_m.grid, sim_m.basis, sim_m.work)
+        mask2 = LingXiaoBoltz.Obstacles._get_obstacle_spatial_mask(sim_m.fields, obs2, sim_m.grid, sim_m.basis, sim_m.work)
         n_act = size(sim_m.pool.f, 6)
         d_ka, d_host = similar(sim_m.pool.f), similar(sim_m.pool.f)
         _K2._FORCE_KA_CPU[] = true
@@ -247,7 +247,7 @@ end
         for a in (sim.fields.Ex, sim.fields.Ey, sim.fields.Ez, sim.fields.Bx, sim.fields.By, sim.fields.Bz)
             a .= 0.4 .* (rand(rng, size(a)...) .- 0.5)
         end
-        mask3 = LingXiaoDG.Obstacles._get_obstacle_spatial_mask(sim.fields, obs3, sim.grid, sim.basis, sim.work)
+        mask3 = LingXiaoBoltz.Obstacles._get_obstacle_spatial_mask(sim.fields, obs3, sim.grid, sim.basis, sim.work)
         n = size(sim.pool.f, 7)
         d_ka, d_host = similar(sim.pool.f), similar(sim.pool.f)
         _with_ka(() -> vlasov_dg_stage_update_3d!(d_ka, sim.pool.f, sim.pool.f0, 0.75, 0.25, 0.0025, sim.pool, sim.fields, sim.basis, sim.grid, n; cell_type = mask3.cell_type), true)
@@ -371,11 +371,11 @@ end
 
         # Non-periodic SBP derivative, all axes.
         for (sim, derivs) in (
-                (s2, (LingXiaoDG.FieldSolver2D.spatial_derivative_gll_2d_x!, LingXiaoDG.FieldSolver2D.spatial_derivative_gll_2d_y!)),
+                (s2, (LingXiaoBoltz.FieldSolver2D.spatial_derivative_gll_2d_x!, LingXiaoBoltz.FieldSolver2D.spatial_derivative_gll_2d_y!)),
                 (
                     s3, (
-                        LingXiaoDG.FieldSolver3D.spatial_derivative_gll_3d_x!, LingXiaoDG.FieldSolver3D.spatial_derivative_gll_3d_y!,
-                        LingXiaoDG.FieldSolver3D.spatial_derivative_gll_3d_z!,
+                        LingXiaoBoltz.FieldSolver3D.spatial_derivative_gll_3d_x!, LingXiaoBoltz.FieldSolver3D.spatial_derivative_gll_3d_y!,
+                        LingXiaoBoltz.FieldSolver3D.spatial_derivative_gll_3d_z!,
                     ),
                 ),
             )
@@ -390,8 +390,8 @@ end
     end
 
     # Closures without a device implementation fail clearly, not with scalar indexing.
-    @test LingXiaoDG.FieldKernels.require_host_closure(:cgl, zeros(2)) === nothing
-    @test_throws ArgumentError LingXiaoDG.FieldKernels.require_host_closure(:cgl, view(zeros(4), 1:2))
+    @test LingXiaoBoltz.FieldKernels.require_host_closure(:cgl, zeros(2)) === nothing
+    @test_throws ArgumentError LingXiaoBoltz.FieldKernels.require_host_closure(:cgl, view(zeros(4), 1:2))
 end
 
 # Fused device subcycler: forced onto the KA CPU backend, a whole Faraday
@@ -472,7 +472,7 @@ end
         sim = _random_1d(4; periodic = false)
         bc = BoundaryCondition1D(; left, right, n_sw = 1.1, u_sw = (0.7, 0.0, 0.1), vth_sw = 0.6, B_sw = (0.2, -0.1))
         @test _ka_vs_host(
-            sim, () -> LingXiaoDG.Boundaries.apply_boundary_conditions!(sim.fields, sim.pool, sim.basis, sim.grid, bc);
+            sim, () -> LingXiaoBoltz.Boundaries.apply_boundary_conditions!(sim.fields, sim.pool, sim.basis, sim.grid, bc);
             rtol = left === :inflow ? 1.0e-14 : 0.0
         )
     end

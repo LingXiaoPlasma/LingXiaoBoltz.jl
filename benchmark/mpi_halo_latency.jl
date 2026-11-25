@@ -13,7 +13,7 @@
 # communication or lower latency.
 # ==============================================================================
 
-using LingXiaoDG
+using LingXiaoBoltz
 using KernelAbstractions
 using MPI
 using Printf
@@ -40,10 +40,10 @@ function main()
         ex = create_ghost_exchange(sim.pool; nbr = part.neighbors)
 
         # exchange alone
-        LingXiaoDG.mpi_ghost_exchange!(ex, sim.pool, part, COMM)
+        LingXiaoBoltz.mpi_ghost_exchange!(ex, sim.pool, part, COMM)
         MPI.Barrier(COMM)
         t_ex = @elapsed for _ in 1:REPS
-            LingXiaoDG.mpi_ghost_exchange!(ex, sim.pool, part, COMM)
+            LingXiaoBoltz.mpi_ghost_exchange!(ex, sim.pool, part, COMM)
         end
         t_ex /= REPS
 

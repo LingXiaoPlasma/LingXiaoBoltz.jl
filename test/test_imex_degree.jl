@@ -1,7 +1,7 @@
 using Test
 using KernelAbstractions
-using LingXiaoDG
-using LingXiaoDG.IMEX
+using LingXiaoBoltz
+using LingXiaoBoltz.IMEX
 
 # ==============================================================================
 # Degree-parametrized IMEX operator partitioning

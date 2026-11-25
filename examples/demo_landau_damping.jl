@@ -1,4 +1,4 @@
-# LingXiaoDG.jl Demonstration 5: Collisionless Kinetic Landau Damping
+# LingXiaoBoltz.jl Demonstration 5: Collisionless Kinetic Landau Damping
 # Physics: Electrostatic Langmuir wave damping by resonant thermal electrons in the
 # 1D1V Vlasov-Poisson system, benchmarked against JuliaVlasov/VlasovSolvers.jl.
 #
@@ -10,7 +10,7 @@
 
 include(joinpath(@__DIR__, "example_utils.jl"))
 
-using LingXiaoDG
+using LingXiaoBoltz
 using KernelAbstractions
 
 """

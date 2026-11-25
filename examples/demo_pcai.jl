@@ -1,4 +1,4 @@
-# LingXiaoDG.jl Demonstration: Proton Cyclotron Anisotropy Instability (PCAI)
+# LingXiaoBoltz.jl Demonstration: Proton Cyclotron Anisotropy Instability (PCAI)
 #
 # Physics: a uniform proton plasma with a Bi-Maxwellian velocity distribution,
 # T_perp/T_parallel = 3, beta_parallel = 1, in a guide field B0 x-hat. The
@@ -26,7 +26,7 @@
 
 include(joinpath(@__DIR__, "example_utils.jl"))
 
-using LingXiaoDG
+using LingXiaoBoltz
 using KernelAbstractions
 
 """

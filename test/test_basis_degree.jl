@@ -1,7 +1,7 @@
 using Test
 using LinearAlgebra
 using FastGaussQuadrature
-using LingXiaoDG
+using LingXiaoBoltz
 
 # ==============================================================================
 # Degree-parametric GLL basis

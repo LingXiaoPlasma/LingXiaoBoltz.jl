@@ -1,8 +1,8 @@
 using Test
 using KernelAbstractions
 using StaticArrays
-using LingXiaoDG
-using LingXiaoDG.Collisions, LingXiaoDG.MultiSpecies
+using LingXiaoBoltz
+using LingXiaoBoltz.Collisions, LingXiaoBoltz.MultiSpecies
 
 # ==============================================================================
 # Multi-species 3D3V

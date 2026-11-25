@@ -1,5 +1,5 @@
 using Test
-using LingXiaoDG
+using LingXiaoBoltz
 using LinearAlgebra
 using KernelAbstractions
 using StaticArrays: SVector

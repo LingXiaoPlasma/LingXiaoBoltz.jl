@@ -2,8 +2,8 @@ using Test
 using KernelAbstractions
 using StaticArrays
 using LinearAlgebra
-using LingXiaoDG
-using LingXiaoDG.Collisions
+using LingXiaoBoltz
+using LingXiaoBoltz.Collisions
 
 @testset "Conservative Kinetic Collision Operators" begin
     backend = CPU()

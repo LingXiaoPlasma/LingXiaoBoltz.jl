@@ -1,6 +1,6 @@
 using Test
 using KernelAbstractions
-using LingXiaoDG
+using LingXiaoBoltz
 
 @testset "Zhang-Shu Positivity Limiter" begin
     backend = CPU()
@@ -258,16 +258,16 @@ using LingXiaoDG
         fill!(sim2.pool.f, 0.25)
         sim2.pool.f[3, 3, 3, :, :, 1] .= -0.03
         obs2 = SphericalObstacle(center = (0.5, 0.5, 0.0), radius = 0.35)
-        m2 = LingXiaoDG.Obstacles._get_obstacle_spatial_mask(sim2.fields, obs2, sim2.grid, sim2.basis, sim2.work)
+        m2 = LingXiaoBoltz.Obstacles._get_obstacle_spatial_mask(sim2.fields, obs2, sim2.grid, sim2.basis, sim2.work)
 
         f2_cpu = copy(sim2.pool.f)
         f2_ka = copy(sim2.pool.f)
         moment_preserving_limiter_2d!(f2_cpu, sim2.basis, sim2.mgr.n_active, m2.ext_mask, m2.cell_type, sim2.pool.block_coords; dv = sim2.grid.dv)
-        LingXiaoDG.KernelsVlasovCPU._FORCE_KA_CPU[] = true
+        LingXiaoBoltz.KernelsVlasovCPU._FORCE_KA_CPU[] = true
         try
             moment_preserving_limiter_2d!(f2_ka, sim2.basis, sim2.mgr.n_active, m2.ext_mask, m2.cell_type, sim2.pool.block_coords; dv = sim2.grid.dv)
         finally
-            LingXiaoDG.KernelsVlasovCPU._FORCE_KA_CPU[] = false
+            LingXiaoBoltz.KernelsVlasovCPU._FORCE_KA_CPU[] = false
         end
         @test minimum(f2_cpu) >= 0.0
         @test isapprox(f2_cpu, f2_ka; atol = 1.0e-13, rtol = 1.0e-13)

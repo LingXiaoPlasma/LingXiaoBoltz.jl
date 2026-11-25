@@ -1,6 +1,6 @@
 # Mathematical Formulation
 
-`LingXiaoDG.jl` solves the kinetic-ion / fluid-electron hybrid plasma equations using high-order Discontinuous Galerkin (DG) methods formulated with nodal Gauss-Lobatto-Legendre (GLL) tensor-product bases.
+`LingXiaoBoltz.jl` solves the kinetic-ion / fluid-electron hybrid plasma equations using high-order Discontinuous Galerkin (DG) methods formulated with nodal Gauss-Lobatto-Legendre (GLL) tensor-product bases.
 
 ---
 
@@ -150,7 +150,7 @@ With the default `:isothermal` closure the branch is never entered and incurs ze
 
 ## 4. Hyperbolic Dedner GLM Divergence Cleaning
 
-In multi-dimensional simulations ($d \ge 2$), numerical truncation errors can generate non-zero magnetic divergence ($\nabla \cdot \mathbf{B} \neq 0$). `LingXiaoDG.jl` couples Faraday's law with the Dedner Generalised Lagrange Multiplier (GLM) formulation:
+In multi-dimensional simulations ($d \ge 2$), numerical truncation errors can generate non-zero magnetic divergence ($\nabla \cdot \mathbf{B} \neq 0$). `LingXiaoBoltz.jl` couples Faraday's law with the Dedner Generalised Lagrange Multiplier (GLM) formulation:
 
 $$\frac{\partial \mathbf{B}}{\partial t} = -\nabla \times \mathbf{E} - \nabla \psi$$
 $$\frac{\partial \psi}{\partial t} = -c_h^2 \nabla \cdot \mathbf{B} - \frac{c_h^2}{c_p^2} \psi$$

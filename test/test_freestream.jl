@@ -1,6 +1,6 @@
 using Test
 using KernelAbstractions
-using LingXiaoDG
+using LingXiaoBoltz
 
 @inline _pv_x(vx) = 1.0 + 0.3 * sin(vx + 0.2)
 @inline _dpv_x(vx) = 0.3 * cos(vx + 0.2)

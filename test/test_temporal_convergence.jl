@@ -1,7 +1,7 @@
 using Test
 using KernelAbstractions
-using LingXiaoDG
-using LingXiaoDG.CFLAlleviation, LingXiaoDG.IMEX, LingXiaoDG.MultiSpecies
+using LingXiaoBoltz
+using LingXiaoBoltz.CFLAlleviation, LingXiaoBoltz.IMEX, LingXiaoBoltz.MultiSpecies
 
 # ==============================================================================
 # Temporal order of accuracy of the coupled hybrid steppers

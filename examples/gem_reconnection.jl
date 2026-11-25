@@ -14,7 +14,7 @@ Sets up the canonical 2D3V kinetic-hybrid Harris current sheet with magnetic flu
 
 include(joinpath(@__DIR__, "example_utils.jl"))
 
-using LingXiaoDG
+using LingXiaoBoltz
 using KernelAbstractions
 using StaticArrays
 

@@ -1,5 +1,5 @@
 using Test
-using LingXiaoDG
+using LingXiaoBoltz
 using KernelAbstractions
 
 # ==============================================================================
@@ -50,7 +50,7 @@ function mirror_force_relative_error(N; P = 4, B0 = 1.0, B1 = 0.4, L = 1.0, Ppar
     Ppx = similar(fields.Bx)
     Ppy = similar(fields.Bx)
     Ppz = similar(fields.Bx)
-    LingXiaoDG.cgl_pressure_divergence_2d!(
+    LingXiaoBoltz.cgl_pressure_divergence_2d!(
         Ppx, Ppy, Ppz, fields, basis, grid.dx_inv, grid.dy_inv;
         periodic = true, work = sim.work
     )
@@ -395,7 +395,7 @@ end
     end
     rhs_x = copy(dBx); rhs_y = copy(dBy); rhs_z = copy(dBz)
     invs2 = (g2.dx_inv, g2.dy_inv)
-    LingXiaoDG.FieldSolver._solve_inertial_helmholtz_nd!(
+    LingXiaoBoltz.FieldSolver._solve_inertial_helmholtz_nd!(
         dBx, dBy, dBz, f2, b2, invs2, 0.25, 1.0e-4, (true, true), Val(2); work = sim2h.work
     )
     fac2 = inv(1.0 + 2.0 * 0.25)
@@ -404,7 +404,7 @@ end
     @test maximum(abs, dBz .- fac2 .* rhs_z) < 1.0e-3
     # Allocation-free with work (evaluated inside a function to avoid top-level global boxing)
     copyto!(dBx, rhs_x); copyto!(dBy, rhs_y); copyto!(dBz, rhs_z)
-    _alloc_helm2 = (dx, dy, dz, f, b, iv, w) -> @allocated LingXiaoDG.FieldSolver._solve_inertial_helmholtz_nd!(
+    _alloc_helm2 = (dx, dy, dz, f, b, iv, w) -> @allocated LingXiaoBoltz.FieldSolver._solve_inertial_helmholtz_nd!(
         dx, dy, dz, f, b, iv, 0.25, 1.0e-4, (true, true), Val(2); work = w
     )
     @test _alloc_helm2(dBx, dBy, dBz, f2, b2, invs2, sim2h.work) == 0
@@ -428,7 +428,7 @@ end
     end
     rhs3_x = copy(dBx3); rhs3_y = copy(dBy3); rhs3_z = copy(dBz3)
     invs3 = (g3.dx_inv, g3.dy_inv, g3.dz_inv)
-    LingXiaoDG.FieldSolver._solve_inertial_helmholtz_nd!(
+    LingXiaoBoltz.FieldSolver._solve_inertial_helmholtz_nd!(
         dBx3, dBy3, dBz3, f3, b3, invs3, 0.2, 1.0e-4, (true, true, true), Val(3); work = sim3h.work
     )
     fac3 = inv(1.0 + 3.0 * 0.2)
@@ -436,7 +436,7 @@ end
     @test maximum(abs, dBy3 .- fac3 .* rhs3_y) < 1.0e-2
     @test maximum(abs, dBz3) < 1.0e-2
     copyto!(dBx3, rhs3_x); copyto!(dBy3, rhs3_y); copyto!(dBz3, rhs3_z)
-    _alloc_helm3 = (dx, dy, dz, f, b, iv, w) -> @allocated LingXiaoDG.FieldSolver._solve_inertial_helmholtz_nd!(
+    _alloc_helm3 = (dx, dy, dz, f, b, iv, w) -> @allocated LingXiaoBoltz.FieldSolver._solve_inertial_helmholtz_nd!(
         dx, dy, dz, f, b, iv, 0.2, 1.0e-4, (true, true, true), Val(3); work = w
     )
     @test _alloc_helm3(dBx3, dBy3, dBz3, f3, b3, invs3, sim3h.work) == 0

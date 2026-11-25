@@ -1,8 +1,8 @@
 using Test
 using StaticArrays
 using KernelAbstractions
-using LingXiaoDG
-using LingXiaoDG.CFLAlleviation: boris_rotation_step_3d!
+using LingXiaoBoltz
+using LingXiaoBoltz.CFLAlleviation: boris_rotation_step_3d!
 
 function _check_6d_vlasov_rhs_and_stage(backend, basis)
     Nx, Ny, Nz = 3, 3, 3

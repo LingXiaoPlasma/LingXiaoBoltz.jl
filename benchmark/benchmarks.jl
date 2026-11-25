@@ -1,7 +1,7 @@
 using BenchmarkTools
 using KernelAbstractions
-using LingXiaoDG
-using LingXiaoDG.BlockSparse: activate_halo_blocks!, prune_empty_blocks!
+using LingXiaoBoltz
+using LingXiaoBoltz.BlockSparse: activate_halo_blocks!, prune_empty_blocks!
 
 # Create top-level benchmark suite for AirspeedVelocity.jl and BenchmarkTools.jl
 const SUITE = BenchmarkGroup()
@@ -238,7 +238,7 @@ end
 # -----------------------------------------------------------------------------
 function run_benchmarks()
     println("="^70)
-    println(" Running LingXiaoDG.jl Benchmark Suite (BenchmarkTools)")
+    println(" Running LingXiaoBoltz.jl Benchmark Suite (BenchmarkTools)")
     println("="^70)
     alloc = check_allocations()
     println("Allocation gate: per-step bytes = $(alloc.small) (4x4) / $(alloc.large) (8x8)")

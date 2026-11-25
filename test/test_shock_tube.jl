@@ -1,6 +1,6 @@
 using Test
 using KernelAbstractions
-using LingXiaoDG
+using LingXiaoBoltz
 
 include(joinpath(@__DIR__, "..", "examples", "demo_shock_tube.jl"))
 
@@ -210,14 +210,14 @@ end
         By_host = copy(sim_ka.fields.By); Bz_host = copy(sim_ka.fields.Bz)
         copyto!(sim_ka.fields.By, By_ref); copyto!(sim_ka.fields.Bz, Bz_ref)
         fill!(sim_ka.pool.f_bc_left, 0.0); fill!(sim_ka.pool.f_bc_right, 0.0)
-        LingXiaoDG.KernelsVlasovCPU._FORCE_KA_CPU[] = true
+        LingXiaoBoltz.KernelsVlasovCPU._FORCE_KA_CPU[] = true
         try
             apply_boundary_conditions_fields!(sim_ka.fields, bc_sym)
             @test sim_ka.fields.By == By_host && sim_ka.fields.Bz == Bz_host
             copyto!(sim_ka.fields.By, By_ref); copyto!(sim_ka.fields.Bz, Bz_ref)
             apply_boundary_conditions!(sim_ka.fields, sim_ka.pool, sim_ka.basis, sim_ka.grid, bc_sym)
         finally
-            LingXiaoDG.KernelsVlasovCPU._FORCE_KA_CPU[] = false
+            LingXiaoBoltz.KernelsVlasovCPU._FORCE_KA_CPU[] = false
         end
         @test sim_ka.fields.By == By_host && sim_ka.fields.Bz == Bz_host
         @test isapprox(sim_ka.pool.f_bc_left, fl_host; rtol = 1.0e-13, atol = 1.0e-15)

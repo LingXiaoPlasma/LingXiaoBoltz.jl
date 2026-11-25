@@ -11,8 +11,8 @@
 #
 # Run: julia --project=docs/ docs/generate_capability_figures.jl
 
-using LingXiaoDG
-using LingXiaoDG.Curvilinear
+using LingXiaoBoltz
+using LingXiaoBoltz.Curvilinear
 using CairoMakie
 
 include(joinpath(@__DIR__, "plotting_capabilities.jl"))
@@ -40,7 +40,7 @@ end
 
 mkpath(FIGURES_DIR)
 println("="^75)
-println("LingXiaoDG.jl capability figure generation")
+println("LingXiaoBoltz.jl capability figure generation")
 println("Target: ", FIGURES_DIR)
 println("="^75)
 

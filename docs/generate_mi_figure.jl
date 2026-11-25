@@ -5,7 +5,7 @@
 #
 # Run: julia --project=docs/ docs/generate_mi_figure.jl
 
-using LingXiaoDG
+using LingXiaoBoltz
 using CairoMakie
 
 include(joinpath(@__DIR__, "figure_manifest.jl"))

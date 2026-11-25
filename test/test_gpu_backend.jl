@@ -1,6 +1,6 @@
 using Test
-using LingXiaoDG
-using LingXiaoDG.Collisions, LingXiaoDG.IMEX, LingXiaoDG.MultiSpecies
+using LingXiaoBoltz
+using LingXiaoBoltz.Collisions, LingXiaoBoltz.IMEX, LingXiaoBoltz.MultiSpecies
 using KernelAbstractions
 
 # ==============================================================================
@@ -55,7 +55,7 @@ cuda_available = _cuda_available()
         vlasov_dg_rhs!(sim_g.pool, sim_g.fields, sim_g.basis, sim_g.grid, sim_g.mgr.n_active)
         # Qualified: CUDA.jl 6 also exports `device_synchronize`, so the bare name is
         # ambiguous once both packages are loaded.
-        LingXiaoDG.device_synchronize(backend_gpu)
+        LingXiaoBoltz.device_synchronize(backend_gpu)
 
         rhs_cpu = Array(sim_c.pool.rhs)
         rhs_gpu = Array(sim_g.pool.rhs)
@@ -81,7 +81,7 @@ cuda_available = _cuda_available()
                 step!(c; dt = 1.0e-3, Te = 0.5)
                 step!(g; dt = 1.0e-3, Te = 0.5)
             end
-            LingXiaoDG.device_synchronize(backend_gpu)
+            LingXiaoBoltz.device_synchronize(backend_gpu)
             @test rel(g.pool.f, c.pool.f) <= 1.0e-12
             @test rel(g.fields.By, c.fields.By) <= 1.0e-12
             # Ex comes from gradients of the small By and pe; the device moment
@@ -121,7 +121,7 @@ cuda_available = _cuda_available()
                 step!(c; dt = 2.0e-3, Te = 0.3, obstacle = obs, boundary_cond = bcs)
                 step!(g; dt = 2.0e-3, Te = 0.3, obstacle = obs, boundary_cond = bcs)
             end
-            LingXiaoDG.device_synchronize(backend_gpu)
+            LingXiaoBoltz.device_synchronize(backend_gpu)
             @test rel(g.pool.f, c.pool.f) <= 1.0e-12
             @test rel(g.fields.By, c.fields.By) <= 1.0e-12
             @test rel(g.fields.n, c.fields.n) <= 1.0e-12
@@ -150,7 +150,7 @@ cuda_available = _cuda_available()
             fs_g = CUDA.CuArray(fstar)
             out_g = similar(fs_g)
             solve!(out_g, fs_g, g.fields, g.pool, g.grid, g.basis, g.mgr, c_dt)
-            LingXiaoDG.device_synchronize(backend_gpu)
+            LingXiaoBoltz.device_synchronize(backend_gpu)
             @test rel(out_g, out_c) <= 1.0e-12
         end
 
@@ -168,7 +168,7 @@ cuda_available = _cuda_available()
                 st!(c.pool, c.fields, c.basis, c.grid, c.mgr; dt, Te = 0.3)
                 st!(g.pool, g.fields, g.basis, g.grid, g.mgr; dt, Te = 0.3)
             end
-            LingXiaoDG.device_synchronize(backend_gpu)
+            LingXiaoBoltz.device_synchronize(backend_gpu)
             @test rel(g.pool.f, c.pool.f) <= 1.0e-12
         end
         for dim in (1, 2, 3), em in (:cgl, :inertial)
@@ -195,7 +195,7 @@ cuda_available = _cuda_available()
                 step!(c; skw...)
                 step!(g; skw...)
             end
-            LingXiaoDG.device_synchronize(backend_gpu)
+            LingXiaoBoltz.device_synchronize(backend_gpu)
             @test rel(g.pool.f, c.pool.f) <= 1.0e-12
             @test rel(g.fields.By, c.fields.By) <= 1.0e-12
             em === :cgl && @test rel(g.fields.Pe_perp, c.fields.Pe_perp) <= 1.0e-12
@@ -231,7 +231,7 @@ cuda_available = _cuda_available()
             coulomb_collision_step!(scpu, bas, gcpu, 1.0e-3; op = cop, ws = wc)
             coulomb_collision_step!(sgpu, bas, ggpu, 1.0e-3; op = cop, ws = wg)
         end
-        LingXiaoDG.device_synchronize(backend_gpu)
+        LingXiaoBoltz.device_synchronize(backend_gpu)
         @test sgpu.pools[1].f isa CUDA.CuArray
         @test rel(sgpu.pools[1].f, scpu.pools[1].f) <= 1.0e-12
         @test rel(sgpu.pools[2].f, scpu.pools[2].f) <= 1.0e-12

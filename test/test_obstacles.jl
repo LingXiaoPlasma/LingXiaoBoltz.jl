@@ -2,7 +2,7 @@ using Test
 using Random: Xoshiro
 using StaticArrays
 using KernelAbstractions
-using LingXiaoDG
+using LingXiaoBoltz
 
 @testset "Immersed Obstacles & Boundary Conditions" begin
     backend = CPU()
@@ -412,7 +412,7 @@ using LingXiaoDG
             )
             rng = Xoshiro(100 + P)
             sim.pool.f .= 1.0 .+ 0.3 .* rand(rng, size(sim.pool.f)...)
-            mask = LingXiaoDG.Obstacles._get_obstacle_spatial_mask(sim.fields, obs2, sim.grid, sim.basis, sim.work)
+            mask = LingXiaoBoltz.Obstacles._get_obstacle_spatial_mask(sim.fields, obs2, sim.grid, sim.basis, sim.work)
             n_act = sim.mgr.n_active
             w = sim.basis.w
 
@@ -493,7 +493,7 @@ using LingXiaoDG
             v_bounds = ((-1.0, 1.0), (-1.0, 1.0), (-1.0, 1.0))
         )
         sim3m.pool.f .= 1.0 .+ 0.2 .* rand(Xoshiro(205), size(sim3m.pool.f)...)
-        mask3 = LingXiaoDG.Obstacles._get_obstacle_spatial_mask(sim3m.fields, obs3, sim3m.grid, sim3m.basis, sim3m.work)
+        mask3 = LingXiaoBoltz.Obstacles._get_obstacle_spatial_mask(sim3m.fields, obs3, sim3m.grid, sim3m.basis, sim3m.work)
         w3 = sim3m.basis.w
         wv3 = gll_basis(Val(2), Float64).w
         for b in 1:sim3m.mgr.n_active
@@ -773,7 +773,7 @@ using LingXiaoDG
             v_bounds = ((-1.0, 1.0), (-1.0, 1.0), (-1.0, 1.0))
         )
         sim3_eq.pool.f .= 1.0
-        m3_eq = LingXiaoDG.Obstacles._get_obstacle_spatial_mask(sim3_eq.fields, obs3s, sim3_eq.grid, sim3_eq.basis, sim3_eq.work)
+        m3_eq = LingXiaoBoltz.Obstacles._get_obstacle_spatial_mask(sim3_eq.fields, obs3s, sim3_eq.grid, sim3_eq.basis, sim3_eq.work)
         _alloc_3d_zs(sim3_eq, m3_eq); _alloc_3d_sc(sim3_eq, m3_eq)
         _alloc_3d_zs7(sim3_eq, m3_eq); _alloc_3d_zs4(sim3_eq)
         @test _alloc_3d_zs(sim3_eq, m3_eq) == 0
@@ -801,7 +801,7 @@ using LingXiaoDG
                 periodic_x = false, periodic_y = false, periodic_z = false
             )
             sim3_pv.pool.f .= 1.0
-            m3_pv = LingXiaoDG.Obstacles._get_obstacle_spatial_mask(sim3_pv.fields, obs3s, sim3_pv.grid, sim3_pv.basis, sim3_pv.work)
+            m3_pv = LingXiaoBoltz.Obstacles._get_obstacle_spatial_mask(sim3_pv.fields, obs3s, sim3_pv.grid, sim3_pv.basis, sim3_pv.work)
             _alloc_3d_zs(sim3_pv, m3_pv); _alloc_3d_sc(sim3_pv, m3_pv)
             @test _alloc_3d_zs(sim3_pv, m3_pv) == 0
             @test _alloc_3d_sc(sim3_pv, m3_pv) == 0
@@ -921,7 +921,7 @@ using LingXiaoDG
         # (b) Multi-order downward E_ext drops (1 call), oscillating E_ext, and exact harmonic extension
         #     across 2D & 3D, Float32 & Float64, and native CPU & forced KA CPU paths
         for force_ka in (false, true)
-            LingXiaoDG.KernelsVlasovCPU._FORCE_KA_CPU[] = force_ka
+            LingXiaoBoltz.KernelsVlasovCPU._FORCE_KA_CPU[] = force_ka
             try
                 for dim in (2, 3), FT in (Float32, Float64)
                     obs = dim == 2 ?
@@ -1059,7 +1059,7 @@ using LingXiaoDG
                     maximum(abs, 1.0f-17 .* h_pat_s)
                 @test rel_err_small < 1.0f-4
             finally
-                LingXiaoDG.KernelsVlasovCPU._FORCE_KA_CPU[] = false
+                LingXiaoBoltz.KernelsVlasovCPU._FORCE_KA_CPU[] = false
             end
         end
 

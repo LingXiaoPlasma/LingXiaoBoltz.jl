@@ -1,6 +1,6 @@
 using Test
 using KernelAbstractions
-using LingXiaoDG
+using LingXiaoBoltz
 
 # ==============================================================================
 # Strict zero-byte host allocation floor across grid size, stepper & P

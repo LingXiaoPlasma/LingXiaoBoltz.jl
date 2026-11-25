@@ -1,6 +1,6 @@
 using Test
 using KernelAbstractions
-using LingXiaoDG
+using LingXiaoBoltz
 
 @testset "Solid-Body Gyration in 3D Velocity Space" begin
     backend = CPU()

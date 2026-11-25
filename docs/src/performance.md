@@ -1,6 +1,6 @@
 # Computational Performance & Benchmarking
 
-`LingXiaoDG.jl` is engineered for high-order kinetic plasma simulations, focusing on arithmetic throughput, low phase-space memory footprint, and steady-state CPU execution with `0 B` host heap allocation independent of grid size and polynomial degree (see [§5](#5-allocation-free-hot-path)).
+`LingXiaoBoltz.jl` is engineered for high-order kinetic plasma simulations, focusing on arithmetic throughput, low phase-space memory footprint, and steady-state CPU execution with `0 B` host heap allocation independent of grid size and polynomial degree (see [§5](#5-allocation-free-hot-path)).
 
 For the authoritative capability and backend contract, see [Support Matrix](support_matrix.md).
 
@@ -21,7 +21,7 @@ where:
 
 ## 2. Memory Optimization: 2-Register Low-Storage Integrator
 
-For 5D and 6D kinetic simulations, device and host DRAM capacity is often the primary operational bottleneck. `LingXiaoDG.jl` implements both a 3-register SSP-RK3 integrator (`:ssprk3`) and a fused 2-register Low-Storage SSP-RK2 integrator (`:lowstorage_rk2`):
+For 5D and 6D kinetic simulations, device and host DRAM capacity is often the primary operational bottleneck. `LingXiaoBoltz.jl` implements both a 3-register SSP-RK3 integrator (`:ssprk3`) and a fused 2-register Low-Storage SSP-RK2 integrator (`:lowstorage_rk2`):
 
 ```text
 SSP-RK3 (:ssprk3):
@@ -68,7 +68,7 @@ Takeaways:
 
 For localized kinetic distributions (solar wind foreshocks, electron beams, lunar wakes, reconnection exhausts), dense velocity grids spend $> 90\%$ of memory on near-zero tail regions ($f < 10^{-7}$), and uniform $P^6$ 3D3V blocks require $4{,}096$ DOFs per block at $P = 4$.
 
-`LingXiaoDG.jl` combines four orthogonal memory-reduction layers (`test/test_3d3v_memory.jl`):
+`LingXiaoBoltz.jl` combines four orthogonal memory-reduction layers (`test/test_3d3v_memory.jl`):
 
 1. **Boundary-Only Ghost Buffers & Signed Neighbor Table:**
    - `f_bc_{x,y,z}_{left,right}` is allocated only for boundary blocks (`0` length on periodic axes without MPI exchange; $N_y N_z N_{v_x} N_{v_y} N_{v_z}$ on non-periodic `x` faces, a $32\times$ reduction at $N_x = 32$).
@@ -256,7 +256,7 @@ To isolate the bottleneck, two targeted diagnostics split the exchange cost:
 
 ## 6. Native CPU Kernel Design & Benchmarks
 
-GPU-oriented KernelAbstractions kernels assign one work-item per node with `@localmem` tiles and `@synchronize` barriers. On CPU, that pattern costs ~25 ns/DOF per fused stage. For host `Array`s, `LingXiaoDG.jl` dispatches automatically (`_use_native_cpu`) to native CPU kernels designed for cache locality and SIMD execution:
+GPU-oriented KernelAbstractions kernels assign one work-item per node with `@localmem` tiles and `@synchronize` barriers. On CPU, that pattern costs ~25 ns/DOF per fused stage. For host `Array`s, `LingXiaoBoltz.jl` dispatches automatically (`_use_native_cpu`) to native CPU kernels designed for cache locality and SIMD execution:
 
 - **Element-loop Vlasov & limiter kernels (`src/kernels/KernelsVlasovCPU.jl`):**
   - Thread across active blocks with `Polyester.@batch` (`@_cpu_batch` in `src/core/TimerUtils.jl`, guarded against nested-batch deadlocks and allocating `0 B`).
@@ -265,7 +265,7 @@ GPU-oriented KernelAbstractions kernels assign one work-item per node with `@loc
   - Compute moment reductions per block in parallel and accumulate in deterministic block order (independent of thread count; agrees with atomic KA reductions to $\sim 10^{-13}$).
 - **Native host field solvers & boundaries:**
   - 1D3V, 2D3V, and 3D3V positivity limiters (`cpu_limiter_{1d,2d,3d}!`), SBP-SAT field derivatives, Ohm's law, the Faraday–GLM subcycler (`FieldKernels.subcycle_host!`), and 1D/2D/3D domain boundary and ghost-plane routines (`src/physics/Boundaries.jl`) all execute native host loops (`@_cpu_batch`, `@_fast_bcast!`, `@_fma`) on `Array`s.
-  - Device arrays (`CuArray`, etc.) automatically dispatch to the KernelAbstractions kernels. To force the KA path on the host for parity testing or benchmarking, set `LINGXIAODG_KA_CPU=1` before loading `LingXiaoDG`, or set `LingXiaoDG.KernelsVlasovCPU._FORCE_KA_CPU[] = true` at runtime.
+  - Device arrays (`CuArray`, etc.) automatically dispatch to the KernelAbstractions kernels. To force the KA path on the host for parity testing or benchmarking, set `LINGXIAODG_KA_CPU=1` before loading `LingXiaoBoltz`, or set `LingXiaoBoltz.KernelsVlasovCPU._FORCE_KA_CPU[] = true` at runtime.
 
 ### Native CPU vs. KernelAbstractions CPU Benchmarks
 
@@ -372,14 +372,14 @@ This corresponds to **~650 MDOF/s** in `Float64` on a single RTX 5070 for couple
 | :--- | :---: | :--- | :--- |
 | `:cgl` closure (1D, 2D, 3D) | `✓` | `foreach_node!` | $\le 1.4 \times 10^{-14}$ incl. `Pe_par`, `Pe_perp` |
 | `:inertial` closure (1D, 2D, 3D) | `✓` | `foreach_node!` | $\le 8.1 \times 10^{-14}$ |
-| LTS hybrid (`LingXiaoDG.CFLAlleviation`, 1D/2D) | `exp` | KA Vlasov + field kernels | $\le 9 \times 10^{-16}$ after 3 steps |
-| Boris–Strang (`LingXiaoDG.CFLAlleviation`, 1D/2D) | `exp` | KA kernels | $\le 2 \times 10^{-15}$ |
-| Dougherty collisions (`LingXiaoDG.Collisions`, 1D/2D/3D) | `exp` | KA kernels | $\le 6 \times 10^{-16}$ |
-| IMEX ARS(2,2,2) hybrid (`LingXiaoDG.IMEX`, 1D/2D) | `exp` | per-block GE + Jacobi sweeps | $\le 1.2 \times 10^{-14}$ at `dt = 1e-3` |
+| LTS hybrid (`LingXiaoBoltz.CFLAlleviation`, 1D/2D) | `exp` | KA Vlasov + field kernels | $\le 9 \times 10^{-16}$ after 3 steps |
+| Boris–Strang (`LingXiaoBoltz.CFLAlleviation`, 1D/2D) | `exp` | KA kernels | $\le 2 \times 10^{-15}$ |
+| Dougherty collisions (`LingXiaoBoltz.Collisions`, 1D/2D/3D) | `exp` | KA kernels | $\le 6 \times 10^{-16}$ |
+| IMEX ARS(2,2,2) hybrid (`LingXiaoBoltz.IMEX`, 1D/2D) | `exp` | per-block GE + Jacobi sweeps | $\le 1.2 \times 10^{-14}$ at `dt = 1e-3` |
 
 `FieldKernels.foreach_node!(f, A)` executes a point-wise body on device or as a native loop on host.
 
-**IMEX implicit velocity stage (`LingXiaoDG.IMEX`, `exp`):**
+**IMEX implicit velocity stage (`LingXiaoBoltz.IMEX`, `exp`):**
 - On the **host**, each spatial node's $P^3 \times P^3$ velocity-block systems are factorized with LAPACK and coupled across velocity blocks by Gauss–Seidel-preconditioned GMRES (`Krylov.jl`, default) or plain Gauss–Seidel (`solver = :gauss_seidel`). Because spatial nodes are independent, Krylov vectors hold only one node's velocity space (`P³ × blocks`).
 - On the **device**, each `(spatial node, block)` work-item factorizes its block in private memory via unpivoted Gaussian elimination ($P \le 4$; $P = 5$ throws `ArgumentError`) and iterates block coupling with Jacobi sweeps (accurate for $c_{\Delta t}\Omega \lesssim 0.3$; warns when stopping before `sweep_tol = 1e-14`).
 
@@ -395,7 +395,7 @@ Host Gauss–Seidel vs. preconditioned GMRES (2D, $3 \times 2$ spatial elements,
 
 Sparse direct LU (SuiteSparse) does not scale in 3V: 27 ms/node at $4^3$ blocks, 0.73 s and 171 MB fill at $8^3$, and 8.6 s and ~1 GB at $12^3$.
 
-**Host-staged device operators:** The cross-species Coulomb collision operator (`LingXiaoDG.Collisions`) and `NeutralBGK` stage device distributions to persistent host buffers per evaluation (matching host-only runs to $\le 2 \times 10^{-14}$), and `:quasineutral` requires host arrays.
+**Host-staged device operators:** The cross-species Coulomb collision operator (`LingXiaoBoltz.Collisions`) and `NeutralBGK` stage device distributions to persistent host buffers per evaluation (matching host-only runs to $\le 2 \times 10^{-14}$), and `:quasineutral` requires host arrays.
 
 ---
 

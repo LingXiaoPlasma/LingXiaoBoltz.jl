@@ -1,8 +1,8 @@
 using Test
 using KernelAbstractions
 using StaticArrays
-using LingXiaoDG
-using LingXiaoDG.CFLAlleviation
+using LingXiaoBoltz
+using LingXiaoBoltz.CFLAlleviation
 
 @testset "Production CFL Alleviation Paradigms" begin
     backend = CPU()

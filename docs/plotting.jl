@@ -4,7 +4,7 @@ using CairoMakie
 using FastInterpolations: linear_interp
 using ReadVTK
 using UniformStreamlines
-using LingXiaoDG
+using LingXiaoBoltz
 
 const SET2 = Makie.to_colormap(:Set2_8)
 

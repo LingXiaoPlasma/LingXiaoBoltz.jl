@@ -7,9 +7,9 @@ discretisation detail. The derivation is in
 [Mathematical Formulation](mathematical_formulation.md) §3.0.
 
 > [!IMPORTANT]
-> **Experimental (`exp`):** `LingXiaoDG.MultiSpecies` is a standalone submodule outside
-> `Simulation` / `step!`, and its symbols are not exported from top-level `LingXiaoDG`. Import them
-> explicitly with `using LingXiaoDG.MultiSpecies`. Multi-species entry points accept any `GLLBasis{P}`
+> **Experimental (`exp`):** `LingXiaoBoltz.MultiSpecies` is a standalone submodule outside
+> `Simulation` / `step!`, and its symbols are not exported from top-level `LingXiaoBoltz`. Import them
+> explicitly with `using LingXiaoBoltz.MultiSpecies`. Multi-species entry points accept any `GLLBasis{P}`
 > (tested across `P ∈ {2,3,4,5}` in `test/test_multispecies_3d.jl`; see the
 > [Support Matrix](support_matrix.md) §1).
 
@@ -43,7 +43,7 @@ Each species owns a phase-space pool, a block manager, and its own moment arrays
 `HybridFields` hold the composite fields.
 
 ```julia
-using LingXiaoDG, LingXiaoDG.MultiSpecies
+using LingXiaoBoltz, LingXiaoBoltz.MultiSpecies
 
 grid, pool_h, fields, mgr_h = create_dense_grid_3d3v(
     CPU(); Nx = 2, Ny = 2, Nz = 2, Nv = (2, 2, 2),
@@ -137,7 +137,7 @@ to $10^{-12}$.
 Strang splitting is also available directly:
 
 ```julia
-using LingXiaoDG.Collisions, LingXiaoDG.MultiSpecies
+using LingXiaoBoltz.Collisions, LingXiaoBoltz.MultiSpecies
 
 strang_coulomb_step_1d!(state, fields, basis, grid, dt; op = coulomb_op, ws = coulomb_ws)
 ```

@@ -16,7 +16,7 @@
 # and the overlap gain = T_nowait - T_step.
 # ==============================================================================
 
-using LingXiaoDG
+using LingXiaoBoltz
 using KernelAbstractions
 using MPI
 using Printf
@@ -67,11 +67,11 @@ function main()
         sim.pool.f .= 0.1 * (RANK + 1)
         ex = create_ghost_exchange(sim.pool; nbr = part.neighbors)
 
-        bf = () -> LingXiaoDG.mpi_ghost_exchange_begin!(ex, sim.pool, part, COMM)
-        wf = tok -> LingXiaoDG.mpi_ghost_exchange_end!(ex, sim.pool, COMM, tok)
+        bf = () -> LingXiaoBoltz.mpi_ghost_exchange_begin!(ex, sim.pool, part, COMM)
+        wf = tok -> LingXiaoBoltz.mpi_ghost_exchange_end!(ex, sim.pool, COMM, tok)
         bf_imm = () -> begin
-            reqs = LingXiaoDG.mpi_ghost_exchange_begin!(ex, sim.pool, part, COMM)
-            LingXiaoDG.mpi_ghost_exchange_end!(ex, sim.pool, COMM, reqs)
+            reqs = LingXiaoBoltz.mpi_ghost_exchange_begin!(ex, sim.pool, part, COMM)
+            LingXiaoBoltz.mpi_ghost_exchange_end!(ex, sim.pool, COMM, reqs)
             nothing
         end
         wf_imm = _ -> nothing

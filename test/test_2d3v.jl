@@ -1,7 +1,7 @@
 using Test
 using KernelAbstractions
 using StaticArrays
-using LingXiaoDG
+using LingXiaoBoltz
 
 @testset "2D3V Multi-Dimensional Architecture" begin
     backend = CPU()
@@ -271,7 +271,7 @@ using LingXiaoDG
         zhang_shu_limiter_2d!(sim_cpu.pool.f0, sim_cpu.basis, sim_cpu.mgr.n_active)
         compute_moments_2d!(sim_cpu.fields, sim_cpu.pool, sim_cpu.basis, sim_cpu.grid, sim_cpu.mgr.n_active)
 
-        LingXiaoDG.KernelsVlasovCPU._FORCE_KA_CPU[] = true
+        LingXiaoBoltz.KernelsVlasovCPU._FORCE_KA_CPU[] = true
         try
             apply_domain_boundaries_2d!(sim_ka.fields, sim_ka.pool, sim_ka.basis, sim_ka.grid, bcs_2d, sim_ka.mgr.n_active)
             apply_obstacle_particles_2d!(sim_ka.pool, obs_2d, sim_ka.grid, sim_ka.basis, sim_ka.mgr.n_active)
@@ -282,7 +282,7 @@ using LingXiaoDG
             zhang_shu_limiter_2d!(sim_ka.pool.f0, sim_ka.basis, sim_ka.mgr.n_active)
             compute_moments_2d!(sim_ka.fields, sim_ka.pool, sim_ka.basis, sim_ka.grid, sim_ka.mgr.n_active)
         finally
-            LingXiaoDG.KernelsVlasovCPU._FORCE_KA_CPU[] = false
+            LingXiaoBoltz.KernelsVlasovCPU._FORCE_KA_CPU[] = false
         end
 
         @test isapprox(sim_cpu.pool.f_bc_x_left, sim_ka.pool.f_bc_x_left; atol = 1.0e-13, rtol = 1.0e-13)
