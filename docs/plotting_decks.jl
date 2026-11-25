@@ -68,7 +68,7 @@ function plot_demo_iaw(res, output_png::String)
     ylims!(ax2, 1.5e-5, 3.0e-2)
     lines!(
         ax2, res.times, max.(res.l2, 1.0e-6), color = SET2[3], linewidth = 2.2,
-        label = L"LingXiaoBoltz $\|\delta n / n_0\|_2$"
+        label = L"simulation $\|\delta n / n_0\|_2$"
     )
     if hasproperty(res, :peak_times) && !isempty(res.peak_times)
         scatter!(
@@ -150,7 +150,7 @@ function plot_demo_pcai(res, output_png::String)
         fig[1, 3], title = L"(b) Ion velocity $|\delta U_i|$",
         xlabel = L"t \; [\Omega_{ci}^{-1}]", ylabel = L"|\delta U_i| / v_A", yscale = log10
     )
-    lines!(ax2, res.t, res.dU, color = SET2[3], linewidth = 2.4, label = "LingXiaoBoltz")
+    lines!(ax2, res.t, res.dU, color = SET2[3], linewidth = 2.4, label = "simulation")
     _linear_overlay!(ax2, res.t, res.dU, res.gamma_ref; label = L"linear theory: $\gamma = %$(res.gamma_ref)$")
     axislegend(ax2, position = :rb, backgroundcolor = (:white, 0.78))
 
@@ -178,7 +178,7 @@ function plot_demo_pcai(res, output_png::String)
         fig[2, 3], title = L"(d) Transverse magnetic field $|\delta B_\perp|$",
         xlabel = L"t \; [\Omega_{ci}^{-1}]", ylabel = L"|\delta B_\perp| / B_0", yscale = log10
     )
-    lines!(ax4, res.t, res.dB, color = SET2[1], linewidth = 2.4, label = "LingXiaoBoltz")
+    lines!(ax4, res.t, res.dB, color = SET2[1], linewidth = 2.4, label = "simulation")
     _linear_overlay!(ax4, res.t, res.dB, res.gamma_ref; label = L"linear theory: $\gamma = %$(res.gamma_ref)$")
     axislegend(ax4, position = :rb, backgroundcolor = (:white, 0.78))
 
