@@ -7,6 +7,7 @@
 
 using LingXiaoBoltz
 using CairoMakie
+using StaticArrays
 
 include(joinpath(@__DIR__, "figure_manifest.jl"))
 
@@ -16,48 +17,71 @@ end
 
 function plot_ionosphere_coupling(res, outpath::AbstractString)
     coupler = res.coupler
-    nt, np = coupler.n_theta, coupler.n_phi
-    dth = coupler.theta_max / nt
-    dph = 2 * pi / np
+    sol = coupler.solver
+    np = sol.n_phi
+    dph = sol.dphi
 
-    # Plot northern polar dial down to 50° magnetic latitude (colatitude θ_I ∈ [0°, 40°]),
-    # matching standard BATS-R-US / RIM polar dial convention, and close the pole (α = 0)
-    # so there is no white hole at the center.
+    # Standard MLT polar dial down to 50° magnetic latitude (colatitude theta <= 40°):
+    # Noon (sunward -x, phi = pi) at Top (+Y), Midnight (+x, phi = 0) at Bottom (-Y),
+    # Dawn (+y, phi = pi/2, 06 MLT) on Right (+X), Dusk (-y, phi = 3pi/2, 18 MLT) on Left (-X).
     th_dial_max = deg2rad(40.0)
-    alphas_all = [(i - 0.5) * dth for i in 1:nt]
-    i_max = something(findlast(a -> a <= th_dial_max, alphas_all), nt)
+    i_max = something(findlast(t -> t <= th_dial_max, sol.theta[1:(sol.n_theta_hem - 1)]), sol.i_max_N)
     phis = vcat([(j - 1) * dph for j in 1:np], [2 * pi])
-    nr = i_max + 1
+    nr = i_max
 
     X = zeros(Float64, nr, np + 1)
     Y = zeros(Float64, nr, np + 1)
-    Jpar_plot = zeros(Float64, nr, np + 1)
+    Jr_out_plot = zeros(Float64, nr, np + 1)
     Phi_plot = zeros(Float64, nr, np + 1)
-
-    j_pole = sum(@view coupler.Jpar_N[1, :]) / np
-    p_pole = sum(@view coupler.Phi_N[1, :]) / np
 
     for j in 1:(np + 1)
         j_src = j <= np ? j : 1
         ph = phis[j]
-        cp, sp = cos(ph), sin(ph)
-        X[1, j] = 0.0
-        Y[1, j] = 0.0
-        Jpar_plot[1, j] = j_pole
-        Phi_plot[1, j] = p_pole
+        sp_dial = sin(ph)
+        cp_dial = -cos(ph)
         for ii in 1:i_max
-            rr = alphas_all[ii] / th_dial_max
-            X[ii + 1, j] = rr * cp
-            Y[ii + 1, j] = rr * sp
-            Jpar_plot[ii + 1, j] = coupler.Jpar_N[ii, j_src]
-            Phi_plot[ii + 1, j] = coupler.Phi_N[ii, j_src]
+            rr = sol.theta[ii] / th_dial_max
+            X[ii, j] = rr * sp_dial
+            Y[ii, j] = rr * cp_dial
+            # Plot outward radial FAC = +jr_outward (+up red / -down blue, matching FLEKS)
+            Jr_out_plot[ii, j] = sol.jr_outward[ii, j_src]
+            Phi_plot[ii, j] = sol.phi_solved[ii, j_src]
         end
     end
+
+    # Compute normalized E x B flow vectors in the dial plane at colatitude rings for quiver overlay
+    view_f = ionosphere_field_view(sol)
+    qx = Float64[]
+    qy = Float64[]
+    qu = Float64[]
+    qv = Float64[]
+    r_eval = coupler.solver.frame.r_iono
+    frame = sol.frame
+    rot_T = transpose(frame.rot)
+    for th_deg in (8.0, 18.0, 28.0)
+        th = deg2rad(th_deg)
+        rr = th / th_dial_max
+        for k in 0:7
+            ph = k * (2 * pi / 8)
+            x_smg = SVector{3, Float64}(r_eval * sin(th) * cos(ph), r_eval * sin(th) * sin(ph), r_eval * cos(th))
+            x_sim = frame.center + rot_T * x_smg
+            b0 = dipole_B0(frame, x_sim)
+            u_sim = eval_ionosphere_u_exb(view_f, x_sim, b0; u_max = 10.0)
+            u_smg = frame.rot * u_sim
+            # Dial coords: X_dial = +y_smg, Y_dial = -x_smg
+            push!(qx, rr * sin(ph))
+            push!(qy, -rr * cos(ph))
+            push!(qu, u_smg[2])
+            push!(qv, -u_smg[1])
+        end
+    end
+    u_ref = max(maximum(hypot.(qu, qv)), 1.0e-12)
+    qu .*= 0.14 / u_ref
+    qv .*= 0.14 / u_ref
 
     fig = Figure(; size = (1180, 920), fontsize = 17)
     set2 = Makie.to_colormap(:Set2_8)
 
-    # Helper for BATS-R-US / RIM-style polar dial guides (80°, 70°, 60°, 50° MLAT)
     function add_polar_guides!(ax)
         th_ring = range(0, 2 * pi; length = 200)
         for mlat in (80, 70, 60, 50)
@@ -65,54 +89,55 @@ function plot_ionosphere_coupling(res, outpath::AbstractString)
             lines!(
                 ax, frac .* cos.(th_ring), frac .* sin.(th_ring);
                 color = (:gray35, mlat == 50 ? 0.95 : 0.45),
-                linestyle = mlat == 50 ? :solid : :dash, linewidth = mlat == 50 ? 1.4 : 0.9
+                linestyle = mlat == 50 ? :solid : :dash, linewidth = mlat == 50 ? 1.4 : 0.9,
             )
             if mlat in (80, 70, 60)
                 text!(
                     ax, frac * cos(deg2rad(45.0)) + 0.02, frac * sin(deg2rad(45.0)) + 0.02;
-                    text = "$(mlat)°", fontsize = 11, color = :gray25
+                    text = "$(mlat)°", fontsize = 11, color = :gray25,
                 )
             end
         end
         lines!(ax, [-1.0, 1.0], [0.0, 0.0]; color = (:gray45, 0.4), linestyle = :dot, linewidth = 0.9)
         lines!(ax, [0.0, 0.0], [-1.0, 1.0]; color = (:gray45, 0.4), linestyle = :dot, linewidth = 0.9)
-        text!(ax, -1.07, 0.0; text = "Noon\n(Sun)", align = (:right, :center), fontsize = 14, color = :gray20)
-        text!(ax, 1.07, 0.0; text = "Midnight", align = (:left, :center), fontsize = 14, color = :gray20)
-        text!(ax, 0.0, 1.06; text = "Dusk (+y)", align = (:center, :bottom), fontsize = 14, color = :gray20)
-        text!(ax, 0.0, -1.06; text = "Dawn (-y)", align = (:center, :top), fontsize = 14, color = :gray20)
+        text!(ax, 0.0, 1.06; text = "Noon\n(12 MLT)", align = (:center, :bottom), fontsize = 14, color = :gray20)
+        text!(ax, 0.0, -1.06; text = "Midnight\n(00)", align = (:center, :top), fontsize = 14, color = :gray20)
+        text!(ax, 1.07, 0.0; text = "Dawn\n(+y, 06)", align = (:left, :center), fontsize = 14, color = :gray20)
+        text!(ax, -1.07, 0.0; text = "Dusk\n(-y, 18)", align = (:right, :center), fontsize = 14, color = :gray20)
         xlims!(ax, -1.58, 1.58)
-        ylims!(ax, -1.28, 1.28)
+        ylims!(ax, -1.32, 1.32)
         hidedecorations!(ax)
         return hidespines!(ax)
     end
 
-    # (a) Northern Polar Dial: Mapped Field-Aligned Current J_∥,I
-    ax1 = Axis(fig[1, 1]; title = L"(a) Northern Ionosphere FAC $J_{\parallel,I}$ (Region 1 / 2)", aspect = DataAspect())
-    jlim = max(maximum(abs, Jpar_plot), 1.0e-6)
+    # (a) Northern Polar Dial: Outward Field-Aligned Current (+up / -down)
+    ax1 = Axis(fig[1, 1]; title = L"(a) Northern Ionosphere FAC ($J_r$, $+$up / $-$down)", aspect = DataAspect())
+    jlim = max(maximum(abs, Jr_out_plot), 1.0e-6)
     hm1 = surface!(
-        ax1, X, Y, zeros(size(X)); color = Jpar_plot, colormap = Reverse(:RdBu),
-        colorrange = (-jlim, jlim), shading = NoShading
+        ax1, X, Y, zeros(size(X)); color = Jr_out_plot, colormap = Reverse(:RdBu),
+        colorrange = (-jlim, jlim), shading = NoShading,
     )
     add_polar_guides!(ax1)
-    Colorbar(fig[1, 2], hm1; label = L"$J_{\parallel,I}$ (downward $> 0$)")
+    Colorbar(fig[1, 2], hm1; label = L"$J_r^{\text{outward}}$ ($+$up / $-$down)")
 
-    # (b) Northern Polar Dial: Ionospheric Potential Φ
-    ax2 = Axis(fig[1, 3]; title = L"(b) Northern Ionosphere Potential $\Phi$ (Convection)", aspect = DataAspect())
+    # (b) Northern Polar Dial: Ionospheric Potential Phi + ExB Convection Vectors
+    ax2 = Axis(fig[1, 3]; title = L"(b) Northern Potential $\Phi$ & $\mathbf{E}\times\mathbf{B}_0$", aspect = DataAspect())
     plim = max(maximum(abs, Phi_plot), 1.0e-6)
     hm2 = surface!(
         ax2, X, Y, zeros(size(X)); color = Phi_plot, colormap = Reverse(:RdBu),
-        colorrange = (-plim, plim), shading = NoShading
+        colorrange = (-plim, plim), shading = NoShading,
     )
+    arrows!(ax2, qx, qy, qu, qv; color = (:black, 0.8), arrowsize = 9, linewidth = 1.4)
     add_polar_guides!(ax2)
     Colorbar(fig[1, 4], hm2; label = L"$\Phi$ (normalized)")
 
-    # (c) Conductance Sweep: 1 / Σ_P scaling of CPCP and max|E_IB|
+    # (c) Conductance Sweep: 1 / Sigma_P scaling of CPCP and max|E_IB|
     ax3 = Axis(
         fig[2, 1:2];
         title = L"(c) Conductance Scaling: CPCP & $\max|E_{\mathrm{IB}}|$ vs. $\Sigma_P$",
         xlabel = L"Pedersen Conductance $\Sigma_P$",
         ylabel = "Amplitude (normalized)",
-        xscale = log10, yscale = log10
+        xscale = log10, yscale = log10,
     )
     sigmas = [2.0, 10.0, 50.0]
     cpcp_sweep = [res.sweep[i].cpcp_north for i in 1:3]
@@ -129,7 +154,7 @@ function plot_ionosphere_coupling(res, outpath::AbstractString)
         fig[2, 3:4];
         title = "(d) Coupled 3D3V Evolution (Solar EUV + Corotation)",
         xlabel = L"Time $t$ ($\Omega_{ci}^{-1}$)",
-        ylabel = "Cross-Polar-Cap Potential (CPCP)"
+        ylabel = "Cross-Polar-Cap Potential (CPCP)",
     )
     n_steps = length(res.cpcp_history)
     dt = res.sim.t / max(1, n_steps)
@@ -152,7 +177,7 @@ record_figure!(
     figures,
     "fig_ionosphere_coupling",
     ["examples/demo_ionosphere_coupling.jl", "docs/generate_mi_figure.jl"],
-    "run_demo_ionosphere_coupling(n_steps = 6, dt = 0.005)"
+    "run_demo_ionosphere_coupling(n_steps = 6, dt = 0.005)",
 )
 write_manifest!(figures; generated_by = "docs/generate_mi_figure.jl")
 println("✓ Saved ", relpath(out, REPO_ROOT))

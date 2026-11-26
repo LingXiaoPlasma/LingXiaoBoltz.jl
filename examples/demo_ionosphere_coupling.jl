@@ -52,13 +52,14 @@ function setup_mi_magnetosphere_3d(;
         dipole_moment::Tuple{Real, Real, Real} = (0.0, 0.0, -5.0),
         conductance::AbstractConductanceModel = SolarEUVConductance(;
             sigma_P_day = 8.0, sigma_H_day = 12.0,
-            sigma_P_night = 2.0, sigma_H_night = 1.0
+            sigma_P_night = 2.0, sigma_H_night = 1.0,
+            sun_dir = (-1.0, 0.0, 0.0),
         ),
         omega_rot::Real = 0.05,
         particle_bc::Symbol = :ionosphere,
         n_ib::Real = 1.0,
         T_ib::Real = 0.3,
-        n_theta::Int = 36,
+        n_theta_hem::Int = 36,
         n_phi::Int = 48,
         n_sw::Real = 1.0,
         u_sw::Real = 1.0,
@@ -70,22 +71,23 @@ function setup_mi_magnetosphere_3d(;
         Pv::Int = 2,
         stepper::Symbol = :lowstorage_rk2
     )
-    coupler = IonosphereCoupler(;
+    cfg = IonosphereConfig(;
         center = (0.0, 0.0, 0.0),
         r_ib = r_ib,
         r_iono = r_iono,
         r_fac = r_fac,
         dipole_moment = dipole_moment,
-        n_theta = n_theta,
+        n_theta_hem = n_theta_hem,
         n_phi = n_phi,
         conductance = conductance,
-        omega_rot = omega_rot,
+        omega_corot = omega_rot,
         particle_bc = particle_bc,
         n_ib = n_ib,
         T_ib = T_ib,
         u_max = 1.5,
-        couple_interval = 1
+        couple_every = 1,
     )
+    coupler = IonosphereCoupler(cfg)
 
     sim = Simulation(
         CPU();
@@ -127,11 +129,10 @@ function setup_mi_magnetosphere_3d(;
         z_min = OutflowBoundary(), z_max = OutflowBoundary()
     )
 
-    # 3. Initial perturbation B1: southward IMF + analytically dipole-aligned Region 1 / Region 2
-    #    Birkeland current twist B_φ = g(L, φ) / (r sin θ) with g(L, φ) = A0 exp(-((L - L0)/ΔL)²) sin(φ),
-    #    where L = r / sin²θ. Its curl J = ∇ × B1 is strictly parallel to B0 (J × B0 ≡ 0) with:
-    #      - Region 1 (L > L0, poleward): downward FAC at dawn (-y), upward FAC at dusk (+y)
-    #      - Region 2 (L < L0, equatorward): opposite-sense upward at dawn, downward at dusk
+    # 3. Initial perturbation B1: southward IMF + Region 1 / Region 2 Birkeland current twist
+    #    for +x solar wind (Noon = -x, Midnight = +x, Dawn = +y [06 MLT], Dusk = -y [18 MLT]):
+    #      - Region 1 (L > L0, poleward): downward FAC into Dawn (+y), upward FAC out of Dusk (-y)
+    #      - Region 2 (L < L0, equatorward): opposite-sense shielding FAC
     L0 = 4.5
     dL = 1.8
     A0 = 0.45
@@ -152,7 +153,8 @@ function setup_mi_magnetosphere_3d(;
             w_r = 0.5 * (1.0 + tanh((r - 0.8 * r_ib) / (0.2 * r_ib)))
             sin_phi = y / rho
             cos_phi = x / rho
-            g_val = A0 * exp(-((L - L0) / dL)^2) * sin_phi * w_r
+            cos_th = z / r
+            g_val = -A0 * cos_th * exp(-((L - L0) / dL)^2) * sin_phi * w_r
             b_phi = g_val / rho
             # φ̂ = (-sin φ, cos φ, 0)
             b1x += -b_phi * sin_phi
@@ -236,24 +238,24 @@ function run_demo_ionosphere_coupling(;
         ("Uniform (Σ_P=10, Σ_H=0)", UniformConductance(10.0, 0.0)),
         ("Uniform (Σ_P=50, Σ_H=0)", UniformConductance(50.0, 0.0)),
         ("Uniform (Σ_P=5,  Σ_H=10)", UniformConductance(5.0, 10.0)),
-        ("SolarEUV (day 8/12, night 2/1)", SolarEUVConductance(; sigma_P_day = 8.0, sigma_H_day = 12.0, sigma_P_night = 2.0, sigma_H_night = 1.0)),
+        ("SolarEUV (day 8/12, night 2/1)", SolarEUVConductance(; sigma_P_day = 8.0, sigma_H_day = 12.0, sigma_P_night = 2.0, sigma_H_night = 1.0, sun_dir = (-1.0, 0.0, 0.0))),
     )
     for (label, cond) in models
-        c = IonosphereCoupler(;
+        c = IonosphereCoupler(IonosphereConfig(;
             r_ib = 1.2, r_iono = 0.6, r_fac = 2.0,
             dipole_moment = (0.0, 0.0, -5.0),
-            n_theta = 36, n_phi = 48,
-            conductance = cond, omega_rot = 0.0
-        )
+            n_theta_hem = 36, n_phi = 48,
+            conductance = cond, omega_corot = 0.0,
+        ))
         update_ionosphere!(c, fields, basis, grid; B0x = B0x, B0y = B0y, B0z = B0z, work = sim.work)
         cpcp = cross_polar_cap_potential(c)
         emax = maximum(norm, c.cache.E_ib)
-        ph_deg = rad2deg(_m1_phase(c.Phi_N))
-        push!(sweep_results, (; label, cpcp_north = cpcp.cpcp_north, cpcp_south = cpcp.cpcp_south, max_E_ib = emax, phase_deg = ph_deg))
+        ph_deg = rad2deg(_m1_phase(c.solver.phi_solved[1:(c.solver.i_max_N), :]))
+        push!(sweep_results, (; label, cpcp_north = cpcp.north, cpcp_south = cpcp.south, max_E_ib = emax, phase_deg = ph_deg))
         if verbose
             @printf(
                 "  %-30s| %8.4f | %8.4f |  %8.4f | %+8.2f\n",
-                label, cpcp.cpcp_north, cpcp.cpcp_south, emax, ph_deg
+                label, cpcp.north, cpcp.south, emax, ph_deg
             )
         end
     end
@@ -286,14 +288,14 @@ function run_demo_ionosphere_coupling(;
             boundary_cond = setup.bcs
         )
         cpcp = cross_polar_cap_potential(coupler)
-        jmax = max(maximum(abs, coupler.Jpar_N), maximum(abs, coupler.Jpar_S))
+        jmax = maximum(abs, coupler.solver.jr_outward)
         emax = maximum(norm, coupler.cache.E_ib)
         umax = maximum(norm, coupler.cache.u_ib)
-        push!(cpcp_history, cpcp.cpcp_north)
+        push!(cpcp_history, cpcp.north)
         if verbose
             @printf(
                 "  %4d | %7.4f | %8.4f | %8.4f | %8.4f |  %8.4f | %8.4f\n",
-                s, sim2.t, cpcp.cpcp_north, cpcp.cpcp_south, jmax, emax, umax
+                s, sim2.t, cpcp.north, cpcp.south, jmax, emax, umax
             )
         end
     end

@@ -39,7 +39,7 @@ the extra compile time and register pressure buy nothing the current physics nee
 | Quasineutral E-region solver (`:quasineutral`, CPU periodic) | ✓ | ✓ | ✓ | ✓ | — | `test/test_farley_buneman.jl` (`P ∈ {2,3,4,5}` `step!` conservation in 1D/2D/3D; `P = 4` MMS/temporal/FB) |
 | Boundary conditions (1D/2D/3D) | ✓ | ✓ | ✓ | ✓ | — | `test/test_3d_boundaries.jl` |
 | Immersed obstacles | ✓ | ✓ | ✓ | ✓ | — | `test/test_obstacles.jl` |
-| Magnetosphere–ionosphere coupling (`IonosphereCoupler`, 3D3V CPU) | ✓ | ✓ | ✓ | ✓ | — | `test/test_ionosphere_coupling.jl` |
+| Magnetosphere–ionosphere coupling (`IonosphereConfig`, `IonosphereCoupler`, 3D3V CPU) | ✓ | ✓ | ✓ | ✓ | — | `test/test_ionosphere_coupling.jl` |
 | Diagnostics, IO, VTK writers | ✓ | ✓ | ✓ | ✓ | — | `test/test_diagnostics.jl`, `test/test_io_simulation.jl` |
 | Collisions (`DoughertyCollisionOperator`, `CoulombCollisionOperator` via `Simulation`) | ✓ | ✓ | ✓ | ✓ | — | `test/test_collisions.jl`, `test/test_coulomb_collisions.jl` |
 | IMEX ARK steppers (`stepper = :imex_ark2`, `LingXiaoBoltz.IMEX`) | — | ✓ | ✓ | ✓ | — | `test/test_imex.jl`, `test/test_imex_degree.jl` |

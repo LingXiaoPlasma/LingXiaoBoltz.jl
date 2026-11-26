@@ -963,7 +963,7 @@ function _hybrid_step_3d_n!(
     )
     nu_en_f, un_f = _validate_en_params(nu_en, electron_mass, un)
     if ionosphere !== nothing
-        if !ionosphere.initialized || (ionosphere.step_counter % ionosphere.couple_interval == 0)
+        if !ionosphere.initialized || (ionosphere.step_counter % ionosphere.couple_every == 0)
             @optional_timeit timer "Ionosphere Solve" update_ionosphere!(
                 ionosphere, fields, basis, grid;
                 B0x = B0x, B0y = B0y, B0z = B0z, t = t, periodic = periodic, work = work

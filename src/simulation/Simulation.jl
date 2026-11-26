@@ -33,7 +33,7 @@ using ..NeutralBGK: BGKCollisionOperator
 using ..IonSources: IonNeutralSource, ion_source_step!
 using ..Collisions: DoughertyCollisionOperator, CoulombCollisionOperator,
     CoulombWorkspace, create_coulomb_workspace, dougherty_collision_step!
-using ..IonosphereCoupling: IonosphereCoupler
+using ..IonosphereCoupling: IonosphereConfig, IonosphereCoupler
 using ..MultiSpecies: IonSpecies, MultiSpeciesState, MultiSpeciesWorkspace,
     create_multispecies_workspace,
     compute_multispecies_moments_1d!, compute_multispecies_moments_2d!,
@@ -323,8 +323,9 @@ function Simulation(
     )
     (ion_source === nothing || ion_source isa IonNeutralSource) ||
         throw(ArgumentError("ion_source must be nothing or an IonNeutralSource (got $(typeof(ion_source)))"))
-    (ionosphere === nothing || ionosphere isa IonosphereCoupler) ||
-        throw(ArgumentError("ionosphere must be nothing or an IonosphereCoupler (got $(typeof(ionosphere)))"))
+    (ionosphere === nothing || ionosphere isa IonosphereCoupler || ionosphere isa IonosphereConfig) ||
+        throw(ArgumentError("ionosphere must be nothing, an IonosphereConfig, or an IonosphereCoupler (got $(typeof(ionosphere)))"))
+    ionosphere_eff = ionosphere isa IonosphereConfig ? IonosphereCoupler(ionosphere) : ionosphere
     limiter_mode in (:zhang_shu, :subcell, :moment_preserving, :none) ||
         throw(ArgumentError("unknown limiter_mode = $(repr(limiter_mode)); expected :zhang_shu, :subcell, :moment_preserving, or :none"))
     field_solver in (:explicit_rk3, :implicit_midpoint) ||
@@ -406,7 +407,7 @@ function Simulation(
             ArgumentError("decoupled velocity degree requires 2 <= Pv <= P (got Pv = $Pv, P = $P)")
         )
     end
-    if ionosphere !== nothing
+    if ionosphere_eff !== nothing
         actual_dim == 3 || throw(ArgumentError("ionosphere coupling requires dim = 3 (got dim = $actual_dim)"))
         stepper in (:ssprk3, :lowstorage_rk2) || throw(
             ArgumentError("ionosphere coupling requires stepper = :ssprk3 or :lowstorage_rk2 (got :$stepper)")
@@ -765,7 +766,7 @@ function Simulation(
         un = actual_un,
         collisions = collisions,
         ion_source = ion_source,
-        ionosphere = ionosphere,
+        ionosphere = ionosphere_eff,
         multispecies = ms_state,
         multispecies_ws = ms_ws,
         coulomb_ws = coulomb_ws,
@@ -794,7 +795,7 @@ function Simulation(
         "un" => actual_un,
         "collisions" => collisions,
         "ion_source" => ion_source,
-        "ionosphere" => ionosphere,
+        "ionosphere" => ionosphere_eff,
         "multispecies" => ms_state,
         "multispecies_ws" => ms_ws,
         "imex_ws" => imex_ws,
@@ -1576,10 +1577,11 @@ function step!(
     )
     (ion_source === nothing || ion_source isa IonNeutralSource) ||
         throw(ArgumentError("ion_source must be nothing or an IonNeutralSource (got $(typeof(ion_source)))"))
-    (ionosphere === nothing || ionosphere isa IonosphereCoupler) || throw(
-        ArgumentError("ionosphere must be nothing or an IonosphereCoupler (got $(typeof(ionosphere)))")
+    (ionosphere === nothing || ionosphere isa IonosphereCoupler || ionosphere isa IonosphereConfig) || throw(
+        ArgumentError("ionosphere must be nothing, an IonosphereConfig, or an IonosphereCoupler (got $(typeof(ionosphere)))")
     )
-    if ionosphere !== nothing
+    ionosphere_eff = ionosphere isa IonosphereConfig ? IonosphereCoupler(ionosphere) : ionosphere
+    if ionosphere_eff !== nothing
         sim.grid isa PhaseGrid3D3V || throw(
             ArgumentError("ionosphere coupling is supported only in 3D3V simulations")
         )
@@ -1684,7 +1686,7 @@ function step!(
     if ms !== nothing
         (collisions === nothing || collisions isa CoulombCollisionOperator) ||
             throw(ArgumentError("multi-species Simulation supports only nothing or CoulombCollisionOperator for collisions (got $(typeof(collisions)))"))
-        ionosphere === nothing ||
+        ionosphere_eff === nothing ||
             throw(ArgumentError("multi-species Simulation does not support ionosphere coupling"))
         ion_source === nothing ||
             throw(ArgumentError("multi-species Simulation does not support ion_source"))
@@ -1769,7 +1771,7 @@ function step!(
             _step_3d!(
                 sim, actual_dt, n_sub_int, field_solver, apply_limiter, limiter_mode,
                 boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass,
-                nu_en, e0_val, un, bgk_op, ionosphere;
+                nu_en, e0_val, un, bgk_op, ionosphere_eff;
                 kwargs...
             )
         elseif sim.grid isa PhaseGrid2D3V
