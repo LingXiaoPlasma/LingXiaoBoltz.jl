@@ -5,6 +5,8 @@ using LingXiaoBoltz.CFLAlleviation: boris_rotation_step_3d!
 using KernelAbstractions
 using LinearAlgebra
 
+@isdefined(is_full_tier) || include(joinpath(@__DIR__, "test_utils.jl"))
+
 @testset "3D3V Memory & Block-Sparse + Decoupled (Px, Pv) Engine" begin
     @testset "Compact 3D Boundary Buffers, Signed Neighbors & Mixed Precision" begin
         Nx, Ny, Nz = 3, 2, 2
@@ -28,21 +30,23 @@ using LinearAlgebra
         # Signed neighbor convention on non-periodic faces
         coords = Array(sim.pool.block_coords)
         neigh = Array(sim.pool.neighbors)
+        xmin_ok = true
+        xmax_ok = true
         for b in 1:sim.mgr.n_active
             ix, iy, iz = coords[1, b], coords[2, b], coords[3, b]
             if ix == 1
-                @test neigh[2, b] < 0
-                @test 1 <= -neigh[2, b] <= Ny * Nz * n_v
+                xmin_ok &= neigh[2, b] < 0 && (1 <= -neigh[2, b] <= Ny * Nz * n_v)
             else
-                @test neigh[2, b] > 0
+                xmin_ok &= neigh[2, b] > 0
             end
             if ix == Nx
-                @test neigh[1, b] < 0
-                @test 1 <= -neigh[1, b] <= Ny * Nz * n_v
+                xmax_ok &= neigh[1, b] < 0 && (1 <= -neigh[1, b] <= Ny * Nz * n_v)
             else
-                @test neigh[1, b] > 0
+                xmax_ok &= neigh[1, b] > 0
             end
         end
+        @test xmin_ok
+        @test xmax_ok
     end
 
     @testset "2D3V & 3D3V Dynamic Block Sparsity, Halo Activation & Pruning" begin
@@ -248,33 +252,35 @@ using LinearAlgebra
             n_cpu = copy(sim.fields.n)
 
             # KernelAbstractions device path on CPU backend
-            LingXiaoBoltz.KernelsVlasovCPU._FORCE_KA_CPU[] = true
-            try
-                fill!(sim.pool.f_bc_x_left, 0.0f0)
-                fill!(sim.pool.f_bc_y_left, 0.0f0)
-                apply_domain_boundaries_3d!(sim.fields, sim.pool, sim.basis, sim.grid, bcs, sim.mgr.n_active)
-                KernelAbstractions.synchronize(CPU())
-                @test sim.pool.f_bc_x_left ≈ fxl_cpu rtol = 1.0e-6 atol = 1.0e-7
-                @test sim.pool.f_bc_y_left ≈ fyl_cpu rtol = 1.0e-6 atol = 1.0e-7
+            if is_full_tier() || Pv == 2
+                LingXiaoBoltz.KernelsVlasovCPU._FORCE_KA_CPU[] = true
+                try
+                    fill!(sim.pool.f_bc_x_left, 0.0f0)
+                    fill!(sim.pool.f_bc_y_left, 0.0f0)
+                    apply_domain_boundaries_3d!(sim.fields, sim.pool, sim.basis, sim.grid, bcs, sim.mgr.n_active)
+                    KernelAbstractions.synchronize(CPU())
+                    @test sim.pool.f_bc_x_left ≈ fxl_cpu rtol = 1.0e-6 atol = 1.0e-7
+                    @test sim.pool.f_bc_y_left ≈ fyl_cpu rtol = 1.0e-6 atol = 1.0e-7
 
-                dest_ka = similar(sim.pool.f)
-                vlasov_dg_stage_update_3d!(
-                    dest_ka, sim.pool.f0, sim.pool.f0, 1.0f0, 0.0f0, 0.005f0,
-                    sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr.n_active
-                )
-                KernelAbstractions.synchronize(CPU())
-                zhang_shu_limiter_3d!(dest_ka, sim.basis, sim.mgr.n_active)
-                KernelAbstractions.synchronize(CPU())
-                apply_obstacle_particles_3d!(dest_ka, sim.pool.block_coords, obs, sim.grid.xmin, sim.grid.ymin, sim.grid.zmin, sim.grid.dx, sim.grid.dy, sim.grid.dz, sim.basis, sim.mgr.n_active)
-                KernelAbstractions.synchronize(CPU())
+                    dest_ka = similar(sim.pool.f)
+                    vlasov_dg_stage_update_3d!(
+                        dest_ka, sim.pool.f0, sim.pool.f0, 1.0f0, 0.0f0, 0.005f0,
+                        sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr.n_active
+                    )
+                    KernelAbstractions.synchronize(CPU())
+                    zhang_shu_limiter_3d!(dest_ka, sim.basis, sim.mgr.n_active)
+                    KernelAbstractions.synchronize(CPU())
+                    apply_obstacle_particles_3d!(dest_ka, sim.pool.block_coords, obs, sim.grid.xmin, sim.grid.ymin, sim.grid.zmin, sim.grid.dx, sim.grid.dy, sim.grid.dz, sim.basis, sim.mgr.n_active)
+                    KernelAbstractions.synchronize(CPU())
 
-                n_act = sim.mgr.n_active
-                @test view(dest_ka, :, :, :, :, :, :, 1:n_act) ≈ view(dest_cpu, :, :, :, :, :, :, 1:n_act) rtol = 1.0e-5 atol = 1.0e-6
+                    n_act = sim.mgr.n_active
+                    @test view(dest_ka, :, :, :, :, :, :, 1:n_act) ≈ view(dest_cpu, :, :, :, :, :, :, 1:n_act) rtol = 1.0e-5 atol = 1.0e-6
 
-                compute_moments_3d!(sim.fields, sim.pool, sim.basis, sim.grid, n_act)
-                @test sim.fields.n ≈ n_cpu rtol = 1.0e-5 atol = 1.0e-6
-            finally
-                LingXiaoBoltz.KernelsVlasovCPU._FORCE_KA_CPU[] = false
+                    compute_moments_3d!(sim.fields, sim.pool, sim.basis, sim.grid, n_act)
+                    @test sim.fields.n ≈ n_cpu rtol = 1.0e-5 atol = 1.0e-6
+                finally
+                    LingXiaoBoltz.KernelsVlasovCPU._FORCE_KA_CPU[] = false
+                end
             end
 
             # Full coupled hybrid step! and checkpoint round-trip

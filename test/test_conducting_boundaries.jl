@@ -7,6 +7,8 @@ using KernelAbstractions
 using LinearAlgebra
 using LingXiaoBoltz
 
+@isdefined(warm_alloc) || include(joinpath(@__DIR__, "test_utils.jl"))
+
 @testset "Conducting Inner Boundary Conditions" begin
     backend = CPU()
     basis = gll_basis4(Float64)
@@ -211,11 +213,7 @@ using LingXiaoBoltz
         grid = res2d.grid
         obs = SphericalObstacle(center = (0.0, 0.0, 0.0), radius = 1.0, field_bc = :conducting)
 
-        # Warm up
-        apply_obstacle_fields_2d!(fields, obs, grid, basis)
-
         # Verify 0 heap allocations
-        allocs = @allocated apply_obstacle_fields_2d!(fields, obs, grid, basis)
-        @test allocs == 0
+        @test warm_alloc(apply_obstacle_fields_2d!, fields, obs, grid, basis) == 0
     end
 end

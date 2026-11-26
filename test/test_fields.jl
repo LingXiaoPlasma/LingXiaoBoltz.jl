@@ -2,6 +2,8 @@ using Test
 using KernelAbstractions
 using LingXiaoBoltz
 
+@isdefined(warm_alloc) || include(joinpath(@__DIR__, "test_utils.jl"))
+
 @testset "1D & 2D DG-GLL Field Derivatives, Ohm Solver & Faraday RHS" begin
     backend = CPU()
     FT = Float64
@@ -429,9 +431,7 @@ using LingXiaoBoltz
         )
         sim2.pool.f .= 0.1; sim2.fields.By .= 1.0
         step!(sim2; dt = 1.0e-3, n_sub = :auto, upwind_fields = true)
-        step!(sim2; dt = 1.0e-3, n_sub = 4, upwind_fields = true)
-        step!(sim2; dt = 1.0e-3, n_sub = 4, upwind_fields = true)
-        @test (@allocated step!(sim2; dt = 1.0e-3, n_sub = 4, upwind_fields = true)) == 0
+        @test warm_alloc(step!, sim2; dt = 1.0e-3, n_sub = 4, upwind_fields = true) == 0
         @test all(isfinite, sim2.fields.By)
 
         sim3 = Simulation(
@@ -556,21 +556,23 @@ using LingXiaoBoltz
         @test order_By_1d >= 1.8
 
         # 5. Coupled 3D3V Simulation / step! with field_solver = :implicit_midpoint vs explicit ref
+        P_imp3 = is_full_tier() ? 3 : 4
+        nv_imp3 = is_full_tier() ? (2, 2, 2) : (1, 1, 1)
         sim3_imp = Simulation(
-            backend; dim = 3, Nx = 2, Ny = 2, Nz = 2, Nv = (2, 2, 2),
+            backend; dim = 3, Nx = 2, Ny = 2, Nz = 2, Nv = nv_imp3,
             x_bounds = (0.0, 2π), y_bounds = (0.0, 2π), z_bounds = (0.0, 2π),
             v_bounds = ((-3.0, 3.0), (-3.0, 3.0), (-3.0, 3.0)),
-            P = 3, Te = 0.2, stepper = :lowstorage_rk2, field_solver = :implicit_midpoint
+            P = P_imp3, Te = 0.2, stepper = :lowstorage_rk2, field_solver = :implicit_midpoint
         )
         sim3_exp = Simulation(
-            backend; dim = 3, Nx = 2, Ny = 2, Nz = 2, Nv = (2, 2, 2),
+            backend; dim = 3, Nx = 2, Ny = 2, Nz = 2, Nv = nv_imp3,
             x_bounds = (0.0, 2π), y_bounds = (0.0, 2π), z_bounds = (0.0, 2π),
             v_bounds = ((-3.0, 3.0), (-3.0, 3.0), (-3.0, 3.0)),
-            P = 3, Te = 0.2, stepper = :lowstorage_rk2, field_solver = :explicit_rk3
+            P = P_imp3, Te = 0.2, stepper = :lowstorage_rk2, field_solver = :explicit_rk3
         )
         sim3_imp.pool.f .= 0.05; sim3_exp.pool.f .= 0.05
         sim3_imp.fields.Bx .= 1.0; sim3_exp.fields.Bx .= 1.0
-        for iz in 1:2, iy in 1:2, ix in 1:2, az in 1:3, ay in 1:3, ax in 1:3
+        for iz in 1:2, iy in 1:2, ix in 1:2, az in 1:P_imp3, ay in 1:P_imp3, ax in 1:P_imp3
             x = (ix - 1 + 0.5 * (sim3_imp.basis.ξ[ax] + 1)) * sim3_imp.grid.dx
             sim3_imp.fields.By[ax, ay, az, ix, iy, iz] = 0.05 * cos(x)
             sim3_exp.fields.By[ax, ay, az, ix, iy, iz] = 0.05 * cos(x)

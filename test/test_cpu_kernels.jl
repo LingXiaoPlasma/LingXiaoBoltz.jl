@@ -3,6 +3,11 @@ using Random
 using KernelAbstractions
 using LingXiaoBoltz
 
+@isdefined(is_full_tier) || include(joinpath(@__DIR__, "test_utils.jl"))
+
+const _CPU_PS_2D = is_full_tier() ? (2, 3, 4, 5) : (3, 4)
+const _CPU_PS_3D = is_full_tier() ? (2, 3, 4, 5) : (4,)
+
 # ==============================================================================
 # Native CPU Vlasov kernels
 #
@@ -46,7 +51,7 @@ function _stage_2d(sim, dest; force_ka)
 end
 
 @testset "Native CPU 2D3V stage update == KernelAbstractions kernel (bitwise)" begin
-    for P in (2, 3, 4, 5)
+    for P in _CPU_PS_2D
         sim = _random_2d(P)
         ka = _stage_2d(sim, similar(sim.pool.f); force_ka = true)
         native = _stage_2d(sim, similar(sim.pool.f); force_ka = false)
@@ -68,7 +73,7 @@ end
         _stage_2d(sim, similar(sim.pool.f); force_ka = true)
 
     # Moments: deterministic element loop vs atomic KA kernel, equal to round-off.
-    for P in (3, 4, 5)
+    for P in (is_full_tier() ? (3, 4, 5) : (3, 4))
         sim = _random_2d(P)
         F = sim.fields
         mom(force) = begin
@@ -97,7 +102,7 @@ end
     @test isapprox(a.fields.By, b.fields.By; rtol = 1.0e-13)
 
     # 2D Zhang-Shu positivity limiter: bitwise agreement with KA kernel for all P.
-    for P in (2, 3, 4, 5)
+    for P in _CPU_PS_2D
         sim_l = _random_2d(P; seed = 41 + P)
         f_orig = copy(sim_l.pool.f)
         f_orig[:, :, :, :, :, 1] .-= 0.9
@@ -116,7 +121,7 @@ end
 
     # 2D Masked Zhang-Shu & Subcell limiters + cut-cell sub-cell FV stage update: bitwise KA vs native CPU for all P.
     obs2 = SphericalObstacle(; center = (0.5, 0.5, 0.0), radius = 0.35, field_bc = :insulating)
-    for P in (2, 3, 4, 5)
+    for P in _CPU_PS_2D
         sim_m = _random_2d(P; seed = 61 + P)
         mask2 = LingXiaoBoltz.Obstacles._get_obstacle_spatial_mask(sim_m.fields, obs2, sim_m.grid, sim_m.basis, sim_m.work)
         n_act = size(sim_m.pool.f, 6)
@@ -195,14 +200,14 @@ _stage_3d(sim, dest) = vlasov_dg_stage_update_3d!(
 )
 
 @testset "Native CPU 3D3V kernels == KernelAbstractions kernels" begin
-    for P in (2, 3, 4, 5), periodic in (true, false)
+    for P in _CPU_PS_3D, periodic in (true, false)
         sim = _random_3d(P; periodic)
         ka = _with_ka(() -> (d = similar(sim.pool.f); _stage_3d(sim, d); d), true)
         native = _with_ka(() -> (d = similar(sim.pool.f); _stage_3d(sim, d); d), false)
         @test native == ka
     end
 
-    for P in (3, 4, 5)
+    for P in (is_full_tier() ? (3, 4, 5) : (4,))
         sim = _random_3d(P)
         F = sim.fields
         mom(force) = _with_ka(force) do
@@ -220,7 +225,7 @@ _stage_3d(sim, dest) = vlasov_dg_stage_update_3d!(
 end
 
 @testset "Native CPU 3D3V limiter == KernelAbstractions kernel (bitwise)" begin
-    for P in (2, 3, 4, 5)
+    for P in _CPU_PS_3D
         sim = _random_3d(P; seed = 11)
         # Mix of blocks: some with negative nodes (limited), some all-positive.
         sim.pool.f .-= 0.95 .* rand(Xoshiro(12), size(sim.pool.f)...) .* (rand(Xoshiro(13), size(sim.pool.f)...) .< 0.05)
@@ -235,7 +240,7 @@ end
 
     # 3D Masked Zhang-Shu & Subcell limiters + cut-cell sub-cell FV stage update (including Pv != P): bitwise KA vs native CPU.
     obs3 = SphericalObstacle(; center = (0.5, 0.5, 0.5), radius = 0.35, field_bc = :insulating)
-    for (P, Pv) in ((2, 2), (3, 3), (4, 4), (5, 5), (4, 2))
+    for (P, Pv) in (is_full_tier() ? ((2, 2), (3, 3), (4, 4), (5, 5), (4, 2)) : ((4, 4), (4, 2)))
         sim = Simulation(
             CPU(); dim = 3, Nx = 2, Ny = 2, Nz = 2, Nv = (2, 1, 2), P = P, Pv = Pv,
             x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), z_bounds = (0.0, 1.0),
@@ -492,18 +497,34 @@ end
     end
 
     # 3D: each face type on each of the six faces, plus an all-wall box.
-    names3 = (:x_min, :x_max, :y_min, :y_max, :z_min, :z_max)
-    for nm in names3, fc in faces[2:4]
-        bcs = DomainBoundaries3D(; NamedTuple{(nm,)}((fc,))...)
-        sim = _random_3d(4; seed = 5, periodic = false)
-        @test _ka_vs_host(
-            sim, () -> apply_domain_boundaries_3d!(sim.fields, sim.pool, sim.basis, sim.grid, bcs, size(sim.pool.f, 7));
-            rtol = fc isa InflowBoundary ? 1.0e-14 : 0.0
-        )
+    if is_full_tier()
+        names3 = (:x_min, :x_max, :y_min, :y_max, :z_min, :z_max)
+        for nm in names3, fc in faces[2:4]
+            bcs = DomainBoundaries3D(; NamedTuple{(nm,)}((fc,))...)
+            sim = _random_3d(4; seed = 5, periodic = false)
+            @test _ka_vs_host(
+                sim, () -> apply_domain_boundaries_3d!(sim.fields, sim.pool, sim.basis, sim.grid, bcs, size(sim.pool.f, 7));
+                rtol = fc isa InflowBoundary ? 1.0e-14 : 0.0
+            )
+        end
+        walls = DomainBoundaries3D(; NamedTuple{names3}(ntuple(_ -> ConductingWallBoundary(), 6))...)
+        sim = _random_3d(3; seed = 6, periodic = false)
+        @test _ka_vs_host(sim, () -> apply_domain_boundaries_3d!(sim.fields, sim.pool, sim.basis, sim.grid, walls, size(sim.pool.f, 7)))
+    else
+        out = OutflowBoundary()
+        wall = ConductingWallBoundary()
+        for bcs in (
+                DomainBoundaries3D(; x_min = inflow, x_max = out, y_min = wall, y_max = inflow, z_min = out, z_max = wall),
+                DomainBoundaries3D(; x_min = out, x_max = wall, y_min = inflow, y_max = out, z_min = wall, z_max = inflow),
+                DomainBoundaries3D(; x_min = wall, x_max = inflow, y_min = out, y_max = wall, z_min = inflow, z_max = out),
+            )
+            sim = _random_3d(4; seed = 5, periodic = false)
+            @test _ka_vs_host(
+                sim, () -> apply_domain_boundaries_3d!(sim.fields, sim.pool, sim.basis, sim.grid, bcs, size(sim.pool.f, 7));
+                rtol = 1.0e-14
+            )
+        end
     end
-    walls = DomainBoundaries3D(; NamedTuple{names3}(ntuple(_ -> ConductingWallBoundary(), 6))...)
-    sim = _random_3d(3; seed = 6, periodic = false)
-    @test _ka_vs_host(sim, () -> apply_domain_boundaries_3d!(sim.fields, sim.pool, sim.basis, sim.grid, walls, size(sim.pool.f, 7)))
 end
 
 @testset "Device obstacle kernels == host loops (bitwise)" begin

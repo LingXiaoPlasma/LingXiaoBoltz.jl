@@ -354,14 +354,22 @@ end
 
     # The ghosts are refreshed on every step: outflow faces carry the interior trace.
     coords = Array(pool.block_coords)
+    xr_count = 0
+    xr_ok = true
+    yl_count = 0
+    yl_ok = true
     for b in 1:mgr.n_active
         if coords[1, b] == 3
             slot_xr = -Int(pool.neighbors[1, b])
-            @test maximum(abs, pool.f_bc_x_right[:, :, :, :, :, slot_xr]) > 0.0
+            xr_count += 1
+            xr_ok &= maximum(abs, @view(pool.f_bc_x_right[:, :, :, :, :, slot_xr])) > 0.0
         end
         if coords[2, b] == 1
             slot_yl = -Int(pool.neighbors[4, b])
-            @test maximum(abs, pool.f_bc_y_left[:, :, :, :, :, slot_yl]) > 0.0
+            yl_count += 1
+            yl_ok &= maximum(abs, @view(pool.f_bc_y_left[:, :, :, :, :, slot_yl])) > 0.0
         end
     end
+    @test xr_count > 0 && xr_ok
+    @test yl_count > 0 && yl_ok
 end

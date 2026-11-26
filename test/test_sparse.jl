@@ -376,12 +376,18 @@ end
         # Verify signed boundary slots on non-periodic x remain valid after dynamic adaptation
         coords = Array(sim3.pool.block_coords)
         neigh = Array(sim3.pool.neighbors)
+        n_xmin = 0
+        n_xmax = 0
+        slots_ok = true
         for b in 1:sim3.mgr.n_active
             if coords[1, b] == 1
-                @test neigh[2, b] < 0
+                n_xmin += 1
+                slots_ok &= neigh[2, b] < 0
             elseif coords[1, b] == Nx
-                @test neigh[1, b] < 0
+                n_xmax += 1
+                slots_ok &= neigh[1, b] < 0
             end
         end
+        @test n_xmin > 0 && n_xmax > 0 && slots_ok
     end
 end

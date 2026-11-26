@@ -3,7 +3,10 @@ using KernelAbstractions
 using StaticArrays
 using LingXiaoBoltz
 
-include(joinpath(@__DIR__, "..", "examples", "gem_reconnection.jl"))
+@isdefined(include_example) || include(joinpath(@__DIR__, "test_utils.jl"))
+const _ExGEM = include_example("gem_reconnection.jl")
+using ._ExGEM: gem_boundary_conditions, setup_gem_reconnection,
+    compute_gem_reconnection_diagnostics, run_gem_reconnection
 
 @testset "GEM Magnetic Reconnection Benchmark" begin
     backend = CPU()
@@ -97,6 +100,10 @@ include(joinpath(@__DIR__, "..", "examples", "gem_reconnection.jl"))
         @test all(iszero, fields.By[:, P, :, Ny])
         @test all(iszero, fields.Ex[:, P, :, Ny])
         @test all(iszero, fields.Ez[:, P, :, Ny])
+        n_yl = 0
+        n_yr = 0
+        max_err_yl = 0.0
+        max_err_yr = 0.0
         for b in 1:mgr.n_active
             iy = coords[2, b]
             for ax in 1:P, δ in 1:P, γ in 1:P, β in 1:P
@@ -105,13 +112,17 @@ include(joinpath(@__DIR__, "..", "examples", "gem_reconnection.jl"))
                 vz = grid.vmin[3] + grid.dv[3] * (coords[5, b] - 1 + 0.5 * (ξ[δ] + 1.0))
                 if iy == 1 && vy > 0.0
                     slot_yl = -Int(pool.neighbors[4, b])
-                    @test isapprox(pool.f_bc_y_left[β, γ, δ, ax, slot_yl], f_test(vx, -vy, vz); atol = 1.0e-10)
+                    n_yl += 1
+                    max_err_yl = max(max_err_yl, abs(pool.f_bc_y_left[β, γ, δ, ax, slot_yl] - f_test(vx, -vy, vz)))
                 elseif iy == Ny && vy < 0.0
                     slot_yr = -Int(pool.neighbors[3, b])
-                    @test isapprox(pool.f_bc_y_right[β, γ, δ, ax, slot_yr], f_test(vx, -vy, vz); atol = 1.0e-10)
+                    n_yr += 1
+                    max_err_yr = max(max_err_yr, abs(pool.f_bc_y_right[β, γ, δ, ax, slot_yr] - f_test(vx, -vy, vz)))
                 end
             end
         end
+        @test n_yl > 0 && max_err_yl < 1.0e-10
+        @test n_yr > 0 && max_err_yr < 1.0e-10
     end
 
     @testset "GEM Coupled step! Advancement, Hall Quadrupole & Reconnection Rate" begin

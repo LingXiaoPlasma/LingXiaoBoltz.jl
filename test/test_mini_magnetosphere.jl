@@ -3,6 +3,12 @@ using StaticArrays
 using KernelAbstractions
 using LingXiaoBoltz
 
+@isdefined(include_example) || include(joinpath(@__DIR__, "test_utils.jl"))
+const _ExMiniMag = include_example("mini_magnetosphere_3d.jl")
+const _ExLunarWake = include_example("lunar_wake_3d.jl")
+using ._ExMiniMag: run_mini_magnetosphere_3d
+using ._ExLunarWake: run_lunar_wake_3d
+
 @testset "3D Global Mini-Magnetosphere & Obstacle Benchmarks" begin
     backend = CPU()
     basis = gll_basis4(Float64)
@@ -68,6 +74,7 @@ using LingXiaoBoltz
         apply_obstacle_particles_3d!(pool, obs, grid, basis, mgr.n_active)
 
         # Check particles inside obstacle are zeroed
+        core_zero_ok = true
         for b in 1:mgr.n_active
             ix = pool.block_coords[1, b]
             iy = pool.block_coords[2, b]
@@ -76,9 +83,10 @@ using LingXiaoBoltz
             yc = grid.ymin + (iy - 0.5) * grid.dy
             zc = grid.zmin + (iz - 0.5) * grid.dz
             if xc^2 + yc^2 + zc^2 < 0.8^2
-                @test all(pool.f[:, :, :, 2:3, 2:3, 2:3, b] .== 0.0)
+                core_zero_ok &= all(iszero, @view(pool.f[:, :, :, 2:3, 2:3, 2:3, b]))
             end
         end
+        @test core_zero_ok
 
         # Advance 1 step
         dt = step!(sim; dt = 0.005, B0x = B0x, B0y = B0y, B0z = B0z, obstacle = obs, bcs = bcs)
@@ -129,15 +137,17 @@ using LingXiaoBoltz
         @test all(pool.f .>= 0.0)
 
         # Verify particles inside core are zero
+        wake_zero_ok = true
         for b in 1:mgr.n_active
             ix, iy, iz = pool.block_coords[1, b], pool.block_coords[2, b], pool.block_coords[3, b]
             xc = grid.xmin + (ix - 0.5) * grid.dx
             yc = grid.ymin + (iy - 0.5) * grid.dy
             zc = grid.zmin + (iz - 0.5) * grid.dz
             if xc^2 + yc^2 + zc^2 < 0.7^2
-                @test all(pool.f[:, :, :, 2:3, 2:3, 2:3, b] .== 0.0)
+                wake_zero_ok &= all(iszero, @view(pool.f[:, :, :, 2:3, 2:3, 2:3, b]))
             end
         end
+        @test wake_zero_ok
     end
 
     @testset "3D Checkpointing & VTK Export" begin
@@ -176,9 +186,6 @@ using LingXiaoBoltz
     end
 
     @testset "Memory-Reduced 3D3V Demos & 3D Standoff Diagnostics" begin
-        include(joinpath(@__DIR__, "..", "examples", "mini_magnetosphere_3d.jl"))
-        include(joinpath(@__DIR__, "..", "examples", "lunar_wake_3d.jl"))
-
         res_mag = run_mini_magnetosphere_3d(n_steps = 2, vtk_interval = 0, verbose = false)
         @test eltype(res_mag.sim.pool.f) == Float32
         @test eltype(res_mag.sim.fields.Bx) == Float64

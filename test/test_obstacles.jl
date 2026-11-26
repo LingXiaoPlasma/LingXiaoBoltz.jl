@@ -4,6 +4,8 @@ using StaticArrays
 using KernelAbstractions
 using LingXiaoBoltz
 
+@isdefined(warm_alloc) || include(joinpath(@__DIR__, "test_utils.jl"))
+
 @testset "Immersed Obstacles & Boundary Conditions" begin
     backend = CPU()
     basis = gll_basis4(Float64)
@@ -229,9 +231,7 @@ using LingXiaoBoltz
             end
 
             # Zero-allocation check on cached work after cache-hit warmup
-            apply_obstacle_fields_2d!(fields, obs, grid, bP; work = work)
-            allocs = @allocated apply_obstacle_fields_2d!(fields, obs, grid, bP; work = work)
-            @test allocs == 0
+            @test warm_alloc(apply_obstacle_fields_2d!, fields, obs, grid, bP; work = work) == 0
         end
 
         # 3. 2D multi-resolution h-convergence on non-polynomial harmonic u = sin(kx)cosh(ky)
@@ -316,9 +316,7 @@ using LingXiaoBoltz
             @test err3_l < tol3
             @test err3_q < tol3
 
-            apply_obstacle_fields_3d!(fields, obs3d, grid, b3; work = work)
-            allocs3 = @allocated apply_obstacle_fields_3d!(fields, obs3d, grid, b3; work = work)
-            @test allocs3 == 0
+            @test warm_alloc(apply_obstacle_fields_3d!, fields, obs3d, grid, b3; work = work) == 0
         end
 
         # 5. End-to-end Simulation / step! physics test (apply_limiter = false):
@@ -430,16 +428,20 @@ using LingXiaoBoltz
                 f_test = copy(f_ext_ref)
                 lim!(f_test, sim.basis, n_act, mask.ext_mask, mask.cell_type, sim.pool.block_coords)
                 @test minimum(f_test) >= 0.0
+                ext_unchanged = true
+                int_zero = true
                 for b in 1:n_act
                     ix, iy = Int(sim.pool.block_coords[1, b]), Int(sim.pool.block_coords[2, b])
                     for ay in 1:P, ax in 1:P
                         if mask.ext_mask[ax, ay, ix, iy]
-                            @test f_test[:, :, :, ax, ay, b] == f_ext_ref[:, :, :, ax, ay, b]
+                            ext_unchanged &= @view(f_test[:, :, :, ax, ay, b]) == @view(f_ext_ref[:, :, :, ax, ay, b])
                         else
-                            @test all(iszero, view(f_test, :, :, :, ax, ay, b))
+                            int_zero &= all(iszero, @view(f_test[:, :, :, ax, ay, b]))
                         end
                     end
                 end
+                @test ext_unchanged
+                @test int_zero
             end
 
             # (b) Undershoot on exterior cut-cell node preserves total exterior cut-cell mass strictly
@@ -476,12 +478,14 @@ using LingXiaoBoltz
                 lim!(f_test, sim.basis, n_act, mask.ext_mask, mask.cell_type, sim.pool.block_coords)
                 @test minimum(f_test) >= 0.0
                 @test isapprox(_ext_cut_mass_2d(f_test), m_before; rtol = 1.0e-13)
+                int_zero_cut = true
                 for b in 1:n_act
                     ix, iy = Int(sim.pool.block_coords[1, b]), Int(sim.pool.block_coords[2, b])
                     for ay in 1:P, ax in 1:P
-                        mask.ext_mask[ax, ay, ix, iy] || @test all(iszero, view(f_test, :, :, :, ax, ay, b))
+                        mask.ext_mask[ax, ay, ix, iy] || (int_zero_cut &= all(iszero, @view(f_test[:, :, :, ax, ay, b])))
                     end
                 end
+                @test int_zero_cut
             end
         end
 
@@ -609,16 +613,20 @@ using LingXiaoBoltz
 
             # Positivity and strict interior zeroing
             @test minimum(pool.f) >= 0.0
+            n_in_obs = 0
+            obs_zero_ok = true
             for b in 1:mgr.n_active
                 ix, iy = pool.block_coords[1, b], pool.block_coords[2, b]
                 for ay in 1:4, ax in 1:4
                     x = grid.xmin + (ix - 1) * grid.dx + 0.5 * (ξ[ax] + 1.0) * grid.dx
                     y = grid.ymin + (iy - 1) * grid.dy + 0.5 * (ξ[ay] + 1.0) * grid.dy
                     if is_inside_obstacle(obs, x, y, 0.0)
-                        @test all(iszero, view(pool.f, :, :, :, ax, ay, b))
+                        n_in_obs += 1
+                        obs_zero_ok &= all(iszero, @view(pool.f[:, :, :, ax, ay, b]))
                     end
                 end
             end
+            @test n_in_obs > 0 && obs_zero_ok
 
             # Cut-cell density bounds:
             # 1) No catastrophic leeward exterior drainage (was 0.0035 before mask-aware limiter)
@@ -928,7 +936,10 @@ using LingXiaoBoltz
         for force_ka in (false, true)
             LingXiaoBoltz.KernelsVlasovCPU._FORCE_KA_CPU[] = force_ka
             try
-                for dim in (2, 3), FT in (Float32, Float64)
+                dim_ft_cases = (!is_full_tier() && force_ka) ?
+                    ((2, Float32),) :
+                    ((2, Float32), (2, Float64), (3, Float32), (3, Float64))
+                for (dim, FT) in dim_ft_cases
                     obs = dim == 2 ?
                         SphericalObstacle(; center = (0.0, 0.0, 0.0), radius = 0.85, field_bc = :insulating, FT = Float64) :
                         EllipsoidalObstacle(; center = (0.0, 0.0, 0.0), semi_axes = (0.9, 0.75, 0.8), field_bc = :insulating, FT = Float64)
@@ -1053,6 +1064,8 @@ using LingXiaoBoltz
                     sx, sy, sz = x / 0.01, y / 0.01, z / 0.01
                     h_pat_s[ax, ay, az, ix, iy, iz] = Float32(1.0 + 0.1 * (sx^2 + sy^2 - 2.0 * sz^2) + 0.15 * sx)
                 end
+                @. sim_small.fields.Ez = 1.0f-17 * h_pat_s
+                apply_obstacle_fields_3d!(sim_small.fields, obs_small, gs, bs; work = sim_small.work)
                 @. sim_small.fields.Ez = 1.0f-17 * h_pat_s
                 apply_obstacle_fields_3d!(sim_small.fields, obs_small, gs, bs; work = sim_small.work)
                 @. sim_small.fields.Ez = 1.0f-17 * h_pat_s

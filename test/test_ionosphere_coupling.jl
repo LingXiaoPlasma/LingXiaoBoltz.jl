@@ -4,6 +4,8 @@ using StaticArrays
 using KernelAbstractions
 using LingXiaoBoltz
 
+@isdefined(is_full_tier) || include(joinpath(@__DIR__, "test_utils.jl"))
+
 @testset "3D3V Magnetosphere–Ionosphere Coupling" begin
     backend = CPU()
 
@@ -165,7 +167,7 @@ using LingXiaoBoltz
             return sqrt(err2 / ref2)
         end
 
-        resolutions = ((16, 32), (32, 64), (64, 128))
+        resolutions = is_full_tier() ? ((16, 32), (32, 64), (64, 128)) : ((12, 24), (24, 48), (48, 96))
 
         # 1. Uniform Pedersen-only (CG path, pure spherical Laplacian)
         errs_cg = [shell_mms_error(nt, np; conductance = UniformConductance(5.0, 0.0), use_dip_angle = false) for (nt, np) in resolutions]
@@ -425,6 +427,9 @@ using LingXiaoBoltz
         fields_b = deepcopy(fields)
         fill!(fields_b.Bx, 1.0); fill!(fields_b.By, 0.0); fill!(fields_b.Bz, 0.0)
         apply_ionosphere_fields_3d!(fields_b, c_neut, grid, basis; work = sim.work)
+        n_core = 0
+        max_rad = 0.0
+        max_tang_err = 0.0
         for nd in c_neut.cache.ib_nodes
             if nd.chi >= 0.999
                 bvec = SVector(
@@ -432,11 +437,15 @@ using LingXiaoBoltz
                     fields_b.By[nd.ax, nd.ay, nd.az, nd.ix, nd.iy, nd.iz],
                     fields_b.Bz[nd.ax, nd.ay, nd.az, nd.ix, nd.iy, nd.iz]
                 )
-                @test abs(dot(bvec, nd.r_hat)) < 1.0e-12
+                n_core += 1
+                max_rad = max(max_rad, abs(dot(bvec, nd.r_hat)))
                 b_tang_expected = SVector(1.0, 0.0, 0.0) - dot(SVector(1.0, 0.0, 0.0), nd.r_hat) * nd.r_hat
-                @test isapprox(bvec, b_tang_expected; atol = 1.0e-12)
+                max_tang_err = max(max_tang_err, maximum(abs, bvec - b_tang_expected))
             end
         end
+        @test n_core > 0
+        @test max_rad < 1.0e-12
+        @test max_tang_err < 1.0e-12
     end
 
     @testset "Coupled Ionospheric Particle BC (P ∈ {2,3,4,5}, Dense & Sparse)" begin
@@ -478,18 +487,25 @@ using LingXiaoBoltz
 
             # Verify density matches n_ib = 2.5 at IB nodes and velocity is close to u_target
             checked = 0
+            max_n_rel_err = 0.0
+            max_u_err = 0.0
             for nd in cache.ib_nodes
                 n_val = fields.n[nd.ax, nd.ay, nd.az, nd.ix, nd.iy, nd.iz]
-                @test isapprox(n_val, 2.5; rtol = 1.0e-6)
+                max_n_rel_err = max(max_n_rel_err, abs(n_val - 2.5) / 2.5)
                 ux_val = fields.ux[nd.ax, nd.ay, nd.az, nd.ix, nd.iy, nd.iz]
                 uy_val = fields.uy[nd.ax, nd.ay, nd.az, nd.ix, nd.iy, nd.iz]
                 uz_val = fields.uz[nd.ax, nd.ay, nd.az, nd.ix, nd.iy, nd.iz]
-                @test isapprox(ux_val, u_target[1]; atol = 0.08)
-                @test isapprox(uy_val, u_target[2]; atol = 0.08)
-                @test isapprox(uz_val, u_target[3]; atol = 0.08)
+                max_u_err = max(
+                    max_u_err,
+                    abs(ux_val - u_target[1]),
+                    abs(uy_val - u_target[2]),
+                    abs(uz_val - u_target[3])
+                )
                 checked += 1
             end
             @test checked > 0
+            @test max_n_rel_err < 1.0e-6
+            @test max_u_err < 0.08
             @test all(pool.f .>= 0.0)
         end
     end

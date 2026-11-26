@@ -2,6 +2,8 @@ using Test
 using LingXiaoBoltz
 using KernelAbstractions
 
+@isdefined(warm_alloc) || include(joinpath(@__DIR__, "test_utils.jl"))
+
 # ==============================================================================
 # Anisotropic (CGL), adiabatic, array-pressure, and inertial electron closures
 #
@@ -496,7 +498,7 @@ end
     # At x ≈ π (cos(x) < 0, compression), Pe > 1; at x ≈ 0 (cos(x) > 0, expansion), Pe < 1
     @test maximum(fields.Pe) > 1.002
     @test minimum(fields.Pe) < 0.998
-    @test (@allocated advance_electron_pressure_pe!(fields, basis, grid, dt_c; gamma_e = 5 / 3, eta = 0.0, n_sub = 2, work = sim1.work)) == 0
+    @test warm_alloc(advance_electron_pressure_pe!, fields, basis, grid, dt_c; gamma_e = 5 / 3, eta = 0.0, n_sub = 2, work = sim1.work) == 0
 
     # 4. End-to-end 1D/2D/3D Simulation / step! with dynamic :pe and Ohmic heating
     for dim in (1, 2, 3)

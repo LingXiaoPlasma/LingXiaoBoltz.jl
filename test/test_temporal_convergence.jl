@@ -3,6 +3,18 @@ using KernelAbstractions
 using LingXiaoBoltz
 using LingXiaoBoltz.CFLAlleviation, LingXiaoBoltz.IMEX, LingXiaoBoltz.MultiSpecies
 
+@isdefined(is_full_tier) || include(joinpath(@__DIR__, "test_utils.jl"))
+
+function _tc_schedule(dim::Int)
+    if is_full_tier()
+        return (T = 0.2, dts = (0.02, 0.01, 0.005), dt_ref = 0.00125)
+    elseif dim == 1
+        return (T = 0.12, dts = (0.02, 0.01, 0.005), dt_ref = 0.00125)
+    else
+        return (T = 0.04, dts = (0.02, 0.01), dt_ref = 0.0025)
+    end
+end
+
 # ==============================================================================
 # Temporal order of accuracy of the coupled hybrid steppers
 #
@@ -96,12 +108,12 @@ Max-norm errors of `f` at dt = 0.02, 0.01, 0.005 against dt = 0.00125, and the
 observed orders between consecutive levels for `f` and `By`.
 """
 function temporal_orders(dim, stepper, step!)
-    dts = (0.02, 0.01, 0.005)
-    f_ref, B_ref = _tc_run(dim, stepper, step!, dts[end] / 4)
-    runs = map(dt -> _tc_run(dim, stepper, step!, dt), dts)
+    sched = _tc_schedule(dim)
+    f_ref, B_ref = _tc_run(dim, stepper, step!, sched.dt_ref; T = sched.T)
+    runs = map(dt -> _tc_run(dim, stepper, step!, dt; T = sched.T), sched.dts)
     ef = [maximum(abs, r[1] .- f_ref) for r in runs]
     eB = [maximum(abs, r[2] .- B_ref) for r in runs]
-    return ef, log2.(ef[1:2] ./ ef[2:3]), log2.(eB[1:2] ./ eB[2:3])
+    return ef, log2.(ef[1:(end - 1)] ./ ef[2:end]), log2.(eB[1:(end - 1)] ./ eB[2:end])
 end
 
 @testset "Temporal order of the coupled hybrid steppers" begin
@@ -164,12 +176,12 @@ end
 
 @testset "Temporal order of the multi-species steps (H⁺ + He²⁺)" begin
     for dim in (1, 2, 3)
-        dts = (0.02, 0.01, 0.005)
-        ref = _ms_run(dim, dts[end] / 4)
-        runs = map(dt -> _ms_run(dim, dt), dts)
+        sched = _tc_schedule(dim)
+        ref = _ms_run(dim, sched.dt_ref; T = sched.T)
+        runs = map(dt -> _ms_run(dim, dt; T = sched.T), sched.dts)
         orders = map(1:3) do k                           # f_p, f_α, By
             e = [maximum(abs, r[k] .- ref[k]) for r in runs]
-            log2.(e[1:2] ./ e[2:3])
+            log2.(e[1:(end - 1)] ./ e[2:end])
         end
         @test minimum(minimum.(orders)) >= 1.8
     end
@@ -202,16 +214,17 @@ end
 
 @testset "Temporal order of the IMEX and LTS hybrid steps" begin
     for (name, step!) in (("IMEX", _imex_step!), ("LTS", _lts_hybrid!)), dim in (1, 2)
+        sched = _tc_schedule(dim)
         run(dt) = (
-            s = _alt_sim(dim); for _ in 1:round(Int, 0.2 / dt)
+            s = _alt_sim(dim); for _ in 1:round(Int, sched.T / dt)
                 step!(s, dt)
             end; (copy(s.pool.f), copy(s.fields.By))
         )
-        ref = run(0.00125)
-        rs = map(run, (0.02, 0.01, 0.005))
+        ref = run(sched.dt_ref)
+        rs = map(run, sched.dts)
         orders = map(1:2) do k
             e = [maximum(abs, r[k] .- ref[k]) for r in rs]
-            log2.(e[1:2] ./ e[2:3])
+            log2.(e[1:(end - 1)] ./ e[2:end])
         end
         @test minimum(minimum.(orders)) >= 1.8
     end
@@ -243,11 +256,12 @@ end
 
 @testset "Temporal order with the CGL electron closure" begin
     for (dim, stepper) in ((1, :ssprk3), (2, :ssprk3), (2, :lowstorage_rk2), (3, :ssprk3))
-        ref = _cgl_run(dim, stepper, 0.00125)
-        rs = map(dt -> _cgl_run(dim, stepper, dt), (0.02, 0.01, 0.005))
+        sched = _tc_schedule(dim)
+        ref = _cgl_run(dim, stepper, sched.dt_ref; T = sched.T)
+        rs = map(dt -> _cgl_run(dim, stepper, dt; T = sched.T), sched.dts)
         orders = map(1:4) do k                            # f, By, Pe_par, Pe_perp
             e = [maximum(abs, r[k] .- ref[k]) for r in rs]
-            log2.(e[1:2] ./ e[2:3])
+            log2.(e[1:(end - 1)] ./ e[2:end])
         end
         @test minimum(minimum.(orders)) >= 1.8
     end

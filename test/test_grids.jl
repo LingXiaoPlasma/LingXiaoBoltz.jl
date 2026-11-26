@@ -35,31 +35,37 @@ using LingXiaoBoltz
     coords = Array(pool.block_coords)
     nbrs = Array(pool.neighbors)
 
+    xp_ok = true
+    xm_ok = true
+    vp_ok = true
+    vm_ok = true
     for b in 1:total_blocks
         ix, ivx, ivy, ivz = coords[:, b]
 
         # In periodic x, neighbor must exist and be valid
         nb_xp = nbrs[1, b]
-        @test nb_xp > 0
-        @test coords[1, nb_xp] == (ix == Nx ? 1 : ix + 1)
-        @test coords[2:4, nb_xp] == coords[2:4, b]
+        xp_ok &= nb_xp > 0 && coords[1, nb_xp] == (ix == Nx ? 1 : ix + 1) &&
+            coords[2:4, nb_xp] == coords[2:4, b]
 
         nb_xm = nbrs[2, b]
-        @test nb_xm > 0
-        @test coords[1, nb_xm] == (ix == 1 ? Nx : ix - 1)
-        @test coords[2:4, nb_xm] == coords[2:4, b]
+        xm_ok &= nb_xm > 0 && coords[1, nb_xm] == (ix == 1 ? Nx : ix - 1) &&
+            coords[2:4, nb_xm] == coords[2:4, b]
 
         # Velocity boundaries
         if ivx == Nv[1]
-            @test nbrs[3, b] == 0
+            vp_ok &= nbrs[3, b] == 0
         else
-            @test coords[2, nbrs[3, b]] == ivx + 1
+            vp_ok &= coords[2, nbrs[3, b]] == ivx + 1
         end
 
         if ivx == 1
-            @test nbrs[4, b] == 0
+            vm_ok &= nbrs[4, b] == 0
         else
-            @test coords[2, nbrs[4, b]] == ivx - 1
+            vm_ok &= coords[2, nbrs[4, b]] == ivx - 1
         end
     end
+    @test xp_ok
+    @test xm_ok
+    @test vp_ok
+    @test vm_ok
 end

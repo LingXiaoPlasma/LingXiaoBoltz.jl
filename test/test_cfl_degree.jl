@@ -355,9 +355,7 @@ end
                 if coords[1, b] == 2 && coords[2, b] == 2
         ]
         @test !isempty(interior)
-        for b in interior
-            @test all(dest[:, :, :, :, :, b] .≈ 2.5)
-        end
+        @test all(b -> all(x -> isapprox(x, 2.5), @view(dest[:, :, :, :, :, b])), interior)
     end
 
     # The LTS and Strang drivers were typed `basis::GLLBasis4{FT}`, so even with every kernel

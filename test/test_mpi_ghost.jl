@@ -3,6 +3,8 @@ using KernelAbstractions
 using StaticArrays
 using LingXiaoBoltz
 
+@isdefined(warm_alloc) || include(joinpath(@__DIR__, "test_utils.jl"))
+
 # ==============================================================================
 # Ghost-element halos for distributed runs
 #
@@ -376,14 +378,13 @@ end
     @test size(exa.send[1]) == (3, 3, 3, 4, 4, length(exa.blocks[1]))
 
     # Warm up and verify allocation-free host pack/unpack
-    pack_ghost_elements!(exa, poola)
     for ax in 1:3
+        pack_ghost_elements!(exa, poola)
         copyto!(exb.recv[2ax - 1], exa.send[2ax])
     end
-    unpack_ghost_elements!(poolb, exb)
 
-    @test (@allocated pack_ghost_elements!(exa, poola)) == 0
-    @test (@allocated unpack_ghost_elements!(poolb, exb)) == 0
+    @test warm_alloc(pack_ghost_elements!, exa, poola) == 0
+    @test warm_alloc(unpack_ghost_elements!, poolb, exb) == 0
 
     @test all(eachindex(exb.blocks[1])) do k
         @view(poolb.f_bc_x_left[:, :, :, :, :, k]) == @view(poola.f[:, :, :, 4, :, :, exa.blocks[2][k]])
@@ -476,10 +477,9 @@ end
     pack_ghost_elements!(exa, poola)
     copyto!(exb.recv[1], exa.send[2])
     copyto!(exb.recv[3], exa.send[4])
-    unpack_ghost_elements!(poolb, exb)
 
-    @test (@allocated pack_ghost_elements!(exa, poola)) == 0
-    @test (@allocated unpack_ghost_elements!(poolb, exb)) == 0
+    @test warm_alloc(pack_ghost_elements!, exa, poola) == 0
+    @test warm_alloc(unpack_ghost_elements!, poolb, exb) == 0
 
     @test all(eachindex(exb.blocks[1])) do k
         @view(poolb.f_bc_x_left[:, :, :, :, k]) == @view(poola.f[:, :, :, 4, :, exa.blocks[2][k]])

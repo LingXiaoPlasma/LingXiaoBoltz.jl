@@ -3,6 +3,8 @@ using KernelAbstractions
 using StaticArrays
 using LingXiaoBoltz
 
+@isdefined(warm_alloc) || include(joinpath(@__DIR__, "test_utils.jl"))
+
 @testset "2D3V Multi-Dimensional Architecture" begin
     backend = CPU()
     FT = Float64
@@ -333,8 +335,7 @@ using LingXiaoBoltz
             limiter_mode = :subcell, FT = Float64, FTF = Float64
         )
         _fill_2d_maxwell!(sim_alloc)
-        step!(sim_alloc; dt = 0.005, apply_limiter = true)
-        @test (@allocated step!(sim_alloc; dt = 0.005, apply_limiter = true)) == 0
+        @test warm_alloc(step!, sim_alloc; dt = 0.005, apply_limiter = true) == 0
 
         # Checkpoint round-trip
         ckpt = joinpath(mktempdir(), "ckpt_2d_pv3.jld2")

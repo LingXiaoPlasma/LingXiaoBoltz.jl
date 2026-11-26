@@ -2,7 +2,10 @@ using Test
 using KernelAbstractions
 using LingXiaoBoltz
 
-include(joinpath(@__DIR__, "..", "examples", "demo_shock_tube.jl"))
+@isdefined(include_example) || include(joinpath(@__DIR__, "test_utils.jl"))
+const _ExShockTube = include_example("demo_shock_tube.jl")
+using ._ExShockTube: exact_sod_solution, reference_briowu_mhd, setup_briowu_shock_tube,
+    run_sod_shock_tube, run_briowu_shock_tube
 
 struct _SpikeCallback <: AbstractCallback end
 function (::_SpikeCallback)(sim::Simulation, t::Real, step::Int; force::Bool = false)

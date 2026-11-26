@@ -3,6 +3,10 @@ using LingXiaoBoltz
 using KernelAbstractions
 using StaticArrays
 
+@isdefined(include_example) || include(joinpath(@__DIR__, "test_utils.jl"))
+const _ExMag2D = include_example("magnetosphere_2d.jl")
+using ._ExMag2D: setup_magnetosphere_2d, run_magnetosphere_2d
+
 @testset "2D Magnetosphere & Conducting Obstacle" begin
     backend = CPU()
     FT = Float64
@@ -43,8 +47,6 @@ using StaticArrays
     end
 
     @testset "2D Magnetosphere Setup & Boundary Conditions" begin
-        include(joinpath(@__DIR__, "..", "examples", "magnetosphere_2d.jl"))
-
         setup = setup_magnetosphere_2d(
             Nx = 4,
             Ny = 4,

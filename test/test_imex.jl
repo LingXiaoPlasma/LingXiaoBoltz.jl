@@ -219,7 +219,10 @@ using LingXiaoBoltz.IMEX
         c_dt = 3.0
 
         ref = similar(f_star)
-        solve_implicit_velocity_stage_1d!(ref, f_star, fields, pool, grid, basis, mgr, c_dt; solver = :gauss_seidel, n_sweeps = 3000, sweep_tol = 0.0)
+        @test_logs (:warn, r"block sweeps stopped at n_sweeps") solve_implicit_velocity_stage_1d!(
+            ref, f_star, fields, pool, grid, basis, mgr, c_dt;
+            solver = :gauss_seidel, n_sweeps = 3000, sweep_tol = 0.0
+        )
         out = similar(f_star)
         @test_logs solve_implicit_velocity_stage_1d!(out, f_star, fields, pool, grid, basis, mgr, c_dt)
         @test rel(out, ref) < 1.0e-12

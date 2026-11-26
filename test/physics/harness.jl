@@ -27,9 +27,11 @@ production runs). Throws on an unknown value so a typo cannot silently run the
 cheap configuration.
 """
 function physics_tier()
-    raw = lowercase(get(ENV, "LINGXIAODG_PHYSICS_TIER", "ci"))
+    raw = lowercase(
+        strip(get(ENV, "LINGXIAOBOLTZ_TEST_TIER", get(ENV, "LINGXIAODG_PHYSICS_TIER", "ci")))
+    )
     raw in ("ci", "full") ||
-        error("LINGXIAODG_PHYSICS_TIER must be `ci` or `full`, got \"$raw\"")
+        error("LINGXIAOBOLTZ_TEST_TIER / LINGXIAODG_PHYSICS_TIER must be `ci` or `full`, got \"$raw\"")
     return Symbol(raw)
 end
 

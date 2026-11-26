@@ -157,7 +157,8 @@ include(joinpath(PHYS_DIR, "deck_resistive.jl"))
         @test h[end].ap / res.sim.grid.Bx < 0.3   # still linear at the end
 
         # (d) isotropic control: same seed, no instability
-        res_iso = run_pcai(; isotropic = true, t_end = 30.0)
+        t_end_iso = physics_tier() === :full ? 30.0 : 10.0
+        res_iso = run_pcai(; isotropic = true, t_end = t_end_iso)
         h_iso = res_iso.hist
         growth_iso = hypot(h_iso[end].ap, h_iso[end].am) /
             hypot(h_iso[1].ap, h_iso[1].am)
@@ -220,7 +221,8 @@ include(joinpath(PHYS_DIR, "deck_resistive.jl"))
         compute_moments!(sim.fields, sim.pool, sim.basis, sim.grid, sim.mgr.n_active)
         compute_ohm_electric_field!(sim.fields, sim.basis, sim.grid.dx_inv; periodic = true)
         e0 = energy_budget(sim)
-        for _ in 1:250
+        n_eq = physics_tier() === :full ? 250 : 60
+        for _ in 1:n_eq
             step!(sim; dt = spec.dt, apply_limiter = false)
         end
         d = pressure_anisotropy(sim)

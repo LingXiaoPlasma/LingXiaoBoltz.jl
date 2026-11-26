@@ -1,6 +1,7 @@
 using Test
 using KernelAbstractions
 using LingXiaoBoltz
+@isdefined(warm_alloc) || include(joinpath(@__DIR__, "test_utils.jl"))
 
 @testset "Ion-Neutral Sources: Photoionization & Charge Exchange" begin
     @testset "Validation & ExosphereProfile" begin
@@ -71,8 +72,7 @@ using LingXiaoBoltz
         @test minimum(sim.pool.f) >= 0.0
 
         # Allocation-free steady-state call
-        _alloc_src = (p, b, g, m, s, w) -> @allocated ion_source_step!(p, b, g, m, 0.01; source = s, work = w)
-        @test _alloc_src(sim.pool, sim.basis, sim.grid, sim.mgr, sim.config.ion_source, sim.work) == 0
+        @test warm_alloc(ion_source_step!, sim.pool, sim.basis, sim.grid, sim.mgr, 0.01; source = sim.config.ion_source, work = sim.work) == 0
     end
 
     @testset "End-to-End Simulation / step! with Exosphere Pickup Ions (2D3V decoupled Pv)" begin

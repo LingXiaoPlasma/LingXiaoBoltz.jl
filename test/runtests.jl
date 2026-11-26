@@ -1,6 +1,8 @@
 using Test
 using LingXiaoBoltz
 
+include("test_utils.jl")
+
 @testset "LingXiaoBoltz.jl Test Suite" begin
     @testset "Normalization" begin
         include("test_normalization.jl")

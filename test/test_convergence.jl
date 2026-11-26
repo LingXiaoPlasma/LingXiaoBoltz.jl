@@ -4,6 +4,8 @@ using LinearAlgebra
 using KernelAbstractions
 using StaticArrays: SVector
 
+@isdefined(is_full_tier) || include(joinpath(@__DIR__, "test_utils.jl"))
+
 function _poisson_grid_3d(N, P)
     h = 1.0 / N
     v0, dv = SVector(-1.0, -1.0, -1.0), SVector(1.0, 1.0, 1.0)
@@ -98,7 +100,8 @@ end
     @testset "3D DG x-derivative (p = $(P - 1))" for P in (3, 4, 5)
         basis = gll_basis(Val(P), Float64)
         hs, errs = Float64[], Float64[]
-        for N in (3, 6, 12)
+        Ns_dg3 = is_full_tier() ? (3, 6, 12) : (3, 6, 9)
+        for N in Ns_dg3
             dx = L / N
             U = zeros(P, P, P, N, N, N)
             dU = similar(U)
@@ -131,9 +134,12 @@ end
         basis = gll_basis(Val(P), Float64)
         a, k, T = 0.2, 2π, 0.5
         hs, errs = Float64[], Float64[]
-        for N in (3, 6, 12)
+        Ns_v3 = is_full_tier() ? (3, 6, 12) : (3, 6, 9)
+        nyz_v3 = is_full_tier() ? 2 : 1
+        nv_v3 = is_full_tier() ? (2, 2, 2) : (2, 1, 1)
+        for N in Ns_v3
             grid, pool, fields, mgr = create_dense_grid_3d3v(
-                CPU(); Nx = N, Ny = 2, Nz = 2, Nv = (2, 2, 2),
+                CPU(); Nx = N, Ny = nyz_v3, Nz = nyz_v3, Nv = nv_v3,
                 x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), z_bounds = (0.0, 1.0),
                 v_bounds = ((-4.0, 4.0), (-4.0, 4.0), (-4.0, 4.0)),
                 FT = Float64, FTF = Float64, P = P
@@ -181,7 +187,8 @@ end
     @testset "3D Poisson (p = $(P - 1))" for P in (3, 4, 5)
         basis = gll_basis(Val(P), Float64)
         hs, errs = Float64[], Float64[]
-        for N in (4, 8, 16)
+        Ns_p3 = is_full_tier() ? (4, 8, 16) : (3, 6, 12)
+        for N in Ns_p3
             # Only the spatial grid and the fields are needed.  `create_dense_grid_3d3v`
             # would also allocate the 6D distribution: ~4 GB per register at N = 16,
             # P = 5, enough to exhaust a 16 GB machine.

@@ -3,7 +3,9 @@ using KernelAbstractions
 using StaticArrays
 using LingXiaoBoltz
 
-include(joinpath(@__DIR__, "..", "examples", "bow_shock.jl"))
+@isdefined(include_example) || include(joinpath(@__DIR__, "test_utils.jl"))
+const _ExBowShock = include_example("bow_shock.jl")
+using ._ExBowShock: setup_bow_shock
 
 @testset "2D Collisionless Bow Shock Rippling Benchmark" begin
     backend = CPU()

@@ -1,7 +1,9 @@
 using Test
 using LingXiaoBoltz
 
-include(joinpath(@__DIR__, "..", "examples", "demo_landau_damping.jl"))
+@isdefined(include_example) || include(joinpath(@__DIR__, "test_utils.jl"))
+const _ExLandau = include_example("demo_landau_damping.jl")
+using ._ExLandau: setup_landau_damping
 
 # Linear Landau damping at k = 0.5, theory γ = -0.1533. The limiter is off so that a step above
 # the stability limit fails loudly instead of being clipped into a wrong rate.

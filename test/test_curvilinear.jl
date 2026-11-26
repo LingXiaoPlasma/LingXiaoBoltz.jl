@@ -234,6 +234,7 @@ end
             end
         end
         curvilinear_vlasov_x_advection_2d!(pool, metric, basis64, grid, mgr)
+        max_slice_err = 0.0
         for b in 1:mgr.n_active
             ix = Int(pool.block_coords[1, b])
             iy = Int(pool.block_coords[2, b])
@@ -246,9 +247,13 @@ end
                 f_slice[:, :, 2, 2] .= 1.0
                 rhs_slice = zeros(Float64, 4, 4, Nx, Ny)
                 curvilinear_vlasov_x_advection_2d!(rhs_slice, f_slice, vx_b1, vy_g1, metric, basis64)
-                @test isapprox(pool.rhs[1, 1, 1, :, :, b], rhs_slice[:, :, ix, iy]; atol = 1.0e-13)
+                max_slice_err = max(
+                    max_slice_err,
+                    maximum(abs, @view(pool.rhs[1, 1, 1, :, :, b]) .- @view(rhs_slice[:, :, ix, iy]))
+                )
             end
         end
+        @test max_slice_err < 1.0e-13
 
         # 3. Spatial convergence of 4D & 6D curvilinear advection on periodic wavy mesh
         map_wavy = _PeriodicWavyMapping2D()
@@ -311,12 +316,16 @@ end
             rhs4_ref = zeros(Float64, 4, 4, N6, N6)
             vel_scale = 1.0 + 0.1 * vx_idx - 0.07 * vy_idx + 0.05 * vz_idx
             num6 = 0.0; den6 = 0.0
+            max_match_err = 0.0
             for b in 1:mgr6.n_active
                 ix, iy, ivx, ivy, ivz = coords6[1, b], coords6[2, b], coords6[3, b], coords6[4, b], coords6[5, b]
                 vx_n = grid6.vmin[1] + grid6.dv[1] * (ivx - 1 + 0.5 * (basis64.ξ[vx_idx] + 1.0))
                 vy_n = grid6.vmin[2] + grid6.dv[2] * (ivy - 1 + 0.5 * (basis64.ξ[vy_idx] + 1.0))
                 curvilinear_vlasov_x_advection_2d!(rhs4_ref, f4_w .* vel_scale, vx_n, vy_n, m6, basis64; periodic = (true, true))
-                @test isapprox(p6.rhs[vx_idx, vy_idx, vz_idx, :, :, b], rhs4_ref[:, :, ix, iy]; atol = 1.0e-13)
+                max_match_err = max(
+                    max_match_err,
+                    maximum(abs, @view(p6.rhs[vx_idx, vy_idx, vz_idx, :, :, b]) .- @view(rhs4_ref[:, :, ix, iy]))
+                )
                 for ay in 1:4, ax in 1:4
                     xv, yv = m6.x[ax, ay, ix, iy], m6.y[ax, ay, ix, iy]
                     ex_val = -(vx_n * dhdx_wave(xv, yv) + vy_n * dhdy_wave(xv, yv)) * vel_scale
@@ -325,6 +334,7 @@ end
                     den6 += wt * ex_val^2
                 end
             end
+            @test max_match_err < 1.0e-13
             @test sqrt(num6 / den6) < 0.02
         end
     end

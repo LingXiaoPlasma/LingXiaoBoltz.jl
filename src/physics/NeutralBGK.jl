@@ -199,9 +199,9 @@ end
 #   mode == :etd2  -> ETD2RK stage 2 (f_dst -> f^{n+1}) from f_src = f_base^(2), f_dst = f1, f_aux = f1 + dt*N(f1)
 function _bgk_cell_apply!(
         cell_idx::Int,
-        f_dst::Array{FT, N},
-        f_src::Array{FT, N},
-        f_aux::Union{Nothing, Array{FT, N}},
+        f_dst::AbstractArray{FT, N},
+        f_src::AbstractArray{FT, N},
+        f_aux::Union{Nothing, AbstractArray{FT, N}},
         coords::AbstractMatrix{<:Integer},
         offsets::AbstractVector{Int32},
         cell_blocks::AbstractVector{Int32},
@@ -270,7 +270,7 @@ function _bgk_cell_apply!(
                 end
             end
         elseif MODE === :etd1
-            aux = f_aux::Array{FT, N}
+            aux = f_aux::AbstractArray{FT, N}
             s0 = zero(FT)
             sd1 = zero(FT)
             for ptr in b_start:b_end
@@ -311,7 +311,7 @@ function _bgk_cell_apply!(
                 end
             end
         else
-            aux = f_aux::Array{FT, N}
+            aux = f_aux::AbstractArray{FT, N}
             sd2 = zero(FT)
             for ptr in b_start:b_end
                 b = Int(cell_blocks[ptr])

@@ -2,6 +2,8 @@ using Test
 using KernelAbstractions
 using LingXiaoBoltz
 
+@isdefined(warm_alloc) || include(joinpath(@__DIR__, "test_utils.jl"))
+
 @testset "Zhang-Shu Positivity Limiter" begin
     backend = CPU()
     basis = gll_basis4(Float64)
@@ -317,6 +319,6 @@ using LingXiaoBoltz
         @test isapprox(compute_total_mass(sim_mp), M0_mp; rtol = 1.0e-13)
         @test abs(compute_energy_partition(sim_mp).E_kin - E0_mp.E_kin) / E0_mp.E_kin < 1.0e-3
         # Zero-allocation steady-state step! with :moment_preserving
-        @test (@allocated step!(sim_mp; dt = 0.005)) == 0
+        @test warm_alloc(step!, sim_mp; dt = 0.005) == 0
     end
 end

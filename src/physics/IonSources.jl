@@ -195,10 +195,10 @@ end
 end
 
 function _apply_ion_source_cell!(
-        f_arr::Array{FT},
+        f_arr::AbstractArray{FT},
         coords::AbstractMatrix{<:Integer},
-        offsets::Vector{Int32},
-        blocks::Vector{Int32},
+        offsets::AbstractVector{Int32},
+        blocks::AbstractVector{Int32},
         cell::Int,
         ncells::NTuple{ND, Int},
         basis_x::GLLBasis{Px, FT},
