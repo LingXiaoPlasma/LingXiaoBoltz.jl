@@ -168,11 +168,9 @@ end
     compute_multispecies_moments_2d!(fields2, state2, MS_BASIS, grid2)
 
     # 2D fields are nodal in (x, y) only, so the 3D values are independent of the z node.
-    for δ in 1:MS_P, γ in 1:MS_P, β in 1:MS_P, iy in 1:2, ix in 1:2
-        @test fields3.n[β, γ, δ, ix, iy, 1] ≈ fields2.n[β, γ, ix, iy] rtol = 1.0e-12
-        @test fields3.ux[β, γ, δ, ix, iy, 1] ≈ fields2.ux[β, γ, ix, iy] rtol = 1.0e-10
-        @test fields3.uy[β, γ, δ, ix, iy, 1] ≈ fields2.uy[β, γ, ix, iy] rtol = 1.0e-10
-    end
+    @test all(δ -> @views(isapprox(fields3.n[:, :, δ, 1:2, 1:2, 1], fields2.n[:, :, 1:2, 1:2]; rtol = 1.0e-12)), 1:MS_P)
+    @test all(δ -> @views(isapprox(fields3.ux[:, :, δ, 1:2, 1:2, 1], fields2.ux[:, :, 1:2, 1:2]; rtol = 1.0e-10)), 1:MS_P)
+    @test all(δ -> @views(isapprox(fields3.uy[:, :, δ, 1:2, 1:2, 1], fields2.uy[:, :, 1:2, 1:2]; rtol = 1.0e-10)), 1:MS_P)
 end
 
 @testset "Multi-species 3D: stepping and conservation" begin

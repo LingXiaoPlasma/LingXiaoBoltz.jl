@@ -1,5 +1,8 @@
 module Normalization
 
+using LingXiaoBase: AbstractPlasmaUnits
+using LingXiaoPhysics: E_SI, MP_SI, MU0_SI
+
 export HybridUnits, to_normalized_velocity, to_si_velocity,
     to_normalized_length, to_si_length,
     to_normalized_time, to_si_time,
@@ -8,7 +11,7 @@ export HybridUnits, to_normalized_velocity, to_si_velocity,
     to_normalized_density, to_si_density
 
 """
-    HybridUnits{T<:AbstractFloat}
+    HybridUnits{T<:AbstractFloat} <: AbstractPlasmaUnits
 
 Holds the characteristic reference scales for dimensionless normalization in the hybrid-Vlasov system.
 
@@ -22,7 +25,7 @@ In normalized units:
 - `Ω_ci = 1`
 - `d_i = 1`
 """
-struct HybridUnits{T <: AbstractFloat}
+struct HybridUnits{T <: AbstractFloat} <: AbstractPlasmaUnits
     # Primary scales (SI)
     B0::T       # Reference magnetic field [T]
     n0::T       # Reference ion number density [m⁻³]
@@ -39,16 +42,16 @@ struct HybridUnits{T <: AbstractFloat}
 end
 
 """
-    HybridUnits(; B0=1e-9, n0=5e6, m_i=1.67262192369e-27, q_i=1.602176634e-19, mu0=4π*1e-7, T=Float64)
+    HybridUnits(; B0=1e-9, n0=5e6, m_i=MP_SI, q_i=E_SI, mu0=MU0_SI, T=Float64)
 
 Construct a `HybridUnits` struct with default typical solar wind parameters (B₀ = 1 nT, n₀ = 5 cm⁻³).
 """
 function HybridUnits(;
         B0::Real = 1.0e-9,
         n0::Real = 5.0e6,
-        m_i::Real = 1.67262192369e-27,
-        q_i::Real = 1.602176634e-19,
-        mu0::Real = 4π * 1.0e-7,
+        m_i::Real = MP_SI,
+        q_i::Real = E_SI,
+        mu0::Real = MU0_SI,
         T::Type{<:AbstractFloat} = Float64
     )
     B0_T = T(B0)

@@ -57,29 +57,33 @@ using LingXiaoBoltz
         dy = grid.dy
         ξ = basis.ξ
 
+        inside_damped_ok = true
+        outside_unmod_ok = true
         for iy in 1:8, ix in 1:8, ay in 1:4, ax in 1:4
             x = grid.xmin + (ix - 1) * dx + 0.5 * (ξ[ax] + 1.0) * dx
             y = grid.ymin + (iy - 1) * dy + 0.5 * (ξ[ay] + 1.0) * dy
             r2 = x^2 + y^2
             if r2 < 1.5^2
-                # Inside conducting obstacle: fields are smoothly damped
-                @test fields.Ex[ax, ay, ix, iy] <= 4.0
-                @test fields.Ey[ax, ay, ix, iy] <= 5.0
-                @test fields.Ez[ax, ay, ix, iy] <= 6.0
-                @test fields.Bx[ax, ay, ix, iy] <= 1.0
-                @test fields.By[ax, ay, ix, iy] <= 2.0
-                @test fields.Bz[ax, ay, ix, iy] <= 3.0
-                @test fields.psi[ax, ay, ix, iy] <= 0.5
+                inside_damped_ok &=
+                    fields.Ex[ax, ay, ix, iy] <= 4.0 &&
+                    fields.Ey[ax, ay, ix, iy] <= 5.0 &&
+                    fields.Ez[ax, ay, ix, iy] <= 6.0 &&
+                    fields.Bx[ax, ay, ix, iy] <= 1.0 &&
+                    fields.By[ax, ay, ix, iy] <= 2.0 &&
+                    fields.Bz[ax, ay, ix, iy] <= 3.0 &&
+                    fields.psi[ax, ay, ix, iy] <= 0.5
             else
-                # Outside obstacle: exactly unmodified
-                @test fields.Bx[ax, ay, ix, iy] == 1.0
-                @test fields.By[ax, ay, ix, iy] == 2.0
-                @test fields.Bz[ax, ay, ix, iy] == 3.0
-                @test fields.Ex[ax, ay, ix, iy] == 4.0
-                @test fields.Ey[ax, ay, ix, iy] == 5.0
-                @test fields.Ez[ax, ay, ix, iy] == 6.0
+                outside_unmod_ok &=
+                    fields.Bx[ax, ay, ix, iy] == 1.0 &&
+                    fields.By[ax, ay, ix, iy] == 2.0 &&
+                    fields.Bz[ax, ay, ix, iy] == 3.0 &&
+                    fields.Ex[ax, ay, ix, iy] == 4.0 &&
+                    fields.Ey[ax, ay, ix, iy] == 5.0 &&
+                    fields.Ez[ax, ay, ix, iy] == 6.0
             end
         end
+        @test inside_damped_ok
+        @test outside_unmod_ok
 
         # Check deep core node (origin): chi = 1 -> E = 0
         @test fields.Ex[4, 4, 4, 4] == 0.0 || fields.Ex[1, 1, 5, 5] == 0.0
@@ -98,18 +102,14 @@ using LingXiaoBoltz
         apply_obstacle_fields_2d!(fields, obs_dielectric, grid, basis)
 
         # Inside dielectric: B is strictly preserved everywhere, E is smoothly damped
+        @test all(fields.Bx .== 1.0) && all(fields.By .== 2.0) && all(fields.Bz .== 3.0)
+        diel_E_ok = true
         for iy in 1:8, ix in 1:8, ay in 1:4, ax in 1:4
             x = grid.xmin + (ix - 1) * dx + 0.5 * (ξ[ax] + 1.0) * dx
             y = grid.ymin + (iy - 1) * dy + 0.5 * (ξ[ay] + 1.0) * dy
-            @test fields.Bx[ax, ay, ix, iy] == 1.0
-            @test fields.By[ax, ay, ix, iy] == 2.0
-            @test fields.Bz[ax, ay, ix, iy] == 3.0
-            if x^2 + y^2 < 1.5^2
-                @test fields.Ex[ax, ay, ix, iy] <= 4.0
-            else
-                @test fields.Ex[ax, ay, ix, iy] == 4.0
-            end
+            diel_E_ok &= (x^2 + y^2 < 1.5^2) ? (fields.Ex[ax, ay, ix, iy] <= 4.0) : (fields.Ex[ax, ay, ix, iy] == 4.0)
         end
+        @test diel_E_ok
     end
 
     @testset "Directional Outer Domain Boundaries (2D)" begin
@@ -749,6 +749,8 @@ using LingXiaoBoltz
             step!(sim3; dt = 0.005, boundary_cond = bcs3, obstacle = obs3s, periodic = false, n_sub = 4, eta = 0.008, n_floor = 0.05, apply_limiter = true)
         end
         @test minimum(sim3.pool.f) >= 0.0
+        obs3_masked = 0
+        obs3_zero_ok = true
         for b in 1:sim3.mgr.n_active
             ix, iy, iz = sim3.pool.block_coords[1, b], sim3.pool.block_coords[2, b], sim3.pool.block_coords[3, b]
             for az in 1:3, ay in 1:3, ax in 1:3
@@ -756,10 +758,13 @@ using LingXiaoBoltz
                 y = g3.ymin + (iy - 1) * g3.dy + 0.5 * (b3.ξ[ay] + 1.0) * g3.dy
                 z = g3.zmin + (iz - 1) * g3.dz + 0.5 * (b3.ξ[az] + 1.0) * g3.dz
                 if is_inside_obstacle(obs3s, x, y, z)
-                    @test all(iszero, view(sim3.pool.f, :, :, :, ax, ay, az, b))
+                    obs3_zero_ok &= all(iszero, view(sim3.pool.f, :, :, :, ax, ay, az, b))
+                    obs3_masked += 1
                 end
             end
         end
+        @test obs3_masked > 0
+        @test obs3_zero_ok
 
         # Zero steady-state allocations on 3D masked limiters (Pv == P and Pv != P)
         _alloc_3d_zs(s, m) = @allocated zhang_shu_limiter_3d!(s.pool.f, s.basis, s.mgr.n_active, m.ext_mask, m.cell_type, s.pool.block_coords)

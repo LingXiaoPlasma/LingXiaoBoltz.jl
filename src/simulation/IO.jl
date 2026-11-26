@@ -1,6 +1,7 @@
 module IO
 
 using JLD2
+using LingXiaoIO: LingXiaoIO
 using WriteVTK
 using ReadVTK
 using KernelAbstractions

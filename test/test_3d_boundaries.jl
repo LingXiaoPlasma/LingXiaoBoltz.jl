@@ -119,29 +119,27 @@ end
     apply_domain_boundaries_3d!(fields, pool, BC_BASIS, grid, bcs, mgr.n_active)
 
     checked = 0
+    xr_ok = true
+    yr_ok = true
+    zr_ok = true
     for b in 1:mgr.n_active
         ix, iy, iz = coords[1, b], coords[2, b], coords[3, b]
         if ix == 2
             slot_xr = -Int(pool.neighbors[1, b])
-            for az in 1:P3, ay in 1:P3, δ in 1:P3, γ in 1:P3, β in 1:P3
-                @test pool.f_bc_x_right[β, γ, δ, ay, az, slot_xr] == pool.f[β, γ, δ, P3, ay, az, b]
-            end
+            xr_ok &= @view(pool.f_bc_x_right[:, :, :, :, :, slot_xr]) == @view(pool.f[:, :, :, P3, :, :, b])
             checked += 1
         end
         if iy == 2
             slot_yr = -Int(pool.neighbors[3, b])
-            for az in 1:P3, ax in 1:P3, δ in 1:P3, γ in 1:P3, β in 1:P3
-                @test pool.f_bc_y_right[β, γ, δ, ax, az, slot_yr] == pool.f[β, γ, δ, ax, P3, az, b]
-            end
+            yr_ok &= @view(pool.f_bc_y_right[:, :, :, :, :, slot_yr]) == @view(pool.f[:, :, :, :, P3, :, b])
         end
         if iz == 2
             slot_zr = -Int(pool.neighbors[5, b])
-            for ay in 1:P3, ax in 1:P3, δ in 1:P3, γ in 1:P3, β in 1:P3
-                @test pool.f_bc_z_right[β, γ, δ, ax, ay, slot_zr] == pool.f[β, γ, δ, ax, ay, P3, b]
-            end
+            zr_ok &= @view(pool.f_bc_z_right[:, :, :, :, :, slot_zr]) == @view(pool.f[:, :, :, :, :, P3, b])
         end
     end
     @test checked > 0
+    @test xr_ok && yr_ok && zr_ok
 
     # Periodic faces leave their ghost buffers untouched.
     fill!(pool.f_bc_x_left, -1.0)
@@ -172,6 +170,8 @@ end
     # velocity-space integral.
     total = 0.0
     ratio_ref = nothing
+    max_rel_err = 0.0
+    zero_ok = true
     for b in 1:mgr.n_active
         for δ in 1:P3, γ in 1:P3, β in 1:P3
             vx, vy, vz = node_velocity(grid, coords, b, β, γ, δ)
@@ -183,14 +183,17 @@ end
                 if ratio_ref === nothing
                     ratio_ref = g / maxwell
                 else
-                    @test g / maxwell ≈ ratio_ref rtol = 1.0e-12
+                    max_rel_err = max(max_rel_err, abs(g / maxwell - ratio_ref) / abs(ratio_ref))
                 end
                 total += w[β] * w[γ] * w[δ] * g
             else
-                @test g == 0.0
+                zero_ok &= (g == 0.0)
             end
         end
     end
+    @test ratio_ref !== nothing
+    @test max_rel_err < 1.0e-12
+    @test zero_ok
     # The 1D/2D convention normalises the *full* Maxwellian to n0 and then injects only
     # its incoming half, so the mass carried by the ghost state is n0 / 2 for a stationary
     # normal drift.  3D keeps that convention (see `_inflow_norm`).
@@ -204,16 +207,15 @@ end
         y_max = InflowBoundary(n0 = 0.8, u0 = (0.0, -0.5, 0.0), T0 = 0.3)
     )
     apply_domain_boundaries_3d!(fields2, pool2, BC_BASIS, grid2, bcs2, mgr2.n_active)
+    inflow2_ok = true
     for b in 1:mgr2.n_active
-        for az in 1:P3, ax in 1:P3, δ in 1:P3, γ in 1:P3, β in 1:P3
+        for δ in 1:P3, γ in 1:P3, β in 1:P3
             vy = node_velocity(grid2, coords2, b, β, γ, δ)[2]
-            if vy < 0.0
-                @test pool2.f_bc_y_right[β, γ, δ, ax, az, b] > 0.0
-            else
-                @test pool2.f_bc_y_right[β, γ, δ, ax, az, b] == 0.0
-            end
+            plane = @view pool2.f_bc_y_right[β, γ, δ, :, :, b]
+            inflow2_ok &= vy < 0.0 ? all(>(0.0), plane) : all(==(0.0), plane)
         end
     end
+    @test inflow2_ok
 end
 
 @testset "3D boundaries: conducting-wall specular ghost" begin
@@ -233,26 +235,30 @@ end
     bcs = DomainBoundaries3D(x_min = ConductingWallBoundary(), x_max = ConductingWallBoundary())
     apply_domain_boundaries_3d!(fields, pool, BC_BASIS, grid, bcs, mgr.n_active)
 
+    max_mirror_err = 0.0
+    outflow_eq_ok = true
     for b in 1:mgr.n_active
         ix = coords[1, b]
         for az in 1:P3, ay in 1:P3, δ in 1:P3, γ in 1:P3, β in 1:P3
             vx, vy, vz = node_velocity(grid, coords, b, β, γ, δ)
             if ix == 2 && vx < 0.0
                 slot_xr = -Int(pool.neighbors[1, b])
-                @test pool.f_bc_x_right[β, γ, δ, ay, az, slot_xr] ≈ poly(-vx, vy, vz) atol = 1.0e-10
+                max_mirror_err = max(max_mirror_err, abs(pool.f_bc_x_right[β, γ, δ, ay, az, slot_xr] - poly(-vx, vy, vz)))
             elseif ix == 2
                 slot_xr = -Int(pool.neighbors[1, b])
-                @test pool.f_bc_x_right[β, γ, δ, ay, az, slot_xr] == pool.f[β, γ, δ, P3, ay, az, b]
+                outflow_eq_ok &= (pool.f_bc_x_right[β, γ, δ, ay, az, slot_xr] == pool.f[β, γ, δ, P3, ay, az, b])
             end
             if ix == 1 && vx > 0.0
                 slot_xl = -Int(pool.neighbors[2, b])
-                @test pool.f_bc_x_left[β, γ, δ, ay, az, slot_xl] ≈ poly(-vx, vy, vz) atol = 1.0e-10
+                max_mirror_err = max(max_mirror_err, abs(pool.f_bc_x_left[β, γ, δ, ay, az, slot_xl] - poly(-vx, vy, vz)))
             elseif ix == 1
                 slot_xl = -Int(pool.neighbors[2, b])
-                @test pool.f_bc_x_left[β, γ, δ, ay, az, slot_xl] == pool.f[β, γ, δ, 1, ay, az, b]
+                outflow_eq_ok &= (pool.f_bc_x_left[β, γ, δ, ay, az, slot_xl] == pool.f[β, γ, δ, 1, ay, az, b])
             end
         end
     end
+    @test max_mirror_err < 1.0e-10
+    @test outflow_eq_ok
     @test all(pool.f_bc_x_left .>= 0.0)
     @test all(pool.f_bc_x_right .>= 0.0)
 
@@ -268,20 +274,22 @@ end
     end
     bcs3 = DomainBoundaries3D(y_min = ConductingWallBoundary(), z_max = ConductingWallBoundary())
     apply_domain_boundaries_3d!(fields3, pool3, BC_BASIS, grid3, bcs3, mgr3.n_active)
+    max_yz_err = 0.0
     for b in 1:mgr3.n_active
         iy, iz = coords3[2, b], coords3[3, b]
         for az in 1:P3, ax in 1:P3, ay in 1:P3, δ in 1:P3, γ in 1:P3, β in 1:P3
             vx, vy, vz = node_velocity(grid3, coords3, b, β, γ, δ)
             if iy == 1 && vy > 0.0
                 slot_yl = -Int(pool3.neighbors[4, b])
-                @test pool3.f_bc_y_left[β, γ, δ, ax, az, slot_yl] ≈ f3(vx, -vy, vz) atol = 1.0e-10
+                max_yz_err = max(max_yz_err, abs(pool3.f_bc_y_left[β, γ, δ, ax, az, slot_yl] - f3(vx, -vy, vz)))
             end
             if iz == 2 && vz < 0.0
                 slot_zr = -Int(pool3.neighbors[5, b])
-                @test pool3.f_bc_z_right[β, γ, δ, ax, ay, slot_zr] ≈ f3(vx, vy, -vz) atol = 1.0e-10
+                max_yz_err = max(max_yz_err, abs(pool3.f_bc_z_right[β, γ, δ, ax, ay, slot_zr] - f3(vx, vy, -vz)))
             end
         end
     end
+    @test max_yz_err < 1.0e-10
 end
 
 @testset "3D boundaries: order outer ghosts then obstacle mask" begin
@@ -297,16 +305,18 @@ end
     coords = Array(pool.block_coords)
     ξ = BC_BASIS.ξ
     masked = 0
+    masked_zero_ok = true
     for b in 1:mgr.n_active, az in 1:P3, ay in 1:P3, ax in 1:P3
         x = grid.xmin + (coords[1, b] - 1) * grid.dx + 0.5 * (ξ[ax] + 1) * grid.dx
         y = grid.ymin + (coords[2, b] - 1) * grid.dy + 0.5 * (ξ[ay] + 1) * grid.dy
         z = grid.zmin + (coords[3, b] - 1) * grid.dz + 0.5 * (ξ[az] + 1) * grid.dz
         if (x - 1)^2 + (y - 1)^2 + (z - 1)^2 < radius^2
-            @test all(pool.f[:, :, :, ax, ay, az, b] .== 0.0)
+            masked_zero_ok &= all(iszero, @view(pool.f[:, :, :, ax, ay, az, b]))
             masked += 1
         end
     end
     @test masked > 0
+    @test masked_zero_ok
     # The mask runs after the outer ghosts, so a pinned field face survives.
     @test fields.Bx[1, 1, 1, 1, 1, 1] == 0.0
 end

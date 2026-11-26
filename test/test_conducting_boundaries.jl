@@ -69,35 +69,44 @@ using LingXiaoBoltz
         ξ = basis.ξ
         delta = min(obs.radius, 1.5 * max(dx, dy))
 
+        outside_ok = true
+        core_ok = true
+        trans_ok = true
+        n_core = 0
+        n_trans = 0
         for iy in 1:8, ix in 1:8, ay in 1:4, ax in 1:4
             x = grid.xmin + (ix - 1) * dx + 0.5 * (ξ[ax] + 1.0) * dx
             y = grid.ymin + (iy - 1) * dy + 0.5 * (ξ[ay] + 1.0) * dy
             r = sqrt(x^2 + y^2)
 
             if r >= obs.radius
-                # Outside obstacle: completely unaffected
-                @test fields.Bx[ax, ay, ix, iy] == 1.0
-                @test fields.By[ax, ay, ix, iy] == 2.0
-                @test fields.Bz[ax, ay, ix, iy] == 3.0
-                @test fields.Ex[ax, ay, ix, iy] == 4.0
-                @test fields.Ey[ax, ay, ix, iy] == 5.0
-                @test fields.Ez[ax, ay, ix, iy] == 6.0
-                @test fields.psi[ax, ay, ix, iy] == 0.5
+                outside_ok &=
+                    fields.Bx[ax, ay, ix, iy] == 1.0 &&
+                    fields.By[ax, ay, ix, iy] == 2.0 &&
+                    fields.Bz[ax, ay, ix, iy] == 3.0 &&
+                    fields.Ex[ax, ay, ix, iy] == 4.0 &&
+                    fields.Ey[ax, ay, ix, iy] == 5.0 &&
+                    fields.Ez[ax, ay, ix, iy] == 6.0 &&
+                    fields.psi[ax, ay, ix, iy] == 0.5
             elseif r <= obs.radius - delta
-                # Deep core: chi = 1 -> E = 0, psi = 0, B is exponentially damped
-                @test fields.Ex[ax, ay, ix, iy] == 0.0
-                @test fields.Ey[ax, ay, ix, iy] == 0.0
-                @test fields.Ez[ax, ay, ix, iy] == 0.0
-                @test fields.psi[ax, ay, ix, iy] == 0.0
-                @test fields.Bx[ax, ay, ix, iy] ≈ 1.0 * exp(-0.1)
-                @test fields.By[ax, ay, ix, iy] ≈ 2.0 * exp(-0.1)
-                @test fields.Bz[ax, ay, ix, iy] ≈ 3.0 * exp(-0.1)
+                n_core += 1
+                core_ok &=
+                    fields.Ex[ax, ay, ix, iy] == 0.0 &&
+                    fields.Ey[ax, ay, ix, iy] == 0.0 &&
+                    fields.Ez[ax, ay, ix, iy] == 0.0 &&
+                    fields.psi[ax, ay, ix, iy] == 0.0 &&
+                    isapprox(fields.Bx[ax, ay, ix, iy], 1.0 * exp(-0.1)) &&
+                    isapprox(fields.By[ax, ay, ix, iy], 2.0 * exp(-0.1)) &&
+                    isapprox(fields.Bz[ax, ay, ix, iy], 3.0 * exp(-0.1))
             else
-                # Transition layer: smooth damping
-                @test 0.0 < fields.Ex[ax, ay, ix, iy] < 4.0
-                @test 1.0 * exp(-0.1) < fields.Bx[ax, ay, ix, iy] < 1.0
+                n_trans += 1
+                trans_ok &=
+                    0.0 < fields.Ex[ax, ay, ix, iy] < 4.0 &&
+                    1.0 * exp(-0.1) < fields.Bx[ax, ay, ix, iy] < 1.0
             end
         end
+        @test n_core > 0 && n_trans > 0
+        @test outside_ok && core_ok && trans_ok
 
         # Test asymptotic core shielding after multiple subcycled calls
         for _ in 1:50

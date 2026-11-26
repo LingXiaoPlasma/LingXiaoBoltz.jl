@@ -1,6 +1,8 @@
 module SimulationModule
 
 using KernelAbstractions
+using LingXiaoBase: AbstractCallback, AbstractPlasmaSimulation
+import LingXiaoBase: step!
 using StaticArrays
 using TimerOutputs: TimerOutputs, TimerOutput, reset_timer!, print_timer
 using ..TimerUtils: @optional_timeit
@@ -130,7 +132,7 @@ High-level simulation state container bundling mathematical grid, basis, macrosc
 phase-space block pool, active block manager, typed [`SimulationConfig`](@ref), and hierarchical
 performance timer.
 """
-mutable struct Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend, Work, Config <: SimulationConfig}
+mutable struct Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend, Work, Config <: SimulationConfig} <: AbstractPlasmaSimulation
     grid::Grid
     basis::Basis
     fields::Fields
@@ -1811,13 +1813,6 @@ function step!(
     end
     return actual_dt
 end
-
-"""
-    AbstractCallback
-
-Abstract supertype for simulation event callbacks.
-"""
-abstract type AbstractCallback end
 
 """
     VTKCallback <: AbstractCallback

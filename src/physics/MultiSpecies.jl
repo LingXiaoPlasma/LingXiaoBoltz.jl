@@ -1,6 +1,7 @@
 module MultiSpecies
 
 using KernelAbstractions
+using LingXiaoBase: AbstractPlasmaSpecies
 using StaticArrays
 using ..BasisGLL: GLLBasis
 using ..Grids: PhaseGrid1D3V, HybridFields1D, PhaseSpacePool1D3V, BlockManager
@@ -32,7 +33,7 @@ Represents a distinct kinetic ion species in a multi-species hybrid plasma:
 - `charge`: Charge number Z (in units of elementary charge e)
 - `mass`: Mass number A (in units of proton mass m_p)
 """
-struct IonSpecies{FT}
+struct IonSpecies{FT} <: AbstractPlasmaSpecies
     name::Symbol
     qm::FT
     charge::FT

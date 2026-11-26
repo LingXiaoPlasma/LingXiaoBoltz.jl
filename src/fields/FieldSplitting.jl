@@ -1,7 +1,8 @@
 module FieldSplitting
 
-using StaticArrays
 using KernelAbstractions
+using LingXiaoPhysics: AbstractBackgroundField, UniformBackgroundField
+using StaticArrays
 using ..BasisGLL: GLLBasis
 using ..Grids: PhaseGrid1D3V
 using ..Grids: PhaseGrid2D3V
@@ -14,25 +15,6 @@ export AbstractBackgroundField,
     fill_background_field_1d!,
     fill_background_field_2d!,
     fill_background_field_3d!
-
-raw"""
-    AbstractBackgroundField
-
-Abstract supertype for static, time-invariant background magnetic fields ``\mathbf{B}_0(\mathbf{x})``.
-"""
-abstract type AbstractBackgroundField end
-
-raw"""
-    UniformBackgroundField{FT} <: AbstractBackgroundField
-
-Constant spatial background magnetic field ``\mathbf{B}_0 = (B_{x0}, B_{y0}, B_{z0})``.
-"""
-struct UniformBackgroundField{FT} <: AbstractBackgroundField
-    B0::SVector{3, FT}
-end
-
-UniformBackgroundField(Bx::Real, By::Real, Bz::Real) =
-    UniformBackgroundField{Float64}(SVector{3, Float64}(Bx, By, Bz))
 
 raw"""
     DipoleField{FT} <: AbstractBackgroundField

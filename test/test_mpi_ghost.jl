@@ -96,13 +96,14 @@ end
     # packs carry exchange data; the interior entries of the ghost planes are never read by
     # the DG fluxes and are therefore not part of the contract.
     @test !isempty(exa.blocks[2])
-    for (k, b) in enumerate(exb.blocks[1])
-        @test poolb.neighbors[2, b] == -Int32(k)
-        @test all(poolb.f_bc_left[:, :, :, k] .== 1.0)
+    @test all(eachindex(exb.blocks[1])) do k
+        b = exb.blocks[1][k]
+        poolb.neighbors[2, b] == -Int32(k) && all(@view(poolb.f_bc_left[:, :, :, k]) .== 1.0)
     end
-    for (k, b) in enumerate(exa.blocks[2])
-        @test poola.neighbors[1, b] == -Int32(k)
-        @test all(poola.f_bc_right[:, :, :, k] .== poolb.f[:, :, :, 1, exb.blocks[1][k]])
+    @test all(eachindex(exa.blocks[2])) do k
+        b = exa.blocks[2][k]
+        poola.neighbors[1, b] == -Int32(k) &&
+            @view(poola.f_bc_right[:, :, :, k]) == @view(poolb.f[:, :, :, 1, exb.blocks[1][k]])
     end
     @test !any(poola.f_bc_right .== 5.5)
 end
@@ -179,29 +180,23 @@ end
 
     # Only the packed (boundary) slots carry data: A's high face lands at slot `k` of B's
     # compact low-face buffer, and B's low face at slot `k` of A's compact high-face buffer.
-    for (k, b) in enumerate(exb.blocks[1]), β in 1:4, γ in 1:4, δ in 1:4, ay in 1:4, az in 1:4
-        @test poolb.f_bc_x_left[β, γ, δ, ay, az, k] ==
-            poola.f[β, γ, δ, 4, ay, az, exa.blocks[2][k]]
+    @test all(eachindex(exb.blocks[1])) do k
+        @view(poolb.f_bc_x_left[:, :, :, :, :, k]) == @view(poola.f[:, :, :, 4, :, :, exa.blocks[2][k]])
     end
-    for (k, b) in enumerate(exa.blocks[2]), β in 1:4, γ in 1:4, δ in 1:4, ay in 1:4, az in 1:4
-        @test poola.f_bc_x_right[β, γ, δ, ay, az, k] ==
-            poolb.f[β, γ, δ, 1, ay, az, exb.blocks[1][k]]
+    @test all(eachindex(exa.blocks[2])) do k
+        @view(poola.f_bc_x_right[:, :, :, :, :, k]) == @view(poolb.f[:, :, :, 1, :, :, exb.blocks[1][k]])
     end
-    for (k, b) in enumerate(exb.blocks[3]), β in 1:4, γ in 1:4, δ in 1:4, ax in 1:4, az in 1:4
-        @test poolb.f_bc_y_left[β, γ, δ, ax, az, k] ==
-            poola.f[β, γ, δ, ax, 4, az, exa.blocks[4][k]]
+    @test all(eachindex(exb.blocks[3])) do k
+        @view(poolb.f_bc_y_left[:, :, :, :, :, k]) == @view(poola.f[:, :, :, :, 4, :, exa.blocks[4][k]])
     end
-    for (k, b) in enumerate(exa.blocks[4]), β in 1:4, γ in 1:4, δ in 1:4, ax in 1:4, az in 1:4
-        @test poola.f_bc_y_right[β, γ, δ, ax, az, k] ==
-            poolb.f[β, γ, δ, ax, 1, az, exb.blocks[3][k]]
+    @test all(eachindex(exa.blocks[4])) do k
+        @view(poola.f_bc_y_right[:, :, :, :, :, k]) == @view(poolb.f[:, :, :, :, 1, :, exb.blocks[3][k]])
     end
-    for (k, b) in enumerate(exb.blocks[5]), β in 1:4, γ in 1:4, δ in 1:4, ax in 1:4, ay in 1:4
-        @test poolb.f_bc_z_left[β, γ, δ, ax, ay, k] ==
-            poola.f[β, γ, δ, ax, ay, 4, exa.blocks[6][k]]
+    @test all(eachindex(exb.blocks[5])) do k
+        @view(poolb.f_bc_z_left[:, :, :, :, :, k]) == @view(poola.f[:, :, :, :, :, 4, exa.blocks[6][k]])
     end
-    for (k, b) in enumerate(exa.blocks[6]), β in 1:4, γ in 1:4, δ in 1:4, ax in 1:4, ay in 1:4
-        @test poola.f_bc_z_right[β, γ, δ, ax, ay, k] ==
-            poolb.f[β, γ, δ, ax, ay, 1, exb.blocks[5][k]]
+    @test all(eachindex(exa.blocks[6])) do k
+        @view(poola.f_bc_z_right[:, :, :, :, :, k]) == @view(poolb.f[:, :, :, :, :, 1, exb.blocks[5][k]])
     end
 end
 
@@ -248,10 +243,8 @@ end
         # this rank's k-th boundary block.  With a 1x1x1 partition the sender *is* this rank,
         # so the low-x blocks receive the high-x blocks' trace.  Interior blocks are never
         # written and are not part of the contract.
-        for (k, b) in enumerate(ex.blocks[1]),
-                β in 1:4, γ in 1:4, δ in 1:4, ay in 1:4, az in 1:4
-            @test pool.f_bc_x_left[β, γ, δ, ay, az, k] ==
-                pool.f[β, γ, δ, 4, ay, az, ex.blocks[2][k]]
+        @test all(eachindex(ex.blocks[1])) do k
+            @view(pool.f_bc_x_left[:, :, :, :, :, k]) == @view(pool.f[:, :, :, 4, :, :, ex.blocks[2][k]])
         end
     elseif GHOST_HAS_MPI && GHOST_NRANKS in (2, 4)
         # One element per rank on a periodic Wx×Wy×1 grid.  Rank `r` fills its pool with
@@ -392,14 +385,14 @@ end
     @test (@allocated pack_ghost_elements!(exa, poola)) == 0
     @test (@allocated unpack_ghost_elements!(poolb, exb)) == 0
 
-    for (k, _) in enumerate(exb.blocks[1]), az in 1:4, ay in 1:4, δ in 1:3, γ in 1:3, β in 1:3
-        @test poolb.f_bc_x_left[β, γ, δ, ay, az, k] == poola.f[β, γ, δ, 4, ay, az, exa.blocks[2][k]]
+    @test all(eachindex(exb.blocks[1])) do k
+        @view(poolb.f_bc_x_left[:, :, :, :, :, k]) == @view(poola.f[:, :, :, 4, :, :, exa.blocks[2][k]])
     end
-    for (k, _) in enumerate(exb.blocks[3]), az in 1:4, ax in 1:4, δ in 1:3, γ in 1:3, β in 1:3
-        @test poolb.f_bc_y_left[β, γ, δ, ax, az, k] == poola.f[β, γ, δ, ax, 4, az, exa.blocks[4][k]]
+    @test all(eachindex(exb.blocks[3])) do k
+        @view(poolb.f_bc_y_left[:, :, :, :, :, k]) == @view(poola.f[:, :, :, :, 4, :, exa.blocks[4][k]])
     end
-    for (k, _) in enumerate(exb.blocks[5]), ay in 1:4, ax in 1:4, δ in 1:3, γ in 1:3, β in 1:3
-        @test poolb.f_bc_z_left[β, γ, δ, ax, ay, k] == poola.f[β, γ, δ, ax, ay, 4, exa.blocks[6][k]]
+    @test all(eachindex(exb.blocks[5])) do k
+        @view(poolb.f_bc_z_left[:, :, :, :, :, k]) == @view(poola.f[:, :, :, :, :, 4, exa.blocks[6][k]])
     end
 end
 
@@ -488,11 +481,11 @@ end
     @test (@allocated pack_ghost_elements!(exa, poola)) == 0
     @test (@allocated unpack_ghost_elements!(poolb, exb)) == 0
 
-    for (k, _) in enumerate(exb.blocks[1]), ay in 1:4, δ in 1:2, γ in 1:2, β in 1:2
-        @test poolb.f_bc_x_left[β, γ, δ, ay, k] == poola.f[β, γ, δ, 4, ay, exa.blocks[2][k]]
+    @test all(eachindex(exb.blocks[1])) do k
+        @view(poolb.f_bc_x_left[:, :, :, :, k]) == @view(poola.f[:, :, :, 4, :, exa.blocks[2][k]])
     end
-    for (k, _) in enumerate(exb.blocks[3]), ax in 1:4, δ in 1:2, γ in 1:2, β in 1:2
-        @test poolb.f_bc_y_left[β, γ, δ, ax, k] == poola.f[β, γ, δ, ax, 4, exa.blocks[4][k]]
+    @test all(eachindex(exb.blocks[3])) do k
+        @view(poolb.f_bc_y_left[:, :, :, :, k]) == @view(poola.f[:, :, :, :, 4, exa.blocks[4][k]])
     end
 
     # 4. 2D3V partitioned Simulation + step! + .pvtr export

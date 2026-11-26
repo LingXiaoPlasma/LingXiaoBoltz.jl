@@ -437,7 +437,7 @@ function cpu_limiter_2d!(f::Array{FT, 6}, basis::GLLBasis{P, FT}, n_active::Int,
     return _throw_unsupported_pv(pv)
 end
 
-@inline function _zero_block_2d!(f::Array{FT, 6}, b::Int, ::Val{P}, ::Val{Pv}) where {FT, P, Pv}
+@inline function _zero_block_2d!(f::AbstractArray{FT, 6}, b::Int, ::Val{P}, ::Val{Pv}) where {FT, P, Pv}
     @inbounds for i in CartesianIndices((Pv, Pv, Pv, P, P))
         f[i, b] = zero(FT)
     end
@@ -865,7 +865,7 @@ function cpu_limiter_3d!(f::Array{FT, 7}, basis::GLLBasis{P, FT}, n_active::Int,
     return _throw_unsupported_pv(pv)
 end
 
-@inline function _zero_block_3d!(f::Array{FT, 7}, b::Int, ::Val{P}, ::Val{Pv}) where {FT, P, Pv}
+@inline function _zero_block_3d!(f::AbstractArray{FT, 7}, b::Int, ::Val{P}, ::Val{Pv}) where {FT, P, Pv}
     @inbounds for i in CartesianIndices((Pv, Pv, Pv, P, P, P))
         f[i, b] = zero(FT)
     end
