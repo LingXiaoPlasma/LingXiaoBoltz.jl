@@ -48,6 +48,8 @@ jobs:
           version: ${{ matrix.version }}
           arch: ${{ matrix.arch }}
       - uses: julia-actions/cache@v2
+      - name: Add LingXiaoRegistry
+        run: julia -e 'using Pkg; Pkg.Registry.add(RegistrySpec(url = "https://github.com/henry2004y/LingXiaoRegistry.git"))'
       - uses: julia-actions/julia-buildpkg@v1
       - uses: julia-actions/julia-runtest@v1
         env:
@@ -62,6 +64,8 @@ jobs:
         with:
           version: '1'
       - uses: julia-actions/cache@v2
+      - name: Add LingXiaoRegistry
+        run: julia -e 'using Pkg; Pkg.Registry.add(RegistrySpec(url = "https://github.com/henry2004y/LingXiaoRegistry.git"))'
       - uses: julia-actions/julia-buildpkg@v1
       - name: Claims, registry, docstrings, snippets, figures
         run: julia --project=. test/test_docs.jl
@@ -82,6 +86,8 @@ jobs:
         with:
           version: '1'
       - uses: julia-actions/cache@v2
+      - name: Add LingXiaoRegistry
+        run: julia -e 'using Pkg; Pkg.Registry.add(RegistrySpec(url = "https://github.com/henry2004y/LingXiaoRegistry.git"))'
       - uses: julia-actions/julia-buildpkg@v1
       - name: Run every example in smoke mode
         run: julia --project=. docs/run_examples.jl
@@ -96,6 +102,8 @@ jobs:
         with:
           version: '1'
       - uses: julia-actions/cache@v2
+      - name: Add LingXiaoRegistry
+        run: julia -e 'using Pkg; Pkg.Registry.add(RegistrySpec(url = "https://github.com/henry2004y/LingXiaoRegistry.git"))'
       - name: Install JET in a throwaway environment
         run: |
           julia -e 'using Pkg; Pkg.activate(; temp = true); Pkg.develop(path = "."); Pkg.add("JET")'

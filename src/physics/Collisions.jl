@@ -969,9 +969,9 @@ function compute_dougherty_collisions!(
             Vector{Int32}(undef, n_cells + 1), Vector{Int32}(undef, n_act), coords, n_act, (Nx, Ny, Nz)
         )
         R_raw = direct_write ? rhs : zeros(
-            FT, size(f_arr, 1), size(f_arr, 2), size(f_arr, 3),
-            size(f_arr, 4), size(f_arr, 5), size(f_arr, 6), n_act
-        )
+                FT, size(f_arr, 1), size(f_arr, 2), size(f_arr, 3),
+                size(f_arr, 4), size(f_arr, 5), size(f_arr, 6), n_act
+            )
     else
         offsets, cell_blocks = collision_cell_map!(work, coords, n_act, (Nx, Ny, Nz))
         R_raw = direct_write ? rhs : collision_rhs_buffer!(work, pool, n_act)
