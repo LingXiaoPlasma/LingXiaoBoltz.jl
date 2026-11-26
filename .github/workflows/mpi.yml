@@ -67,7 +67,7 @@ jobs:
 
       - name: Run the distributed example at 2 ranks
         env:
-          LINGXIAODG_EXAMPLE_STEPS: '2'
+          LINGXIAOBOLTZ_EXAMPLE_STEPS: '2'
         run: |
           mpirun --oversubscribe -n 2 julia --project examples/demo_mpi_partition_3d.jl
 

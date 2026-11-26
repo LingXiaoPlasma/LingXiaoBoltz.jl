@@ -4,7 +4,7 @@
 # full physics run is too slow for that, so the scripts accept a step-count
 # override through the environment:
 #
-#     LINGXIAODG_EXAMPLE_STEPS=3 julia --project examples/demo_alfven_wave.jl
+#     LINGXIAOBOLTZ_EXAMPLE_STEPS=3 julia --project examples/demo_alfven_wave.jl
 #
 # With the variable unset the script runs its full default, which is what a user
 # reading the documentation gets.
@@ -12,16 +12,16 @@
 """
     example_steps(default::Integer) -> Integer
 
-Number of time steps to run. Returns `default` unless `LINGXIAODG_EXAMPLE_STEPS` is
+Number of time steps to run. Returns `default` unless `LINGXIAOBOLTZ_EXAMPLE_STEPS` is
 set to a positive integer, which is the smoke-mode path used by CI.
 """
 function example_steps(default::Integer)
     default > 0 || throw(ArgumentError("default step count must be positive, got $default"))
-    raw = get(ENV, "LINGXIAODG_EXAMPLE_STEPS", "")
+    raw = get(ENV, "LINGXIAOBOLTZ_EXAMPLE_STEPS", get(ENV, "LINGXIAODG_EXAMPLE_STEPS", ""))
     isempty(raw) && return Int(default)
     n = tryparse(Int, raw)
     n === nothing &&
-        error("LINGXIAODG_EXAMPLE_STEPS must be an integer, got \"$raw\"")
+        error("LINGXIAOBOLTZ_EXAMPLE_STEPS must be an integer, got \"$raw\"")
     return max(1, n)
 end
 
@@ -42,7 +42,7 @@ end
 
 `true` when the script is being run by the CI smoke job.
 """
-smoke_mode() = !isempty(get(ENV, "LINGXIAODG_EXAMPLE_STEPS", ""))
+smoke_mode() = !isempty(get(ENV, "LINGXIAOBOLTZ_EXAMPLE_STEPS", get(ENV, "LINGXIAODG_EXAMPLE_STEPS", "")))
 
 """
     print_header(title)

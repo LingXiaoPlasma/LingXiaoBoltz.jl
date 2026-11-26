@@ -61,7 +61,7 @@ memory footprint, timing, and quantitative 3D magnetosphere diagnostics:
 Smoke mode (for fast CI checks):
 
 ```bash
-LINGXIAODG_EXAMPLE_STEPS=2 julia --project examples/mini_magnetosphere_3d.jl
+LINGXIAOBOLTZ_EXAMPLE_STEPS=2 julia --project examples/mini_magnetosphere_3d.jl
 ```
 
 A zero-step synthetic reference state (`Nv = (1, 1, 1)`) also remains available via

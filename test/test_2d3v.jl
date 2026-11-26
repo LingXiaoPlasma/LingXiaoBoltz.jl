@@ -204,7 +204,7 @@ using LingXiaoBoltz
                 P = 4, Pv = Pv, periodic_v = true, stepper = :ssprk3, FT = Float64, FTF = Float64
             )
             @test size(sim.pool.f) == (Pv, Pv, Pv, 4, 4, sim.mgr.n_active)
-            @test size(sim.pool.f_bc_x_left) == (Pv, Pv, Pv, 4, sim.mgr.n_active)
+            @test size(sim.pool.f_bc_x_left) == (Pv, Pv, Pv, 4, 1)
             @test length(sim.pool.f) / length(sim_ref.pool.f) ≈ (Pv / 4)^3 atol = 1.0e-12
 
             _fill_2d_maxwell!(sim)

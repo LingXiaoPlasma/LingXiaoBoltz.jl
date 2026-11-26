@@ -12,3 +12,6 @@ UniformStreamlines = "d45a1faf-ed48-5bcd-af90-6f9b3352014e"
 
 [sources]
 LingXiaoBoltz = {path = ".."}
+
+[compat]
+julia = "1.11"

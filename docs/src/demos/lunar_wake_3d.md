@@ -55,7 +55,7 @@ runtime, and central wake diamagnetic field compression:
 Smoke mode (for fast CI checks):
 
 ```bash
-LINGXIAODG_EXAMPLE_STEPS=2 julia --project examples/lunar_wake_3d.jl
+LINGXIAOBOLTZ_EXAMPLE_STEPS=2 julia --project examples/lunar_wake_3d.jl
 ```
 
 A zero-step synthetic reference state (`Nv = (1, 1, 1)`) also remains available via

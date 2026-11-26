@@ -9,3 +9,6 @@ LingXiaoBoltz = "ad36db83-4690-44aa-b366-887931071af7"
 
 [sources]
 LingXiaoBoltz = {path = "../.."}
+
+[compat]
+julia = "1.11"

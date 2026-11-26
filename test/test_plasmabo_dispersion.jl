@@ -1,5 +1,6 @@
 using Test
-using PlasmaBO
+using PlasmaBO: PlasmaBO, BOHH, BiMaxwellian, DispersionProblem, Electron, Plasma,
+    Population, Wavevector, solve
 using LingXiaoBoltz
 
 @testset "Linear Kinetic Dispersion with PlasmaBO.jl" begin
@@ -8,8 +9,8 @@ using LingXiaoBoltz
     B0 = 1.0e-8         # 10 nT (T)
     T_eV = 10.0         # 10 eV thermal temperature
 
-    p = Maxwellian("p+", n0, T_eV)
-    e = Maxwellian("e-", n0, T_eV)
+    p = Population(PlasmaBO.Proton, BiMaxwellian; n = n0, T = T_eV)
+    e = Population(Electron, BiMaxwellian; n = n0, T = T_eV)
 
     mu0 = 4π * 1.0e-7
     mp = 1.67262192369e-27
@@ -21,7 +22,8 @@ using LingXiaoBoltz
 
     # 1. Long-wavelength Alfvén mode (k * d_i << 1)
     k_low = 0.05 / d_i
-    sol_low = solve([p, e], B0, 0.0, k_low)
+    plasma = Plasma(p, e; B0 = [0.0, 0.0, B0])
+    sol_low = solve(DispersionProblem(plasma, Wavevector(0.0, k_low)), BOHH()).omega
 
     # Filter weakly-damped positive-frequency roots
     alfven_roots = [r for r in sol_low if real(r) > 0 && abs(imag(r)) < 0.1 * real(r)]

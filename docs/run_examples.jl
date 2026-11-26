@@ -1,7 +1,7 @@
 #!/usr/bin/env julia
 # docs/run_examples.jl — example script smoke runner.
 #
-# Every script under examples/ is executed once with `LINGXIAODG_EXAMPLE_STEPS=2`
+# Every script under examples/ is executed once with `LINGXIAOBOLTZ_EXAMPLE_STEPS=2`
 # (see examples/example_utils.jl) in a temporary working directory, so that the
 # VTK output of a benchmark never lands in the repository.
 #
@@ -35,7 +35,7 @@ Redirecting to a file (rather than a `Pipe`) avoids a deadlock when a chatty scr
 buffer while this loop is polling.
 """
 function run_with_timeout(cmd, timeout_s; dir, log)
-    runcmd = Cmd(setenv(cmd, "LINGXIAODG_EXAMPLE_STEPS" => "2"); dir = dir)
+    runcmd = Cmd(setenv(cmd, "LINGXIAOBOLTZ_EXAMPLE_STEPS" => "2"); dir = dir)
     proc = run(pipeline(runcmd; stdout = log, stderr = log); wait = false)
     t0 = time()
     timed_out = false
@@ -61,7 +61,7 @@ function main()
 
     println(
         "Running $(length(scripts)) example scripts in smoke mode" *
-            " (LINGXIAODG_EXAMPLE_STEPS=2, timeout $(PER_SCRIPT_TIMEOUT_S) s each)"
+            " (LINGXIAOBOLTZ_EXAMPLE_STEPS=2, timeout $(PER_SCRIPT_TIMEOUT_S) s each)"
     )
     println()
     println(rpad("script", 36), rpad("status", 12), "seconds")

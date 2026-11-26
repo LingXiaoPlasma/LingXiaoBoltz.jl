@@ -11,7 +11,8 @@
 # against the analytic fluid limit and the kinetic frequency upshift instead.
 # ==============================================================================
 
-using PlasmaBO
+using PlasmaBO: PlasmaBO, BOHH, BiMaxwellian, DispersionProblem, Electron, Plasma,
+    Population, Wavevector, solve
 
 const REF_MU0 = 4π * 1.0e-7
 const REF_MP = 1.67262192369e-27
@@ -37,7 +38,9 @@ end
 PlasmaBO roots in hybrid units (`ω/Ω_ci`).
 """
 function plasmabo_roots(species, B0, kz; units)
-    return [r / units.Oci for r in solve(species, B0, 0.0, kz)]
+    plasma = Plasma(species...; B0 = [0.0, 0.0, B0])
+    sol = solve(DispersionProblem(plasma, Wavevector(0.0, kz)), BOHH())
+    return sol.omega ./ units.Oci
 end
 
 """
@@ -52,8 +55,8 @@ function plasmabo_pcai(; kd = 2π / 10.5, beta_par = 1.0, anisotropy = 3.0)
     t_perp = t_par * Float64(anisotropy)
     k = Float64(kd) / u.di
     species = [
-        Maxwellian(u.n0, u.TeV(t_par), u.TeV(t_perp); particle = :p),
-        Maxwellian(u.n0, u.TeV(0.01); particle = :e),
+        Population(PlasmaBO.Proton, BiMaxwellian; n = u.n0, T_para = u.TeV(t_par), T_perp = u.TeV(t_perp)),
+        Population(Electron, BiMaxwellian; n = u.n0, T = u.TeV(0.01)),
     ]
     roots = plasmabo_roots(species, u.B0, k; units = u)
     best = nothing

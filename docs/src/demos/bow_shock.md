@@ -44,7 +44,7 @@ Open the `.vtr` files in ParaView, or use the programmatic readers described in
 To run a shorter check, set the step count:
 
 ```bash
-LINGXIAODG_EXAMPLE_STEPS=2 julia --project examples/bow_shock.jl
+LINGXIAOBOLTZ_EXAMPLE_STEPS=2 julia --project examples/bow_shock.jl
 ```
 
 ---
