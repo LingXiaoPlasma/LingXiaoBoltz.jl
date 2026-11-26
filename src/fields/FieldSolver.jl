@@ -1182,7 +1182,7 @@ Solve the 1D electron-inertia Helmholtz system
 using W-inner-product Conjugate Gradient, and update `fields.Ey`, `fields.Ez`
 with the inertial contribution `+(m_e / n) ∂_t J`.
 """
-function _solve_inertial_helmholtz_1d!(
+@noinline function _solve_inertial_helmholtz_1d!(
         dBy::AbstractMatrix{FTF},
         dBz::AbstractMatrix{FTF},
         fields::HybridFields1D{FTF},
@@ -1447,7 +1447,7 @@ Solve the 2D/3D vector electron-inertia Helmholtz system
 using W-inner-product Conjugate Gradient (strictly SPD for periodic SBP-SAT curl),
 and update `fields.Ex, Ey, Ez` with the inertial contribution `+(m_e / n) (∇ × dB)`.
 """
-function _solve_inertial_helmholtz_nd!(
+@noinline function _solve_inertial_helmholtz_nd!(
         dBx::AbstractArray{FTF},
         dBy::AbstractArray{FTF},
         dBz::AbstractArray{FTF},
@@ -1591,7 +1591,7 @@ function _implicit_midpoint_jfnk!(
     return y0
 end
 
-function _solve_fields_implicit_1d!(
+@noinline function _solve_fields_implicit_1d!(
         fields::HybridFields1D{FTF}, basis::GLLBasis, dx_inv::Real, dt_macro::Real,
         n_sub::Int, dBy, dBz;
         Te, eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, n_floor, periodic,
@@ -1659,7 +1659,7 @@ function _solve_fields_implicit_1d!(
     return nothing
 end
 
-function _solve_fields_implicit_nd!(
+@noinline function _solve_fields_implicit_nd!(
         fields::HybridFields{ND, FTF}, basis::GLLBasis, grid::PhaseGrid{ND}, dt_macro::Real,
         n_sub::Int, dBx, dBy, dBz, dpsi, per;
         Te, eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, n_floor,

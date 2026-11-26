@@ -118,5 +118,24 @@ using KernelAbstractions: CPU
             )
             step!(sim2; dt = 0.01)
         end
+
+        # 5. Minimal 3D3V step warmup
+        sim3 = Simulation(
+            backend;
+            dim = 3,
+            Nx = 2,
+            Ny = 2,
+            Nz = 2,
+            Nv = (1, 1, 1),
+            x_bounds = (0.0, 1.0),
+            y_bounds = (0.0, 1.0),
+            z_bounds = (0.0, 1.0),
+            v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0)),
+            FT = FT,
+            FTF = FT,
+            stepper = :ssprk3,
+            cfl = 0.3
+        )
+        step!(sim3; dt = 0.01)
     end
 end

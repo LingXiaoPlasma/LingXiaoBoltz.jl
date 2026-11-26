@@ -1015,7 +1015,7 @@ function _subcycle_device_cl!(
     return nothing
 end
 
-function subcycle_device!(fields, basis::GLLBasis{P}, geom, dt_macro, n_sub::Int, o, snap, rhs, post!) where {P}
+@noinline function subcycle_device!(fields, basis::GLLBasis{P}, geom, dt_macro, n_sub::Int, o, snap, rhs, post!) where {P}
     FTF = eltype(fields.Ex)
     nd = ndims(fields.Ex) ÷ 2
     dt_sub = FTF(dt_macro / n_sub)
@@ -1231,25 +1231,42 @@ end
     )
 end
 
-function _run_upwind_faraday_1d!(
+@noinline function _run_upwind_faraday_1d_host!(
+        dBy, dBz, By, Bz, n, ubx, Pe, B0, basis::GLLBasis{P}, fx::FTF, dxi::FTF,
+        periodic::Bool, bx0::FTF, fl::FTF, te::FTF, ge::FTF, pf::FTF, aw::FTF,
+        hb0::Val{HB0}, cl::Val{CL}
+    ) where {P, FTF, HB0, CL}
+    @inbounds for ix in axes(dBy, 2), α in 1:P
+        _upwind_faraday_1d_at!(
+            dBy, dBz, By, Bz, n, ubx, Pe, B0, basis, fx, dxi,
+            periodic, bx0, fl, te, ge, pf, aw, hb0, cl, α, ix
+        )
+    end
+    return nothing
+end
+
+@noinline function _run_upwind_faraday_1d_device!(
+        dBy, dBz, By, Bz, n, ubx, Pe, B0, basis::GLLBasis{P}, fx::FTF, dxi::FTF,
+        periodic::Bool, bx0::FTF, fl::FTF, te::FTF, ge::FTF, pf::FTF, aw::FTF,
+        hb0::Val{HB0}, cl::Val{CL}
+    ) where {P, FTF, HB0, CL}
+    _upwind_faraday_1d_kernel!(get_backend(dBy))(
+        dBy, dBz, By, Bz, n, ubx, Pe, B0, basis, fx, dxi,
+        periodic, bx0, fl, te, ge, pf, aw, hb0, cl; ndrange = size(dBy)
+    )
+    return nothing
+end
+
+@inline function _run_upwind_faraday_1d!(
         dBy, dBz, By, Bz, n, ubx, Pe, B0, basis::GLLBasis{P}, fx::FTF, dxi::FTF,
         periodic::Bool, bx0::FTF, fl::FTF, te::FTF, ge::FTF, pf::FTF, aw::FTF,
         hb0::Val{HB0}, cl::Val{CL}, use_host::Bool
     ) where {P, FTF, HB0, CL}
     if use_host
-        @inbounds for ix in axes(dBy, 2), α in 1:P
-            _upwind_faraday_1d_at!(
-                dBy, dBz, By, Bz, n, ubx, Pe, B0, basis, fx, dxi,
-                periodic, bx0, fl, te, ge, pf, aw, hb0, cl, α, ix
-            )
-        end
+        return _run_upwind_faraday_1d_host!(dBy, dBz, By, Bz, n, ubx, Pe, B0, basis, fx, dxi, periodic, bx0, fl, te, ge, pf, aw, hb0, cl)
     else
-        _upwind_faraday_1d_kernel!(get_backend(dBy))(
-            dBy, dBz, By, Bz, n, ubx, Pe, B0, basis, fx, dxi,
-            periodic, bx0, fl, te, ge, pf, aw, hb0, cl; ndrange = size(dBy)
-        )
+        return _run_upwind_faraday_1d_device!(dBy, dBz, By, Bz, n, ubx, Pe, B0, basis, fx, dxi, periodic, bx0, fl, te, ge, pf, aw, hb0, cl)
     end
-    return nothing
 end
 
 function add_upwind_faraday_1d!(
@@ -1343,48 +1360,66 @@ end
     end
 end
 
-@inline function _upwind_axis_contrib(
-        U, t, a_elem::FTF, basis::GLLBasis{P}, factor::FTF, periodic::NTuple{ND, Bool},
-        phi_floor::FTF, n, ubx, uby, ubz, Bx, By, Bz, B0x, B0y, B0z, Pe,
+@inline function _upwind_axis_speeds(
+        t, basis::GLLBasis{P}, periodic::NTuple{ND, Bool},
+        n, ubx, uby, ubz, Bx, By, Bz, B0x, B0y, B0z, Pe,
         fac, floor_val::FTF, Te_val::FTF, gamma_e::FTF, inv_hd::FTF, alpha_w::FTF,
-        hb0::Val{HB0}, cl::Val{CL}, nd::Val{ND}, ax::Val{A}
+        hb0::Val{HB0}, cl::Val{CL}, nd::Val{ND}, ax::Val{A}, Ne::Int
     ) where {P, FTF, HB0, CL, ND, A}
+    a = t[A]
+    e = t[ND + A]
+    per_ax = _axis_periodic(periodic, ax)
+    ep = e < Ne ? e + 1 : (per_ax ? 1 : 0)
+    em = e > 1 ? e - 1 : (per_ax ? Ne : 0)
+
+    a_mid = (P + 1) ÷ 2
+    t_mid = Base.setindex(t, a_mid, A)
+    a_elem = _upwind_speed_nd_at(
+        n, ubx, uby, ubz, Bx, By, Bz, B0x, B0y, B0z, Pe, basis, fac, periodic,
+        floor_val, Te_val, gamma_e, inv_hd, alpha_w, hb0, cl, nd, ax, t_mid
+    )
+
+    if a == P && ep > 0
+        a_loc = _upwind_speed_nd_at(
+            n, ubx, uby, ubz, Bx, By, Bz, B0x, B0y, B0z, Pe, basis, fac, periodic,
+            floor_val, Te_val, gamma_e, inv_hd, alpha_w, hb0, cl, nd, ax, t
+        )
+        t_ext = Base.setindex(Base.setindex(t, 1, A), ep, ND + A)
+        a_ext = _upwind_speed_nd_at(
+            n, ubx, uby, ubz, Bx, By, Bz, B0x, B0y, B0z, Pe, basis, fac, periodic,
+            floor_val, Te_val, gamma_e, inv_hd, alpha_w, hb0, cl, nd, ax, t_ext
+        )
+        return a_elem, max(a_loc, a_ext), t_ext, true, false
+    elseif a == 1 && em > 0
+        a_loc = _upwind_speed_nd_at(
+            n, ubx, uby, ubz, Bx, By, Bz, B0x, B0y, B0z, Pe, basis, fac, periodic,
+            floor_val, Te_val, gamma_e, inv_hd, alpha_w, hb0, cl, nd, ax, t
+        )
+        t_ext = Base.setindex(Base.setindex(t, P, A), em, ND + A)
+        a_ext = _upwind_speed_nd_at(
+            n, ubx, uby, ubz, Bx, By, Bz, B0x, B0y, B0z, Pe, basis, fac, periodic,
+            floor_val, Te_val, gamma_e, inv_hd, alpha_w, hb0, cl, nd, ax, t_ext
+        )
+        return a_elem, max(a_loc, a_ext), t_ext, false, true
+    end
+    return a_elem, zero(FTF), t, false, false
+end
+
+@inline function _upwind_axis_diff(
+        U, t, t_ext, has_p::Bool, has_m::Bool, a_elem::FTF, a_face::FTF,
+        basis::GLLBasis{P}, factor::FTF, phi_floor::FTF, ax::Val{A}
+    ) where {P, FTF, A}
     @inbounds begin
         a = t[A]
-        e = t[ND + A]
-        Ne = size(U, ND + A)
-        per_ax = _axis_periodic(periodic, ax)
-        ep = e < Ne ? e + 1 : (per_ax ? 1 : 0)
-        em = e > 1 ? e - 1 : (per_ax ? Ne : 0)
-
         c_p, phi_int = _modal_hi_and_sensor(U, t, basis, ax, phi_floor)
         du = -(factor * a_elem * phi_int) * (c_p * FTF(basis.modal_hi[a]))
-
-        if a == P && ep > 0
-            a_loc = _upwind_speed_nd_at(
-                n, ubx, uby, ubz, Bx, By, Bz, B0x, B0y, B0z, Pe, basis, fac, periodic,
-                floor_val, Te_val, gamma_e, inv_hd, alpha_w, hb0, cl, nd, ax, t
-            )
-            t_ext = Base.setindex(Base.setindex(t, 1, A), ep, ND + A)
-            a_ext = _upwind_speed_nd_at(
-                n, ubx, uby, ubz, Bx, By, Bz, B0x, B0y, B0z, Pe, basis, fac, periodic,
-                floor_val, Te_val, gamma_e, inv_hd, alpha_w, hb0, cl, nd, ax, t_ext
-            )
+        if has_p
             _, phi_ext = _modal_hi_and_sensor(U, t_ext, basis, ax, phi_floor)
-            du += factor * FTF(basis.w_inv[P]) * FTF(0.5) * max(a_loc, a_ext) * max(phi_int, phi_ext) *
+            du += factor * FTF(basis.w_inv[P]) * FTF(0.5) * a_face * max(phi_int, phi_ext) *
                 (U[CartesianIndex(t_ext)] - U[CartesianIndex(t)])
-        elseif a == 1 && em > 0
-            a_loc = _upwind_speed_nd_at(
-                n, ubx, uby, ubz, Bx, By, Bz, B0x, B0y, B0z, Pe, basis, fac, periodic,
-                floor_val, Te_val, gamma_e, inv_hd, alpha_w, hb0, cl, nd, ax, t
-            )
-            t_ext = Base.setindex(Base.setindex(t, P, A), em, ND + A)
-            a_ext = _upwind_speed_nd_at(
-                n, ubx, uby, ubz, Bx, By, Bz, B0x, B0y, B0z, Pe, basis, fac, periodic,
-                floor_val, Te_val, gamma_e, inv_hd, alpha_w, hb0, cl, nd, ax, t_ext
-            )
+        elseif has_m
             _, phi_ext = _modal_hi_and_sensor(U, t_ext, basis, ax, phi_floor)
-            du += factor * FTF(basis.w_inv[1]) * FTF(0.5) * max(a_loc, a_ext) * max(phi_int, phi_ext) *
+            du += factor * FTF(basis.w_inv[1]) * FTF(0.5) * a_face * max(phi_int, phi_ext) *
                 (U[CartesianIndex(t_ext)] - U[CartesianIndex(t)])
         end
         return du
@@ -1400,59 +1435,31 @@ end
     @inbounds begin
         t = Tuple(I)
         vx, vy = Val(1), Val(2)
-        a_mid = (P + 1) ÷ 2
 
-        # Axis x: diffuses transverse components (By, Bz) only, using element-constant speed at a_mid
-        tx_mid = Base.setindex(t, a_mid, 1)
-        ax_elem = _upwind_speed_nd_at(
-            n, ubx, uby, ubz, Bx, By, Bz, B0x, B0y, B0z, Pe, basis, fac, periodic,
-            floor_val, Te_val, gamma_e, invs[1], alpha_w, hb0, cl, nd, vx, tx_mid
+        # Axis x: evaluate speeds once, apply to transverse (By, Bz)
+        ax_elem, ax_face, tx_ext, x_hp, x_hm = _upwind_axis_speeds(
+            t, basis, periodic, n, ubx, uby, ubz, Bx, By, Bz, B0x, B0y, B0z, Pe,
+            fac, floor_val, Te_val, gamma_e, invs[1], alpha_w, hb0, cl, nd, vx, size(By, ND + 1)
         )
-        dby_x = _upwind_axis_contrib(
-            By, t, ax_elem, basis, fac[1], periodic, phi_floor,
-            n, ubx, uby, ubz, Bx, By, Bz, B0x, B0y, B0z, Pe,
-            fac, floor_val, Te_val, gamma_e, invs[1], alpha_w, hb0, cl, nd, vx
-        )
-        dbz_x = _upwind_axis_contrib(
-            Bz, t, ax_elem, basis, fac[1], periodic, phi_floor,
-            n, ubx, uby, ubz, Bx, By, Bz, B0x, B0y, B0z, Pe,
-            fac, floor_val, Te_val, gamma_e, invs[1], alpha_w, hb0, cl, nd, vx
-        )
+        dby_x = _upwind_axis_diff(By, t, tx_ext, x_hp, x_hm, ax_elem, ax_face, basis, fac[1], phi_floor, vx)
+        dbz_x = _upwind_axis_diff(Bz, t, tx_ext, x_hp, x_hm, ax_elem, ax_face, basis, fac[1], phi_floor, vx)
 
-        # Axis y: diffuses transverse components (Bx, Bz) only
-        ty_mid = Base.setindex(t, a_mid, 2)
-        ay_elem = _upwind_speed_nd_at(
-            n, ubx, uby, ubz, Bx, By, Bz, B0x, B0y, B0z, Pe, basis, fac, periodic,
-            floor_val, Te_val, gamma_e, invs[2], alpha_w, hb0, cl, nd, vy, ty_mid
+        # Axis y: evaluate speeds once, apply to transverse (Bx, Bz)
+        ay_elem, ay_face, ty_ext, y_hp, y_hm = _upwind_axis_speeds(
+            t, basis, periodic, n, ubx, uby, ubz, Bx, By, Bz, B0x, B0y, B0z, Pe,
+            fac, floor_val, Te_val, gamma_e, invs[2], alpha_w, hb0, cl, nd, vy, size(Bx, ND + 2)
         )
-        dbx_y = _upwind_axis_contrib(
-            Bx, t, ay_elem, basis, fac[2], periodic, phi_floor,
-            n, ubx, uby, ubz, Bx, By, Bz, B0x, B0y, B0z, Pe,
-            fac, floor_val, Te_val, gamma_e, invs[2], alpha_w, hb0, cl, nd, vy
-        )
-        dbz_y = _upwind_axis_contrib(
-            Bz, t, ay_elem, basis, fac[2], periodic, phi_floor,
-            n, ubx, uby, ubz, Bx, By, Bz, B0x, B0y, B0z, Pe,
-            fac, floor_val, Te_val, gamma_e, invs[2], alpha_w, hb0, cl, nd, vy
-        )
+        dbx_y = _upwind_axis_diff(Bx, t, ty_ext, y_hp, y_hm, ay_elem, ay_face, basis, fac[2], phi_floor, vy)
+        dbz_y = _upwind_axis_diff(Bz, t, ty_ext, y_hp, y_hm, ay_elem, ay_face, basis, fac[2], phi_floor, vy)
 
         if ND == 3
             vz = Val(3)
-            tz_mid = Base.setindex(t, a_mid, 3)
-            az_elem = _upwind_speed_nd_at(
-                n, ubx, uby, ubz, Bx, By, Bz, B0x, B0y, B0z, Pe, basis, fac, periodic,
-                floor_val, Te_val, gamma_e, invs[3], alpha_w, hb0, cl, nd, vz, tz_mid
+            az_elem, az_face, tz_ext, z_hp, z_hm = _upwind_axis_speeds(
+                t, basis, periodic, n, ubx, uby, ubz, Bx, By, Bz, B0x, B0y, B0z, Pe,
+                fac, floor_val, Te_val, gamma_e, invs[3], alpha_w, hb0, cl, nd, vz, size(Bx, ND + 3)
             )
-            dbx_z = _upwind_axis_contrib(
-                Bx, t, az_elem, basis, fac[3], periodic, phi_floor,
-                n, ubx, uby, ubz, Bx, By, Bz, B0x, B0y, B0z, Pe,
-                fac, floor_val, Te_val, gamma_e, invs[3], alpha_w, hb0, cl, nd, vz
-            )
-            dby_z = _upwind_axis_contrib(
-                By, t, az_elem, basis, fac[3], periodic, phi_floor,
-                n, ubx, uby, ubz, Bx, By, Bz, B0x, B0y, B0z, Pe,
-                fac, floor_val, Te_val, gamma_e, invs[3], alpha_w, hb0, cl, nd, vz
-            )
+            dbx_z = _upwind_axis_diff(Bx, t, tz_ext, z_hp, z_hm, az_elem, az_face, basis, fac[3], phi_floor, vz)
+            dby_z = _upwind_axis_diff(By, t, tz_ext, z_hp, z_hm, az_elem, az_face, basis, fac[3], phi_floor, vz)
             dBx[I] += dbx_y + dbx_z
             dBy[I] += dby_x + dby_z
             dBz[I] += dbz_x + dbz_y
@@ -1479,39 +1486,64 @@ end
     )
 end
 
-function _run_upwind_faraday_nd!(
+@noinline function _run_upwind_faraday_nd_host!(
+        dBx, dBy, dBz, Bx, By, Bz, n, ubx, uby, ubz, b0x, b0y, b0z, Pe,
+        basis::GLLBasis{P}, fac, invs, periodic::NTuple{ND, Bool},
+        fl::FTF, te::FTF, ge::FTF, pf::FTF, aw::FTF,
+        hb0::Val{HB0}, cl::Val{CL}, nd::Val{ND}
+    ) where {P, FTF, HB0, CL, ND}
+    len = length(dBx)
+    if len >= _MIN_FIELD_BATCH
+        @_cpu_batch for idx in 1:len
+            @inbounds _upwind_faraday_nd_at!(
+                dBx, dBy, dBz, Bx, By, Bz, n,
+                ubx, uby, ubz, b0x, b0y, b0z, Pe, basis, fac, invs, periodic,
+                fl, te, ge, pf, aw, hb0, cl, nd, CartesianIndices(dBx)[idx]
+            )
+        end
+    else
+        @inbounds for I in CartesianIndices(dBx)
+            _upwind_faraday_nd_at!(
+                dBx, dBy, dBz, Bx, By, Bz, n,
+                ubx, uby, ubz, b0x, b0y, b0z, Pe, basis, fac, invs, periodic,
+                fl, te, ge, pf, aw, hb0, cl, nd, I
+            )
+        end
+    end
+    return nothing
+end
+
+@noinline function _run_upwind_faraday_nd_device!(
+        dBx, dBy, dBz, Bx, By, Bz, n, ubx, uby, ubz, b0x, b0y, b0z, Pe,
+        basis::GLLBasis{P}, fac, invs, periodic::NTuple{ND, Bool},
+        fl::FTF, te::FTF, ge::FTF, pf::FTF, aw::FTF,
+        hb0::Val{HB0}, cl::Val{CL}, nd::Val{ND}
+    ) where {P, FTF, HB0, CL, ND}
+    _upwind_faraday_nd_kernel!(get_backend(dBx))(
+        dBx, dBy, dBz, Bx, By, Bz, n,
+        ubx, uby, ubz, b0x, b0y, b0z, Pe, basis, fac, invs, periodic,
+        fl, te, ge, pf, aw, hb0, cl, nd; ndrange = size(dBx)
+    )
+    return nothing
+end
+
+@inline function _run_upwind_faraday_nd!(
         dBx, dBy, dBz, Bx, By, Bz, n, ubx, uby, ubz, b0x, b0y, b0z, Pe,
         basis::GLLBasis{P}, fac, invs, periodic::NTuple{ND, Bool},
         fl::FTF, te::FTF, ge::FTF, pf::FTF, aw::FTF,
         hb0::Val{HB0}, cl::Val{CL}, nd::Val{ND}, use_host::Bool
     ) where {P, FTF, HB0, CL, ND}
     if use_host
-        len = length(dBx)
-        if len >= _MIN_FIELD_BATCH
-            @_cpu_batch for idx in 1:len
-                @inbounds _upwind_faraday_nd_at!(
-                    dBx, dBy, dBz, Bx, By, Bz, n,
-                    ubx, uby, ubz, b0x, b0y, b0z, Pe, basis, fac, invs, periodic,
-                    fl, te, ge, pf, aw, hb0, cl, nd, CartesianIndices(dBx)[idx]
-                )
-            end
-        else
-            @inbounds for I in CartesianIndices(dBx)
-                _upwind_faraday_nd_at!(
-                    dBx, dBy, dBz, Bx, By, Bz, n,
-                    ubx, uby, ubz, b0x, b0y, b0z, Pe, basis, fac, invs, periodic,
-                    fl, te, ge, pf, aw, hb0, cl, nd, I
-                )
-            end
-        end
+        return _run_upwind_faraday_nd_host!(
+            dBx, dBy, dBz, Bx, By, Bz, n, ubx, uby, ubz, b0x, b0y, b0z, Pe,
+            basis, fac, invs, periodic, fl, te, ge, pf, aw, hb0, cl, nd
+        )
     else
-        _upwind_faraday_nd_kernel!(get_backend(dBx))(
-            dBx, dBy, dBz, Bx, By, Bz, n,
-            ubx, uby, ubz, b0x, b0y, b0z, Pe, basis, fac, invs, periodic,
-            fl, te, ge, pf, aw, hb0, cl, nd; ndrange = size(dBx)
+        return _run_upwind_faraday_nd_device!(
+            dBx, dBy, dBz, Bx, By, Bz, n, ubx, uby, ubz, b0x, b0y, b0z, Pe,
+            basis, fac, invs, periodic, fl, te, ge, pf, aw, hb0, cl, nd
         )
     end
-    return nothing
 end
 
 function add_upwind_faraday_nd!(
