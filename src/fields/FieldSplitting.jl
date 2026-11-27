@@ -1,11 +1,25 @@
 module FieldSplitting
 
 using KernelAbstractions
-using LingXiaoPhysics: AbstractBackgroundField, UniformBackgroundField
 using StaticArrays
 using ..BasisGLL: GLLBasis
 using ..Grids: PhaseGrid1D3V
 using ..Grids: PhaseGrid2D3V
+
+# TODO: replace with MagnetostaticsCore.AbstractMagneticField once tagged
+abstract type AbstractBackgroundField end
+
+"""
+    UniformBackgroundField{FT<:AbstractFloat} <: AbstractBackgroundField
+
+Spatially uniform static background magnetic field `B0::SVector{3, FT}`.
+"""
+struct UniformBackgroundField{FT <: AbstractFloat} <: AbstractBackgroundField
+    B0::SVector{3, FT}
+end
+
+UniformBackgroundField(bx::Real, by::Real, bz::Real) =
+    UniformBackgroundField{Float64}(SVector{3, Float64}(bx, by, bz))
 
 export AbstractBackgroundField,
     UniformBackgroundField,

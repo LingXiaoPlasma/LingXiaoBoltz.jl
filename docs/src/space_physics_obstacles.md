@@ -76,7 +76,7 @@ obs = SphericalObstacle(
 
 ## Magnetosphere–Ionosphere (M-I) Coupling
 
-For 3D3V dipole magnetosphere runs, `IonosphereConfig` / `IonosphereCoupler` (backed by [`LingXiaoIonosphere.jl`](https://github.com/henry2004y/LingXiaoIonosphere.jl)) replaces the static inner obstacle with a self-consistent thin-shell ionospheric boundary condition:
+For 3D3V dipole magnetosphere runs, `IonosphereConfig` / `IonosphereCoupler` (backed by [`Ionosphere.jl`](https://github.com/henry2004y/Ionosphere.jl)) replaces the static inner obstacle with a self-consistent thin-shell ionospheric boundary condition:
 
 1. Extracts 3D total-$\mathbf{B}$ field-aligned currents $J_\parallel = (\mathbf{J} \cdot \mathbf{B}_{\mathrm{tot}}) / |\mathbf{B}_{\mathrm{tot}}|$ at $r = r_{\mathrm{fac}} \ge r_{\mathrm{ib}}$ and maps them along dipole field lines down to a 2D spherical thin-shell ionosphere at $r = r_{\mathrm{iono}} \le r_{\mathrm{ib}}$ with flux-tube scaling $(B_0(r_{\mathrm{iono}}) / |\mathbf{B}_{\mathrm{tot}}(r_{\mathrm{fac}})|)(B_{r,I}/B_I)$.
 2. Evaluates Pedersen and Hall conductances (`UniformConductance`, `SolarEUVConductance`, `MoenBrekkeEUVConductance`, `AuroralConductance`, `CustomConductance`) using the full dipole dip-angle conductance tensor ($\Sigma_0$, Pedersen, Hall, and Cowling terms).

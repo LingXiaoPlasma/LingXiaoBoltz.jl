@@ -1,5 +1,6 @@
 module IonSources
 
+using Exosphere: ExosphereProfile, exosphere_profile
 using StaticArrays
 using ..BasisGLL: GLLBasis, gll_basis
 using ..Grids: PhaseGrid, PhaseGrid1D3V, PhaseGrid2D3V, PhaseGrid3D3V,
@@ -8,75 +9,6 @@ using ..Workspace: StepWorkspace, collision_cell_map!
 using ..TimerUtils: @_cpu_batch, @_fma, _host_array
 
 export IonNeutralSource, ExosphereProfile, exosphere_profile, ion_source_step!
-
-"""
-    ExosphereProfile(n0, r0, H, center, power)
-
-Concrete, allocation-free radial neutral density / rate profile for planetary exospheres and
-cometary comae:
-
-```math
-p(\\mathbf{x}) = n_0 \\left(\\frac{r_0}{\\max(r, r_0)}\\right)^{\\text{power}}
-  \\exp\\!\\left(-\\frac{\\max(r - r_0, 0)}{H}\\right),
-\\qquad r = \\|\\mathbf{x} - \\mathbf{x}_0\\|.
-```
-
-Callable on 1D `(x,)`, 2D `(x, y)`, and 3D `(x, y, z)` coordinates.
-Construct via [`exosphere_profile`](@ref).
-"""
-struct ExosphereProfile
-    n0::Float64
-    r0::Float64
-    inv_H::Float64
-    center::NTuple{3, Float64}
-    power::Float64
-end
-
-"""
-    exosphere_profile(; n0 = 1.0, r0 = 1.0, H = 0.5, center = (0.0, 0.0, 0.0), power = 0.0) -> ExosphereProfile
-
-Construct a radial neutral envelope profile suitable as `photoionization_rate` or
-`charge_exchange_rate` in [`IonNeutralSource`](@ref).
-- `power = 0`, `H > 0`: exponential planetary exosphere ``n_0 \\exp(-\\max(r - r_0, 0)/H)``.
-- `power = 2`, `H = Inf`: cometary ``1/r^2`` Haser-limit coma.
-"""
-function exosphere_profile(;
-        n0::Real = 1.0,
-        r0::Real = 1.0,
-        H::Real = 0.5,
-        center::NTuple{3, Real} = (0.0, 0.0, 0.0),
-        power::Real = 0.0
-    )
-    n0_f = Float64(n0)
-    r0_f = Float64(r0)
-    H_f = Float64(H)
-    p_f = Float64(power)
-    c_f = (Float64(center[1]), Float64(center[2]), Float64(center[3]))
-    (isfinite(n0_f) && n0_f >= 0.0) || throw(ArgumentError("exosphere_profile requires finite n0 >= 0 (got $n0)"))
-    (isfinite(r0_f) && r0_f > 0.0) || throw(ArgumentError("exosphere_profile requires finite r0 > 0 (got $r0)"))
-    (H_f > 0.0) || throw(ArgumentError("exosphere_profile requires H > 0 (got $H)"))
-    (isfinite(p_f) && p_f >= 0.0) || throw(ArgumentError("exosphere_profile requires finite power >= 0 (got $power)"))
-    all(isfinite, c_f) || throw(ArgumentError("exosphere_profile requires finite center (got $center)"))
-    inv_H = isinf(H_f) ? 0.0 : inv(H_f)
-    return ExosphereProfile(n0_f, r0_f, inv_H, c_f, p_f)
-end
-
-@inline function _eval_exosphere(p::ExosphereProfile, r::Float64)
-    val = p.n0
-    if p.power > 0.0 && r > p.r0
-        val *= (p.r0 / r)^p.power
-    end
-    if p.inv_H > 0.0 && r > p.r0
-        val *= exp(-(r - p.r0) * p.inv_H)
-    end
-    return val
-end
-
-@inline (p::ExosphereProfile)(x::Real) = _eval_exosphere(p, abs(Float64(x) - p.center[1]))
-@inline (p::ExosphereProfile)(x::Real, y::Real) =
-    _eval_exosphere(p, hypot(Float64(x) - p.center[1], Float64(y) - p.center[2]))
-@inline (p::ExosphereProfile)(x::Real, y::Real, z::Real) =
-    _eval_exosphere(p, hypot(Float64(x) - p.center[1], Float64(y) - p.center[2], Float64(z) - p.center[3]))
 
 """
     IonNeutralSource(; photoionization_rate = 0.0, charge_exchange_rate = 0.0,
