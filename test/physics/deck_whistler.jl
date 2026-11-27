@@ -34,13 +34,12 @@ function whistler_reference(kd::Real; electron_mass::Real = 0.0)
 end
 
 """
-    setup_whistler(; tier, kd=0.3, beta=0.02, amp=1e-4, electron_mass=0.0, ...)
+    setup_whistler(; kd=0.3, beta=0.02, amp=1e-4, electron_mass=0.0, ...)
 
 Build the `whistler` deck at wavenumber `kd` and optional `electron_mass`.
 Returns `(sim, spec, ref)`.
 """
 function setup_whistler(;
-        tier::Symbol = physics_tier(),
         kd::Real = 0.3,
         beta::Real = 0.02,
         amp::Real = 1.0e-4,
@@ -54,8 +53,8 @@ function setup_whistler(;
     L = 2π / k
     t_ion = Float64(beta) / 2
     ref = whistler_reference(k; electron_mass = electron_mass)
-    nxe = Nx === nothing ? (tier === :full ? 12 : 8) : Int(Nx)
-    nv = Nv === nothing ? (tier === :full ? (12, 10, 10) : (8, 8, 8)) : Nv
+    nxe = Nx === nothing ? 8 : Int(Nx)
+    nv = Nv === nothing ? (8, 8, 8) : Nv
     # Ensure at least ~1.5 wave periods in the fitting window
     period = 2π / ref.omega
     tend = t_end === nothing ? max(24.0, 1.6 * period) : Float64(t_end)
@@ -63,7 +62,7 @@ function setup_whistler(;
 
     spec = DeckSpec(
         name = electron_mass > 0 ? :whistler_inertial : :whistler,
-        tier = tier, Nx = nxe, P = 3, Nv = nv,
+        Nx = nxe, P = 3, Nv = nv,
         x_bounds = (0.0, L),
         v_bounds = ((-1.5, 1.5), (-1.5, 1.5), (-1.5, 1.5)),
         Bx = 1.0, Te = 0.0, T_par = t_ion, T_perp = t_ion,

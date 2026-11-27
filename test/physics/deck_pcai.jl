@@ -15,14 +15,13 @@
 # ==============================================================================
 
 """
-    setup_pcai(; tier, kd=2π/10.5, beta_par=1, anisotropy=3, amp=1e-4,
+    setup_pcai(; kd=2π/10.5, beta_par=1, anisotropy=3, amp=1e-4,
                  handedness=+1, isotropic=false, ...)
 
 Build the `pcai` deck. `isotropic = true` sets `T_⊥ = T_∥` (the "no instability"
 control). Returns `(sim, spec)`.
 """
 function setup_pcai(;
-        tier::Symbol = physics_tier(),
         kd::Real = 2π / 10.5,
         beta_par::Real = 1.0,
         anisotropy::Real = 3.0,
@@ -38,12 +37,12 @@ function setup_pcai(;
     L = 2π / k
     t_par = Float64(beta_par) / 2
     t_perp = isotropic ? t_par : t_par * Float64(anisotropy)
-    nxe = Nx === nothing ? (tier === :full ? 8 : 4) : Int(Nx)
-    nv = Nv === nothing ? (tier === :full ? (16, 12, 12) : (12, 10, 10)) : Nv
-    tend = t_end === nothing ? (tier === :full ? 40.0 : 30.0) : Float64(t_end)
+    nxe = Nx === nothing ? 4 : Int(Nx)
+    nv = Nv === nothing ? (12, 10, 10) : Nv
+    tend = t_end === nothing ? 30.0 : Float64(t_end)
 
     spec = DeckSpec(
-        name = isotropic ? :pcai_isotropic : :pcai, tier = tier, Nx = nxe, P = 3, Nv = nv,
+        name = isotropic ? :pcai_isotropic : :pcai, Nx = nxe, P = 3, Nv = nv,
         x_bounds = (0.0, L),
         v_bounds = ((-3.0, 3.0), (-5.0, 5.0), (-5.0, 5.0)),
         Bx = 1.0, Te = 0.0, T_par = t_par, T_perp = t_perp,

@@ -2,10 +2,9 @@
 # Deck manifest — single source of truth for the linear physics
 # decks: parameters, frozen reference values and tolerances.
 #
-# `measured` fields are the numbers observed at the `ci` tier on the commit that
-# introduced the deck. They are printed by the tests and published in
-# `docs/src/physics_decks.md`; a change to them is a physics change and must be
-# justified in the PR that moves them.
+# `measured` fields are the baseline numbers printed by the tests and published
+# in `docs/src/physics_decks.md`; a change to them is a physics change and must
+# be justified in the PR that moves them.
 # ==============================================================================
 
 """
@@ -72,8 +71,7 @@ cold-ion Hall-MHD dispersion root `ω(k, m_e)`, plus the finite electron-inertia
 """
 const WHISTLER_DECK = (
     name = "whistler",
-    kds_ci = (0.3, 0.45),
-    kds_full = (0.15, 0.3, 0.45),
+    kds = (0.3, 0.45),
     beta = 0.02,
     amp = 1.0e-4,
     electron_mass_test = 0.5,

@@ -5,8 +5,6 @@ using LingXiaoBoltz.CFLAlleviation: boris_rotation_step_3d!
 using KernelAbstractions
 using LinearAlgebra
 
-@isdefined(is_full_tier) || include(joinpath(@__DIR__, "test_utils.jl"))
-
 @testset "3D3V Memory & Block-Sparse + Decoupled (Px, Pv) Engine" begin
     @testset "Compact 3D Boundary Buffers, Signed Neighbors & Mixed Precision" begin
         Nx, Ny, Nz = 3, 2, 2
@@ -252,7 +250,7 @@ using LinearAlgebra
             n_cpu = copy(sim.fields.n)
 
             # KernelAbstractions device path on CPU backend
-            if is_full_tier() || Pv == 2
+            if Pv == 2
                 LingXiaoBoltz.KernelsVlasovCPU._FORCE_KA_CPU[] = true
                 try
                     fill!(sim.pool.f_bc_x_left, 0.0f0)

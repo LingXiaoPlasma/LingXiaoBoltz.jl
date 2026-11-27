@@ -182,6 +182,7 @@ using LingXiaoBoltz
             Nx = Nx,
             Ny = Ny,
             Nz = Nz,
+            Nv = Nv,
             x_bounds = (0.0, 1.0),
             y_bounds = (0.0, 1.0),
             z_bounds = (0.0, 1.0),

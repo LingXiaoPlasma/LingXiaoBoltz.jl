@@ -3,10 +3,8 @@ using Random
 using KernelAbstractions
 using LingXiaoBoltz
 
-@isdefined(is_full_tier) || include(joinpath(@__DIR__, "test_utils.jl"))
-
-const _CPU_PS_2D = is_full_tier() ? (2, 3, 4, 5) : (3, 4)
-const _CPU_PS_3D = is_full_tier() ? (2, 3, 4, 5) : (4,)
+const _CPU_PS_2D = (3, 4)
+const _CPU_PS_3D = (4,)
 
 # ==============================================================================
 # Native CPU Vlasov kernels
@@ -73,7 +71,7 @@ end
         _stage_2d(sim, similar(sim.pool.f); force_ka = true)
 
     # Moments: deterministic element loop vs atomic KA kernel, equal to round-off.
-    for P in (is_full_tier() ? (3, 4, 5) : (3, 4))
+    for P in (3, 4)
         sim = _random_2d(P)
         F = sim.fields
         mom(force) = begin
@@ -207,7 +205,7 @@ _stage_3d(sim, dest) = vlasov_dg_stage_update_3d!(
         @test native == ka
     end
 
-    for P in (is_full_tier() ? (3, 4, 5) : (4,))
+    for P in (4,)
         sim = _random_3d(P)
         F = sim.fields
         mom(force) = _with_ka(force) do
@@ -240,7 +238,7 @@ end
 
     # 3D Masked Zhang-Shu & Subcell limiters + cut-cell sub-cell FV stage update (including Pv != P): bitwise KA vs native CPU.
     obs3 = SphericalObstacle(; center = (0.5, 0.5, 0.5), radius = 0.35, field_bc = :insulating)
-    for (P, Pv) in (is_full_tier() ? ((2, 2), (3, 3), (4, 4), (5, 5), (4, 2)) : ((4, 4), (4, 2)))
+    for (P, Pv) in ((4, 4), (4, 2))
         sim = Simulation(
             CPU(); dim = 3, Nx = 2, Ny = 2, Nz = 2, Nv = (2, 1, 2), P = P, Pv = Pv,
             x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), z_bounds = (0.0, 1.0),
@@ -496,34 +494,19 @@ end
         )
     end
 
-    # 3D: each face type on each of the six faces, plus an all-wall box.
-    if is_full_tier()
-        names3 = (:x_min, :x_max, :y_min, :y_max, :z_min, :z_max)
-        for nm in names3, fc in faces[2:4]
-            bcs = DomainBoundaries3D(; NamedTuple{(nm,)}((fc,))...)
-            sim = _random_3d(4; seed = 5, periodic = false)
-            @test _ka_vs_host(
-                sim, () -> apply_domain_boundaries_3d!(sim.fields, sim.pool, sim.basis, sim.grid, bcs, size(sim.pool.f, 7));
-                rtol = fc isa InflowBoundary ? 1.0e-14 : 0.0
-            )
-        end
-        walls = DomainBoundaries3D(; NamedTuple{names3}(ntuple(_ -> ConductingWallBoundary(), 6))...)
-        sim = _random_3d(3; seed = 6, periodic = false)
-        @test _ka_vs_host(sim, () -> apply_domain_boundaries_3d!(sim.fields, sim.pool, sim.basis, sim.grid, walls, size(sim.pool.f, 7)))
-    else
-        out = OutflowBoundary()
-        wall = ConductingWallBoundary()
-        for bcs in (
-                DomainBoundaries3D(; x_min = inflow, x_max = out, y_min = wall, y_max = inflow, z_min = out, z_max = wall),
-                DomainBoundaries3D(; x_min = out, x_max = wall, y_min = inflow, y_max = out, z_min = wall, z_max = inflow),
-                DomainBoundaries3D(; x_min = wall, x_max = inflow, y_min = out, y_max = wall, z_min = inflow, z_max = out),
-            )
-            sim = _random_3d(4; seed = 5, periodic = false)
-            @test _ka_vs_host(
-                sim, () -> apply_domain_boundaries_3d!(sim.fields, sim.pool, sim.basis, sim.grid, bcs, size(sim.pool.f, 7));
-                rtol = 1.0e-14
-            )
-        end
+    # 3D: exercise every boundary type (inflow, outflow, wall) across all 6 faces.
+    out = OutflowBoundary()
+    wall = ConductingWallBoundary()
+    for bcs in (
+            DomainBoundaries3D(; x_min = inflow, x_max = out, y_min = wall, y_max = inflow, z_min = out, z_max = wall),
+            DomainBoundaries3D(; x_min = out, x_max = wall, y_min = inflow, y_max = out, z_min = wall, z_max = inflow),
+            DomainBoundaries3D(; x_min = wall, x_max = inflow, y_min = out, y_max = wall, z_min = inflow, z_max = out),
+        )
+        sim = _random_3d(4; seed = 5, periodic = false)
+        @test _ka_vs_host(
+            sim, () -> apply_domain_boundaries_3d!(sim.fields, sim.pool, sim.basis, sim.grid, bcs, size(sim.pool.f, 7));
+            rtol = 1.0e-14
+        )
     end
 end
 

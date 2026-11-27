@@ -52,7 +52,7 @@ end
 threaded over blocks.  Same operator and same rounding as `vlasov_dg_stage_update_2d!`'s
 KernelAbstractions kernel.
 """
-function cpu_stage_update_2d!(
+@noinline function cpu_stage_update_2d!(
         dest::Array{FT, 6}, f_src::Array{FT, 6}, f_base::Array{FT, 6},
         c_base::FT, c_src::FT, c_dt::FT,
         Ex, Ey, Ez, Bx, By, Bz, block_coords, neighbors,
@@ -72,7 +72,7 @@ function cpu_stage_update_2d!(
     return nothing
 end
 
-function cpu_stage_update_2d!(
+@noinline function cpu_stage_update_2d!(
         dest::Array{FT, 6}, f_src::Array{FT, 6}, f_base::Array{FT, 6},
         c_base::FT, c_src::FT, c_dt::FT,
         Ex, Ey, Ez, Bx, By, Bz, block_coords, neighbors,
@@ -409,7 +409,7 @@ KernelAbstractions kernel exactly: the weighted sum and minimum are first reduce
 per `(β, γ, δ, x)` node, then over those P⁴ partials in the kernel's order, so θ, f̄ and the
 limited values are bitwise identical.
 """
-function cpu_limiter_2d!(
+@noinline function cpu_limiter_2d!(
         f::Array{FT, 6}, basis::GLLBasis{P, FT}, n_active::Int, eps_tiny::FT,
         basis_v::GLLBasis{Pv, FT}
     ) where {FT, P, Pv}
@@ -421,7 +421,7 @@ function cpu_limiter_2d!(
     return nothing
 end
 
-function cpu_limiter_2d!(f::Array{FT, 6}, basis::GLLBasis{P, FT}, n_active::Int, eps_tiny::FT) where {FT, P}
+@noinline function cpu_limiter_2d!(f::Array{FT, 6}, basis::GLLBasis{P, FT}, n_active::Int, eps_tiny::FT) where {FT, P}
     pv = size(f, 1)
     if pv == P
         return cpu_limiter_2d!(f, basis, n_active, eps_tiny, basis)
@@ -444,7 +444,7 @@ end
     return nothing
 end
 
-function cpu_limiter_2d!(
+@noinline function cpu_limiter_2d!(
         f::Array{FT, 6}, basis::GLLBasis{P, FT}, n_active::Int, eps_tiny::FT,
         basis_v::GLLBasis{Pv, FT}, ext_mask::Array{Bool, 4}, cell_type::Array{Int8, 2},
         block_coords::AbstractMatrix{<:Integer}
@@ -466,7 +466,7 @@ function cpu_limiter_2d!(
     return nothing
 end
 
-function cpu_limiter_2d!(
+@noinline function cpu_limiter_2d!(
         f::Array{FT, 6}, basis::GLLBasis{P, FT}, n_active::Int, eps_tiny::FT,
         ext_mask::Array{Bool, 4}, cell_type::Array{Int8, 2}, block_coords::AbstractMatrix{<:Integer}
     ) where {FT, P}
@@ -614,7 +614,7 @@ end
 3D3V counterpart of [`cpu_stage_update_2d!`](@ref): bitwise the operator of
 `vlasov_dg_stage_update_3d!`'s KernelAbstractions kernel, threaded over blocks.
 """
-function cpu_stage_update_3d!(
+@noinline function cpu_stage_update_3d!(
         dest::Array{FT, 7}, f_src::Array{FT, 7}, f_base::Array{FT, 7},
         c_base::FT, c_src::FT, c_dt::FT,
         Ex, Ey, Ez, Bx, By, Bz, block_coords, neighbors,
@@ -634,7 +634,7 @@ function cpu_stage_update_3d!(
     return nothing
 end
 
-function cpu_stage_update_3d!(
+@noinline function cpu_stage_update_3d!(
         dest::Array{FT, 7}, f_src::Array{FT, 7}, f_base::Array{FT, 7},
         c_base::FT, c_src::FT, c_dt::FT,
         Ex, Ey, Ez, Bx, By, Bz, block_coords, neighbors,
@@ -837,7 +837,7 @@ KernelAbstractions kernel exactly: the weighted sum and the minimum are first re
 over (y, z) per (β, γ, δ, x) node, then over those P⁴ partials in the kernel's order,
 so θ, f̄ and the limited values are bitwise identical.
 """
-function cpu_limiter_3d!(
+@noinline function cpu_limiter_3d!(
         f::Array{FT, 7}, basis::GLLBasis{P, FT}, n_active::Int, eps_tiny::FT,
         basis_v::GLLBasis{Pv, FT}
     ) where {FT, P, Pv}
@@ -849,7 +849,7 @@ function cpu_limiter_3d!(
     return nothing
 end
 
-function cpu_limiter_3d!(f::Array{FT, 7}, basis::GLLBasis{P, FT}, n_active::Int, eps_tiny::FT) where {FT, P}
+@noinline function cpu_limiter_3d!(f::Array{FT, 7}, basis::GLLBasis{P, FT}, n_active::Int, eps_tiny::FT) where {FT, P}
     pv = size(f, 1)
     if pv == P
         return cpu_limiter_3d!(f, basis, n_active, eps_tiny, basis)
@@ -872,7 +872,7 @@ end
     return nothing
 end
 
-function cpu_limiter_3d!(
+@noinline function cpu_limiter_3d!(
         f::Array{FT, 7}, basis::GLLBasis{P, FT}, n_active::Int, eps_tiny::FT,
         basis_v::GLLBasis{Pv, FT}, ext_mask::Array{Bool, 6}, cell_type::Array{Int8, 3},
         block_coords::AbstractMatrix{<:Integer}
@@ -895,7 +895,7 @@ function cpu_limiter_3d!(
     return nothing
 end
 
-function cpu_limiter_3d!(
+@noinline function cpu_limiter_3d!(
         f::Array{FT, 7}, basis::GLLBasis{P, FT}, n_active::Int, eps_tiny::FT,
         ext_mask::Array{Bool, 6}, cell_type::Array{Int8, 3}, block_coords::AbstractMatrix{<:Integer}
     ) where {FT, P}

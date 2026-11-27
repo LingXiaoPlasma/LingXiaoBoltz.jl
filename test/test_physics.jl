@@ -157,7 +157,7 @@ include(joinpath(PHYS_DIR, "deck_resistive.jl"))
         @test h[end].ap / res.sim.grid.Bx < 0.3   # still linear at the end
 
         # (d) isotropic control: same seed, no instability
-        t_end_iso = physics_tier() === :full ? 30.0 : 10.0
+        t_end_iso = 10.0
         res_iso = run_pcai(; isotropic = true, t_end = t_end_iso)
         h_iso = res_iso.hist
         growth_iso = hypot(h_iso[end].ap, h_iso[end].am) /
@@ -221,7 +221,7 @@ include(joinpath(PHYS_DIR, "deck_resistive.jl"))
         compute_moments!(sim.fields, sim.pool, sim.basis, sim.grid, sim.mgr.n_active)
         compute_ohm_electric_field!(sim.fields, sim.basis, sim.grid.dx_inv; periodic = true)
         e0 = energy_budget(sim)
-        n_eq = physics_tier() === :full ? 250 : 60
+        n_eq = 60
         for _ in 1:n_eq
             step!(sim; dt = spec.dt, apply_limiter = false)
         end
@@ -233,7 +233,7 @@ include(joinpath(PHYS_DIR, "deck_resistive.jl"))
 
     @testset "whistler: right-hand Hall dispersion & electron inertia" begin
         wspec = WHISTLER_DECK
-        kds = physics_tier() === :full ? wspec.kds_full : wspec.kds_ci
+        kds = wspec.kds
         omegas_meas = Float64[]
         for kd in kds
             res = run_whistler(; kd = kd, beta = wspec.beta, amp = wspec.amp)

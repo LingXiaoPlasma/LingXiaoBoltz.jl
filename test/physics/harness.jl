@@ -1,9 +1,9 @@
 # ==============================================================================
 # Physics-deck harness.
 #
-# Shared machinery for the linear physics decks:
-#   * one `DeckSpec` per deck, with a `ci`/`full` tier selected by
-#     `LINGXIAODG_PHYSICS_TIER` (mirrors `LINGXIAODG_EXAMPLE_STEPS` in examples/);
+# Shared setup, field-seeding, time-loop, measurement, and spectral-fitting
+# helpers for the linear physics decks: `iaw`, `pcai`, `whistler`,
+# `resistive` (+ `bipolar`, `zerocurrent`).
 #   * physical initialisation (Maxwellian, Bi-Maxwellian, density/tranverse-B
 #     seeds) normalised with the *discrete* quadrature, so ∫f d³v = n₀ exactly;
 #   * measurements (single-mode complex amplitude, growth-rate/phase fit,
@@ -20,22 +20,6 @@ using KernelAbstractions
 using LinearAlgebra
 
 """
-    physics_tier() -> Symbol
-
-Deck resolution tier from `LINGXIAODG_PHYSICS_TIER` (`:ci` by default, `:full` for
-production runs). Throws on an unknown value so a typo cannot silently run the
-cheap configuration.
-"""
-function physics_tier()
-    raw = lowercase(
-        strip(get(ENV, "LINGXIAOBOLTZ_TEST_TIER", get(ENV, "LINGXIAODG_PHYSICS_TIER", "ci")))
-    )
-    raw in ("ci", "full") ||
-        error("LINGXIAOBOLTZ_TEST_TIER / LINGXIAODG_PHYSICS_TIER must be `ci` or `full`, got \"$raw\"")
-    return Symbol(raw)
-end
-
-"""
     DeckSpec
 
 Numerical + physical specification of one deck. All temperatures are in
@@ -44,7 +28,6 @@ LingXiaoBoltz hybrid units (`v_A = Ω_ci = d_i = m_i = 1`), so `T_e = 1` means
 """
 struct DeckSpec
     name::Symbol
-    tier::Symbol
     Nx::Int
     P::Int
     Nv::NTuple{3, Int}
@@ -66,7 +49,6 @@ end
 
 function DeckSpec(;
         name::Symbol,
-        tier::Symbol = physics_tier(),
         Nx::Integer = 8,
         P::Integer = 3,
         Nv::NTuple{3, Integer} = (16, 8, 8),
@@ -86,7 +68,7 @@ function DeckSpec(;
         eta::Real = 0.0
     )
     return DeckSpec(
-        name, tier, Int(Nx), Int(P), NTuple{3, Int}(Nv),
+        name, Int(Nx), Int(P), NTuple{3, Int}(Nv),
         (Float64(x_bounds[1]), Float64(x_bounds[2])),
         ntuple(i -> (Float64(v_bounds[i][1]), Float64(v_bounds[i][2])), 3),
         Float64(Bx), Float64(Te), Float64(T_par), Float64(T_perp),
@@ -529,7 +511,7 @@ series(hist, key::Symbol) = [Float64(getproperty(h, key)) for h in hist]
 """
     deck_report(name; kwargs...)
 
-One-line, greppable summary of a deck measurement (used by `run_full.jl`).
+One-line, greppable summary of a deck measurement.
 """
 function deck_report(name; kwargs...)
     io = IOBuffer()

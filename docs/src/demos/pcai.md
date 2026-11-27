@@ -212,7 +212,7 @@ of a uniform anisotropic equilibrium at $P=4$.
 
 ```bash
 julia --project=. examples/demo_pcai.jl                    # run and print the diagnostics
-julia --project=. test/physics/run_full.jl                 # PCAI gate at full resolution
+julia --project=. -e 'using Pkg; Pkg.test(; test_args = ["physics"])' # PCAI gate in test suite
 julia --project=docs docs/generate_deck_figures.jl         # regenerate this figure
 ```
 

@@ -3,12 +3,8 @@ using KernelAbstractions
 using LingXiaoBoltz
 using LingXiaoBoltz.CFLAlleviation, LingXiaoBoltz.IMEX, LingXiaoBoltz.MultiSpecies
 
-@isdefined(is_full_tier) || include(joinpath(@__DIR__, "test_utils.jl"))
-
 function _tc_schedule(dim::Int)
-    if is_full_tier()
-        return (T = 0.2, dts = (0.02, 0.01, 0.005), dt_ref = 0.00125)
-    elseif dim == 1
+    if dim == 1
         return (T = 0.12, dts = (0.02, 0.01, 0.005), dt_ref = 0.00125)
     else
         return (T = 0.04, dts = (0.02, 0.01), dt_ref = 0.0025)

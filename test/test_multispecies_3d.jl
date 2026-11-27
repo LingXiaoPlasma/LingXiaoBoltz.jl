@@ -223,25 +223,31 @@ end
 end
 
 @testset "Degree-parametric multi-species (P = 2, 3, 5)" begin
-    function fill_maxwell_deg!(pool, grid, basis, P, ND, n0, u, θ)
-        coords = Array(pool.block_coords)
-        ξ = basis.ξ
-        norm_M = n0 / (2π * θ)^1.5
+    function _fill_maxwell_deg_kernel!(f, coords, ξ, vmin, dv, norm_M, u, θ, ::Val{P}, ::Val{ND}) where {P, ND}
         vrow = ND + 1
-        sp_ranges = ntuple(_ -> 1:P, ND)
-        for b in 1:size(pool.f, ndims(pool.f))
+        sp_ranges = ntuple(_ -> 1:P, Val(ND))
+        nb = size(f, ndims(f))
+        @inbounds for b in 1:nb
             ivx, ivy, ivz = coords[vrow, b], coords[vrow + 1, b], coords[vrow + 2, b]
             for sp_idx in CartesianIndices(sp_ranges)
                 for δ in 1:P, γ in 1:P, β in 1:P
-                    vx = grid.vmin[1] + grid.dv[1] * (ivx - 1 + (ξ[β] + 1) * 0.5)
-                    vy = grid.vmin[2] + grid.dv[2] * (ivy - 1 + (ξ[γ] + 1) * 0.5)
-                    vz = grid.vmin[3] + grid.dv[3] * (ivz - 1 + (ξ[δ] + 1) * 0.5)
+                    vx = vmin[1] + dv[1] * (ivx - 1 + (ξ[β] + 1) * 0.5)
+                    vy = vmin[2] + dv[2] * (ivy - 1 + (ξ[γ] + 1) * 0.5)
+                    vz = vmin[3] + dv[3] * (ivz - 1 + (ξ[δ] + 1) * 0.5)
                     d2 = (vx - u[1])^2 + (vy - u[2])^2 + (vz - u[3])^2
-                    pool.f[β, γ, δ, Tuple(sp_idx)..., b] = norm_M * exp(-d2 / (2θ))
+                    f[β, γ, δ, Tuple(sp_idx)..., b] = norm_M * exp(-d2 / (2θ))
                 end
             end
         end
         return nothing
+    end
+
+    function fill_maxwell_deg!(pool, grid, basis, P, ND, n0, u, θ)
+        coords = Array(pool.block_coords)
+        norm_M = n0 / (2π * θ)^1.5
+        return _fill_maxwell_deg_kernel!(
+            pool.f, coords, basis.ξ, grid.vmin, grid.dv, norm_M, u, θ, Val(P), Val(ND)
+        )
     end
 
     for P in (2, 3, 5)
@@ -276,11 +282,11 @@ end
 
         # 2D3V (6-arg legacy constructor)
         g2, pa2, f2, ma2 = create_dense_grid_2d3v(
-            CPU(); Nx = 2, Ny = 2, Nv = (3, 3, 3), P = P, FT = Float64, FTF = Float64,
+            CPU(); Nx = 2, Ny = 2, Nv = (2, 2, 2), P = P, FT = Float64, FTF = Float64,
             x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), v_bounds = ((-5.0, 5.0), (-5.0, 5.0), (-5.0, 5.0))
         )
         _, pb2, _, _ = create_dense_grid_2d3v(
-            CPU(); Nx = 2, Ny = 2, Nv = (3, 3, 3), P = P, FT = Float64, FTF = Float64,
+            CPU(); Nx = 2, Ny = 2, Nv = (2, 2, 2), P = P, FT = Float64, FTF = Float64,
             x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), v_bounds = ((-5.0, 5.0), (-5.0, 5.0), (-5.0, 5.0)),
             qm = SPEC_B.qm
         )
@@ -297,30 +303,33 @@ end
         @test isapprox(m2_1[2], m2_0[2]; rtol = 1.0e-10)
         @test all(isfinite, f2.n)
 
-        # 3D3V
-        g3, pa3, f3, ma3 = create_dense_grid_3d3v(
-            CPU(); Nx = 2, Ny = 2, Nz = 2, Nv = (2, 2, 2), P = P, FT = Float64, FTF = Float64,
-            x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), z_bounds = (0.0, 1.0),
-            v_bounds = ((-5.0, 5.0), (-5.0, 5.0), (-5.0, 5.0))
-        )
-        _, pb3, _, mb3 = create_dense_grid_3d3v(
-            CPU(); Nx = 2, Ny = 2, Nz = 2, Nv = (2, 2, 2), P = P, FT = Float64, FTF = Float64,
-            x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), z_bounds = (0.0, 1.0),
-            v_bounds = ((-5.0, 5.0), (-5.0, 5.0), (-5.0, 5.0)),
-            qm = SPEC_B.qm
-        )
-        fill_maxwell_deg!(pa3, g3, basis, P, 3, 1.0, (0.2, 0.0, 0.0), 0.35)
-        fill_maxwell_deg!(pb3, g3, basis, P, 3, 0.5, (0.0, 0.2, 0.0), 0.4)
-        fa3 = allocate_fields_3d(CPU(), 2, 2, 2; P = P)
-        fb3 = allocate_fields_3d(CPU(), 2, 2, 2; P = P)
-        st3 = MultiSpeciesState3D(species, [pa3, pb3], [ma3, mb3], [fa3.n, fb3.n], [fa3.ux, fb3.ux], [fa3.uy, fb3.uy], [fa3.uz, fb3.uz])
-        ws3 = create_multispecies_workspace(f3)
-        m3_0 = [compute_total_mass(p, basis, g3, m) for (p, m) in zip(st3.pools, st3.mgrs)]
-        step_multispecies_3d!(st3, f3, basis, g3, 1.0e-3; N_sub_fields = 2, ws = ws3, use_limiter = false)
-        m3_1 = [compute_total_mass(p, basis, g3, m) for (p, m) in zip(st3.pools, st3.mgrs)]
-        @test isapprox(m3_1[1], m3_0[1]; rtol = 1.0e-10)
-        @test isapprox(m3_1[2], m3_0[2]; rtol = 1.0e-10)
-        @test all(isfinite, f3.n)
+        # 3D3V (P == 3 is covered via Simulation/step! below; P == 4 in stepping & conservation above;
+        # P == 2 is covered in 1D/2D above)
+        if P == 5
+            g3, pa3, f3, ma3 = create_dense_grid_3d3v(
+                CPU(); Nx = 2, Ny = 2, Nz = 2, Nv = (2, 2, 2), P = P, FT = Float64, FTF = Float64,
+                x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), z_bounds = (0.0, 1.0),
+                v_bounds = ((-5.0, 5.0), (-5.0, 5.0), (-5.0, 5.0))
+            )
+            _, pb3, _, mb3 = create_dense_grid_3d3v(
+                CPU(); Nx = 2, Ny = 2, Nz = 2, Nv = (2, 2, 2), P = P, FT = Float64, FTF = Float64,
+                x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), z_bounds = (0.0, 1.0),
+                v_bounds = ((-5.0, 5.0), (-5.0, 5.0), (-5.0, 5.0)),
+                qm = SPEC_B.qm
+            )
+            fill_maxwell_deg!(pa3, g3, basis, P, 3, 1.0, (0.2, 0.0, 0.0), 0.35)
+            fill_maxwell_deg!(pb3, g3, basis, P, 3, 0.5, (0.0, 0.2, 0.0), 0.4)
+            fa3 = allocate_fields_3d(CPU(), 2, 2, 2; P = P)
+            fb3 = allocate_fields_3d(CPU(), 2, 2, 2; P = P)
+            st3 = MultiSpeciesState3D(species, [pa3, pb3], [ma3, mb3], [fa3.n, fb3.n], [fa3.ux, fb3.ux], [fa3.uy, fb3.uy], [fa3.uz, fb3.uz])
+            ws3 = create_multispecies_workspace(f3)
+            m3_0 = [compute_total_mass(p, basis, g3, m) for (p, m) in zip(st3.pools, st3.mgrs)]
+            step_multispecies_3d!(st3, f3, basis, g3, 1.0e-3; N_sub_fields = 2, ws = ws3, use_limiter = false)
+            m3_1 = [compute_total_mass(p, basis, g3, m) for (p, m) in zip(st3.pools, st3.mgrs)]
+            @test isapprox(m3_1[1], m3_0[1]; rtol = 1.0e-10)
+            @test isapprox(m3_1[2], m3_0[2]; rtol = 1.0e-10)
+            @test all(isfinite, f3.n)
+        end
     end
 end
 

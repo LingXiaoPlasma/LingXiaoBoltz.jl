@@ -1253,17 +1253,17 @@ function _hs_faraday!(h::_HS3, τ, m)
     )
 end
 
-_hs_cgl!(h::_HS1, dt) = advance_electron_pressure_cgl!(
+@noinline _hs_cgl!(h::_HS1, dt) = advance_electron_pressure_cgl!(
     h.fields, h.basis, h.grid, dt;
     n_sub = h.o.n_sub, periodic = h.o.periodic,
     isotropization_rate = _cgl_iso_rate(h.o), work = h.o.work
 )
-_hs_cgl!(h::_HS23, dt) = advance_electron_pressure_cgl!(
+@noinline _hs_cgl!(h::_HS23, dt) = advance_electron_pressure_cgl!(
     h.fields, h.basis, h.grid, dt; n_sub = h.o.n_sub, periodic = h.o.periodic,
     B0x = h.o.B0x, B0y = h.o.B0y, B0z = h.o.B0z,
     isotropization_rate = _cgl_iso_rate(h.o), work = h.o.work
 )
-_hs_pe!(h::_HybridStep, dt) = advance_electron_pressure_pe!(
+@noinline _hs_pe!(h::_HybridStep, dt) = advance_electron_pressure_pe!(
     h.fields, h.basis, h.grid, dt;
     gamma_e = _gamma_e(h.o), eta = h.o.eta, n_sub = h.o.n_sub,
     n_floor = h.o.n_floor, periodic = h.o.periodic, work = h.o.work
@@ -1311,18 +1311,15 @@ function _hs_limiter!(h::_HS1, f)
     end
     return zhang_shu_limiter!(f, h.basis, h.n_active)
 end
-function _hs_limiter!(h::_HS2, f)
-    lm = _limiter_mode(h.o)
-    obs = haskey(h.o, :obstacle) ? h.o.obstacle : nothing
-    if obs === nothing
-        if lm === :moment_preserving
-            return moment_preserving_limiter_2d!(f, h.basis, h.n_active; dv = h.grid.dv)
-        elseif lm === :subcell
-            return subcell_limiter_2d!(f, h.basis, h.n_active)
-        end
-        return zhang_shu_limiter_2d!(f, h.basis, h.n_active)
+@noinline function _hs_alt_limiter_2d!(h, f, lm::Symbol)
+    if lm === :moment_preserving
+        return moment_preserving_limiter_2d!(f, h.basis, h.n_active; dv = h.grid.dv)
+    elseif lm === :subcell
+        return subcell_limiter_2d!(f, h.basis, h.n_active)
     end
-    m = Obstacles._get_obstacle_spatial_mask(h.fields, obs, h.grid, h.basis, h.o.work)
+    return zhang_shu_limiter_2d!(f, h.basis, h.n_active)
+end
+@noinline function _hs_alt_limiter_2d_masked!(h, f, m, lm::Symbol)
     if lm === :moment_preserving
         return moment_preserving_limiter_2d!(f, h.basis, h.n_active, m.ext_mask, m.cell_type, h.pool.block_coords; dv = h.grid.dv)
     elseif lm === :subcell
@@ -1330,24 +1327,44 @@ function _hs_limiter!(h::_HS2, f)
     end
     return zhang_shu_limiter_2d!(f, h.basis, h.n_active, m.ext_mask, m.cell_type, h.pool.block_coords)
 end
-function _hs_limiter!(h::_HS3, f)
-    lm = _limiter_mode(h.o)
-    obs = haskey(h.o, :obstacle) ? h.o.obstacle : nothing
-    if obs === nothing
-        if lm === :moment_preserving
-            return moment_preserving_limiter_3d!(f, h.basis, h.n_active; dv = h.grid.dv)
-        elseif lm === :subcell
-            return subcell_limiter_3d!(f, h.basis, h.n_active)
-        end
-        return zhang_shu_limiter_3d!(f, h.basis, h.n_active)
+@noinline function _hs_alt_limiter_3d!(h, f, lm::Symbol)
+    if lm === :moment_preserving
+        return moment_preserving_limiter_3d!(f, h.basis, h.n_active; dv = h.grid.dv)
+    elseif lm === :subcell
+        return subcell_limiter_3d!(f, h.basis, h.n_active)
     end
-    m = Obstacles._get_obstacle_spatial_mask(h.fields, obs, h.grid, h.basis, h.o.work)
+    return zhang_shu_limiter_3d!(f, h.basis, h.n_active)
+end
+@noinline function _hs_alt_limiter_3d_masked!(h, f, m, lm::Symbol)
     if lm === :moment_preserving
         return moment_preserving_limiter_3d!(f, h.basis, h.n_active, m.ext_mask, m.cell_type, h.pool.block_coords; dv = h.grid.dv)
     elseif lm === :subcell
         return subcell_limiter_3d!(f, h.basis, h.n_active, m.ext_mask, m.cell_type, h.pool.block_coords)
     end
     return zhang_shu_limiter_3d!(f, h.basis, h.n_active, m.ext_mask, m.cell_type, h.pool.block_coords)
+end
+
+function _hs_limiter!(h::_HS2, f)
+    lm = _limiter_mode(h.o)
+    obs = haskey(h.o, :obstacle) ? h.o.obstacle : nothing
+    if obs === nothing
+        lm === :zhang_shu && return zhang_shu_limiter_2d!(f, h.basis, h.n_active)
+        return _hs_alt_limiter_2d!(h, f, lm)
+    end
+    m = Obstacles._get_obstacle_spatial_mask(h.fields, obs, h.grid, h.basis, h.o.work)
+    lm === :zhang_shu && return zhang_shu_limiter_2d!(f, h.basis, h.n_active, m.ext_mask, m.cell_type, h.pool.block_coords)
+    return _hs_alt_limiter_2d_masked!(h, f, m, lm)
+end
+function _hs_limiter!(h::_HS3, f)
+    lm = _limiter_mode(h.o)
+    obs = haskey(h.o, :obstacle) ? h.o.obstacle : nothing
+    if obs === nothing
+        lm === :zhang_shu && return zhang_shu_limiter_3d!(f, h.basis, h.n_active)
+        return _hs_alt_limiter_3d!(h, f, lm)
+    end
+    m = Obstacles._get_obstacle_spatial_mask(h.fields, obs, h.grid, h.basis, h.o.work)
+    lm === :zhang_shu && return zhang_shu_limiter_3d!(f, h.basis, h.n_active, m.ext_mask, m.cell_type, h.pool.block_coords)
+    return _hs_alt_limiter_3d_masked!(h, f, m, lm)
 end
 
 function _hs_limit!(h, f)
@@ -1451,7 +1468,7 @@ end
 
 # 2nd-order projection-exponential ETD2RK Vlasov-BGK flow:
 # explicit DG-Vlasov with self-consistent E at each stage, exact exponential BGK projection.
-function _hs_vlasov_bgk_flow!(hs, moments!, dt::Real, op::BGKCollisionOperator; reuse_first_moments::Bool = false)
+@noinline function _hs_vlasov_bgk_flow!(hs, moments!, dt::Real, op::BGKCollisionOperator; reuse_first_moments::Bool = false)
     h1 = first(hs)
     FT = eltype(h1.pool.f)
     Δt = FT(dt)
@@ -1474,7 +1491,7 @@ end
 # Φ_P(τ): moments of the current f (the electron velocity uses n and u_i), then the
 # dynamic electron pressure advance (:cgl double-adiabatic invariants or :pe scalar
 # pressure with advection, compression, and Ohmic heating).
-function _hs_pressure_half_step!(hs, moments!, τ)
+@noinline function _hs_pressure_half_step!(hs, moments!, τ)
     h1 = first(hs)
     foreach(_hs_boundaries!, hs)
     @optional_timeit h1.o.timer "Moment Reductions" moments!(hs)

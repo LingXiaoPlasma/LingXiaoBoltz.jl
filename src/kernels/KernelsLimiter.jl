@@ -228,6 +228,9 @@ macro _limiter_2d_kernels(P)
                 end
                 @synchronize
 
+                ix = Int(block_coords[1, b])
+                iy = Int(block_coords[2, b])
+                ct = cell_type[ix, iy]
                 if ct != Int8(0) && β == 1 && γ == 1 && δ == 1 && α_x == 1
                     sum_total = zero(FT)
                     sum_w = zero(FT)
@@ -253,6 +256,9 @@ macro _limiter_2d_kernels(P)
                 end
                 @synchronize
 
+                ix = Int(block_coords[1, b])
+                iy = Int(block_coords[2, b])
+                ct = cell_type[ix, iy]
                 if ct == Int8(0)
                     for α_y in 1:$P
                         f[β, γ, δ, α_x, α_y, b] = zero(FT)
@@ -467,6 +473,9 @@ macro _limiter_2d_pair_kernels(P, Pv)
                 end
                 @synchronize
 
+                ix = Int(block_coords[1, b])
+                iy = Int(block_coords[2, b])
+                ct = cell_type[ix, iy]
                 if ct != Int8(0) && β == 1 && γ == 1 && δ == 1 && α_x == 1
                     sum_total = zero(FT)
                     sum_w = zero(FT)
@@ -492,6 +501,9 @@ macro _limiter_2d_pair_kernels(P, Pv)
                 end
                 @synchronize
 
+                ix = Int(block_coords[1, b])
+                iy = Int(block_coords[2, b])
+                ct = cell_type[ix, iy]
                 if ct == Int8(0)
                     for α_y in 1:$P
                         f[β, γ, δ, α_x, α_y, b] = zero(FT)
@@ -677,6 +689,10 @@ macro _limiter_3d_kernels(P)
                 end
                 @synchronize
 
+                ix = Int(block_coords[1, b])
+                iy = Int(block_coords[2, b])
+                iz = Int(block_coords[3, b])
+                ct = cell_type[ix, iy, iz]
                 if ct != Int8(0) && β == 1 && γ == 1 && δ == 1 && α_x == 1
                     sum_total = zero(FT)
                     sum_w = zero(FT)
@@ -702,6 +718,10 @@ macro _limiter_3d_kernels(P)
                 end
                 @synchronize
 
+                ix = Int(block_coords[1, b])
+                iy = Int(block_coords[2, b])
+                iz = Int(block_coords[3, b])
+                ct = cell_type[ix, iy, iz]
                 if ct == Int8(0)
                     for α_z in 1:$P, α_y in 1:$P
                         f[β, γ, δ, α_x, α_y, α_z, b] = zero(FT)
@@ -919,6 +939,10 @@ macro _limiter_3d_pair_kernels(P, Pv)
                 end
                 @synchronize
 
+                ix = Int(block_coords[1, b])
+                iy = Int(block_coords[2, b])
+                iz = Int(block_coords[3, b])
+                ct = cell_type[ix, iy, iz]
                 if ct != Int8(0) && β == 1 && γ == 1 && δ == 1 && α_x == 1
                     sum_total = zero(FT)
                     sum_w = zero(FT)
@@ -944,6 +968,10 @@ macro _limiter_3d_pair_kernels(P, Pv)
                 end
                 @synchronize
 
+                ix = Int(block_coords[1, b])
+                iy = Int(block_coords[2, b])
+                iz = Int(block_coords[3, b])
+                ct = cell_type[ix, iy, iz]
                 if ct == Int8(0)
                     for α_z in 1:$P, α_y in 1:$P
                         f[β, γ, δ, α_x, α_y, α_z, b] = zero(FT)
@@ -1487,7 +1515,7 @@ end
     end
 end
 
-function _subcell_limiter!(
+@noinline function _subcell_limiter!(
         f_array::AbstractArray{FT}, basis::GLLBasis{P, FT}, basis_v::GLLBasis{Pv, FT},
         n_active::Int, eps_tiny::Real, vnd::Val{ND}
     ) where {P, Pv, FT, ND}
@@ -1509,7 +1537,7 @@ function _subcell_limiter!(
     return nothing
 end
 
-function _subcell_limiter!(
+@noinline function _subcell_limiter!(
         f_array::AbstractArray{FT}, basis::GLLBasis{P, FT}, basis_v::GLLBasis{Pv, FT},
         n_active::Int, eps_tiny::Real, vnd::Val{ND}, ext_mask, cell_type, block_coords
     ) where {P, Pv, FT, ND}
@@ -2293,7 +2321,7 @@ end
     end
 end
 
-function _moment_preserving_limiter!(
+@noinline function _moment_preserving_limiter!(
         f_array::AbstractArray{FT}, basis::GLLBasis{P, FT}, basis_v::GLLBasis{Pv, FT},
         n_active::Int, dv, eps_tiny::Real, vnd::Val{ND}
     ) where {P, Pv, FT, ND}
@@ -2317,7 +2345,7 @@ function _moment_preserving_limiter!(
     return nothing
 end
 
-function _moment_preserving_limiter!(
+@noinline function _moment_preserving_limiter!(
         f_array::AbstractArray{FT}, basis::GLLBasis{P, FT}, basis_v::GLLBasis{Pv, FT},
         n_active::Int, dv, eps_tiny::Real, vnd::Val{ND}, ext_mask, cell_type, block_coords
     ) where {P, Pv, FT, ND}

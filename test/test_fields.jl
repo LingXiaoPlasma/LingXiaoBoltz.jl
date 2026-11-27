@@ -556,8 +556,8 @@ using LingXiaoBoltz
         @test order_By_1d >= 1.8
 
         # 5. Coupled 3D3V Simulation / step! with field_solver = :implicit_midpoint vs explicit ref
-        P_imp3 = is_full_tier() ? 3 : 4
-        nv_imp3 = is_full_tier() ? (2, 2, 2) : (1, 1, 1)
+        P_imp3 = 4
+        nv_imp3 = (1, 1, 1)
         sim3_imp = Simulation(
             backend; dim = 3, Nx = 2, Ny = 2, Nz = 2, Nv = nv_imp3,
             x_bounds = (0.0, 2π), y_bounds = (0.0, 2π), z_bounds = (0.0, 2π),

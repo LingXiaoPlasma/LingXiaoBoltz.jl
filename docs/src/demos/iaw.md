@@ -105,6 +105,6 @@ rate that is really numerical dissipation.
 
 ```bash
 julia --project=. examples/demo_iaw.jl                    # run and print the fitted rate
-julia --project=. test/physics/run_full.jl                # the deck gates at full resolution
+julia --project=. -e 'using Pkg; Pkg.test(; test_args = ["physics"])' # physics deck gates
 julia --project=docs docs/generate_deck_figures.jl        # regenerate this figure
 ```

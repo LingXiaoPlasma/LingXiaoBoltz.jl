@@ -81,18 +81,22 @@ function _reduce_kinetic_mass(f_arr, wv, w, dims_nod, n_act::Int, scale::Float64
             Polyester.@batch reduction = (
                 (+, total_mass),
             ) for b in 1:n_act
+                b_mass = 0.0
                 @inbounds for nod in CartesianIndices(dims_nod)
-                    total_mass = @_fma(total_mass + Float64(f_arr[nod, b]) * (_fweight(wv, w, nod) * scale))
+                    b_mass = @_fma(b_mass + Float64(f_arr[nod, b]) * (_fweight(wv, w, nod) * scale))
                 end
+                total_mass += b_mass
             end
         finally
             _exit_cpu_batch()
         end
     else
         @inbounds for b in 1:n_act
+            b_mass = 0.0
             for nod in CartesianIndices(dims_nod)
-                total_mass = @_fma(total_mass + Float64(f_arr[nod, b]) * (_fweight(wv, w, nod) * scale))
+                b_mass = @_fma(b_mass + Float64(f_arr[nod, b]) * (_fweight(wv, w, nod) * scale))
             end
+            total_mass += b_mass
         end
     end
     return total_mass
@@ -186,6 +190,7 @@ function _reduce_kinetic_momentum(f_arr, coords, wv, w, ξv, grid, dims_nod, n_a
     if f_arr isa Array && _try_enter_cpu_batch()
         try
             Polyester.@batch reduction = ((+, Px), (+, Py), (+, Pz)) for b in 1:n_act
+                bx, by, bz = 0.0, 0.0, 0.0
                 @inbounds begin
                     ivx, ivy, ivz = coords[vrow, b], coords[vrow + 1, b], coords[vrow + 2, b]
                     for nod in CartesianIndices(dims_nod)
@@ -193,27 +198,30 @@ function _reduce_kinetic_momentum(f_arr, coords, wv, w, ξv, grid, dims_nod, n_a
                         vx = vmin1 + dv1 * ((ivx - 1) + (Float64(ξv[nod[1]]) + 1.0) * 0.5)
                         vy = vmin2 + dv2 * ((ivy - 1) + (Float64(ξv[nod[2]]) + 1.0) * 0.5)
                         vz = vmin3 + dv3 * ((ivz - 1) + (Float64(ξv[nod[3]]) + 1.0) * 0.5)
-                        Px = @_fma(Px + wf * vx)
-                        Py = @_fma(Py + wf * vy)
-                        Pz = @_fma(Pz + wf * vz)
+                        bx = @_fma(bx + wf * vx)
+                        by = @_fma(by + wf * vy)
+                        bz = @_fma(bz + wf * vz)
                     end
                 end
+                Px += bx; Py += by; Pz += bz
             end
         finally
             _exit_cpu_batch()
         end
     else
         @inbounds for b in 1:n_act
+            bx, by, bz = 0.0, 0.0, 0.0
             ivx, ivy, ivz = coords[vrow, b], coords[vrow + 1, b], coords[vrow + 2, b]
             for nod in CartesianIndices(dims_nod)
                 wf = Float64(f_arr[nod, b]) * (_fweight(wv, w, nod) * scale)
                 vx = vmin1 + dv1 * ((ivx - 1) + (Float64(ξv[nod[1]]) + 1.0) * 0.5)
                 vy = vmin2 + dv2 * ((ivy - 1) + (Float64(ξv[nod[2]]) + 1.0) * 0.5)
                 vz = vmin3 + dv3 * ((ivz - 1) + (Float64(ξv[nod[3]]) + 1.0) * 0.5)
-                Px = @_fma(Px + wf * vx)
-                Py = @_fma(Py + wf * vy)
-                Pz = @_fma(Pz + wf * vz)
+                bx = @_fma(bx + wf * vx)
+                by = @_fma(by + wf * vy)
+                bz = @_fma(bz + wf * vz)
             end
+            Px += bx; Py += by; Pz += bz
         end
     end
     return SVector{3, Float64}(Px, Py, Pz)

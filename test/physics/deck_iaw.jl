@@ -19,13 +19,12 @@
 # ==============================================================================
 
 """
-    setup_iaw(; tier, Te=1.0, Ti=0.08, kd=2π/16, amp=0.02, t_end, Nv, Nx)
+    setup_iaw(; Te=1.0, Ti=0.08, kd=2π/16, amp=0.02, t_end, Nv, Nx)
 
 Build the `iaw` deck: one wavelength in the box, `f = n(x) g(v)` with a single
 cosine density perturbation. Returns `(sim, spec)`.
 """
 function setup_iaw(;
-        tier::Symbol = physics_tier(),
         Te::Real = 1.0,
         Ti::Real = 0.08,
         kd::Real = 2π / 16,
@@ -39,14 +38,14 @@ function setup_iaw(;
     )
     k = Float64(kd)          # d_i = 1
     L = 2π / k
-    nxe = Nx === nothing ? (tier === :full ? 12 : 8) : Int(Nx)
-    nv = Nv === nothing ? (tier === :full ? (24, 10, 10) : (16, 8, 8)) : Nv
-    tend = t_end === nothing ? (tier === :full ? 48.0 : 32.0) : Float64(t_end)
+    nxe = Nx === nothing ? 8 : Int(Nx)
+    nv = Nv === nothing ? (16, 8, 8) : Nv
+    tend = t_end === nothing ? 32.0 : Float64(t_end)
     cs = electron_model === :adiabatic ? sqrt(Float64(gamma_e) * Float64(Te)) : sqrt(Float64(Te))
 
     spec = DeckSpec(
         name = electron_model === :adiabatic ? :iaw_adiabatic : :iaw,
-        tier = tier, Nx = nxe, P = 3, Nv = nv,
+        Nx = nxe, P = 3, Nv = nv,
         x_bounds = (0.0, L),
         v_bounds = ((-2.5, 2.5), (-2.0, 2.0), (-2.0, 2.0)),
         Bx = 0.0, Te = Te, T_par = Ti, T_perp = Ti,

@@ -2,23 +2,6 @@ if !@isdefined(_LINGXIAOBOLTZ_TEST_UTILS_LOADED)
     const _LINGXIAOBOLTZ_TEST_UTILS_LOADED = true
 
     """
-        test_tier() -> Symbol
-
-    Test-suite thoroughness tier from `LINGXIAOBOLTZ_TEST_TIER` (falling back to
-    `LINGXIAODG_PHYSICS_TIER`, default `:ci`). Accepts `"ci"` or `"full"`.
-    """
-    function test_tier()
-        raw = lowercase(
-            strip(get(ENV, "LINGXIAOBOLTZ_TEST_TIER", get(ENV, "LINGXIAODG_PHYSICS_TIER", "ci")))
-        )
-        raw in ("ci", "full") ||
-            error("LINGXIAOBOLTZ_TEST_TIER must be `ci` or `full`, got \"$raw\"")
-        return Symbol(raw)
-    end
-
-    is_full_tier() = test_tier() === :full
-
-    """
         include_example(script::AbstractString) -> Module
 
     Load an example script from `examples/` into a dedicated cached submodule under `Main`

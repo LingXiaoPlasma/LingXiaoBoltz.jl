@@ -15,12 +15,11 @@
 # ==============================================================================
 
 """
-    setup_resistive(; tier, kd=2π/10, eta=0.05, amp=1e-3, t_end=20.0, dt=0.02)
+    setup_resistive(; kd=2π/10, eta=0.05, amp=1e-3, t_end=20.0, dt=0.02)
 
 Build the `resistive` magnetic-diffusion deck. Returns `(sim, spec, gamma_ref)`.
 """
 function setup_resistive(;
-        tier::Symbol = physics_tier(),
         kd::Real = RESISTIVE_DECK.kd,
         eta::Real = RESISTIVE_DECK.eta,
         amp::Real = RESISTIVE_DECK.amp,
@@ -31,13 +30,13 @@ function setup_resistive(;
     )
     k = Float64(kd)
     L = 2π / k
-    nxe = Nx === nothing ? (tier === :full ? 12 : 8) : Int(Nx)
-    nv = Nv === nothing ? (tier === :full ? (8, 8, 8) : (6, 6, 6)) : Nv
+    nxe = Nx === nothing ? 8 : Int(Nx)
+    nv = Nv === nothing ? (6, 6, 6) : Nv
     tend = t_end === nothing ? 20.0 : Float64(t_end)
     gamma_ref = -Float64(eta) * k^2
 
     spec = DeckSpec(
-        name = :resistive, tier = tier, Nx = nxe, P = 3, Nv = nv,
+        name = :resistive, Nx = nxe, P = 3, Nv = nv,
         x_bounds = (0.0, L),
         v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0)),
         Bx = 0.0, Te = 0.0, T_par = 0.1, T_perp = 0.1,

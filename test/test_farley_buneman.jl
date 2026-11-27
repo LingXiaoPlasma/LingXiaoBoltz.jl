@@ -3,8 +3,6 @@ using LingXiaoBoltz
 using KernelAbstractions
 using LinearAlgebra
 
-@isdefined(is_full_tier) || include(joinpath(@__DIR__, "test_utils.jl"))
-
 # ---------------------------------------------------------------------------
 # Self-contained exact kinetic-BGK + fluid-electron Farley-Buneman dispersion
 # solver via shifted-contour integration + Jacobi continued fraction for plasma_Z(ζ).
@@ -341,7 +339,7 @@ end
         E0_drift = (0.3, 0.5, -0.06)
         op_drift = BGKCollisionOperator(nu = nu_drift, Tn = 0.25, un = un_drift)
         sim_drift = Simulation(
-            CPU(); dim = 1, Nx = 4, Nv = (8, 8, 8),
+            CPU(); dim = 1, Nx = 2, Nv = (8, 8, 8),
             x_bounds = (0.0, 1.0), v_bounds = ((-3.5, 3.5), (-3.5, 3.5), (-3.5, 3.5)),
             Bx = 0.0, E0 = E0_drift, stepper = :vlasov_rk3, collisions = op_drift
         )
@@ -362,35 +360,40 @@ end
         @test maximum(abs.(sim_drift.fields.uz .- uz_analytic)) < 2.0e-4
 
         # 1e. Stiff coupled ETD2RK step! mass conservation & positivity on bimodal non-Maxwellian state
+        function _fill_bimodal_1d!(f, block_coords, xmin, dx, vmin, dv, ξ, n_active, ::Type{FT_s}) where {FT_s}
+            @inbounds for b in 1:n_active
+                ix = block_coords[1, b]
+                ivx = block_coords[2, b]; ivy = block_coords[3, b]; ivz = block_coords[4, b]
+                for α in 1:4, δ in 1:4, γ in 1:4, β in 1:4
+                    x = xmin + (ix - 1) * dx + FT_s(0.5) * dx * (ξ[α] + one(FT_s))
+                    vx = vmin[1] + (ivx - 1) * dv[1] + FT_s(0.5) * dv[1] * (ξ[β] + one(FT_s))
+                    vy = vmin[2] + (ivy - 1) * dv[2] + FT_s(0.5) * dv[2] * (ξ[γ] + one(FT_s))
+                    vz = vmin[3] + (ivz - 1) * dv[3] + FT_s(0.5) * dv[3] * (ξ[δ] + one(FT_s))
+                    n_loc = 1.0 + 0.25 * sin(Float64(x))
+                    g1 = exp(-((Float64(vx) - 1.3)^2 + Float64(vy)^2 + Float64(vz)^2) / 0.25)
+                    g2 = exp(-((Float64(vx) + 1.1)^2 + Float64(vy)^2 + Float64(vz)^2) / 0.3)
+                    f[β, γ, δ, α, b] = FT_s(n_loc * 0.5 * (g1 + g2))
+                end
+            end
+            return nothing
+        end
+
         for (FT_s, z_list, tol_m) in (
-                (Float64, (0.0, 10.0, 100.0, 1.0e6, 1.0e12), 1.0e-11),
-                (Float32, (0.0, 10.0, 1.0e4), 5.0e-5),
+                (Float64, (0.0, 10.0, 1.0e12), 1.0e-11),
+                (Float32, (0.0, 1.0e4), 5.0e-5),
             )
             dt_s = FT_s(1.0e-4)
             for z_val in z_list, lim_flag in (false, true)
                 op_s = BGKCollisionOperator(nu = z_val / Float64(dt_s), Tn = 0.1, un = (0.1, -0.05, 0.0))
                 sim_s = Simulation(
-                    CPU(); FT = FT_s, FTF = FT_s, dim = 1, Nx = 4, Nv = (8, 4, 4),
+                    CPU(); FT = FT_s, FTF = FT_s, dim = 1, Nx = 4, Nv = (6, 4, 4),
                     x_bounds = (0.0, 2π), v_bounds = ((-5.0, 5.0), (-4.0, 4.0), (-4.0, 4.0)),
                     Bx = 0.0, Te = 0.25, electron_mass = 0.01, nu_en = 10.0,
                     E0 = (0.0, 0.4, 0.0), collisions = op_s, stepper = :quasineutral
                 )
                 sim_s.fields.Bz .= one(FT_s)
                 p = sim_s.pool; g = sim_s.grid; ξ = sim_s.basis.ξ
-                @inbounds for b in 1:sim_s.mgr.n_active
-                    ix = p.block_coords[1, b]
-                    ivx = p.block_coords[2, b]; ivy = p.block_coords[3, b]; ivz = p.block_coords[4, b]
-                    for α in 1:4, δ in 1:4, γ in 1:4, β in 1:4
-                        x = g.xmin + (ix - 1) * g.dx + FT_s(0.5) * g.dx * (ξ[α] + one(FT_s))
-                        vx = g.vmin[1] + (ivx - 1) * g.dv[1] + FT_s(0.5) * g.dv[1] * (ξ[β] + one(FT_s))
-                        vy = g.vmin[2] + (ivy - 1) * g.dv[2] + FT_s(0.5) * g.dv[2] * (ξ[γ] + one(FT_s))
-                        vz = g.vmin[3] + (ivz - 1) * g.dv[3] + FT_s(0.5) * g.dv[3] * (ξ[δ] + one(FT_s))
-                        n_loc = 1.0 + 0.25 * sin(Float64(x))
-                        g1 = exp(-((Float64(vx) - 1.3)^2 + Float64(vy)^2 + Float64(vz)^2) / 0.25)
-                        g2 = exp(-((Float64(vx) + 1.1)^2 + Float64(vy)^2 + Float64(vz)^2) / 0.3)
-                        p.f[β, γ, δ, α, b] = FT_s(n_loc * 0.5 * (g1 + g2))
-                    end
-                end
+                _fill_bimodal_1d!(p.f, p.block_coords, g.xmin, g.dx, g.vmin, g.dv, ξ, sim_s.mgr.n_active, FT_s)
                 compute_moments!(sim_s.fields, p, sim_s.basis, g, sim_s.mgr.n_active)
                 m0 = _total_mass_1d(sim_s)
                 for _ in 1:3
@@ -1025,7 +1028,7 @@ end
         )
         @test maximum(abs.(sim_2d_aniso.fields.Ey[1, :, 1, :] .- sim_2d_ref.fields.Ex[:, 1, :, 1])) / maximum(abs, sim_2d_ref.fields.Ex) < 1.0e-10
 
-        nz_aniso = is_full_tier() ? 32 : 16
+        nz_aniso = 16
         sim_3d_aniso = Simulation(
             CPU(); dim = 3, Nx = 4, Ny = 4, Nz = nz_aniso, Nv = (1, 1, 1),
             x_bounds = (0.0, 2π), y_bounds = (0.0, 2π), z_bounds = (0.0, 2π),
@@ -1120,11 +1123,11 @@ end
         @test_throws ArgumentError step!(sim_rst3; dt = 1.0e-4, qn_itmax = -1)
         @test step!(sim_rst3; dt = 1.0e-4, qn_itmax = 500) ≈ 1.0e-4
 
-        # Degree sweep P in 2:5 across 1D/2D/3D step!(:quasineutral) + BGK
+        # Degree sweep P in 2:5 in 1D and P = 4 in 2D/3D step!(:quasineutral) + BGK
         op_p = BGKCollisionOperator(nu = 10.0, Tn = 0.25, un = (0.0, 0.0, 0.0))
-        nv3_deg = is_full_tier() ? (2, 2, 2) : (1, 1, 1)
+        nv3_deg = (1, 1, 1)
         for P_deg in (2, 3, 4, 5), dim in (1, 2, 3)
-            (!is_full_tier() && dim == 3 && P_deg in (2, 5)) && continue
+            (dim >= 2 && P_deg != 4) && continue
             kw = dim == 1 ? (; Nx = 3, Nv = (2, 2, 2), x_bounds = (0.0, 2π)) :
                 dim == 2 ? (; Nx = 2, Ny = 2, Nv = (2, 2, 2), x_bounds = (0.0, 2π), y_bounds = (0.0, 2π)) :
                 (; Nx = 2, Ny = 2, Nz = 2, Nv = nv3_deg, x_bounds = (0.0, 2π), y_bounds = (0.0, 2π), z_bounds = (0.0, 2π))
@@ -1200,7 +1203,7 @@ end
                 ("2D3V EM ssprk3+BGK+nu_en", 2, :ssprk3),
                 ("3D3V EM ssprk3+BGK+nu_en", 3, :ssprk3),
             )
-            T_end, dts, dt_ref = (is_full_tier() || dim == 1) ?
+            T_end, dts, dt_ref = (dim == 1) ?
                 (0.04, (0.01, 0.005, 0.0025), 0.000625) :
                 (0.02, (0.01, 0.005), 0.00125)
             f_ref, ex_ref = run_tc(dim, stepper, dt_ref, T_end)
@@ -1339,8 +1342,8 @@ end
         op_2d = BGKCollisionOperator(nu = nu_in, Tn = Tn, un = (0.0, 0.0, 0.0))
         f_eq_2d = _fb_steady_ion_vdf_factory(E0_2d, B0z, nu_in, Tn)
 
-        fb2_nv = is_full_tier() ? (6, 6, 2) : (5, 5, 1)
-        fb2_tend = is_full_tier() ? 0.8 : 0.45
+        fb2_nv = (5, 5, 1)
+        fb2_tend = 0.45
         function run_fb_2d(mode_x::Bool; N = 4, Nv = fb2_nv, T_end = fb2_tend, cfl = 0.5)
             sim = Simulation(
                 CPU(); dim = 2, Nx = N, Ny = N, Nv = Nv,

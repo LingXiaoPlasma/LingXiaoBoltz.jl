@@ -681,7 +681,7 @@ function _host_faraday_1d!(dBy, dBz, Ez, Ey, basis::GLLBasis{P}, fx::FTF, period
     return nothing
 end
 
-function _host_ohm_nd!(
+@noinline function _host_ohm_nd!(
         Ex, Ey, Ez, n, ubx, uby, ubz, Bx, By, Bz, B0x, B0y, B0z, Pe,
         basis::GLLBasis{P}, fac, periodic::NTuple{ND, Bool},
         floor_val::FTF, Te_val::FTF, eta_val::FTF, hb0::Val{HB0}, cl::Val{CL}, nd::Val{ND}
@@ -705,7 +705,7 @@ function _host_ohm_nd!(
     return nothing
 end
 
-function _host_faraday_glm_nd!(
+@noinline function _host_faraday_glm_nd!(
         dBx, dBy, dBz, dpsi, Ex, Ey, Ez, psi, Bx, By, Bz, basis::GLLBasis{P}, fac, periodic::NTuple{ND, Bool},
         ch2::FTF, damping::FTF, nd::Val{ND}
     ) where {P, FTF, ND}
@@ -728,7 +728,7 @@ function _host_faraday_glm_nd!(
     return nothing
 end
 
-@inline function _subcycle_stage_1d!(
+function _subcycle_stage_1d!(
         fields, basis, fx::FTF, o, floor_val::FTF, Te_val::FTF, eta_val::FTF,
         ub, Pe, B0, Bx_c::FTF, dt_sub::FTF, snap, rhs, post!,
         hb0::Val{HB0}, cl::Val{CL}, sv::Val{S}
@@ -748,7 +748,7 @@ end
     return nothing
 end
 
-function _subcycle_host_1d_impl!(
+@noinline function _subcycle_host_1d_impl!(
         fields, basis::GLLBasis{P}, dx_inv, dt_sub::FTF, n_sub::Int, o, snap, rhs, post!,
         floor_val::FTF, Te_val::FTF, eta_val::FTF, hb0::Val{HB0}, cl::Val{CL}
     ) where {P, FTF, HB0, CL}
@@ -771,7 +771,7 @@ function _subcycle_host_1d_impl!(
     return nothing
 end
 
-@inline function _subcycle_stage_nd!(
+function _subcycle_stage_nd!(
         fields, basis, fac, o, floor_val::FTF, Te_val::FTF, eta_val::FTF,
         ub, Pe, b0x, b0y, b0z, ch2::FTF, damping::FTF, dt_sub::FTF, snap, rhs, post!,
         hb0::Val{HB0}, cl::Val{CL}, vnd::Val{ND}, sv::Val{S}
@@ -795,7 +795,7 @@ end
     return nothing
 end
 
-function _subcycle_host_nd_impl!(
+@noinline function _subcycle_host_nd_impl!(
         fields, basis::GLLBasis{P}, g, dt_sub::FTF, n_sub::Int, o, snap, rhs, post!,
         floor_val::FTF, Te_val::FTF, eta_val::FTF, hb0::Val{HB0}, cl::Val{CL}, vnd::Val{ND}
     ) where {P, FTF, HB0, CL, ND}
@@ -1310,7 +1310,7 @@ function add_upwind_faraday_1d!(
     return nothing
 end
 
-@inline function _upwind_speed_nd_at(
+function _upwind_speed_nd_at(
         n, ubx, uby, ubz, Bx, By, Bz, B0x, B0y, B0z, Pe,
         basis::GLLBasis{P}, fac, periodic::NTuple{ND, Bool},
         floor_val::FTF, Te_val::FTF, gamma_e::FTF, inv_hd::FTF, alpha_w::FTF,
@@ -1360,7 +1360,7 @@ end
     end
 end
 
-@inline function _upwind_axis_speeds(
+function _upwind_axis_speeds(
         t, basis::GLLBasis{P}, periodic::NTuple{ND, Bool},
         n, ubx, uby, ubz, Bx, By, Bz, B0x, B0y, B0z, Pe,
         fac, floor_val::FTF, Te_val::FTF, gamma_e::FTF, inv_hd::FTF, alpha_w::FTF,
@@ -1405,7 +1405,7 @@ end
     return a_elem, zero(FTF), t, false, false
 end
 
-@inline function _upwind_axis_diff(
+function _upwind_axis_diff(
         U, t, t_ext, has_p::Bool, has_m::Bool, a_elem::FTF, a_face::FTF,
         basis::GLLBasis{P}, factor::FTF, phi_floor::FTF, ax::Val{A}
     ) where {P, FTF, A}
@@ -1426,7 +1426,7 @@ end
     end
 end
 
-@inline function _upwind_faraday_nd_at!(
+function _upwind_faraday_nd_at!(
         dBx, dBy, dBz, Bx, By, Bz, n, ubx, uby, ubz, B0x, B0y, B0z, Pe,
         basis::GLLBasis{P}, fac, invs, periodic::NTuple{ND, Bool},
         floor_val::FTF, Te_val::FTF, gamma_e::FTF, phi_floor::FTF, alpha_w::FTF,

@@ -4,8 +4,6 @@ using StaticArrays
 using KernelAbstractions
 using LingXiaoBoltz
 
-@isdefined(is_full_tier) || include(joinpath(@__DIR__, "test_utils.jl"))
-
 @testset "3D3V Magnetosphere–Ionosphere Coupling" begin
     backend = CPU()
 
@@ -120,7 +118,7 @@ using LingXiaoBoltz
             return sqrt(err2 / ref2)
         end
 
-        resolutions = is_full_tier() ? ((19, 48), (37, 72), (73, 144)) : ((13, 32), (25, 48), (49, 96))
+        resolutions = ((13, 32), (25, 48), (49, 96))
 
         errs_ped = [shell_mms_error(nh, np; conductance = UniformConductance(5.0, 0.0), use_dip_angle = false) for (nh, np) in resolutions]
         @test errs_ped[3] < 5.0e-3
@@ -273,12 +271,14 @@ using LingXiaoBoltz
         cpcps = Float64[]
         e_norms = Float64[]
         for sp in (1.0, 5.0, 25.0)
-            c = IonosphereCoupler(IonosphereConfig(;
-                r_ib = 1.4, r_iono = 0.9, r_fac = 1.6,
-                dipole_moment = (0.0, 0.0, -5.0),
-                n_theta_hem = 21, n_phi = 40,
-                conductance = UniformConductance(sp, 0.0),
-            ))
+            c = IonosphereCoupler(
+                IonosphereConfig(;
+                    r_ib = 1.4, r_iono = 0.9, r_fac = 1.6,
+                    dipole_moment = (0.0, 0.0, -5.0),
+                    n_theta_hem = 21, n_phi = 40,
+                    conductance = UniformConductance(sp, 0.0),
+                )
+            )
             update_ionosphere!(c, fields, basis, grid; B0x = B0x, B0y = B0y, B0z = B0z, work = sim.work)
             res = cross_polar_cap_potential(c)
             push!(cpcps, res.north)
@@ -291,30 +291,36 @@ using LingXiaoBoltz
         @test isapprox(e_norms[1] / e_norms[2], 5.0; rtol = 1.0e-6)
 
         # 2. High-conductance limit approaches conducting (E_IB -> 0)
-        c_hi = IonosphereCoupler(IonosphereConfig(;
-            r_ib = 1.4, r_iono = 0.9, r_fac = 1.6,
-            dipole_moment = (0.0, 0.0, -5.0),
-            n_theta_hem = 21, n_phi = 40,
-            conductance = UniformConductance(1.0e5, 0.0),
-        ))
+        c_hi = IonosphereCoupler(
+            IonosphereConfig(;
+                r_ib = 1.4, r_iono = 0.9, r_fac = 1.6,
+                dipole_moment = (0.0, 0.0, -5.0),
+                n_theta_hem = 21, n_phi = 40,
+                conductance = UniformConductance(1.0e5, 0.0),
+            )
+        )
         update_ionosphere!(c_hi, fields, basis, grid; B0x = B0x, B0y = B0y, B0z = B0z, work = sim.work)
         @test maximum(norm, c_hi.cache.E_ib) < 1.0e-4 * e_norms[1]
 
         # 3. Dawn (+y) positive Phi, Dusk (-y) negative Phi, antisunward (+x) convection, and Hall rotation
-        c_nohall = IonosphereCoupler(IonosphereConfig(;
-            r_ib = 1.4, r_iono = 0.9, r_fac = 1.6,
-            dipole_moment = (0.0, 0.0, -5.0),
-            n_theta_hem = 21, n_phi = 40,
-            conductance = UniformConductance(5.0, 0.0),
-            use_dip_angle = true,
-        ))
-        c_hall = IonosphereCoupler(IonosphereConfig(;
-            r_ib = 1.4, r_iono = 0.9, r_fac = 1.6,
-            dipole_moment = (0.0, 0.0, -5.0),
-            n_theta_hem = 21, n_phi = 40,
-            conductance = UniformConductance(5.0, 10.0),
-            use_dip_angle = true,
-        ))
+        c_nohall = IonosphereCoupler(
+            IonosphereConfig(;
+                r_ib = 1.4, r_iono = 0.9, r_fac = 1.6,
+                dipole_moment = (0.0, 0.0, -5.0),
+                n_theta_hem = 21, n_phi = 40,
+                conductance = UniformConductance(5.0, 0.0),
+                use_dip_angle = true,
+            )
+        )
+        c_hall = IonosphereCoupler(
+            IonosphereConfig(;
+                r_ib = 1.4, r_iono = 0.9, r_fac = 1.6,
+                dipole_moment = (0.0, 0.0, -5.0),
+                n_theta_hem = 21, n_phi = 40,
+                conductance = UniformConductance(5.0, 10.0),
+                use_dip_angle = true,
+            )
+        )
         update_ionosphere!(c_nohall, fields, basis, grid; B0x = B0x, B0y = B0y, B0z = B0z, work = sim.work)
         update_ionosphere!(c_hall, fields, basis, grid; B0x = B0x, B0y = B0y, B0z = B0z, work = sim.work)
 
@@ -346,27 +352,33 @@ using LingXiaoBoltz
         dphase = atan(sin(phase_h - phase_0), cos(phase_h - phase_0))
         @test abs(dphase) > 0.02
 
-        c_hall_neg = IonosphereCoupler(IonosphereConfig(;
-            r_ib = 1.4, r_iono = 0.9, r_fac = 1.6,
-            dipole_moment = (0.0, 0.0, -5.0),
-            n_theta_hem = 21, n_phi = 40,
-            conductance = UniformConductance(5.0, -10.0),
-            use_dip_angle = true,
-        ))
+        c_hall_neg = IonosphereCoupler(
+            IonosphereConfig(;
+                r_ib = 1.4, r_iono = 0.9, r_fac = 1.6,
+                dipole_moment = (0.0, 0.0, -5.0),
+                n_theta_hem = 21, n_phi = 40,
+                conductance = UniformConductance(5.0, -10.0),
+                use_dip_angle = true,
+            )
+        )
         update_ionosphere!(c_hall_neg, fields, basis, grid; B0x = B0x, B0y = B0y, B0z = B0z, work = sim.work)
         phase_hn = m1_phase(c_hall_neg.solver.phi_solved[1:(c_hall_neg.solver.i_max_N), :])
         dphase_neg = atan(sin(phase_hn - phase_0), cos(phase_hn - phase_0))
         @test sign(dphase) == -sign(dphase_neg)
 
         # 4. Dipole flux-tube scaling: smaller R_I increases |jr_outward| via B0(R_I)/B0(r_FAC)
-        c_gap1 = IonosphereCoupler(IonosphereConfig(;
-            r_ib = 1.4, r_iono = 1.4, r_fac = 1.6,
-            dipole_moment = (0.0, 0.0, -5.0), n_theta_hem = 17, n_phi = 32,
-        ))
-        c_gap2 = IonosphereCoupler(IonosphereConfig(;
-            r_ib = 1.4, r_iono = 0.7, r_fac = 1.6,
-            dipole_moment = (0.0, 0.0, -5.0), n_theta_hem = 17, n_phi = 32,
-        ))
+        c_gap1 = IonosphereCoupler(
+            IonosphereConfig(;
+                r_ib = 1.4, r_iono = 1.4, r_fac = 1.6,
+                dipole_moment = (0.0, 0.0, -5.0), n_theta_hem = 17, n_phi = 32,
+            )
+        )
+        c_gap2 = IonosphereCoupler(
+            IonosphereConfig(;
+                r_ib = 1.4, r_iono = 0.7, r_fac = 1.6,
+                dipole_moment = (0.0, 0.0, -5.0), n_theta_hem = 17, n_phi = 32,
+            )
+        )
         update_ionosphere!(c_gap1, fields, basis, grid; B0x = B0x, B0y = B0y, B0z = B0z, work = sim.work)
         update_ionosphere!(c_gap2, fields, basis, grid; B0x = B0x, B0y = B0y, B0z = B0z, work = sim.work)
         @test maximum(abs, c_gap2.solver.jr_outward) > 4.0 * maximum(abs, c_gap1.solver.jr_outward)
@@ -420,12 +432,14 @@ using LingXiaoBoltz
                 )
             end
 
-            coupler = IonosphereCoupler(IonosphereConfig(;
-                r_ib = 1.5, r_iono = 1.0, r_fac = 1.6,
-                dipole_moment = (0.0, 0.0, -5.0),
-                n_theta_hem = 17, n_phi = 32,
-                particle_bc = :ionosphere, n_ib = 2.5, T_ib = 0.5, u_max = 1.5,
-            ))
+            coupler = IonosphereCoupler(
+                IonosphereConfig(;
+                    r_ib = 1.5, r_iono = 1.0, r_fac = 1.6,
+                    dipole_moment = (0.0, 0.0, -5.0),
+                    n_theta_hem = 17, n_phi = 32,
+                    particle_bc = :ionosphere, n_ib = 2.5, T_ib = 0.5, u_max = 1.5,
+                )
+            )
             cache = LingXiaoBoltz.IonosphereCoupling._get_or_build_cache!(coupler, grid, basis, fields)
             u_target = SVector(0.3, -0.2, 0.15)
             fill!(cache.u_ib, u_target)
@@ -459,15 +473,17 @@ using LingXiaoBoltz
 
     @testset "End-to-End 3D3V Simulation & step! (:ssprk3 and :lowstorage_rk2)" begin
         for stepper in (:ssprk3, :lowstorage_rk2)
-            coupler = IonosphereCoupler(IonosphereConfig(;
-                r_ib = 1.2, r_iono = 0.8, r_fac = 1.5,
-                dipole_moment = (0.0, 0.0, -5.0),
-                n_theta_hem = 17, n_phi = 32,
-                conductance = SolarEUVConductance(; sigma_P_day = 8.0, sigma_H_day = 10.0, sigma_P_night = 2.0, sigma_H_night = 1.0, sun_dir = (-1.0, 0.0, 0.0)),
-                omega_corot = 0.05,
-                particle_bc = :ionosphere, n_ib = 1.0, T_ib = 0.3,
-                couple_every = 1,
-            ))
+            coupler = IonosphereCoupler(
+                IonosphereConfig(;
+                    r_ib = 1.2, r_iono = 0.8, r_fac = 1.5,
+                    dipole_moment = (0.0, 0.0, -5.0),
+                    n_theta_hem = 17, n_phi = 32,
+                    conductance = SolarEUVConductance(; sigma_P_day = 8.0, sigma_H_day = 10.0, sigma_P_night = 2.0, sigma_H_night = 1.0, sun_dir = (-1.0, 0.0, 0.0)),
+                    omega_corot = 0.05,
+                    particle_bc = :ionosphere, n_ib = 1.0, T_ib = 0.3,
+                    couple_every = 1,
+                )
+            )
             sim = Simulation(
                 backend; dim = 3, Nx = 4, Ny = 4, Nz = 4, Nv = (2, 2, 2),
                 x_bounds = (-4.0, 4.0), y_bounds = (-4.0, 4.0), z_bounds = (-4.0, 4.0),

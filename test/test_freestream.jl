@@ -90,6 +90,60 @@ function _manufactured_1d3v_err(backend, Nx::Int, nv::Int)
     return sqrt(num2 / den2), stage_diff
 end
 
+function _fill_manufactured_2d!(
+        f, rhs_exact, Ex, Ey, Ez, Bx, By, Bz, coords, ξ,
+        xmin, ymin, dx, dy, vmin, dv, qm, n_active, Nxy
+    )
+    @inbounds for iy in 1:Nxy, ix in 1:Nxy, ay in 1:4, ax in 1:4
+        x = xmin + (ix - 1) * dx + 0.5 * (ξ[ax] + 1) * dx
+        y = ymin + (iy - 1) * dy + 0.5 * (ξ[ay] + 1) * dy
+        Ex[ax, ay, ix, iy] = 0.22 * cos(x + 0.3 * y)
+        Ey[ax, ay, ix, iy] = -0.18 * sin(x - y + 0.2)
+        Ez[ax, ay, ix, iy] = 0.25 * cos(y - 0.4)
+        Bx[ax, ay, ix, iy] = 0.55 + 0.15 * sin(y + 0.2)
+        By[ax, ay, ix, iy] = -0.35 * cos(x - 0.3)
+        Bz[ax, ay, ix, iy] = 0.4 * sin(x + y - 0.1)
+    end
+    @inbounds for b in 1:n_active
+        ix, iy = coords[1, b], coords[2, b]
+        ivx, ivy, ivz = coords[3, b], coords[4, b], coords[5, b]
+        for ay in 1:4, ax in 1:4
+            x = xmin + (ix - 1) * dx + 0.5 * (ξ[ax] + 1) * dx
+            y = ymin + (iy - 1) * dy + 0.5 * (ξ[ay] + 1) * dy
+            g = 1.0 + 0.25 * sin(x + 0.3) * cos(y - 0.4) + 0.15 * cos(x + y - 0.2)
+            dg_dx = 0.25 * cos(x + 0.3) * cos(y - 0.4) - 0.15 * sin(x + y - 0.2)
+            dg_dy = -0.25 * sin(x + 0.3) * sin(y - 0.4) - 0.15 * sin(x + y - 0.2)
+            ex = Ex[ax, ay, ix, iy]; ey = Ey[ax, ay, ix, iy]; ez = Ez[ax, ay, ix, iy]
+            bx = Bx[ax, ay, ix, iy]; by = By[ax, ay, ix, iy]; bz = Bz[ax, ay, ix, iy]
+            for δ in 1:4, γ in 1:4, β in 1:4
+                vx = vmin[1] + dv[1] * (ivx - 1 + 0.5 * (ξ[β] + 1))
+                vy = vmin[2] + dv[2] * (ivy - 1 + 0.5 * (ξ[γ] + 1))
+                vz = vmin[3] + dv[3] * (ivz - 1 + 0.5 * (ξ[δ] + 1))
+                f[β, γ, δ, ax, ay, b] = g * _aniso_v_trig(vx, vy, vz)
+                rhs_exact[β, γ, δ, ax, ay, b] = _vlasov_exact_rhs_factor(
+                    vx, vy, vz, dg_dx, dg_dy, 0.0, g, qm, ex, ey, ez, bx, by, bz
+                )
+            end
+        end
+    end
+    return nothing
+end
+
+function _quad_err_2d(rhs, rhs_exact, w, wv, dx, dy, n_active)
+    num2, den2 = 0.0, 0.0
+    xy_scale = 0.25 * dx * dy * wv
+    @inbounds for b in 1:n_active, ay in 1:4, ax in 1:4
+        wxy = w[ax] * w[ay] * xy_scale
+        for δ in 1:4, γ in 1:4, β in 1:4
+            wt = w[β] * w[γ] * w[δ] * wxy
+            re = rhs_exact[β, γ, δ, ax, ay, b]
+            num2 += wt * (rhs[β, γ, δ, ax, ay, b] - re)^2
+            den2 += wt * re^2
+        end
+    end
+    return sqrt(num2 / den2)
+end
+
 function _manufactured_2d3v_err(backend, Nxy::Int, nv::Int)
     basis = gll_basis4(Float64)
     vb = ((-π, π), (-π, π), (-π, π))
@@ -107,49 +161,16 @@ function _manufactured_2d3v_err(backend, Nxy::Int, nv::Int)
     dx, dy = grid.dx, grid.dy
     wv = grid.dv[1] * grid.dv[2] * grid.dv[3] / 8
 
-    for iy in 1:Nxy, ix in 1:Nxy, ay in 1:4, ax in 1:4
-        x = grid.xmin + (ix - 1) * dx + 0.5 * (ξ[ax] + 1) * dx
-        y = grid.ymin + (iy - 1) * dy + 0.5 * (ξ[ay] + 1) * dy
-        fields.Ex[ax, ay, ix, iy] = 0.22 * cos(x + 0.3 * y)
-        fields.Ey[ax, ay, ix, iy] = -0.18 * sin(x - y + 0.2)
-        fields.Ez[ax, ay, ix, iy] = 0.25 * cos(y - 0.4)
-        fields.Bx[ax, ay, ix, iy] = 0.55 + 0.15 * sin(y + 0.2)
-        fields.By[ax, ay, ix, iy] = -0.35 * cos(x - 0.3)
-        fields.Bz[ax, ay, ix, iy] = 0.4 * sin(x + y - 0.1)
-    end
-
-    for b in 1:mgr.n_active
-        ix, iy = coords[1, b], coords[2, b]
-        ivx, ivy, ivz = coords[3, b], coords[4, b], coords[5, b]
-        for ay in 1:4, ax in 1:4
-            x = grid.xmin + (ix - 1) * dx + 0.5 * (ξ[ax] + 1) * dx
-            y = grid.ymin + (iy - 1) * dy + 0.5 * (ξ[ay] + 1) * dy
-            g = 1.0 + 0.25 * sin(x + 0.3) * cos(y - 0.4) + 0.15 * cos(x + y - 0.2)
-            dg_dx = 0.25 * cos(x + 0.3) * cos(y - 0.4) - 0.15 * sin(x + y - 0.2)
-            dg_dy = -0.25 * sin(x + 0.3) * sin(y - 0.4) - 0.15 * sin(x + y - 0.2)
-            ex = fields.Ex[ax, ay, ix, iy]; ey = fields.Ey[ax, ay, ix, iy]; ez = fields.Ez[ax, ay, ix, iy]
-            bx = fields.Bx[ax, ay, ix, iy]; by = fields.By[ax, ay, ix, iy]; bz = fields.Bz[ax, ay, ix, iy]
-            for δ in 1:4, γ in 1:4, β in 1:4
-                vx = grid.vmin[1] + grid.dv[1] * (ivx - 1 + 0.5 * (ξ[β] + 1))
-                vy = grid.vmin[2] + grid.dv[2] * (ivy - 1 + 0.5 * (ξ[γ] + 1))
-                vz = grid.vmin[3] + grid.dv[3] * (ivz - 1 + 0.5 * (ξ[δ] + 1))
-                pool.f[β, γ, δ, ax, ay, b] = g * _aniso_v_trig(vx, vy, vz)
-                rhs_exact[β, γ, δ, ax, ay, b] = _vlasov_exact_rhs_factor(
-                    vx, vy, vz, dg_dx, dg_dy, 0.0, g, grid.qm, ex, ey, ez, bx, by, bz
-                )
-            end
-        end
-    end
+    _fill_manufactured_2d!(
+        pool.f, rhs_exact,
+        fields.Ex, fields.Ey, fields.Ez, fields.Bx, fields.By, fields.Bz,
+        coords, ξ, grid.xmin, grid.ymin, dx, dy, grid.vmin, grid.dv, grid.qm, mgr.n_active, Nxy
+    )
 
     vlasov_dg_rhs_2d!(pool, fields, basis, grid, mgr.n_active)
     KernelAbstractions.synchronize(backend)
 
-    num2, den2 = 0.0, 0.0
-    for b in 1:mgr.n_active, ay in 1:4, ax in 1:4, δ in 1:4, γ in 1:4, β in 1:4
-        wt = w[β] * w[γ] * w[δ] * wv * w[ax] * w[ay] * (0.25 * dx * dy)
-        num2 += wt * (pool.rhs[β, γ, δ, ax, ay, b] - rhs_exact[β, γ, δ, ax, ay, b])^2
-        den2 += wt * rhs_exact[β, γ, δ, ax, ay, b]^2
-    end
+    err = _quad_err_2d(pool.rhs, rhs_exact, w, wv, dx, dy, mgr.n_active)
 
     f_base = 0.4 .* pool.f .+ 0.05
     dest = similar(pool.f)
@@ -160,7 +181,81 @@ function _manufactured_2d3v_err(backend, Nxy::Int, nv::Int)
     )
     rhs_from_stage = (dest .- (c_base .* f_base .+ c_src .* pool.f)) ./ c_dt
     stage_diff = maximum(abs, rhs_from_stage .- pool.rhs)
-    return sqrt(num2 / den2), stage_diff
+    return err, stage_diff
+end
+
+function _fill_manufactured_3d!(
+        f, Ex, Ey, Ez, Bx, By, Bz, coords, ξ,
+        xmin, ymin, zmin, dx, dy, dz, vmin, dv, n_active, N
+    )
+    @inbounds for iz in 1:N, iy in 1:N, ix in 1:N, az in 1:4, ay in 1:4, ax in 1:4
+        x = xmin + (ix - 1) * dx + 0.5 * (ξ[ax] + 1) * dx
+        y = ymin + (iy - 1) * dy + 0.5 * (ξ[ay] + 1) * dy
+        z = zmin + (iz - 1) * dz + 0.5 * (ξ[az] + 1) * dz
+        Ex[ax, ay, az, ix, iy, iz] = 0.25 * cos(x + 0.2)
+        Ey[ax, ay, az, ix, iy, iz] = -0.2 * sin(y - 0.3)
+        Ez[ax, ay, az, ix, iy, iz] = 0.22 * cos(z + 0.4)
+        Bx[ax, ay, az, ix, iy, iz] = 0.5 + 0.15 * sin(y + z)
+        By[ax, ay, az, ix, iy, iz] = -0.35 * cos(x - z)
+        Bz[ax, ay, az, ix, iy, iz] = 0.4 * sin(x - y + 0.1)
+    end
+    @inbounds for b in 1:n_active
+        ix, iy, iz = coords[1, b], coords[2, b], coords[3, b]
+        ivx, ivy, ivz = coords[4, b], coords[5, b], coords[6, b]
+        for az in 1:4, ay in 1:4, ax in 1:4
+            x = xmin + (ix - 1) * dx + 0.5 * (ξ[ax] + 1) * dx
+            y = ymin + (iy - 1) * dy + 0.5 * (ξ[ay] + 1) * dy
+            z = zmin + (iz - 1) * dz + 0.5 * (ξ[az] + 1) * dz
+            g = 1.0 + 0.2 * sin(x + 0.2) + 0.25 * cos(y - 0.3) + 0.18 * sin(z + 0.5)
+            for δ in 1:4, γ in 1:4, β in 1:4
+                vx = vmin[1] + dv[1] * (ivx - 1 + 0.5 * (ξ[β] + 1))
+                vy = vmin[2] + dv[2] * (ivy - 1 + 0.5 * (ξ[γ] + 1))
+                vz = vmin[3] + dv[3] * (ivz - 1 + 0.5 * (ξ[δ] + 1))
+                f[β, γ, δ, ax, ay, az, b] = g * _aniso_v_trig(vx, vy, vz)
+            end
+        end
+    end
+    return nothing
+end
+
+function _quad_err_3d(
+        rhs, Ex, Ey, Ez, Bx, By, Bz, coords, ξ, w,
+        wv, xmin, ymin, zmin, dx, dy, dz, vmin, dv, qm, n_active
+    )
+    num2, den2 = 0.0, 0.0
+    xyz_scale = 0.125 * dx * dy * dz * wv
+    @inbounds for b in 1:n_active
+        ix, iy, iz = coords[1, b], coords[2, b], coords[3, b]
+        ivx, ivy, ivz = coords[4, b], coords[5, b], coords[6, b]
+        for az in 1:4, ay in 1:4, ax in 1:4
+            x = xmin + (ix - 1) * dx + 0.5 * (ξ[ax] + 1) * dx
+            y = ymin + (iy - 1) * dy + 0.5 * (ξ[ay] + 1) * dy
+            z = zmin + (iz - 1) * dz + 0.5 * (ξ[az] + 1) * dz
+            g = 1.0 + 0.2 * sin(x + 0.2) + 0.25 * cos(y - 0.3) + 0.18 * sin(z + 0.5)
+            dg_dx = 0.2 * cos(x + 0.2)
+            dg_dy = -0.25 * sin(y - 0.3)
+            dg_dz = 0.18 * cos(z + 0.5)
+            ex = Ex[ax, ay, az, ix, iy, iz]
+            ey = Ey[ax, ay, az, ix, iy, iz]
+            ez = Ez[ax, ay, az, ix, iy, iz]
+            bx = Bx[ax, ay, az, ix, iy, iz]
+            by = By[ax, ay, az, ix, iy, iz]
+            bz = Bz[ax, ay, az, ix, iy, iz]
+            w_xyz = w[ax] * w[ay] * w[az] * xyz_scale
+            for δ in 1:4, γ in 1:4, β in 1:4
+                vx = vmin[1] + dv[1] * (ivx - 1 + 0.5 * (ξ[β] + 1))
+                vy = vmin[2] + dv[2] * (ivy - 1 + 0.5 * (ξ[γ] + 1))
+                vz = vmin[3] + dv[3] * (ivz - 1 + 0.5 * (ξ[δ] + 1))
+                exact = _vlasov_exact_rhs_factor(
+                    vx, vy, vz, dg_dx, dg_dy, dg_dz, g, qm, ex, ey, ez, bx, by, bz
+                )
+                wt = w[β] * w[γ] * w[δ] * w_xyz
+                num2 += wt * (rhs[β, γ, δ, ax, ay, az, b] - exact)^2
+                den2 += wt * exact^2
+            end
+        end
+    end
+    return sqrt(num2 / den2)
 end
 
 function _manufactured_3d3v_err(backend, N::Int, nv::Int)
@@ -179,70 +274,21 @@ function _manufactured_3d3v_err(backend, N::Int, nv::Int)
     dx, dy, dz = grid.dx, grid.dy, grid.dz
     wv = grid.dv[1] * grid.dv[2] * grid.dv[3] / 8
 
-    for iz in 1:N, iy in 1:N, ix in 1:N, az in 1:4, ay in 1:4, ax in 1:4
-        x = grid.xmin + (ix - 1) * dx + 0.5 * (ξ[ax] + 1) * dx
-        y = grid.ymin + (iy - 1) * dy + 0.5 * (ξ[ay] + 1) * dy
-        z = grid.zmin + (iz - 1) * dz + 0.5 * (ξ[az] + 1) * dz
-        fields.Ex[ax, ay, az, ix, iy, iz] = 0.25 * cos(x + 0.2)
-        fields.Ey[ax, ay, az, ix, iy, iz] = -0.2 * sin(y - 0.3)
-        fields.Ez[ax, ay, az, ix, iy, iz] = 0.22 * cos(z + 0.4)
-        fields.Bx[ax, ay, az, ix, iy, iz] = 0.5 + 0.15 * sin(y + z)
-        fields.By[ax, ay, az, ix, iy, iz] = -0.35 * cos(x - z)
-        fields.Bz[ax, ay, az, ix, iy, iz] = 0.4 * sin(x - y + 0.1)
-    end
-
-    for b in 1:mgr.n_active
-        ix, iy, iz = coords[1, b], coords[2, b], coords[3, b]
-        ivx, ivy, ivz = coords[4, b], coords[5, b], coords[6, b]
-        for az in 1:4, ay in 1:4, ax in 1:4
-            x = grid.xmin + (ix - 1) * dx + 0.5 * (ξ[ax] + 1) * dx
-            y = grid.ymin + (iy - 1) * dy + 0.5 * (ξ[ay] + 1) * dy
-            z = grid.zmin + (iz - 1) * dz + 0.5 * (ξ[az] + 1) * dz
-            g = 1.0 + 0.2 * sin(x + 0.2) + 0.25 * cos(y - 0.3) + 0.18 * sin(z + 0.5)
-            for δ in 1:4, γ in 1:4, β in 1:4
-                vx = grid.vmin[1] + grid.dv[1] * (ivx - 1 + 0.5 * (ξ[β] + 1))
-                vy = grid.vmin[2] + grid.dv[2] * (ivy - 1 + 0.5 * (ξ[γ] + 1))
-                vz = grid.vmin[3] + grid.dv[3] * (ivz - 1 + 0.5 * (ξ[δ] + 1))
-                pool.f[β, γ, δ, ax, ay, az, b] = g * _aniso_v_trig(vx, vy, vz)
-            end
-        end
-    end
+    _fill_manufactured_3d!(
+        pool.f,
+        fields.Ex, fields.Ey, fields.Ez, fields.Bx, fields.By, fields.Bz,
+        coords, ξ, grid.xmin, grid.ymin, grid.zmin, dx, dy, dz,
+        grid.vmin, grid.dv, mgr.n_active, N
+    )
 
     vlasov_dg_rhs_3d!(pool, fields, basis, grid, mgr.n_active)
     KernelAbstractions.synchronize(backend)
 
-    num2, den2 = 0.0, 0.0
-    for b in 1:mgr.n_active
-        ix, iy, iz = coords[1, b], coords[2, b], coords[3, b]
-        ivx, ivy, ivz = coords[4, b], coords[5, b], coords[6, b]
-        for az in 1:4, ay in 1:4, ax in 1:4
-            x = grid.xmin + (ix - 1) * dx + 0.5 * (ξ[ax] + 1) * dx
-            y = grid.ymin + (iy - 1) * dy + 0.5 * (ξ[ay] + 1) * dy
-            z = grid.zmin + (iz - 1) * dz + 0.5 * (ξ[az] + 1) * dz
-            g = 1.0 + 0.2 * sin(x + 0.2) + 0.25 * cos(y - 0.3) + 0.18 * sin(z + 0.5)
-            dg_dx = 0.2 * cos(x + 0.2)
-            dg_dy = -0.25 * sin(y - 0.3)
-            dg_dz = 0.18 * cos(z + 0.5)
-            ex = fields.Ex[ax, ay, az, ix, iy, iz]
-            ey = fields.Ey[ax, ay, az, ix, iy, iz]
-            ez = fields.Ez[ax, ay, az, ix, iy, iz]
-            bx = fields.Bx[ax, ay, az, ix, iy, iz]
-            by = fields.By[ax, ay, az, ix, iy, iz]
-            bz = fields.Bz[ax, ay, az, ix, iy, iz]
-            w_xyz = w[ax] * w[ay] * w[az] * (0.125 * dx * dy * dz)
-            for δ in 1:4, γ in 1:4, β in 1:4
-                vx = grid.vmin[1] + grid.dv[1] * (ivx - 1 + 0.5 * (ξ[β] + 1))
-                vy = grid.vmin[2] + grid.dv[2] * (ivy - 1 + 0.5 * (ξ[γ] + 1))
-                vz = grid.vmin[3] + grid.dv[3] * (ivz - 1 + 0.5 * (ξ[δ] + 1))
-                exact = _vlasov_exact_rhs_factor(
-                    vx, vy, vz, dg_dx, dg_dy, dg_dz, g, grid.qm, ex, ey, ez, bx, by, bz
-                )
-                wt = w[β] * w[γ] * w[δ] * wv * w_xyz
-                num2 += wt * (pool.rhs[β, γ, δ, ax, ay, az, b] - exact)^2
-                den2 += wt * exact^2
-            end
-        end
-    end
+    err = _quad_err_3d(
+        pool.rhs, fields.Ex, fields.Ey, fields.Ez, fields.Bx, fields.By, fields.Bz,
+        coords, ξ, w, wv, grid.xmin, grid.ymin, grid.zmin, dx, dy, dz,
+        grid.vmin, grid.dv, grid.qm, mgr.n_active
+    )
 
     f_base = 0.6 .* pool.f .+ 0.05
     dest = similar(pool.f)
@@ -253,7 +299,7 @@ function _manufactured_3d3v_err(backend, N::Int, nv::Int)
     )
     rhs_from_stage = (dest .- (c_base .* f_base .+ c_src .* pool.f)) ./ c_dt
     stage_diff = maximum(abs, rhs_from_stage .- pool.rhs)
-    return sqrt(num2 / den2), stage_diff
+    return err, stage_diff
 end
 
 @testset "Nodal GLL DG Vlasov RHS & Free-Stream" begin
