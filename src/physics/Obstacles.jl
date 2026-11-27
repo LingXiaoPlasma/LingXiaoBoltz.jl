@@ -1,6 +1,8 @@
 module Obstacles
 
 using LinearAlgebra: dot, norm
+using LingXiaoBase: LingXiaoBase, CylinderShape, EllipsoidShape, SphereShape, contains_point,
+    geo_shape, signed_distance, surface_normal
 using StaticArrays
 using ..BasisGLL: GLLBasis
 using ..Grids: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V
@@ -35,7 +37,7 @@ Immersed spherical body (e.g. planet, moon, spacecraft) placed within the comput
 - `surface_temp::FT`: Surface temperature for thermal emission / neutralization
 - `penalization_rate::FT`: Volume penalization damping rate for conducting boundary (default 0.05)
 """
-abstract type AbstractObstacle{FT} end
+abstract type AbstractObstacle{FT} <: LingXiaoBase.AbstractObstacle end
 
 const _VALID_FIELD_BC = (:conducting, :superconducting, :dielectric, :insulating)
 
@@ -47,14 +49,24 @@ const _VALID_FIELD_BC = (:conducting, :superconducting, :dielectric, :insulating
 end
 
 struct SphericalObstacle{FT} <: AbstractObstacle{FT}
-    center::SVector{3, FT}
-    radius::FT
+    shape::SphereShape{FT}
     particle_bc::Symbol
     field_bc::Symbol
     core_resistivity::FT
     surface_temp::FT
     penalization_rate::FT
 end
+
+@inline function Base.getproperty(o::SphericalObstacle, s::Symbol)
+    s === :center && return getfield(o, :shape).center
+    s === :radius && return getfield(o, :shape).radius
+    return getfield(o, s)
+end
+
+Base.propertynames(::SphericalObstacle) = (
+    :center, :radius, :shape, :particle_bc, :field_bc,
+    :core_resistivity, :surface_temp, :penalization_rate,
+)
 
 function SphericalObstacle(;
         center::Tuple{Real, Real, Real} = (0.0, 0.0, 0.0),
@@ -67,9 +79,9 @@ function SphericalObstacle(;
         FT::Type = Float64
     )
     _validate_field_bc(field_bc)
+    shape = SphereShape{FT}(SVector{3, FT}(center[1], center[2], center[3]), FT(radius))
     return SphericalObstacle{FT}(
-        SVector{3, FT}(center[1], center[2], center[3]),
-        FT(radius),
+        shape,
         particle_bc,
         field_bc,
         FT(core_resistivity),
@@ -90,8 +102,7 @@ An infinitely long circular cylinder of `radius` about `center`, with its axis a
 finite-length bodies are not modelled.
 """
 struct CylindricalObstacle{FT} <: AbstractObstacle{FT}
-    center::SVector{3, FT}
-    radius::FT
+    shape::CylinderShape{FT}
     axis::Symbol
     particle_bc::Symbol
     field_bc::Symbol
@@ -99,6 +110,17 @@ struct CylindricalObstacle{FT} <: AbstractObstacle{FT}
     surface_temp::FT
     penalization_rate::FT
 end
+
+@inline function Base.getproperty(o::CylindricalObstacle, s::Symbol)
+    s === :center && return getfield(o, :shape).center
+    s === :radius && return getfield(o, :shape).radius
+    return getfield(o, s)
+end
+
+Base.propertynames(::CylindricalObstacle) = (
+    :center, :radius, :axis, :shape, :particle_bc, :field_bc,
+    :core_resistivity, :surface_temp, :penalization_rate,
+)
 
 function CylindricalObstacle(;
         center::Tuple{Real, Real, Real} = (0.0, 0.0, 0.0),
@@ -114,9 +136,14 @@ function CylindricalObstacle(;
     axis in (:x, :y, :z) ||
         throw(ArgumentError("axis must be :x, :y or :z, got $(repr(axis))"))
     _validate_field_bc(field_bc)
-    return CylindricalObstacle{FT}(
+    shape = CylinderShape(
         SVector{3, FT}(center[1], center[2], center[3]),
         FT(radius),
+        Inf;
+        axis = axis,
+    )
+    return CylindricalObstacle{FT}(
+        shape,
         axis,
         particle_bc,
         field_bc,
@@ -133,14 +160,24 @@ A triaxial ellipsoid centred at `center` with principal semi-axes `semi_axes`.
 A sphere is recovered by `semi_axes = (R, R, R)`.
 """
 struct EllipsoidalObstacle{FT} <: AbstractObstacle{FT}
-    center::SVector{3, FT}
-    semi_axes::SVector{3, FT}
+    shape::EllipsoidShape{FT}
     particle_bc::Symbol
     field_bc::Symbol
     core_resistivity::FT
     surface_temp::FT
     penalization_rate::FT
 end
+
+@inline function Base.getproperty(o::EllipsoidalObstacle, s::Symbol)
+    s === :center && return getfield(o, :shape).center
+    s === :semi_axes && return getfield(o, :shape).radii
+    return getfield(o, s)
+end
+
+Base.propertynames(::EllipsoidalObstacle) = (
+    :center, :semi_axes, :shape, :particle_bc, :field_bc,
+    :core_resistivity, :surface_temp, :penalization_rate,
+)
 
 function EllipsoidalObstacle(;
         center::Tuple{Real, Real, Real} = (0.0, 0.0, 0.0),
@@ -155,9 +192,12 @@ function EllipsoidalObstacle(;
     any(a -> a <= 0, semi_axes) &&
         throw(ArgumentError("semi_axes must be strictly positive, got $semi_axes"))
     _validate_field_bc(field_bc)
-    return EllipsoidalObstacle{FT}(
+    shape = EllipsoidShape{FT}(
         SVector{3, FT}(center[1], center[2], center[3]),
         SVector{3, FT}(semi_axes[1], semi_axes[2], semi_axes[3]),
+    )
+    return EllipsoidalObstacle{FT}(
+        shape,
         particle_bc,
         field_bc,
         FT(core_resistivity),
@@ -166,117 +206,41 @@ function EllipsoidalObstacle(;
     )
 end
 
-# --- signed distance for the new shapes -----------------------------------------
-# The ellipsoid uses the usual algebraic form, scaled by the shortest semi-axis so
-# that it has length units and agrees with the true Euclidean distance along the
-# principal directions.  It is exact on the axes and an underestimate elsewhere.
-
-@inline function obstacle_distance(
-        obs::CylindricalObstacle{FT}, x::Real, y::Real, z::Real = zero(FT)
-    ) where {FT}
-    rx = FT(x) - obs.center[1]
-    ry = FT(y) - obs.center[2]
-    rz = FT(z) - obs.center[3]
-    if obs.axis === :z
-        r = sqrt(rx^2 + ry^2)
-    elseif obs.axis === :y
-        r = sqrt(rx^2 + rz^2)
-    else
-        r = sqrt(ry^2 + rz^2)
-    end
-    return r - obs.radius
-end
-
-@inline function obstacle_distance(
-        obs::EllipsoidalObstacle{FT}, x::Real, y::Real, z::Real = zero(FT)
-    ) where {FT}
-    rx = (FT(x) - obs.center[1]) / obs.semi_axes[1]
-    ry = (FT(y) - obs.center[2]) / obs.semi_axes[2]
-    rz = (FT(z) - obs.center[3]) / obs.semi_axes[3]
-    return (sqrt(rx^2 + ry^2 + rz^2) - one(FT)) * minimum(obs.semi_axes)
-end
-
-@inline function is_inside_obstacle(
-        obs::Union{CylindricalObstacle{FT}, EllipsoidalObstacle{FT}},
-        x::Real, y::Real, z::Real = zero(FT)
-    ) where {FT}
-    return obstacle_distance(obs, x, y, z) <= zero(FT)
-end
-
-@inline function obstacle_normal(
-        obs::CylindricalObstacle{FT}, x::Real, y::Real, z::Real = zero(FT)
-    ) where {FT}
-    rx = FT(x) - obs.center[1]
-    ry = FT(y) - obs.center[2]
-    rz = FT(z) - obs.center[3]
-    if obs.axis === :z
-        r, nx, ny, nz = sqrt(rx^2 + ry^2), rx, ry, zero(FT)
-    elseif obs.axis === :y
-        r, nx, ny, nz = sqrt(rx^2 + rz^2), rx, zero(FT), rz
-    else
-        r, nx, ny, nz = sqrt(ry^2 + rz^2), zero(FT), ry, rz
-    end
-    inv_r = r > eps(FT) ? inv(r) : zero(FT)
-    return SVector{3, FT}(nx * inv_r, ny * inv_r, nz * inv_r)
-end
-
-@inline function obstacle_normal(
-        obs::EllipsoidalObstacle{FT}, x::Real, y::Real, z::Real = zero(FT)
-    ) where {FT}
-    # Outward normal of the level set F = (rx/a)^2 + (ry/b)^2 + (rz/c)^2 - 1,
-    # i.e. grad F normalised.
-    gx = (FT(x) - obs.center[1]) / obs.semi_axes[1]^2
-    gy = (FT(y) - obs.center[2]) / obs.semi_axes[2]^2
-    gz = (FT(z) - obs.center[3]) / obs.semi_axes[3]^2
-    nrm = sqrt(gx^2 + gy^2 + gz^2)
-    inv_n = nrm > eps(FT) ? inv(nrm) : zero(FT)
-    return SVector{3, FT}(gx * inv_n, gy * inv_n, gz * inv_n)
-end
+@inline LingXiaoBase.geo_shape(obs::Union{SphericalObstacle, CylindricalObstacle, EllipsoidalObstacle}) =
+    getfield(obs, :shape)
 
 # A length scale for the smooth ramp that pins the fields.  For the sphere and the
 # cylinder this is the radius; for the ellipsoid it is the shortest semi-axis, the
 # direction the ramp has to fit inside.
-@inline characteristic_length(obs::SphericalObstacle{FT}) where {FT} = obs.radius
-@inline characteristic_length(obs::CylindricalObstacle{FT}) where {FT} = obs.radius
-@inline characteristic_length(obs::EllipsoidalObstacle{FT}) where {FT} = minimum(obs.semi_axes)
+@inline characteristic_length(obs::SphericalObstacle) = obs.radius
+@inline characteristic_length(obs::CylindricalObstacle) = obs.radius
+@inline characteristic_length(obs::EllipsoidalObstacle) = minimum(obs.semi_axes)
 
 """
-    is_inside_obstacle(obs::SphericalObstacle{FT}, x, y, z=0.0) -> Bool
+    is_inside_obstacle(obs::AbstractObstacle, x, y, z=0.0) -> Bool
 
 Return `true` if position ``(x, y, z)`` lies strictly on or inside the obstacle body.
 """
-@inline function is_inside_obstacle(obs::SphericalObstacle{FT}, x::Real, y::Real, z::Real = zero(FT)) where {FT}
-    rx = FT(x) - obs.center[1]
-    ry = FT(y) - obs.center[2]
-    rz = FT(z) - obs.center[3]
-    return (rx^2 + ry^2 + rz^2) <= obs.radius^2
+@inline function is_inside_obstacle(obs::AbstractObstacle{FTO}, x::Real, y::Real, z::Real = zero(FTO)) where {FTO}
+    return contains_point(geo_shape(obs), x, y, z)
 end
 
 """
-    obstacle_distance(obs::SphericalObstacle{FT}, x, y, z=0.0) -> FT
+    obstacle_distance(obs::AbstractObstacle, x, y, z=0.0) -> Real
 
-Signed distance function ``\\phi(\\mathbf{x}) = \\|\\mathbf{x} - \\mathbf{x}_B\\| - R_B``.
-Negative inside the body, positive in the plasma domain.
+Signed distance function ``\\phi(\\mathbf{x})`` (negative inside the body, positive in the plasma domain).
 """
-@inline function obstacle_distance(obs::SphericalObstacle{FT}, x::Real, y::Real, z::Real = zero(FT)) where {FT}
-    rx = FT(x) - obs.center[1]
-    ry = FT(y) - obs.center[2]
-    rz = FT(z) - obs.center[3]
-    return sqrt(rx^2 + ry^2 + rz^2) - obs.radius
+@inline function obstacle_distance(obs::AbstractObstacle{FTO}, x::Real, y::Real, z::Real = zero(FTO)) where {FTO}
+    return signed_distance(geo_shape(obs), x, y, z)
 end
 
 """
-    obstacle_normal(obs::SphericalObstacle{FT}, x, y, z=0.0) -> SVector{3, FT}
+    obstacle_normal(obs::AbstractObstacle, x, y, z=0.0) -> SVector{3}
 
-Compute outward unit normal vector pointing away from the obstacle center.
+Compute outward unit normal vector pointing away from the obstacle surface.
 """
-@inline function obstacle_normal(obs::SphericalObstacle{FT}, x::Real, y::Real, z::Real = zero(FT)) where {FT}
-    rx = FT(x) - obs.center[1]
-    ry = FT(y) - obs.center[2]
-    rz = FT(z) - obs.center[3]
-    r = sqrt(rx^2 + ry^2 + rz^2)
-    inv_r = r > eps(FT) ? inv(r) : zero(FT)
-    return SVector{3, FT}(rx * inv_r, ry * inv_r, rz * inv_r)
+@inline function obstacle_normal(obs::AbstractObstacle{FTO}, x::Real, y::Real, z::Real = zero(FTO)) where {FTO}
+    return surface_normal(geo_shape(obs), x, y, z)
 end
 
 """
@@ -601,60 +565,27 @@ end
 
 # ==============================================================================
 # Device path.  The obstacle structs hold `Symbol`s, which cannot be
-# passed to a GPU kernel, so they are reduced to an isbits descriptor.  The kernels
-# reproduce the host loops' arithmetic (same position, distance and ramp
-# expressions), one work-item per node, so on the KA CPU backend they agree with the
-# host loops bitwise (test/test_cpu_kernels.jl).
+# passed to a GPU kernel, so we pass their `isbits` LingXiaoBase shape directly.
+# Host and device execute the exact same `LingXiaoBase.contains_point` and
+# `LingXiaoBase.signed_distance` routines (bitwise identical on KA CPU).
 # ==============================================================================
 
-struct _DevObstacle{FT}
-    kind::Int              # 1 sphere, 2 cylinder, 3 ellipsoid
-    axis::Int              # cylinder axis: 1 x, 2 y, 3 z
-    center::SVector{3, FT}
-    a::SVector{3, FT}      # sphere/cylinder: (R, R, R); ellipsoid: semi-axes
-end
-
-_dev_obstacle(o::SphericalObstacle, ::Type{FT}) where {FT} = _DevObstacle{FT}(1, 0, SVector{3, FT}(o.center), SVector{3, FT}(o.radius, o.radius, o.radius))
-_dev_obstacle(o::CylindricalObstacle, ::Type{FT}) where {FT} =
-    _DevObstacle{FT}(2, o.axis === :x ? 1 : o.axis === :y ? 2 : 3, SVector{3, FT}(o.center), SVector{3, FT}(o.radius, o.radius, o.radius))
-_dev_obstacle(o::EllipsoidalObstacle, ::Type{FT}) where {FT} = _DevObstacle{FT}(3, 0, SVector{3, FT}(o.center), SVector{3, FT}(o.semi_axes))
-_dev_obstacle(o::AbstractObstacle{FT}) where {FT} = _dev_obstacle(o, FT)
-
-# Same expressions as `obstacle_distance` / `is_inside_obstacle` for each shape.
-@inline function _dev_distance(o::_DevObstacle{FT}, x::FT, y::FT, z::FT) where {FT}
-    if o.kind == 3
-        rx = (x - o.center[1]) / o.a[1]
-        ry = (y - o.center[2]) / o.a[2]
-        rz = (z - o.center[3]) / o.a[3]
-        return (sqrt(rx^2 + ry^2 + rz^2) - one(FT)) * minimum(o.a)
-    end
-    rx = x - o.center[1]
-    ry = y - o.center[2]
-    rz = z - o.center[3]
-    if o.kind == 2
-        r = o.axis == 3 ? sqrt(rx^2 + ry^2) : o.axis == 2 ? sqrt(rx^2 + rz^2) : sqrt(ry^2 + rz^2)
-        return r - o.a[1]
-    end
-    return sqrt(rx^2 + ry^2 + rz^2) - o.a[1]
-end
-
-@inline function _dev_inside(o::_DevObstacle{FT}, x::FT, y::FT, z::FT) where {FT}
-    if o.kind == 1
-        rx = x - o.center[1]
-        ry = y - o.center[2]
-        rz = z - o.center[3]
-        return (rx^2 + ry^2 + rz^2) <= o.a[1]^2
-    end
-    return _dev_distance(o, x, y, z) <= zero(FT)
-end
+_device_shape(s::SphereShape, ::Type{FT}) where {FT} =
+    SphereShape{FT}(SVector{3, FT}(s.center), FT(s.radius))
+_device_shape(s::CylinderShape, ::Type{FT}) where {FT} =
+    CylinderShape{FT}(SVector{3, FT}(s.center), SVector{3, FT}(s.axis), FT(s.radius), FT(s.half_height))
+_device_shape(s::EllipsoidShape, ::Type{FT}) where {FT} =
+    EllipsoidShape{FT}(SVector{3, FT}(s.center), SVector{3, FT}(s.radii))
+_device_shape(obs::AbstractObstacle, ::Type{FT}) where {FT} = _device_shape(geo_shape(obs), FT)
 
 @inline _node_coord(lo::FT, h::FT, ξ, e, a) where {FT} = (lo + (e - 1) * h) + FT(0.5) * (ξ[a] + one(FT)) * h
 
 @kernel function _obstacle_particles_kernel!(
-        f, @Const(block_coords), o::_DevObstacle{FT}, lo, h, basis::GLLBasis{P}, zero_inside::Bool, ::Val{ND}
-    ) where {FT, P, ND}
+        f, @Const(block_coords), shape, lo, h, basis::GLLBasis{P}, zero_inside::Bool, ::Val{ND}
+    ) where {P, ND}
     s, b = @index(Global, NTuple)
     @inbounds begin
+        FT = eltype(lo)
         ξ = basis.ξ
         ax = (s - 1) % P + 1
         ay = ND >= 2 ? ((s - 1) ÷ P) % P + 1 : 1
@@ -662,7 +593,7 @@ end
         x = _node_coord(lo[1], h[1], ξ, Int(block_coords[1, b]), ax)
         y = _node_coord(lo[2], h[2], ξ, Int(block_coords[2, b]), ay)
         z = ND == 3 ? _node_coord(lo[3], h[3], ξ, Int(block_coords[3, b]), az) : zero(FT)
-        if zero_inside && _dev_inside(o, x, y, z)
+        if zero_inside && contains_point(shape, x, y, z)
             Pv = size(f, 1)
             for δ in 1:Pv, γ in 1:Pv, β in 1:Pv
                 if ND == 3
@@ -682,13 +613,13 @@ function _obstacle_particles_device!(f, block_coords, obs, lo, h, basis::GLLBasi
     # as the host loops do.
     zero_inside = ND == 3 || obs.particle_bc in (:absorbing, :specular, :thermal)
     _obstacle_particles_kernel!(get_backend(f))(
-        f, block_coords, _dev_obstacle(obs, FT), lo, h, basis, zero_inside, nd; ndrange = (P^ND, Int(n_active))
+        f, block_coords, _device_shape(obs, FT), lo, h, basis, zero_inside, nd; ndrange = (P^ND, Int(n_active))
     )
     return nothing
 end
 
 @kernel function _obstacle_fields_kernel!(
-        Bx, By, Bz, Ex, Ey, Ez, psi, o::_DevObstacle{FT}, lo, h, basis::GLLBasis{P},
+        Bx, By, Bz, Ex, Ey, Ez, psi, shape, lo, h, basis::GLLBasis{P},
         delta::FT, is_conducting::Bool, decay_rate::FTF, ::Val{ND}
     ) where {FT, P, FTF, ND}
     I = @index(Global, Cartesian)
@@ -698,7 +629,7 @@ end
         x = _node_coord(lo[1], h[1], ξ, t[ND + 1], t[1])
         y = _node_coord(lo[2], h[2], ξ, t[ND + 2], t[2])
         z = ND == 3 ? _node_coord(lo[3], h[3], ξ, t[ND + 3], t[3]) : zero(FT)
-        d = _dev_distance(o, x, y, z)
+        d = signed_distance(shape, x, y, z)
         if d < zero(FT)
             depth = -d
             chi = depth >= delta ? one(FTF) :
@@ -721,7 +652,7 @@ end
 function _obstacle_fields_device!(F, obs, lo, h, basis, delta, is_conducting, decay_rate, nd)
     FT = eltype(lo)
     _obstacle_fields_kernel!(get_backend(F[1]))(
-        F..., _dev_obstacle(obs, FT), lo, h, basis, delta, is_conducting, decay_rate, nd; ndrange = size(F[1])
+        F..., _device_shape(obs, FT), lo, h, basis, delta, is_conducting, decay_rate, nd; ndrange = size(F[1])
     )
     return nothing
 end
