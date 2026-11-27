@@ -2,7 +2,6 @@ module Grids
 
 using Adapt
 using KernelAbstractions
-import LingXiaoCompute.DistributedDomain: ensure_bc_capacity!
 using StaticArrays
 
 export PhaseGrid, HybridFields, PhaseSpacePool,

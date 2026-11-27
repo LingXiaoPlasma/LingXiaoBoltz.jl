@@ -33,7 +33,7 @@ export StepWorkspace, create_step_workspace, cgl_workspace!
 
 include("core/BackendServices.jl")
 using .BackendServices
-export device_workspace, pinned_buffer, stage_to_host!, device_synchronize, device_kind
+export device_workspace, pinned_buffer, stage_to_host!, sync_backend, device_kind
 
 # Native CPU element loops; imported by the kernel modules below for host arrays.
 include("kernels/KernelsVlasovCPU.jl")

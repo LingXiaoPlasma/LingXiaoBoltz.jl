@@ -1,8 +1,8 @@
 module IonosphereCoupling
 
 using LinearAlgebra: cross, dot, norm
-using Ionosphere:
-    Ionosphere,
+using IonosphereElectrodynamics:
+    IonosphereElectrodynamics,
     AbstractConductanceModel,
     AuroralConductance,
     CustomConductance,
@@ -49,7 +49,7 @@ export AbstractConductanceModel,
     cross_polar_cap_potential
 
 # ==============================================================================
-# IonosphereCoupler Struct (wraps Ionosphere.IonosphereSolver)
+# IonosphereCoupler Struct (wraps IonosphereElectrodynamics.IonosphereSolver)
 # ==============================================================================
 
 """
@@ -65,7 +65,7 @@ export AbstractConductanceModel,
     )
 
 3D3V magnetosphere–ionosphere (M-I) inner-boundary adapter for `LingXiaoBoltz` owning an
-[`Ionosphere.IonosphereSolver`](@ref) and pre-computed GLL node lookup tables.
+[`IonosphereElectrodynamics.IonosphereSolver`](@ref) and pre-computed GLL node lookup tables.
 """
 mutable struct IonosphereCoupler{FT <: AbstractFloat, C <: AbstractConductanceModel}
     solver::IonosphereSolver{FT, C}
@@ -486,7 +486,7 @@ Execute one full magnetosphere–ionosphere coupling update:
    mapped along dipole field lines onto `coupler.solver.jr_outward`.
 2. Solve the 2D spherical thin-shell ionospheric potential equation
    ``\\nabla_h \\cdot (\\boldsymbol{\\Sigma} \\cdot \\nabla_h \\Phi) = J_r^{\\text{outward}}``
-   via [`Ionosphere.solve_ionosphere!`](@ref).
+   via [`IonosphereElectrodynamics.solve_ionosphere!`](@ref).
 3. Map ``\\mathbf{E}_{\\text{IB}}`` and ``\\mathbf{u}_E = (\\mathbf{E}_{\\text{IB}} \\times \\mathbf{B}_0) / B_0^2``
    onto all 3D inner-boundary GLL nodes (including exact 3D planetary corotation).
 """
@@ -771,10 +771,10 @@ function apply_ionosphere_particles_3d!(
     return nothing
 end
 
-Ionosphere.cross_polar_cap_potential(c::IonosphereCoupler) =
+IonosphereElectrodynamics.cross_polar_cap_potential(c::IonosphereCoupler) =
     cross_polar_cap_potential(c.solver)
 
-function Ionosphere.reset_ionosphere!(c::IonosphereCoupler)
+function IonosphereElectrodynamics.reset_ionosphere!(c::IonosphereCoupler)
     reset_ionosphere!(c.solver)
     c.initialized = false
     c.step_counter = 0

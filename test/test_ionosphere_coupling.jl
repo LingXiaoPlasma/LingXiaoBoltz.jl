@@ -66,8 +66,8 @@ using LingXiaoBoltz
             eps_d = 1.0e-5
             function flux(tq, pq)
                 rh = SVector(sin(tq) * cos(pq), sin(tq) * sin(pq), cos(tq))
-                sp, sh = LingXiaoBoltz.IonosphereCoupling.Ionosphere.evaluate_conductance(cond, tq, pq, rh, 0.0)
-                s_tt, s_tp, s_pp = LingXiaoBoltz.IonosphereCoupling.Ionosphere.dipole_conductance_tensor(
+                sp, sh = LingXiaoBoltz.IonosphereCoupling.IonosphereElectrodynamics.evaluate_conductance(cond, tq, pq, rh, 0.0)
+                s_tt, s_tp, s_pp = LingXiaoBoltz.IonosphereCoupling.IonosphereElectrodynamics.dipole_conductance_tensor(
                     sp, sh, cos(tq), sin(tq), dip_sign;
                     sigma_0_ratio = 1000.0, use_dip_angle = use_dip,
                 )
@@ -170,7 +170,7 @@ using LingXiaoBoltz
                 a = sol.theta[i] <= 0.5 * pi ? sol.theta[i] : pi - sol.theta[i]
                 sol.phi_pot[i, j] = a < th_max ? sin(a)^2 * sin(pi * a / th_max) * (cos(sol.phi[j]) + 0.4 * sin(2 * sol.phi[j])) : 0.0
             end
-            LingXiaoBoltz.IonosphereCoupling.Ionosphere._compute_gradients!(sol)
+            LingXiaoBoltz.IonosphereCoupling.IonosphereElectrodynamics._compute_gradients!(sol)
             LingXiaoBoltz.IonosphereCoupling._map_potential_to_3d!(cache, coupler)
 
             max_orth_err = 0.0
