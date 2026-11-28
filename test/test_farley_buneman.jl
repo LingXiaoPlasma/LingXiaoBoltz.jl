@@ -1,4 +1,5 @@
 using Test
+using LingXiaoBase: gll_nodes_weights
 using LingXiaoBoltz
 using KernelAbstractions
 using LinearAlgebra
@@ -118,7 +119,7 @@ end
 function _fb_steady_ion_vdf_factory(E0::NTuple{3, Float64}, B0z::Float64, nu_in::Float64, Tn::Float64)
     # Use transformed variable u = exp(-s) ∈ (0, 1], s = -log(u), ds * exp(-s) = du!
     # Wait: even better, composite Gauss-Legendre in s on [0, 12] + tail gives smooth exponential integrand!
-    nodes, weights = LingXiaoBoltz.BasisGLL.gausslobatto(32)
+    nodes, weights = gll_nodes_weights(32)
     # Wait: rescale 32-pt GLL on [-1, 1] -> u ∈ [0, 1], s = -log(max(u, 1e-15))
     Ec = complex(E0[1], E0[2])
     E_over_iOm = Ec / (im * B0z)
