@@ -446,8 +446,8 @@ Host-side manager for block allocation and free-list tracking.
 """
 mutable struct BlockManager{AI}
     n_active::Int
-    max_blocks::Int
-    free_list::AI
+    const max_blocks::Int
+    const free_list::AI
 end
 
 # ==============================================================================

@@ -62,16 +62,16 @@ Field-sized buffers (element type `A`) are grouped as
 [`collision_workspace!`](@ref) because it is as large as the distribution function itself.
 """
 mutable struct StepWorkspace{FT, A, F}
-    B_tot::NTuple{3, A}
-    B_old::NTuple{4, A}
-    B_sub::NTuple{4, A}
-    dRHS::NTuple{4, A}
-    d_dx::A
-    d_dy::A
-    d_dz::A
+    const B_tot::NTuple{3, A}
+    const B_old::NTuple{4, A}
+    const B_sub::NTuple{4, A}
+    const dRHS::NTuple{4, A}
+    const d_dx::A
+    const d_dy::A
+    const d_dz::A
     # 12 shared SBP derivative slots; 1-9 are used by the isothermal Faraday/GLM/Ohm
     # kernels, 10-12 are reserved for the CGL pressure-tensor divergence.
-    d_extra::NTuple{12, A}
+    const d_extra::NTuple{12, A}
     R_raw::Union{Nothing, F}
     coll_bufs::Union{Nothing, NTuple{3, F}}
     coll_k::Union{Nothing, F}

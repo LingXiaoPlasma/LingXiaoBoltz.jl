@@ -133,22 +133,22 @@ phase-space block pool, active block manager, typed [`SimulationConfig`](@ref), 
 performance timer.
 """
 mutable struct Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend, Work, Config <: SimulationConfig} <: AbstractPlasmaSimulation
-    grid::Grid
-    basis::Basis
-    fields::Fields
-    pool::Pool
-    mgr::Mgr
-    backend::Backend
-    work::Work
+    const grid::Grid
+    const basis::Basis
+    const fields::Fields
+    const pool::Pool
+    const mgr::Mgr
+    const backend::Backend
+    const work::Work
     t::FT
     step::Int
     dt::FT
     cfl::FT
     n_subcycles::Int
     stepper::Symbol
-    config::Config
-    metadata::Dict{String, Any}
-    timer::TimerOutput
+    const config::Config
+    const metadata::Dict{String, Any}
+    const timer::TimerOutput
 end
 
 
@@ -1498,7 +1498,9 @@ function adapt_sparse_blocks!(
         if prune
             sim.metadata["last_n_pruned"] = n_pruned
             if pruned_mass != 0.0
-                sim.metadata["pruned_mass"] = Float64(get(sim.metadata, "pruned_mass", 0.0)) + pruned_mass
+                prev = get(sim.metadata, "pruned_mass", 0.0)
+                prev_f64 = prev isa Float64 ? prev : (prev isa Float32 ? Float64(prev) : (prev isa Int ? Float64(prev) : 0.0))
+                sim.metadata["pruned_mass"] = prev_f64 + Float64(pruned_mass)
             end
         end
     end

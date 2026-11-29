@@ -68,18 +68,21 @@ macro _limiter_1d_kernels(P)
                     # Store theta and f_bar for broadcast
                     sh[1, 1, 1, 1] = theta
                     sh[1, 1, 1, 2] = f_bar
+                    sh_w[1, 1, 1, 1] = f_min
                 end
                 @synchronize
 
-                theta = sh[1, 1, 1, 1]
-                f_bar = sh[1, 1, 1, 2]
+                if sh_w[1, 1, 1, 1] < zero(FT)
+                    theta = sh[1, 1, 1, 1]
+                    f_bar = sh[1, 1, 1, 2]
 
-                # Rescale nodal values.  `f` is re-read rather than reusing `val`: the
-                # KernelAbstractions 0.9 CPU backend does not carry plain variables across
-                # `@synchronize`.  No work-item writes `f` before this point, so it is the
-                # same value.
-                val = f[β, γ, δ, α, b]
-                @_fma f[β, γ, δ, α, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
+                    # Rescale nodal values.  `f` is re-read rather than reusing `val`: the
+                    # KernelAbstractions 0.9 CPU backend does not carry plain variables across
+                    # `@synchronize`.  No work-item writes `f` before this point, so it is the
+                    # same value.
+                    val = f[β, γ, δ, α, b]
+                    @_fma f[β, γ, δ, α, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
+                end
             end
 
             """
@@ -161,15 +164,18 @@ macro _limiter_2d_kernels(P)
 
                     sh_w[1, 1, 1, 1] = theta
                     sh_w[1, 1, 1, 2] = f_bar
+                    sh_min[1, 1, 1, 1] = f_min
                 end
                 @synchronize
 
-                theta = sh_w[1, 1, 1, 1]
-                f_bar = sh_w[1, 1, 1, 2]
+                if sh_min[1, 1, 1, 1] < zero(FT)
+                    theta = sh_w[1, 1, 1, 1]
+                    f_bar = sh_w[1, 1, 1, 2]
 
-                for α_y in 1:$P
-                    val = f[β, γ, δ, α_x, α_y, b]
-                    @_fma f[β, γ, δ, α_x, α_y, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
+                    for α_y in 1:$P
+                        val = f[β, γ, δ, α_x, α_y, b]
+                        @_fma f[β, γ, δ, α_x, α_y, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
+                    end
                 end
             end
 
@@ -253,6 +259,7 @@ macro _limiter_2d_kernels(P)
 
                     sh_w[1, 1, 1, 1] = theta
                     sh_w[1, 1, 1, 2] = f_bar
+                    sh_min[1, 1, 1, 1] = f_min
                 end
                 @synchronize
 
@@ -264,21 +271,31 @@ macro _limiter_2d_kernels(P)
                         f[β, γ, δ, α_x, α_y, b] = zero(FT)
                     end
                 elseif ct == Int8(2)
-                    theta = sh_w[1, 1, 1, 1]
-                    f_bar = sh_w[1, 1, 1, 2]
-                    for α_y in 1:$P
-                        val = f[β, γ, δ, α_x, α_y, b]
-                        @_fma f[β, γ, δ, α_x, α_y, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
-                    end
-                else
-                    theta = sh_w[1, 1, 1, 1]
-                    f_bar = sh_w[1, 1, 1, 2]
-                    for α_y in 1:$P
-                        if ext_mask[α_x, α_y, ix, iy]
+                    if sh_min[1, 1, 1, 1] < zero(FT)
+                        theta = sh_w[1, 1, 1, 1]
+                        f_bar = sh_w[1, 1, 1, 2]
+                        for α_y in 1:$P
                             val = f[β, γ, δ, α_x, α_y, b]
                             @_fma f[β, γ, δ, α_x, α_y, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
-                        else
-                            f[β, γ, δ, α_x, α_y, b] = zero(FT)
+                        end
+                    end
+                else
+                    if sh_min[1, 1, 1, 1] < zero(FT)
+                        theta = sh_w[1, 1, 1, 1]
+                        f_bar = sh_w[1, 1, 1, 2]
+                        for α_y in 1:$P
+                            if ext_mask[α_x, α_y, ix, iy]
+                                val = f[β, γ, δ, α_x, α_y, b]
+                                @_fma f[β, γ, δ, α_x, α_y, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
+                            else
+                                f[β, γ, δ, α_x, α_y, b] = zero(FT)
+                            end
+                        end
+                    else
+                        for α_y in 1:$P
+                            if !ext_mask[α_x, α_y, ix, iy]
+                                f[β, γ, δ, α_x, α_y, b] = zero(FT)
+                            end
                         end
                     end
                 end
@@ -403,15 +420,18 @@ macro _limiter_2d_pair_kernels(P, Pv)
 
                     sh_w[1, 1, 1, 1] = theta
                     sh_w[1, 1, 1, 2] = f_bar
+                    sh_min[1, 1, 1, 1] = f_min
                 end
                 @synchronize
 
-                theta = sh_w[1, 1, 1, 1]
-                f_bar = sh_w[1, 1, 1, 2]
+                if sh_min[1, 1, 1, 1] < zero(FT)
+                    theta = sh_w[1, 1, 1, 1]
+                    f_bar = sh_w[1, 1, 1, 2]
 
-                for α_y in 1:$P
-                    val = f[β, γ, δ, α_x, α_y, b]
-                    @_fma f[β, γ, δ, α_x, α_y, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
+                    for α_y in 1:$P
+                        val = f[β, γ, δ, α_x, α_y, b]
+                        @_fma f[β, γ, δ, α_x, α_y, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
+                    end
                 end
             end
 
@@ -498,6 +518,7 @@ macro _limiter_2d_pair_kernels(P, Pv)
 
                     sh_w[1, 1, 1, 1] = theta
                     sh_w[1, 1, 1, 2] = f_bar
+                    sh_min[1, 1, 1, 1] = f_min
                 end
                 @synchronize
 
@@ -509,21 +530,31 @@ macro _limiter_2d_pair_kernels(P, Pv)
                         f[β, γ, δ, α_x, α_y, b] = zero(FT)
                     end
                 elseif ct == Int8(2)
-                    theta = sh_w[1, 1, 1, 1]
-                    f_bar = sh_w[1, 1, 1, 2]
-                    for α_y in 1:$P
-                        val = f[β, γ, δ, α_x, α_y, b]
-                        @_fma f[β, γ, δ, α_x, α_y, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
-                    end
-                else
-                    theta = sh_w[1, 1, 1, 1]
-                    f_bar = sh_w[1, 1, 1, 2]
-                    for α_y in 1:$P
-                        if ext_mask[α_x, α_y, ix, iy]
+                    if sh_min[1, 1, 1, 1] < zero(FT)
+                        theta = sh_w[1, 1, 1, 1]
+                        f_bar = sh_w[1, 1, 1, 2]
+                        for α_y in 1:$P
                             val = f[β, γ, δ, α_x, α_y, b]
                             @_fma f[β, γ, δ, α_x, α_y, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
-                        else
-                            f[β, γ, δ, α_x, α_y, b] = zero(FT)
+                        end
+                    end
+                else
+                    if sh_min[1, 1, 1, 1] < zero(FT)
+                        theta = sh_w[1, 1, 1, 1]
+                        f_bar = sh_w[1, 1, 1, 2]
+                        for α_y in 1:$P
+                            if ext_mask[α_x, α_y, ix, iy]
+                                val = f[β, γ, δ, α_x, α_y, b]
+                                @_fma f[β, γ, δ, α_x, α_y, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
+                            else
+                                f[β, γ, δ, α_x, α_y, b] = zero(FT)
+                            end
+                        end
+                    else
+                        for α_y in 1:$P
+                            if !ext_mask[α_x, α_y, ix, iy]
+                                f[β, γ, δ, α_x, α_y, b] = zero(FT)
+                            end
                         end
                     end
                 end
@@ -621,15 +652,18 @@ macro _limiter_3d_kernels(P)
 
                     sh_w[1, 1, 1, 1] = theta
                     sh_w[1, 1, 1, 2] = f_bar
+                    sh_min[1, 1, 1, 1] = f_min
                 end
                 @synchronize
 
-                theta = sh_w[1, 1, 1, 1]
-                f_bar = sh_w[1, 1, 1, 2]
+                if sh_min[1, 1, 1, 1] < zero(FT)
+                    theta = sh_w[1, 1, 1, 1]
+                    f_bar = sh_w[1, 1, 1, 2]
 
-                for α_z in 1:$P, α_y in 1:$P
-                    val = f[β, γ, δ, α_x, α_y, α_z, b]
-                    @_fma f[β, γ, δ, α_x, α_y, α_z, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
+                    for α_z in 1:$P, α_y in 1:$P
+                        val = f[β, γ, δ, α_x, α_y, α_z, b]
+                        @_fma f[β, γ, δ, α_x, α_y, α_z, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
+                    end
                 end
             end
 
@@ -715,6 +749,7 @@ macro _limiter_3d_kernels(P)
 
                     sh_w[1, 1, 1, 1] = theta
                     sh_w[1, 1, 1, 2] = f_bar
+                    sh_min[1, 1, 1, 1] = f_min
                 end
                 @synchronize
 
@@ -727,21 +762,31 @@ macro _limiter_3d_kernels(P)
                         f[β, γ, δ, α_x, α_y, α_z, b] = zero(FT)
                     end
                 elseif ct == Int8(2)
-                    theta = sh_w[1, 1, 1, 1]
-                    f_bar = sh_w[1, 1, 1, 2]
-                    for α_z in 1:$P, α_y in 1:$P
-                        val = f[β, γ, δ, α_x, α_y, α_z, b]
-                        @_fma f[β, γ, δ, α_x, α_y, α_z, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
-                    end
-                else
-                    theta = sh_w[1, 1, 1, 1]
-                    f_bar = sh_w[1, 1, 1, 2]
-                    for α_z in 1:$P, α_y in 1:$P
-                        if ext_mask[α_x, α_y, α_z, ix, iy, iz]
+                    if sh_min[1, 1, 1, 1] < zero(FT)
+                        theta = sh_w[1, 1, 1, 1]
+                        f_bar = sh_w[1, 1, 1, 2]
+                        for α_z in 1:$P, α_y in 1:$P
                             val = f[β, γ, δ, α_x, α_y, α_z, b]
                             @_fma f[β, γ, δ, α_x, α_y, α_z, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
-                        else
-                            f[β, γ, δ, α_x, α_y, α_z, b] = zero(FT)
+                        end
+                    end
+                else
+                    if sh_min[1, 1, 1, 1] < zero(FT)
+                        theta = sh_w[1, 1, 1, 1]
+                        f_bar = sh_w[1, 1, 1, 2]
+                        for α_z in 1:$P, α_y in 1:$P
+                            if ext_mask[α_x, α_y, α_z, ix, iy, iz]
+                                val = f[β, γ, δ, α_x, α_y, α_z, b]
+                                @_fma f[β, γ, δ, α_x, α_y, α_z, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
+                            else
+                                f[β, γ, δ, α_x, α_y, α_z, b] = zero(FT)
+                            end
+                        end
+                    else
+                        for α_z in 1:$P, α_y in 1:$P
+                            if !ext_mask[α_x, α_y, α_z, ix, iy, iz]
+                                f[β, γ, δ, α_x, α_y, α_z, b] = zero(FT)
+                            end
                         end
                     end
                 end
@@ -868,15 +913,18 @@ macro _limiter_3d_pair_kernels(P, Pv)
 
                     sh_w[1, 1, 1, 1] = theta
                     sh_w[1, 1, 1, 2] = f_bar
+                    sh_min[1, 1, 1, 1] = f_min
                 end
                 @synchronize
 
-                theta = sh_w[1, 1, 1, 1]
-                f_bar = sh_w[1, 1, 1, 2]
+                if sh_min[1, 1, 1, 1] < zero(FT)
+                    theta = sh_w[1, 1, 1, 1]
+                    f_bar = sh_w[1, 1, 1, 2]
 
-                for α_z in 1:$P, α_y in 1:$P
-                    val = f[β, γ, δ, α_x, α_y, α_z, b]
-                    @_fma f[β, γ, δ, α_x, α_y, α_z, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
+                    for α_z in 1:$P, α_y in 1:$P
+                        val = f[β, γ, δ, α_x, α_y, α_z, b]
+                        @_fma f[β, γ, δ, α_x, α_y, α_z, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
+                    end
                 end
             end
 
@@ -965,6 +1013,7 @@ macro _limiter_3d_pair_kernels(P, Pv)
 
                     sh_w[1, 1, 1, 1] = theta
                     sh_w[1, 1, 1, 2] = f_bar
+                    sh_min[1, 1, 1, 1] = f_min
                 end
                 @synchronize
 
@@ -977,21 +1026,31 @@ macro _limiter_3d_pair_kernels(P, Pv)
                         f[β, γ, δ, α_x, α_y, α_z, b] = zero(FT)
                     end
                 elseif ct == Int8(2)
-                    theta = sh_w[1, 1, 1, 1]
-                    f_bar = sh_w[1, 1, 1, 2]
-                    for α_z in 1:$P, α_y in 1:$P
-                        val = f[β, γ, δ, α_x, α_y, α_z, b]
-                        @_fma f[β, γ, δ, α_x, α_y, α_z, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
-                    end
-                else
-                    theta = sh_w[1, 1, 1, 1]
-                    f_bar = sh_w[1, 1, 1, 2]
-                    for α_z in 1:$P, α_y in 1:$P
-                        if ext_mask[α_x, α_y, α_z, ix, iy, iz]
+                    if sh_min[1, 1, 1, 1] < zero(FT)
+                        theta = sh_w[1, 1, 1, 1]
+                        f_bar = sh_w[1, 1, 1, 2]
+                        for α_z in 1:$P, α_y in 1:$P
                             val = f[β, γ, δ, α_x, α_y, α_z, b]
                             @_fma f[β, γ, δ, α_x, α_y, α_z, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
-                        else
-                            f[β, γ, δ, α_x, α_y, α_z, b] = zero(FT)
+                        end
+                    end
+                else
+                    if sh_min[1, 1, 1, 1] < zero(FT)
+                        theta = sh_w[1, 1, 1, 1]
+                        f_bar = sh_w[1, 1, 1, 2]
+                        for α_z in 1:$P, α_y in 1:$P
+                            if ext_mask[α_x, α_y, α_z, ix, iy, iz]
+                                val = f[β, γ, δ, α_x, α_y, α_z, b]
+                                @_fma f[β, γ, δ, α_x, α_y, α_z, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
+                            else
+                                f[β, γ, δ, α_x, α_y, α_z, b] = zero(FT)
+                            end
+                        end
+                    else
+                        for α_z in 1:$P, α_y in 1:$P
+                            if !ext_mask[α_x, α_y, α_z, ix, iy, iz]
+                                f[β, γ, δ, α_x, α_y, α_z, b] = zero(FT)
+                            end
                         end
                     end
                 end

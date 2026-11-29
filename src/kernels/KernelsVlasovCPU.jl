@@ -125,14 +125,16 @@ end
         cx = two * grid.dx_inv; cy = two * grid.dy_inv
         cvx = two * grid.dv_inv[1]; cvy = two * grid.dv_inv[2]; cvz = two * grid.dv_inv[3]
         vx = SVector{Pv}(ntuple(β -> vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * half), vp))
+        vy_v = SVector{Pv}(ntuple(γ -> vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * half), vp))
+        vz_v = SVector{Pv}(ntuple(δ -> vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * half), vp))
         lane1 = SVector{Pv}(ntuple(β -> β == 1, vp)); laneP = SVector{Pv}(ntuple(β -> β == Pv, vp))
 
         for ay in 1:P, ax in 1:P
             ex = FT(Ex[ax, ay, ix, iy]); ey = FT(Ey[ax, ay, ix, iy]); ez = FT(Ez[ax, ay, ix, iy])
             bx = FT(Bx[ax, ay, ix, iy]); by = FT(By[ax, ay, ix, iy]); bz = FT(Bz[ax, ay, ix, iy])
             for δ in 1:Pv, γ in 1:Pv
-                vy = vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * half)
-                vz = vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * half)
+                vy = vy_v[γ]
+                vz = vz_v[δ]
                 a_x = fill(qm * (ex + vy * bz - vz * by), SVector{Pv, FT})
                 ey_vzbx = ey + vz * bx
                 a_y = qm .* (ey_vzbx .- vx .* bz)
@@ -492,6 +494,25 @@ end
     w = basis.w
     wv = basis_v.w
     @inbounds begin
+        has_neg = false
+        for ay in 1:P, a in 1:P
+            if ext_mask[a, ay, ix, iy]
+                for d in 1:Pv, c in 1:Pv, r in 1:Pv
+                    has_neg |= (f[r, c, d, a, ay, b] < zero(FT))
+                end
+                has_neg && break
+            end
+        end
+        if !has_neg
+            for ay in 1:P, a in 1:P
+                if !ext_mask[a, ay, ix, iy]
+                    for d in 1:Pv, c in 1:Pv, r in 1:Pv
+                        f[r, c, d, a, ay, b] = zero(FT)
+                    end
+                end
+            end
+            return nothing
+        end
         sum_total = zero(FT)
         sum_w = zero(FT)
         f_min = typemax(FT)
@@ -541,6 +562,14 @@ end
     w = basis.w
     wv = basis_v.w
     @inbounds begin
+        has_neg = false
+        for ay in 1:P, a in 1:P, d in 1:Pv
+            for c in 1:Pv, r in 1:Pv
+                has_neg |= (f[r, c, d, a, ay, b] < zero(FT))
+            end
+            has_neg && break
+        end
+        has_neg || return nothing
         sum_total = zero(FT)
         f_min = f[1, 1, 1, 1, 1, b]
         for a in 1:P, d in 1:Pv, c in 1:Pv, r in 1:Pv
@@ -680,14 +709,16 @@ end
         cx = two * grid.dx_inv; cy = two * grid.dy_inv; cz = two * grid.dz_inv
         cvx = two * grid.dv_inv[1]; cvy = two * grid.dv_inv[2]; cvz = two * grid.dv_inv[3]
         vx = SVector{Pv}(ntuple(β -> vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * half), vp))
+        vy_v = SVector{Pv}(ntuple(γ -> vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * half), vp))
+        vz_v = SVector{Pv}(ntuple(δ -> vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * half), vp))
         lane1 = SVector{Pv}(ntuple(β -> β == 1, vp)); laneP = SVector{Pv}(ntuple(β -> β == Pv, vp))
 
         for az in 1:P, ay in 1:P, ax in 1:P
             ex = FT(Ex[ax, ay, az, ix, iy, iz]); ey = FT(Ey[ax, ay, az, ix, iy, iz]); ez = FT(Ez[ax, ay, az, ix, iy, iz])
             bx = FT(Bx[ax, ay, az, ix, iy, iz]); by = FT(By[ax, ay, az, ix, iy, iz]); bz = FT(Bz[ax, ay, az, ix, iy, iz])
             for δ in 1:Pv, γ in 1:Pv
-                vy = vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * half)
-                vz = vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * half)
+                vy = vy_v[γ]
+                vz = vz_v[δ]
                 a_x = fill(qm * (ex + vy * bz - vz * by), SVector{Pv, FT})
                 ey_vzbx = ey + vz * bx
                 a_y = qm .* (ey_vzbx .- vx .* bz)
@@ -921,6 +952,25 @@ end
     w = basis.w
     wv = basis_v.w
     @inbounds begin
+        has_neg = false
+        for az in 1:P, ay in 1:P, a in 1:P
+            if ext_mask[a, ay, az, ix, iy, iz]
+                for d in 1:Pv, c in 1:Pv, r in 1:Pv
+                    has_neg |= (f[r, c, d, a, ay, az, b] < zero(FT))
+                end
+                has_neg && break
+            end
+        end
+        if !has_neg
+            for az in 1:P, ay in 1:P, a in 1:P
+                if !ext_mask[a, ay, az, ix, iy, iz]
+                    for d in 1:Pv, c in 1:Pv, r in 1:Pv
+                        f[r, c, d, a, ay, az, b] = zero(FT)
+                    end
+                end
+            end
+            return nothing
+        end
         sum_total = zero(FT)
         sum_w = zero(FT)
         f_min = typemax(FT)
@@ -969,6 +1019,14 @@ end
     w = basis.w
     wv = basis_v.w
     @inbounds begin
+        has_neg = false
+        for az in 1:P, ay in 1:P, a in 1:P, d in 1:Pv
+            for c in 1:Pv, r in 1:Pv
+                has_neg |= (f[r, c, d, a, ay, az, b] < zero(FT))
+            end
+            has_neg && break
+        end
+        has_neg || return nothing
         # Partials per (β, γ, δ, x) node, reduced over (y, z) as the kernel's threads do.
         sum_total = zero(FT)
         f_min = f[1, 1, 1, 1, 1, 1, b]
@@ -1047,14 +1105,16 @@ end
         cx = two * grid.dx_inv
         cvx = two * grid.dv_inv[1]; cvy = two * grid.dv_inv[2]; cvz = two * grid.dv_inv[3]
         vx = SVector{P}(ntuple(β -> vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * half), vp))
+        vy_v = SVector{P}(ntuple(γ -> vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * half), vp))
+        vz_v = SVector{P}(ntuple(δ -> vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * half), vp))
         lane1 = SVector{P}(ntuple(β -> β == 1, vp)); laneP = SVector{P}(ntuple(β -> β == P, vp))
 
         for α in 1:P
             ex = FT(Ex[α, ix]); ey = FT(Ey[α, ix]); ez = FT(Ez[α, ix])
             by = FT(By[α, ix]); bz = FT(Bz[α, ix])
             for δ in 1:P, γ in 1:P
-                vy = vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * half)
-                vz = vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * half)
+                vy = vy_v[γ]
+                vz = vz_v[δ]
                 a_x = fill(qm * (ex + vy * bz - vz * by), SVector{P, FT})
                 ey_vzbx = ey + vz * bx
                 a_y = qm .* (ey_vzbx .- vx .* bz)
@@ -1144,6 +1204,14 @@ end
 @_fma @inline function _limit_block_1d!(f, basis, b, eps_tiny::FT, ::Val{P}) where {FT, P}
     w = basis.w
     @inbounds begin
+        has_neg = false
+        for a in 1:P, d in 1:P
+            for c in 1:P, r in 1:P
+                has_neg |= (f[r, c, d, a, b] < zero(FT))
+            end
+            has_neg && break
+        end
+        has_neg || return nothing
         sum_w = zero(FT)
         f_min = f[1, 1, 1, 1, b]
         for a in 1:P, d in 1:P, c in 1:P, r in 1:P

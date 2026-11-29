@@ -1818,8 +1818,11 @@ function solve_fields_subcycled!(
             work = work, u_bulk = u_bulk
         )
     end
-    if electron_model in (:isothermal, :pe, :adiabatic) && nu_en == 0.0 && eta_h == 0.0 && !upwind_fields
-        opts = (; Te, eta, n_floor, periodic, electron_model, B0_arr, u_bulk)
+    if electron_model in (:isothermal, :pe, :adiabatic) && nu_en == 0.0 && eta_h == 0.0
+        opts = (;
+            Te, eta, n_floor, periodic, electron_model, B0_arr, u_bulk,
+            upwind_fields, upwind_floor, upwind_alpha_w, gamma_e,
+        )
         snap = (By0, By0, Bz0, By0)
         rhs = (dBy, dBy, dBz, dBy)
         if _use_native_cpu(fields.Ex, fields.By)
@@ -1973,8 +1976,11 @@ function _solve_fields_subcycled_nd!(
             work = work, u_bulk = u_bulk
         )
     end
-    if electron_model in (:isothermal, :pe, :adiabatic) && nu_en == 0.0 && eta_h == 0.0 && !upwind_fields
-        opts = (; Te, eta, n_floor, periodic = per, electron_model, B0x, B0y, B0z, u_bulk)
+    if electron_model in (:isothermal, :pe, :adiabatic) && nu_en == 0.0 && eta_h == 0.0
+        opts = (;
+            Te, eta, n_floor, periodic = per, electron_model, B0x, B0y, B0z, u_bulk,
+            upwind_fields, upwind_floor, upwind_alpha_w, gamma_e,
+        )
         snap = (Bx0, By0, Bz0, psi0)
         rhs = (dBx, dBy, dBz, dpsi)
         if _use_native_cpu(fields.Ex, fields.Bx)
