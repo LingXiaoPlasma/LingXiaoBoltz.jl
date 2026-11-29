@@ -267,6 +267,15 @@ GPU-oriented KernelAbstractions kernels assign one work-item per node with `@loc
   - 1D3V, 2D3V, and 3D3V positivity limiters (`cpu_limiter_{1d,2d,3d}!`), SBP-SAT field derivatives, Ohm's law, the Faraday–GLM subcycler (`FieldKernels.subcycle_host!`), and 1D/2D/3D domain boundary and ghost-plane routines (`src/physics/Boundaries.jl`) all execute native host loops (`@_cpu_batch`, `@_fast_bcast!`, `@_fma`) on `Array`s.
   - Device arrays (`CuArray`, etc.) automatically dispatch to the KernelAbstractions kernels. To force the KA path on the host for parity testing or benchmarking, set `LINGXIAODG_KA_CPU=1` before loading `LingXiaoBoltz`, or set `LingXiaoBoltz.KernelsVlasovCPU._FORCE_KA_CPU[] = true` at runtime.
 
+### 6.1 Threading, OpenMP & MPI Thread-Budget Setup
+
+Native host kernels use `Polyester.@batch` (`@_cpu_batch`) across active blocks and elements:
+
+- **Explicit Julia thread budget (`-t <N>`):** Match `-t <N>` to physical cores on single-rank runs (for example, `-t 4` or `-t 8` rather than blind `--threads=auto` on SMT/hybrid CPUs or memory-constrained hosts).
+- **Prevent OpenMP/BLAS contention:** Export `OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1` alongside Julia threads when coupling with OpenMP-enabled libraries or BLAS-heavy steps (`IMEX` Krylov/LAPACK) so background C/Fortran thread pools do not compete with `Polyester` workers.
+- **MPI + threads budgeting:** Keep `N_ranks × N_julia_threads <= physical_cores` (typically `-t 1` per rank when scaling multiple MPI ranks on a single workstation).
+- **Workstation / WSL memory safety:** Avoid concurrent heavy Julia test, benchmark, or precompilation processes, and cap resource usage when needed with `JULIA_NUM_PRECOMPILE_TASKS=2 --heap-size-hint=4G`.
+
 ### Native CPU vs. KernelAbstractions CPU Benchmarks
 
 `benchmark/cpu_kernels.jl`, Linux (WSL2), Julia 1.13.1, `Float64`, medians after 3 warm-up calls.

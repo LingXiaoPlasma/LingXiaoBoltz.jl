@@ -114,3 +114,4 @@ If a test still passes under any relevant fault above, rewrite the test so it ca
 - **CI workflows (`.github/workflows/`)**:
   - `CI.yml` enforces `Runic.jl` formatting on `.jl` files, runs `Pkg.test()`, and runs `test/test_docs.jl` + `docs/check_figures.jl`.
   - `mpi.yml` invokes specific test and example filenames directly (`test_mpi_ghost.jl`, `demo_mpi_partition_3d.jl`); update `mpi.yml` and `test/runtests.jl` together whenever removing obsolete test files.
+- **Threading, OpenMP, and memory discipline:** Export `OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1` and pass an explicit `-t <N>` (obeying `N_ranks × N_threads <= physical_cores`, typically `-t 1` per rank under local MPI and `-t 1`..`4` single-rank; avoid blind `--threads=auto`). Run heavy test/benchmark Julia sessions one at a time on WSL/workstation hosts with `JULIA_NUM_PRECOMPILE_TASKS=2 --heap-size-hint=4G`.
