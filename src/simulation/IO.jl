@@ -1,9 +1,9 @@
 module IO
 
-using JLD2
+using JLD2: JLD2
 using LingXiaoIO: LingXiaoIO
-using WriteVTK
-using ReadVTK
+using WriteVTK: WriteVTK
+using ReadVTK: get_coordinates, get_data, get_point_data
 using KernelAbstractions
 using StaticArrays
 
@@ -103,7 +103,15 @@ function save_checkpoint(
         "stepper" => String(stepper),
     )
 
-    jldsave(filepath; grid, basis, fields_dict, pool_dict, scalars, metadata)
+    LingXiaoIO.save_checkpoint(
+        filepath,
+        "grid" => grid,
+        "basis" => basis,
+        "fields_dict" => fields_dict,
+        "pool_dict" => pool_dict,
+        "scalars" => scalars,
+        "metadata" => metadata,
+    )
     return filepath
 end
 
@@ -114,16 +122,7 @@ Load a simulation state from a JLD2 checkpoint file onto the target `backend`.
 Returns a NamedTuple: `(grid, basis, fields, pool, mgr, t, step, dt, cfl, n_subcycles, metadata)`.
 """
 function load_checkpoint(filepath::AbstractString; backend = CPU(), MaxBlocks = nothing)
-    file_data = jldopen(filepath, "r") do f
-        Dict(
-            "grid" => f["grid"],
-            "basis" => f["basis"],
-            "fields_dict" => f["fields_dict"],
-            "pool_dict" => f["pool_dict"],
-            "scalars" => f["scalars"],
-            "metadata" => f["metadata"]
-        )
-    end
+    file_data = LingXiaoIO.load_checkpoint(filepath)
 
     grid = file_data["grid"]
     basis = file_data["basis"]
@@ -358,22 +357,22 @@ function write_vtk_fields(
     uz_arr = reshape(uz_pts, N_pts, 1, 1)
     Pe_arr = reshape(Pe_pts, N_pts, 1, 1)
 
-    # Write 1D rectilinear grid
-    vtk = vtk_grid(filepath, x_pts, [0.0], [0.0])
-
-    vtk["B"] = (Bx_arr, By_arr, Bz_arr)
-
-    vtk["E"] = (Ex_arr, Ey_arr, Ez_arr)
-    vtk["n"] = n_arr
-    vtk["u"] = (ux_arr, uy_arr, uz_arr)
-    vtk["Pe"] = Pe_arr
-
-    # Derived physical quantities
+    # Write 1D rectilinear grid via LingXiaoIO
     B_mag = @. sqrt(Bx_arr^2 + By_arr^2 + Bz_arr^2)
-    vtk["B_mag"] = B_mag
-    vtk["P_mag"] = @. 0.5 * B_mag^2
-
-    return vtk_save(vtk)
+    P_mag = @. 0.5 * B_mag^2
+    return LingXiaoIO.write_vtk_rectilinear(
+        String(filepath),
+        (x_pts, [0.0], [0.0]),
+        Pair{String, Any}[
+            "B" => (Bx_arr, By_arr, Bz_arr),
+            "E" => (Ex_arr, Ey_arr, Ez_arr),
+            "n" => n_arr,
+            "u" => (ux_arr, uy_arr, uz_arr),
+            "Pe" => Pe_arr,
+            "B_mag" => B_mag,
+            "P_mag" => P_mag,
+        ],
+    )
 end
 
 """
@@ -451,9 +450,7 @@ function write_vtk_vdf(
         end
     end
 
-    vtk = vtk_grid(filepath, vx_pts, vy_pts, vz_pts)
-    vtk["f"] = f_3d
-    return vtk_save(vtk)
+    return LingXiaoIO.write_vtk_rectilinear(String(filepath), (vx_pts, vy_pts, vz_pts), ["f" => f_3d])
 end
 
 """
@@ -540,22 +537,23 @@ function _build_2d_vtk_arrays(
     )
 end
 
-function _populate_2d_vtk!(vtk, d)
-    vtk["B"] = d.B_vec
-    vtk["E"] = d.E_vec
-    vtk["u"] = d.u_vec
-    vtk["Bx"] = d.Bx_pts
-    vtk["By"] = d.By_pts
-    vtk["Bz"] = d.Bz_pts
-    vtk["psi"] = d.psi_pts
-    vtk["Ex"] = d.Ex_pts
-    vtk["Ey"] = d.Ey_pts
-    vtk["Ez"] = d.Ez_pts
-    vtk["n"] = d.n_pts
-    vtk["Pe"] = d.Pe_pts
-    vtk["B_mag"] = d.B_mag
-    vtk["P_mag"] = d.P_mag
-    return vtk
+function _vtk_field_pairs(d)
+    return Pair{String, Any}[
+        "B" => d.B_vec,
+        "E" => d.E_vec,
+        "u" => d.u_vec,
+        "Bx" => d.Bx_pts,
+        "By" => d.By_pts,
+        "Bz" => d.Bz_pts,
+        "psi" => d.psi_pts,
+        "Ex" => d.Ex_pts,
+        "Ey" => d.Ey_pts,
+        "Ez" => d.Ez_pts,
+        "n" => d.n_pts,
+        "Pe" => d.Pe_pts,
+        "B_mag" => d.B_mag,
+        "P_mag" => d.P_mag,
+    ]
 end
 
 function write_vtk_fields(
@@ -565,9 +563,7 @@ function write_vtk_fields(
         fields::HybridFields2D
     )
     d = _build_2d_vtk_arrays(grid, basis, fields)
-    vtk = vtk_grid(filepath, d.x_pts, d.y_pts)
-    _populate_2d_vtk!(vtk, d)
-    return vtk_save(vtk)
+    return LingXiaoIO.write_vtk_rectilinear(String(filepath), (d.x_pts, d.y_pts), _vtk_field_pairs(d))
 end
 
 """
@@ -616,12 +612,10 @@ function write_pvtr_fields(
     end
 
     d = _build_2d_vtk_arrays(grid, basis, fields)
-    return pvtk_grid(
-        clean_path, d.x_pts, d.y_pts;
-        part = partition.rank + 1, extents = extents, ismain = ismain
-    ) do vtk
-        _populate_2d_vtk!(vtk, d)
-    end
+    return LingXiaoIO.write_pvtr_rectilinear(
+        clean_path, (d.x_pts, d.y_pts), _vtk_field_pairs(d);
+        part = partition.rank + 1, extents = extents, ismain = ismain,
+    )
 end
 
 """
@@ -692,9 +686,7 @@ function write_vtk_vdf(
         end
     end
 
-    vtk = vtk_grid(filepath, vx_pts, vy_pts, vz_pts)
-    vtk["f"] = f_3d
-    return vtk_save(vtk)
+    return LingXiaoIO.write_vtk_rectilinear(String(filepath), (vx_pts, vy_pts, vz_pts), ["f" => f_3d])
 end
 
 """
@@ -768,8 +760,6 @@ function write_vtk_fields(
         Pe_pts[idx, idy, idz] = Pe_host[ax, ay, az, ix, iy, iz]
     end
 
-    vtk = vtk_grid(filepath, x_pts, y_pts, z_pts)
-
     B_vec = Array{Float64, 4}(undef, 3, N_xpts, N_ypts, N_zpts)
     E_vec = Array{Float64, 4}(undef, 3, N_xpts, N_ypts, N_zpts)
     u_vec = Array{Float64, 4}(undef, 3, N_xpts, N_ypts, N_zpts)
@@ -778,25 +768,29 @@ function write_vtk_fields(
     E_vec[1, :, :, :] = Ex_pts; E_vec[2, :, :, :] = Ey_pts; E_vec[3, :, :, :] = Ez_pts
     u_vec[1, :, :, :] = ux_pts; u_vec[2, :, :, :] = uy_pts; u_vec[3, :, :, :] = uz_pts
 
-    vtk["B"] = B_vec
-    vtk["E"] = E_vec
-    vtk["u"] = u_vec
-
-    vtk["Bx"] = Bx_pts
-    vtk["By"] = By_pts
-    vtk["Bz"] = Bz_pts
-    vtk["psi"] = psi_pts
-    vtk["Ex"] = Ex_pts
-    vtk["Ey"] = Ey_pts
-    vtk["Ez"] = Ez_pts
-    vtk["n"] = n_pts
-    vtk["Pe"] = Pe_pts
-
     B_mag = @. sqrt(Bx_pts^2 + By_pts^2 + Bz_pts^2)
-    vtk["B_mag"] = B_mag
-    vtk["P_mag"] = @. 0.5 * B_mag^2
+    P_mag = @. 0.5 * B_mag^2
 
-    return vtk_save(vtk)
+    return LingXiaoIO.write_vtk_rectilinear(
+        String(filepath),
+        (x_pts, y_pts, z_pts),
+        Pair{String, Any}[
+            "B" => B_vec,
+            "E" => E_vec,
+            "u" => u_vec,
+            "Bx" => Bx_pts,
+            "By" => By_pts,
+            "Bz" => Bz_pts,
+            "psi" => psi_pts,
+            "Ex" => Ex_pts,
+            "Ey" => Ey_pts,
+            "Ez" => Ez_pts,
+            "n" => n_pts,
+            "Pe" => Pe_pts,
+            "B_mag" => B_mag,
+            "P_mag" => P_mag,
+        ],
+    )
 end
 
 function _build_3d_vtk_arrays(grid::PhaseGrid3D3V, basis::GLLBasis, fields::HybridFields3D)
@@ -878,24 +872,6 @@ function _build_3d_vtk_arrays(grid::PhaseGrid3D3V, basis::GLLBasis, fields::Hybr
     )
 end
 
-function _populate_3d_vtk!(vtk, d)
-    vtk["B"] = d.B_vec
-    vtk["E"] = d.E_vec
-    vtk["u"] = d.u_vec
-    vtk["Bx"] = d.Bx_pts
-    vtk["By"] = d.By_pts
-    vtk["Bz"] = d.Bz_pts
-    vtk["psi"] = d.psi_pts
-    vtk["Ex"] = d.Ex_pts
-    vtk["Ey"] = d.Ey_pts
-    vtk["Ez"] = d.Ez_pts
-    vtk["n"] = d.n_pts
-    vtk["Pe"] = d.Pe_pts
-    vtk["B_mag"] = d.B_mag
-    vtk["P_mag"] = d.P_mag
-    return vtk
-end
-
 """
     write_pvtr_fields(filepath::AbstractString, partition, grid::PhaseGrid3D3V,
                       basis::GLLBasis, fields::HybridFields3D;
@@ -951,12 +927,10 @@ function write_pvtr_fields(
     end
 
     d = _build_3d_vtk_arrays(grid, basis, fields)
-    return pvtk_grid(
-        clean_path, d.x_pts, d.y_pts, d.z_pts;
-        part = partition.rank + 1, extents = extents, ismain = ismain
-    ) do vtk
-        _populate_3d_vtk!(vtk, d)
-    end
+    return LingXiaoIO.write_pvtr_rectilinear(
+        clean_path, (d.x_pts, d.y_pts, d.z_pts), _vtk_field_pairs(d);
+        part = partition.rank + 1, extents = extents, ismain = ismain,
+    )
 end
 
 """
@@ -971,12 +945,9 @@ function write_vtk_fields(
         y::AbstractVector{<:Real},
         fields::AbstractDict{<:AbstractString, <:AbstractArray}
     )
-    clean_path = endswith(filepath, ".vtr") ? filepath[1:(end - 4)] : filepath
-    vtk = vtk_grid(clean_path, Float64.(x), Float64.(y))
-    for (name, val) in fields
-        vtk[name] = Float64.(val)
-    end
-    return vtk_save(vtk)
+    clean_path = endswith(filepath, ".vtr") ? filepath[1:(end - 4)] : String(filepath)
+    pairs = Pair{String, Any}[String(name) => Float64.(val) for (name, val) in fields]
+    return LingXiaoIO.write_vtk_rectilinear(clean_path, (Float64.(x), Float64.(y)), pairs)
 end
 
 """
@@ -992,12 +963,9 @@ function write_vtk_fields(
         z::AbstractVector{<:Real},
         fields::AbstractDict{<:AbstractString, <:AbstractArray}
     )
-    clean_path = endswith(filepath, ".vtr") ? filepath[1:(end - 4)] : filepath
-    vtk = vtk_grid(clean_path, Float64.(x), Float64.(y), Float64.(z))
-    for (name, val) in fields
-        vtk[name] = Float64.(val)
-    end
-    return vtk_save(vtk)
+    clean_path = endswith(filepath, ".vtr") ? filepath[1:(end - 4)] : String(filepath)
+    pairs = Pair{String, Any}[String(name) => Float64.(val) for (name, val) in fields]
+    return LingXiaoIO.write_vtk_rectilinear(clean_path, (Float64.(x), Float64.(y), Float64.(z)), pairs)
 end
 
 """
@@ -1061,11 +1029,7 @@ function write_vtk_vdf(
         end
     end
 
-    out_file = filepath * ".vtr"
-    vtk_grid(filepath, vx_pts, vy_pts, vz_pts) do vtk
-        vtk["f"] = f_data
-    end
-    return [out_file]
+    return LingXiaoIO.write_vtk_rectilinear(String(filepath), (vx_pts, vy_pts, vz_pts), ["f" => f_data])
 end
 
 """
@@ -1177,7 +1141,7 @@ function load_vtk_fields(filepath::AbstractString)
     clean_path = endswith(filepath, ".vtr") ? filepath : filepath * ".vtr"
     !isfile(clean_path) && Base.systemerror(:open, true; extrainfo = "VTK file not found: $clean_path")
 
-    vtk = VTKFile(clean_path)
+    vtk = LingXiaoIO.read_vtk_rectilinear(clean_path)
     raw_coords = get_coordinates(vtk)
     x = Float64.(raw_coords[1])
     y = Float64.(raw_coords[2])
@@ -1275,7 +1239,7 @@ function load_vtk_vdf(filepath::AbstractString)
     clean_path = endswith(filepath, ".vtr") ? filepath : filepath * ".vtr"
     !isfile(clean_path) && Base.systemerror(:open, true; extrainfo = "VDF VTK file not found: $clean_path")
 
-    vtk = VTKFile(clean_path)
+    vtk = LingXiaoIO.read_vtk_rectilinear(clean_path)
     raw_coords = get_coordinates(vtk)
     vx = Float64.(raw_coords[1])
     vy = Float64.(raw_coords[2])
