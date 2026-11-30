@@ -527,3 +527,94 @@ end
         @test occursin("Extent=\"4 8 0 4 0 0\"", xml)
     end
 end
+
+function _init_cosine_f!(sim, ix_off::Int, dx::Float64, Lx::Float64)
+    s = size(sim.pool.f, 4)
+    coords = Array(sim.pool.block_coords)
+    f_host = Array(sim.pool.f)
+    for b in 1:size(coords, 2)
+        ix_glob = coords[1, b] + ix_off
+        xmid = (ix_glob - 0.5) * dx
+        amp = 1.0 + 0.25 * cos(2π * xmid / Lx)
+        @inbounds for az in axes(f_host, 6), ay in axes(f_host, 5), ax in 1:s, δ in 1:s, γ in 1:s, β in 1:s
+            f_host[β, γ, δ, ax, ay, az, b] = 0.05 * amp
+        end
+    end
+    copyto!(sim.pool.f, f_host)
+    return nothing
+end
+
+@testset "M2D: 2-Rank vs 1-Rank Distributed Simulation Parity (3D3V)" begin
+    Nx_g, Ny_g, Nz_g = 4, 2, 2
+    Lx, Ly, Lz = 4.0, 2.0, 2.0
+    dx = Lx / Nx_g
+    v_b = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0))
+    dt = 1.0e-5
+    nsteps = 3
+
+    # Deterministic 1-rank global reference
+    sim_ref = Simulation(
+        CPU(); dim = 3, Nx = Nx_g, Ny = Ny_g, Nz = Nz_g, Nv = 2,
+        x_bounds = (0.0, Lx), y_bounds = (0.0, Ly), z_bounds = (0.0, Lz),
+        v_bounds = v_b, partition = nothing,
+    )
+    _init_cosine_f!(sim_ref, 0, dx, Lx)
+    for _ in 1:nsteps
+        step!(sim_ref; dt = dt, apply_limiter = false)
+    end
+    mass_ref = compute_total_mass(sim_ref.pool, sim_ref.basis, sim_ref.grid, sim_ref.mgr)
+    mom_ref = compute_total_momentum(sim_ref.pool, sim_ref.basis, sim_ref.grid, sim_ref.mgr)
+    E_ref = compute_energy_partition(sim_ref).E_tot
+
+    if GHOST_HAS_MPI && GHOST_NRANKS == 2
+        Px, Py, Pz = 2, 1, 1
+        part = create_domain_partition_3d(GHOST_RANK, Px, Py, Pz, Nx_g, Ny_g, Nz_g)
+        sim_mpi = Simulation(
+            CPU(); dim = 3, Nx = Nx_g, Ny = Ny_g, Nz = Nz_g, Nv = 2,
+            x_bounds = (0.0, Lx), y_bounds = (0.0, Ly), z_bounds = (0.0, Lz),
+            v_bounds = v_b, partition = part,
+        )
+        _init_cosine_f!(sim_mpi, first(part.ix_range) - 1, dx, Lx)
+        ex = create_ghost_exchange(sim_mpi.pool; nbr = part.neighbors)
+        begin_fn = () -> LingXiaoBoltz.mpi_ghost_exchange_begin!(ex, sim_mpi.pool, part, GHOST_COMM)
+        wait_fn = tok -> LingXiaoBoltz.mpi_ghost_exchange_end!(ex, sim_mpi.pool, GHOST_COMM, tok)
+
+        for _ in 1:nsteps
+            step!(sim_mpi; dt = dt, apply_limiter = false, halo_begin = begin_fn, halo_wait = wait_fn)
+        end
+
+        mass_mpi = global_reduce(
+            compute_total_mass(sim_mpi.pool, sim_mpi.basis, sim_mpi.grid, sim_mpi.mgr), GHOST_COMM,
+        )
+        mom_mpi = global_reduce(
+            compute_total_momentum(sim_mpi.pool, sim_mpi.basis, sim_mpi.grid, sim_mpi.mgr), GHOST_COMM,
+        )
+        E_mpi = global_reduce(compute_energy_partition(sim_mpi).E_tot, GHOST_COMM)
+
+        @test isapprox(mass_mpi, mass_ref; rtol = 1.0e-12)
+        @test isapprox(mom_mpi, mom_ref; atol = 1.0e-12, rtol = 1.0e-12)
+        @test isapprox(E_mpi, E_ref; rtol = 1.0e-12)
+
+        # Verify local subdomain per-block f matches corresponding global block slice on 1-rank ref
+        c_ref = Array(sim_ref.pool.block_coords)
+        c_loc = Array(sim_mpi.pool.block_coords)
+        f_ref = Array(sim_ref.pool.f)
+        f_loc = Array(sim_mpi.pool.f)
+        ref_map = Dict{NTuple{6, Int}, Int}()
+        for b in 1:size(c_ref, 2)
+            ref_map[(c_ref[1, b], c_ref[2, b], c_ref[3, b], c_ref[4, b], c_ref[5, b], c_ref[6, b])] = b
+        end
+        ix_off = first(part.ix_range) - 1
+        max_block_diff = 0.0
+        for b in 1:size(c_loc, 2)
+            key = (c_loc[1, b] + ix_off, c_loc[2, b], c_loc[3, b], c_loc[4, b], c_loc[5, b], c_loc[6, b])
+            b_ref = ref_map[key]
+            d = maximum(abs, @view(f_loc[:, :, :, :, :, :, b]) .- @view(f_ref[:, :, :, :, :, :, b_ref]))
+            d > max_block_diff && (max_block_diff = d)
+        end
+        max_global_diff = global_reduce(max_block_diff, GHOST_COMM)
+        @test max_global_diff < 1.0e-12
+    else
+        @test isfinite(mass_ref) && isfinite(E_ref)
+    end
+end

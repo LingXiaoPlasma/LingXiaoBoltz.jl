@@ -60,6 +60,7 @@ ExplicitImports = "7d51a73a-1435-4ff3-83d9-f097790105c7"
 FastGaussQuadrature = "442a2c76-b920-505d-bb47-c5924d526838"
 JET = "c3a54625-cd67-489e-a8e7-0a5a0ff4e31b"
 LingXiaoTest = "f7ba2add-ffdd-4721-8c66-500d843b2f9f"
+MPI = "da04e1cc-30fd-572f-bb4f-1f8673147195"
 PlasmaBO = "89aa2b4b-ed13-41a6-8160-6e24b4388da4"
 Printf = "de0858da-6303-5e67-8744-51eddeeeb8d7"
 REPL = "3fa0cd96-eef1-5676-8a61-b3b8758bbffb"
@@ -70,4 +71,4 @@ TOML = "fa267f1f-6049-4f14-aa54-33bafae1ed76"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]
-test = ["Test", "Aqua", "JET", "ExplicitImports", "FastGaussQuadrature", "LingXiaoTest", "SummationByPartsOperators", "PlasmaBO", "Random", "Printf", "REPL", "SHA", "TOML"]
+test = ["Test", "Aqua", "JET", "ExplicitImports", "FastGaussQuadrature", "LingXiaoTest", "MPI", "SummationByPartsOperators", "PlasmaBO", "Random", "Printf", "REPL", "SHA", "TOML"]
