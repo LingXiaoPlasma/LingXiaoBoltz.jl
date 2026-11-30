@@ -1,13 +1,19 @@
 module FieldSplitting
 
 using KernelAbstractions
+using MagnetostaticsCore: AbstractMagneticField
 using StaticArrays
 using ..BasisGLL: GLLBasis
 using ..Grids: PhaseGrid1D3V
 using ..Grids: PhaseGrid2D3V
 
-# TODO: replace with MagnetostaticsCore.AbstractMagneticField once tagged
-abstract type AbstractBackgroundField end
+"""
+    AbstractBackgroundField
+
+Alias for `MagnetostaticsCore.AbstractMagneticField` representing static background
+magnetic field models `B₀(x, y, z)`.
+"""
+const AbstractBackgroundField = AbstractMagneticField
 
 """
     UniformBackgroundField{FT<:AbstractFloat} <: AbstractBackgroundField
@@ -136,6 +142,23 @@ Evaluate 2D line dipole magnetic field at coordinate `(x, y)`.
     By = field.moment * (rx^2 - ry^2) / r4
 
     return SVector{3, FT}(Bx, By, zero(FT))
+end
+
+@inline (field::UniformBackgroundField)(x::Real, y::Real = 0.0, z::Real = 0.0) =
+    evaluate_background_field(field, x, y, z)
+@inline (field::DipoleField)(x::Real, y::Real = 0.0, z::Real = 0.0) =
+    evaluate_background_field(field, x, y, z)
+@inline (field::LineDipole2D)(x::Real, y::Real = 0.0, z::Real = 0.0) =
+    evaluate_background_field(field, x, y, z)
+
+"""
+    evaluate_background_field(field::AbstractBackgroundField, x, y=0.0, z=0.0) -> SVector{3, Float64}
+
+Evaluate any `MagnetostaticsCore.AbstractMagneticField` at `(x, y, z)`.
+"""
+@inline function evaluate_background_field(field::AbstractBackgroundField, x::Real, y::Real = 0.0, z::Real = 0.0)
+    b = field(Float64(x), Float64(y), Float64(z))
+    return SVector{3, Float64}(Float64(b[1]), Float64(b[2]), Float64(b[3]))
 end
 
 """

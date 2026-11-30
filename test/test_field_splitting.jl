@@ -1,6 +1,7 @@
 using Test
 using StaticArrays
 using KernelAbstractions
+using MagnetostaticsCore: MagnetostaticsCore
 using LingXiaoBoltz
 
 @testset "Magnetic Field Splitting (B0 + B1)" begin
@@ -145,5 +146,26 @@ using LingXiaoBoltz
         B0x3 = zeros(Float64, 3, 3, 3, 2, 2, 2); B0y3 = similar(B0x3); B0z3 = similar(B0x3)
         fill_background_field_3d!(B0x3, B0y3, B0z3, dipole, -1.0, 1.0, 2, -1.0, 1.0, 2, -1.0, 1.0, 2, basis3)
         @test all(isfinite, B0z3)
+    end
+
+    @testset "M3A: MagnetostaticsCore parity" begin
+        dip_legacy = DipoleField(center = (0.0, 0.0, 0.0), moment = (0.0, 0.0, -5.0), core_radius = 1.0)
+        dip_core = MagnetostaticsCore.Dipole(SVector(0.0, 0.0, -5.0); r_min = 1.0, k = 1.0)
+        @test dip_legacy isa AbstractBackgroundField
+        @test dip_core isa AbstractBackgroundField
+        @test dip_legacy(1.5, -0.5, 0.7) ≈ evaluate_background_field(dip_core, 1.5, -0.5, 0.7) atol = 1.0e-14
+
+        ld_legacy = LineDipole2D(center = (0.0, 0.0), moment = 1.0, core_radius = 0.5)
+        ld_core = MagnetostaticsCore.LineDipole2D(SVector(0.0, -1.0); r_min = 0.5, k = 1.0)
+        @test ld_legacy(1.2, -0.7, 0.0) ≈ evaluate_background_field(ld_core, 1.2, -0.7, 0.0) atol = 1.0e-14
+
+        uni_core = MagnetostaticsCore.UniformField(SVector(0.2, -0.3, 0.4))
+        basis = gll_basis4(Float64)
+        g2, _, _, _ = create_dense_grid_2d3v(
+            CPU(); Nx = 4, Ny = 4, Nv = (2, 2, 2), x_bounds = (-1.0, 1.0), y_bounds = (-1.0, 1.0),
+        )
+        B0x = zeros(Float64, 4, 4, 4, 4); B0y = similar(B0x); B0z = similar(B0x)
+        fill_background_field_2d!(B0x, B0y, B0z, uni_core, g2, basis)
+        @test all(B0x .≈ 0.2) && all(B0y .≈ -0.3) && all(B0z .≈ 0.4)
     end
 end
