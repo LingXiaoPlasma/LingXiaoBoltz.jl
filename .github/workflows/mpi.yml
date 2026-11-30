@@ -49,7 +49,7 @@ jobs:
       - uses: julia-actions/cache@v2
 
       - name: Add LingXiaoRegistry
-        run: julia -e 'using Pkg; Pkg.Registry.add(RegistrySpec(url = "https://github.com/henry2004y/LingXiaoRegistry.git"))'
+        run: julia -e 'using Pkg; isempty(Pkg.Registry.reachable_registries()) && Pkg.Registry.add("General"); Pkg.Registry.add(RegistrySpec(url = "https://github.com/henry2004y/LingXiaoRegistry.git"))'
 
       - name: Build and Configure MPI.jl with System OpenMPI
         run: |
@@ -58,19 +58,19 @@ jobs:
 
       - name: Run Single-Process Ghost-Element Exchange
         run: |
-          julia --project test/test_mpi_ghost.jl
+          OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 julia --project test/test_mpi_ghost.jl
 
       - name: Run Multi-Process Ghost-Element Exchange (2 ranks)
         run: |
-          mpirun --oversubscribe -n 2 julia --project test/test_mpi_ghost.jl
+          OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 mpirun --oversubscribe -n 2 julia --project test/test_mpi_ghost.jl
 
       - name: Run Multi-Process Ghost-Element Exchange (4 ranks)
         run: |
-          mpirun --oversubscribe -n 4 julia --project test/test_mpi_ghost.jl
+          OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 mpirun --oversubscribe -n 4 julia --project test/test_mpi_ghost.jl
 
       - name: Run the distributed example at 2 ranks
         env:
           LINGXIAOBOLTZ_EXAMPLE_STEPS: '2'
         run: |
-          mpirun --oversubscribe -n 2 julia --project examples/demo_mpi_partition_3d.jl
+          OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 mpirun --oversubscribe -n 2 julia --project examples/demo_mpi_partition_3d.jl
 
