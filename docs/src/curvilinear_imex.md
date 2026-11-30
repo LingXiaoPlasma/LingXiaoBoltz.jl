@@ -13,7 +13,7 @@ Both are degree-parameterised and neither is a default code path ([Support Matri
 a spatial order-of-accuracy gate on a periodic wavy mesh (`test/test_curvilinear.jl`).
 
 > [!IMPORTANT]
-> **Experimental (`exp`):** `LingXiaoBoltz.Curvilinear` and `LingXiaoBoltz.IMEX` are standalone submodules not wired into `Simulation` / `step!`, and their symbols are not exported from top-level `LingXiaoBoltz`. Import them explicitly with `using LingXiaoBoltz.Curvilinear` and `using LingXiaoBoltz.IMEX`.
+> **Submodules:** `LingXiaoBoltz.Curvilinear` is an experimental (`exp`) standalone submodule not wired into `Simulation` / `step!`, whereas `LingXiaoBoltz.IMEX` is wired via `stepper = :imex_ark2` (and also exposes low-level APIs when imported with `using LingXiaoBoltz.IMEX`). Import them explicitly when calling submodule helpers directly.
 
 ---
 

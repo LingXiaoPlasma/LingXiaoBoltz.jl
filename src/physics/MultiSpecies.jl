@@ -267,20 +267,15 @@ end
 function _accum_species_moments!(
         n_arr, ux_arr, uy_arr, uz_arr, ns, uxs, uys, uzs, Zs, ms, m_buf, ubulk
     )
-    @inbounds for i in eachindex(n_arr)
-        n_val = ns[i]
-        zn = Zs * n_val
-        n_arr[i] += zn
-        ux_arr[i] += zn * uxs[i]
-        uy_arr[i] += zn * uys[i]
-        uz_arr[i] += zn * uzs[i]
-        if m_buf !== nothing
-            mn = ms * n_val
-            m_buf[i] += mn
-            ubulk[1][i] += mn * uxs[i]
-            ubulk[2][i] += mn * uys[i]
-            ubulk[3][i] += mn * uzs[i]
-        end
+    @. n_arr += Zs * ns
+    @. ux_arr += Zs * ns * uxs
+    @. uy_arr += Zs * ns * uys
+    @. uz_arr += Zs * ns * uzs
+    if m_buf !== nothing
+        @. m_buf += ms * ns
+        @. ubulk[1] += ms * ns * uxs
+        @. ubulk[2] += ms * ns * uys
+        @. ubulk[3] += ms * ns * uzs
     end
     return nothing
 end

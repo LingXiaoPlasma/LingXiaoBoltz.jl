@@ -9,7 +9,7 @@ using ..Grids
 using ..Workspace: StepWorkspace, validate_electron_model, inertia_workspace!,
     cgl_workspace!, refresh_adiabatic_pressure!
 using ..FieldKernels: _sbp_at, sbp_derivative_device!, ohm_device_1d!, ohm_device_nd!,
-    require_host_closure, require_host_arrays, subcycle_device!, subcycle_host!, foreach_node!,
+    require_host_arrays, subcycle_device!, subcycle_host!, foreach_node!,
     foreach_linear!, _Conv, add_upwind_faraday_1d!, add_upwind_faraday_nd!, _axis_periodic, _norm_periodic
 using ..KernelsVlasovCPU: _use_native_cpu
 using ..NeutralBGK: electron_mobility_tensor
@@ -2117,6 +2117,7 @@ and eliminating numerical grid-scale oscillations.
         q::Real = -1.0,
         n0::Real = 1.0
     ) where {FTF, P, FTB}
+    require_host_arrays("solve_poisson_1d!", Ex, n)
     Nx = size(n, 2)
     w = basis.w
     M_int = basis.M_int

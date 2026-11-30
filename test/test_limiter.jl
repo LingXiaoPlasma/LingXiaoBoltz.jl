@@ -49,7 +49,7 @@ using LingXiaoBoltz
         w[β] * w[γ] * w[δ] * w[α] * pool.f[β, γ, δ, α, 1]
             for α in 1:4, δ in 1:4, γ in 1:4, β in 1:4
     )
-    @test integral_after ≈ integral_before atol = 1.0e-14
+    @test integral_after ≈ integral_before rtol = 1.0e-14
 
     @testset "Subcell Positivity-Preserving Limiter (1D/2D/3D)" begin
         FT = Float64

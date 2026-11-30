@@ -20,7 +20,7 @@ using ..BasisGLL: GLLBasis, gll_basis
 using ..Grids: HybridFields
 using ..TimerUtils: @_cpu_batch, @_fast_bcast!, @_fma
 
-export sbp_derivative_device!, ohm_device_1d!, ohm_device_nd!, require_host_closure,
+export sbp_derivative_device!, ohm_device_1d!, ohm_device_nd!,
     require_host_arrays, moments_device!, subcycle_device!, subcycle_host!, foreach_node!,
     foreach_linear!, add_upwind_faraday_1d!, add_upwind_faraday_nd!, _axis_periodic, _norm_periodic
 
@@ -82,18 +82,6 @@ function sbp_derivative_device!(du, u, basis::GLLBasis{P, FT}, factor, periodic:
     backend = get_backend(u)
     _sbp_derivative_kernel!(backend)(du, u, basis, FT(factor), periodic, nd, ax; ndrange = size(u))
     return nothing
-end
-
-"""
-    require_host_closure(electron_model, arrays...)
-
-The `:cgl` and `:inertial` electron closures are host-only so far; raise a clear error
-instead of a scalar-indexing failure when they are used with device arrays.
-"""
-function require_host_closure(electron_model::Symbol, arrays...)
-    electron_model in (:cgl, :inertial) || return nothing
-    all(a -> a isa Array, arrays) && return nothing
-    throw(ArgumentError("electron_model = :$electron_model is not implemented for device arrays yet; use :isothermal or :pe on the GPU"))
 end
 
 """

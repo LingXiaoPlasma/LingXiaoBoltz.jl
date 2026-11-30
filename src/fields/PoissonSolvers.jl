@@ -224,6 +224,7 @@ function solve_poisson_2d!(
         q::Real = -1.0,
         n0::Real = 1.0
     ) where {FTF, P}
+    require_host_arrays("solve_poisson_2d!", fields.Ex, fields.Ey, fields.n)
     Nx, Ny = solver.Nx, solver.Ny
     w = basis.w
     half_dx = Float64(grid.dx * 0.5)
@@ -563,6 +564,7 @@ function solve_poisson_3d!(
         q::Real = -1.0,
         n0::Real = 1.0
     ) where {FTF, P}
+    require_host_arrays("solve_poisson_3d!", fields.Ex, fields.Ey, fields.Ez, fields.n)
     Nx, Ny, Nz = solver.Nx, solver.Ny, solver.Nz
     w = basis.w
     half_dx = Float64(grid.dx * 0.5)

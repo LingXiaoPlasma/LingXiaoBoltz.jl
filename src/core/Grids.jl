@@ -690,11 +690,12 @@ function create_dense_grid_1d3v(
         periodic_v::Bool = false,
         low_storage::Bool = false,
         P::Int = 4,
+        Pv::Int = P,
         electron_model::Symbol = :isothermal
     )
     grid, pool, fields, mgr = _create_dense_grid(
         backend, (Nx,), (x_bounds,), Nv, v_bounds, FT, FTF,
-        (periodic_x,), periodic_v, low_storage, P, P, qm, Bx, 0.0, 0.0, electron_model
+        (periodic_x,), periodic_v, low_storage, P, Pv, qm, Bx, 0.0, 0.0, electron_model
     )
     return grid, pool, fields, mgr
 end

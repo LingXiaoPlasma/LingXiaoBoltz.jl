@@ -392,9 +392,8 @@ end
         end
     end
 
-    # Closures without a device implementation fail clearly, not with scalar indexing.
-    @test LingXiaoBoltz.FieldKernels.require_host_closure(:cgl, zeros(2)) === nothing
-    @test_throws ArgumentError LingXiaoBoltz.FieldKernels.require_host_closure(:cgl, view(zeros(4), 1:2))
+    # Host-only routines fail clearly on non-Array inputs, not with scalar indexing.
+    @test_throws ArgumentError LingXiaoBoltz.FieldKernels.require_host_arrays("solve_poisson_1d!", view(zeros(4), 1:2))
 end
 
 # Fused device subcycler: forced onto the KA CPU backend, a whole Faraday

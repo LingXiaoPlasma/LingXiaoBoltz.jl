@@ -163,7 +163,7 @@ arrays and named tuples.
 | Dynamic load balancing | Not implemented; the decomposition is static. |
 | CUDA-aware MPI | Not implemented (blocked with the CUDA backend — [Support Matrix](support_matrix.md) §2). All exchange is host-staged. |
 | Device-side pack/unpack | Not implemented; the host gather dominates the exchange cost (≈70 %, pack alone ≈57 %). |
-| VTK output | One file per rank. Merging is not implemented. |
+| VTK output | Parallel `.pvtr` + per-rank `.vtr` rectilinear files are supported (`write_vtk_fields` / `write_pvtr_fields`). |
 | Reconstructed-once-per-step ghosts | Would introduce an O(dt) error across SSP-RK stages; **blocked** until an order-of-accuracy study shows no loss. |
 
 None of these affect correctness for the supported configuration; each is a known gap rather than a

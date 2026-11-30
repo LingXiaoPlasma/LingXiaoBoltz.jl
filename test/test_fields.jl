@@ -583,4 +583,67 @@ using LingXiaoBoltz
         @test all(isfinite, sim3_imp.fields.By)
         @test isapprox(sim3_imp.fields.By, sim3_exp.fields.By; rtol = 1.0e-4, atol = 1.0e-6)
     end
+
+    @testset "M1C regressions: implicit_midpoint steppers, 1D Pv, host guards & non-Array moments" begin
+        # 1. step! allows field_solver = :implicit_midpoint with :imex_ark2, :lts, :boris_strang
+        for stp in (:imex_ark2, :lts, :boris_strang)
+            s_imp = Simulation(
+                backend; dim = 1, Nx = 4, Nv = (2, 2, 2),
+                x_bounds = (0.0, 2π), v_bounds = (-2.0, 2.0),
+                P = 3, stepper = stp, field_solver = :implicit_midpoint,
+            )
+            s_imp.pool.f .= 0.1
+            step!(s_imp; dt = 1.0e-3)
+            @test all(isfinite, s_imp.fields.By)
+        end
+
+        # 2. create_dense_grid_1d3v supports Pv kwarg
+        g1p, p1p, _, _ = create_dense_grid_1d3v(
+            backend; Nx = 4, Nv = (2, 2, 2),
+            x_bounds = (0.0, 1.0), v_bounds = (-2.0, 2.0),
+            FT = FT, FTF = FT, P = 4, Pv = 2,
+        )
+        @test size(p1p.f, 1) == 2 && size(p1p.f, 4) == 4 && g1p.dx ≈ 0.25
+
+        # 3. Poisson solvers fail clearly with ArgumentError on non-Array inputs
+        @test_throws ArgumentError solve_poisson_1d!(view(zeros(4, 2), :, 1:2), zeros(4, 2), 0.5, basis)
+        g2p, _, f2p, _ = create_dense_grid_2d3v(
+            backend; Nx = 2, Ny = 2, Nv = (1, 1, 1),
+            x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), v_bounds = (-1.0, 1.0),
+            FT = FT, FTF = FT, P = 3,
+        )
+        b3 = gll_basis(Val(3), FT)
+        ps2 = PoissonSolver2D(f2p, g2p, b3)
+        v4 = a -> view(a, :, :, :, :)
+        V4 = typeof(v4(f2p.n))
+        f2_view = LingXiaoBoltz.Grids.HybridFields{2, FT, V4, V4, V4}(
+            v4(f2p.Bx), v4(f2p.By), v4(f2p.Bz), v4(f2p.psi),
+            v4(f2p.Ex), v4(f2p.Ey), v4(f2p.Ez), v4(f2p.n),
+            v4(f2p.ux), v4(f2p.uy), v4(f2p.uz), v4(f2p.Pe),
+            nothing, nothing,
+        )
+        @test_throws ArgumentError solve_poisson_2d!(f2_view, ps2, b3, g2p)
+
+        # 4. Non-Array (SubArray view) _accum_species_moments! avoids scalar loop crash
+        n_v = view(zeros(8), 1:4)
+        ux_v = view(zeros(8), 1:4)
+        uy_v = view(zeros(8), 1:4)
+        uz_v = view(zeros(8), 1:4)
+        ns_v = view(ones(8), 1:4)
+        uxs_v = view(fill(2.0, 8), 1:4)
+        LingXiaoBoltz.MultiSpecies._accum_species_moments!(
+            n_v, ux_v, uy_v, uz_v, ns_v, uxs_v, uy_v, uz_v, 2.0, 1.0, nothing, nothing,
+        )
+        @test all(==(2.0), n_v) && all(==(4.0), ux_v)
+
+        # 5. 2D multi-species Simulation with DomainPartition2D succeeds (uses actual_xb)
+        part2 = create_domain_partition_2d(0, 1, 1, 4, 2)
+        s2_ms = Simulation(
+            backend; dim = 2, Nx = 4, Ny = 2, Nv = (1, 1, 1),
+            x_bounds = (0.0, 2.0), y_bounds = (0.0, 1.0), v_bounds = (-1.0, 1.0),
+            P = 2, partition = part2,
+            species = [IonSpecies(:p, 1.0, 1.0, 1.0), IonSpecies(:a, 0.5, 2.0, 4.0)],
+        )
+        @test s2_ms.config.multispecies !== nothing
+    end
 end

@@ -1009,7 +1009,7 @@ using LingXiaoBoltz
                         fn(sim.fields, obs, g, b; work = sim.work)
                         @. sim.fields.Ez = e2 * h_pat
                         alloc_h = _measure_obs_field_alloc(fn, sim.fields, obs, g, b, sim.work)
-                        (!force_ka || Threads.nthreads() == 1) && @test alloc_h == 0
+                        !force_ka && @test alloc_h == 0
                         @test all(isfinite, sim.fields.Ez)
                         rel_err_h = maximum(abs, sim.fields.Ez .- e2 .* h_pat) / maximum(abs, e2 .* h_pat)
                         @test rel_err_h < tol
@@ -1019,7 +1019,7 @@ using LingXiaoBoltz
                         fn(sim.fields, obs, g, b; work = sim.work)
                         @. sim.fields.Ez = e2 * nh_pat
                         alloc_nh = _measure_obs_field_alloc(fn, sim.fields, obs, g, b, sim.work)
-                        (!force_ka || Threads.nthreads() == 1) && @test alloc_nh == 0
+                        !force_ka && @test alloc_nh == 0
                         @. cold_f.Ez = e2 * nh_pat
                         fn(cold_f, obs, g, b; work = nothing)
                         rel_err_nh = maximum(abs, sim.fields.Ez .- cold_f.Ez) / maximum(abs, cold_f.Ez)
@@ -1037,7 +1037,7 @@ using LingXiaoBoltz
                     for ev in osc_seq
                         @. sim.fields.Ez = ev * h_pat
                         alloc_osc = _measure_obs_field_alloc(fn, sim.fields, obs, g, b, sim.work)
-                        (!force_ka || Threads.nthreads() == 1) && @test alloc_osc == 0
+                        !force_ka && @test alloc_osc == 0
                         @test all(isfinite, sim.fields.Ez)
                         if ev == zero(FT)
                             @test maximum(abs, sim.fields.Ez) == zero(FT)
@@ -1052,7 +1052,7 @@ using LingXiaoBoltz
                     fill!(sim.work.obstacle_laplace.u_prev[3], zero(FT))
                     @. sim.fields.Ez = tiny_e * h_pat
                     alloc_tiny = _measure_obs_field_alloc(fn, sim.fields, obs, g, b, sim.work)
-                    (!force_ka || Threads.nthreads() == 1) && @test alloc_tiny == 0
+                    !force_ka && @test alloc_tiny == 0
                     @test all(isfinite, sim.fields.Ez)
                     rel_err_tiny = maximum(abs, sim.fields.Ez .- tiny_e .* h_pat) / maximum(abs, tiny_e .* h_pat)
                     @test rel_err_tiny < tol

@@ -682,6 +682,7 @@ function Simulation(
             periodic_v = periodic_v,
             low_storage = low_storage,
             P = P,
+            Pv = Pv,
             electron_model = electron_model
         )
     end
@@ -716,7 +717,7 @@ function Simulation(
                 res_s = create_dense_grid_2d3v(
                     backend;
                     Nx = Nx, Ny = actual_Ny, Nv = Nv,
-                    x_bounds = x_bounds, y_bounds = actual_yb, v_bounds = v_bounds,
+                    x_bounds = actual_xb, y_bounds = actual_yb, v_bounds = v_bounds,
                     FT = FT, FTF = FTF, qm = sp_qm, ch = ch, cp = cp,
                     periodic_x = periodic_x, periodic_y = periodic_y, periodic_v = periodic_v,
                     low_storage = low_storage, P = P, Pv = Pv, electron_model = electron_model
@@ -728,7 +729,7 @@ function Simulation(
                     Nx = Nx, Nv = Nv, x_bounds = x_bounds, v_bounds = v_bounds,
                     FT = FT, FTF = FTF, Bx = Bx === nothing ? 1.0 : Bx, qm = sp_qm,
                     periodic_x = periodic_x, periodic_v = periodic_v,
-                    low_storage = low_storage, P = P, electron_model = electron_model
+                    low_storage = low_storage, P = P, Pv = Pv, electron_model = electron_model
                 )
                 pools[s] = pool_s
                 mgrs_vec[s] = mgr_s
@@ -1554,8 +1555,8 @@ function step!(
     validate_electron_model(electron_model)
     field_solver in (:explicit_rk3, :implicit_midpoint) ||
         throw(ArgumentError("unknown field_solver = $(repr(field_solver)); expected :explicit_rk3 or :implicit_midpoint"))
-    field_solver === :implicit_midpoint && !(sim.stepper in (:ssprk3, :lowstorage_rk2)) &&
-        throw(ArgumentError("field_solver = :implicit_midpoint requires stepper = :ssprk3 or :lowstorage_rk2 (got :$(sim.stepper))"))
+    field_solver === :implicit_midpoint && !(sim.stepper in (:ssprk3, :lowstorage_rk2, :imex_ark2, :lts, :boris_strang)) &&
+        throw(ArgumentError("field_solver = :implicit_midpoint requires stepper in (:ssprk3, :lowstorage_rk2, :imex_ark2, :lts, :boris_strang) (got :$(sim.stepper))"))
     limiter_mode in (:zhang_shu, :subcell, :moment_preserving, :none) || throw(
         ArgumentError("unknown limiter_mode = $(repr(limiter_mode)); expected :zhang_shu, :subcell, :moment_preserving, or :none")
     )
