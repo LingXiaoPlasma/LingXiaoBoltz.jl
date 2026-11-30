@@ -4,7 +4,7 @@ using LinearAlgebra: dot, norm
 using LingXiaoBase: LingXiaoBase, CylinderShape, EllipsoidShape, SphereShape, contains_point,
     geo_shape, signed_distance, surface_normal
 using StaticArrays
-using ..BasisGLL: GLLBasis
+using ..BasisGLL: GLLBasis, gll_basis
 using ..Grids: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V
 using ..Grids: PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V
 using ..Workspace: StepWorkspace
@@ -40,12 +40,20 @@ Immersed spherical body (e.g. planet, moon, spacecraft) placed within the comput
 abstract type AbstractObstacle{FT} <: LingXiaoBase.AbstractObstacle end
 
 const _VALID_FIELD_BC = (:conducting, :superconducting, :dielectric, :insulating)
+const _VALID_PARTICLE_BC = (:absorbing, :specular, :thermal)
 
 @inline function _validate_field_bc(field_bc::Symbol)
     field_bc in _VALID_FIELD_BC || throw(
         ArgumentError("invalid field_bc = $(repr(field_bc)); expected one of $_VALID_FIELD_BC")
     )
     return field_bc
+end
+
+@inline function _validate_particle_bc(particle_bc::Symbol)
+    particle_bc in _VALID_PARTICLE_BC || throw(
+        ArgumentError("invalid particle_bc = $(repr(particle_bc)); expected one of $_VALID_PARTICLE_BC")
+    )
+    return particle_bc
 end
 
 struct SphericalObstacle{FT} <: AbstractObstacle{FT}
@@ -78,6 +86,7 @@ function SphericalObstacle(;
         penalization_rate::Real = 0.05,
         FT::Type = Float64
     )
+    _validate_particle_bc(particle_bc)
     _validate_field_bc(field_bc)
     shape = SphereShape{FT}(SVector{3, FT}(center[1], center[2], center[3]), FT(radius))
     return SphericalObstacle{FT}(
@@ -135,6 +144,7 @@ function CylindricalObstacle(;
     )
     axis in (:x, :y, :z) ||
         throw(ArgumentError("axis must be :x, :y or :z, got $(repr(axis))"))
+    _validate_particle_bc(particle_bc)
     _validate_field_bc(field_bc)
     shape = CylinderShape(
         SVector{3, FT}(center[1], center[2], center[3]),
@@ -191,6 +201,7 @@ function EllipsoidalObstacle(;
     )
     any(a -> a <= 0, semi_axes) &&
         throw(ArgumentError("semi_axes must be strictly positive, got $semi_axes"))
+    _validate_particle_bc(particle_bc)
     _validate_field_bc(field_bc)
     shape = EllipsoidShape{FT}(
         SVector{3, FT}(center[1], center[2], center[3]),
@@ -243,11 +254,443 @@ Compute outward unit normal vector pointing away from the obstacle surface.
     return surface_normal(geo_shape(obs), x, y, z)
 end
 
+@inline function _obs_lagrange_1d(ξ::SVector{Pv, Float64}, x::Float64) where {Pv}
+    return SVector{Pv, Float64}(
+        ntuple(Val(Pv)) do k
+            wk = 1.0
+            @inbounds for j in 1:Pv
+                j == k && continue
+                wk *= (x - ξ[j]) / (ξ[k] - ξ[j])
+            end
+            wk
+        end
+    )
+end
+
+@inline function _obs_interp_3d(
+        f4::Array{Float64, 4}, k::Int,
+        wx::SVector{Pv, Float64}, wy::SVector{Pv, Float64}, wz::SVector{Pv, Float64},
+    )::Float64 where {Pv}
+    val = 0.0
+    @inbounds for δ in 1:Pv
+        wz_d = wz[δ]
+        for γ in 1:Pv
+            wyz = wy[γ] * wz_d
+            for β in 1:Pv
+                val += wx[β] * wyz * f4[β, γ, δ, k]
+            end
+        end
+    end
+    return val
+end
+
+function _apply_obstacle_particles_reflect_nd!(
+        f::AbstractArray{FT},
+        block_coords::AbstractMatrix{<:Integer},
+        obs::AbstractObstacle{FTO},
+        lo::Tuple{Real, Real, Real},
+        h::Tuple{Real, Real, Real},
+        vmin::AbstractVector{<:Real},
+        dv::AbstractVector{<:Real},
+        basis_x::GLLBasis{P},
+        basis_v::GLLBasis{Pv},
+        n_active::Integer,
+        ::Val{ND},
+    ) where {FT, FTO, P, Pv, ND}
+    n_act = Int(n_active)
+    n_act == 0 && return nothing
+    ξx = basis_x.ξ
+    ξv = SVector{Pv, Float64}(basis_v.ξ)
+    wv = SVector{Pv, Float64}(basis_v.w)
+
+    lo1, lo2, lo3 = Float64(lo[1]), Float64(lo[2]), Float64(lo[3])
+    h1, h2, h3 = Float64(h[1]), Float64(h[2]), Float64(h[3])
+    max_h = ND == 2 ? max(h1, h2) : max(h1, h2, h3)
+    delta_p = min(Float64(characteristic_length(obs)), 1.5 * max_h)
+
+    vmin1, vmin2, vmin3 = Float64(vmin[1]), Float64(vmin[2]), Float64(vmin[3])
+    dv1, dv2, dv3 = Float64(dv[1]), Float64(dv[2]), Float64(dv[3])
+    inv_dv1, inv_dv2, inv_dv3 = 1.0 / dv1, 1.0 / dv2, 1.0 / dv3
+    Jv = (0.5 * dv1) * (0.5 * dv2) * (0.5 * dv3)
+    is_specular = (obs.particle_bc === :specular)
+    T_eff = max(Float64(obs.surface_temp), 0.15 * (min(dv1, dv2, dv3) / Pv)^2)
+    inv_2T = 0.5 / T_eff
+
+    nvx = 1; nvy = 1; nvz = 1
+    @inbounds for b in 1:n_act
+        ivx = Int(block_coords[ND + 1, b])
+        ivy = Int(block_coords[ND + 2, b])
+        ivz = Int(block_coords[ND + 3, b])
+        ivx > nvx && (nvx = ivx)
+        ivy > nvy && (nvy = ivy)
+        ivz > nvz && (nvz = ivz)
+    end
+
+    # Group only cells that touch the obstacle (signed_distance <= 0 at >= 1 node)
+    obs_cells = Dict{NTuple{3, Int}, Vector{Int}}()
+    cell_has_obs = Dict{NTuple{3, Int}, Bool}()
+    @inbounds for b in 1:n_act
+        ix = Int(block_coords[1, b])
+        iy = Int(block_coords[2, b])
+        iz = ND == 3 ? Int(block_coords[3, b]) : 1
+        key = (ix, iy, iz)
+        hit = get(cell_has_obs, key, nothing)
+        if hit === nothing
+            xc = lo1 + (ix - 1) * h1
+            yc = lo2 + (iy - 1) * h2
+            zc = ND == 3 ? (lo3 + (iz - 1) * h3) : 0.0
+            found = false
+            if ND == 2
+                for ay in 1:P
+                    y = yc + 0.5 * (Float64(ξx[ay]) + 1.0) * h2
+                    for ax in 1:P
+                        x = xc + 0.5 * (Float64(ξx[ax]) + 1.0) * h1
+                        if obstacle_distance(obs, x, y, 0.0) <= 0.0
+                            found = true; break
+                        end
+                    end
+                    found && break
+                end
+            else
+                for az in 1:P
+                    z = zc + 0.5 * (Float64(ξx[az]) + 1.0) * h3
+                    for ay in 1:P
+                        y = yc + 0.5 * (Float64(ξx[ay]) + 1.0) * h2
+                        for ax in 1:P
+                            x = xc + 0.5 * (Float64(ξx[ax]) + 1.0) * h1
+                            if obstacle_distance(obs, x, y, z) <= 0.0
+                                found = true; break
+                            end
+                        end
+                        found && break
+                    end
+                    found && break
+                end
+            end
+            cell_has_obs[key] = found
+            hit = found
+        end
+        hit || continue
+        vec = get!(obs_cells, key) do
+            Int[]
+        end
+        push!(vec, b)
+    end
+    isempty(obs_cells) && return nothing
+
+    vx_tbl = Matrix{Float64}(undef, Pv, nvx)
+    vy_tbl = Matrix{Float64}(undef, Pv, nvy)
+    vz_tbl = Matrix{Float64}(undef, Pv, nvz)
+    @inbounds for ivx in 1:nvx, β in 1:Pv
+        vx_tbl[β, ivx] = vmin1 + dv1 * ((ivx - 1) + (ξv[β] + 1.0) * 0.5)
+    end
+    @inbounds for ivy in 1:nvy, γ in 1:Pv
+        vy_tbl[γ, ivy] = vmin2 + dv2 * ((ivy - 1) + (ξv[γ] + 1.0) * 0.5)
+    end
+    @inbounds for ivz in 1:nvz, δ in 1:Pv
+        vz_tbl[δ, ivz] = vmin3 + dv3 * ((ivz - 1) + (ξv[δ] + 1.0) * 0.5)
+    end
+
+    max_cell = maximum(length, values(obs_cells))
+    v_to_b = zeros(Int, nvx, nvy, nvz)
+    f_snap = Array{Float64, 4}(undef, Pv, Pv, Pv, max_cell)
+    f_delta = Array{Float64, 4}(undef, Pv, Pv, Pv, max_cell)
+
+    @inline function _process_node!(blks::Vector{Int}, n_cell::Int, ax::Int, ay::Int, az::Int, x::Float64, y::Float64, z::Float64)
+        d = Float64(obstacle_distance(obs, x, y, z))
+        d > 0.0 && return
+        @inbounds if d < -delta_p
+            for k in 1:n_cell
+                b = blks[k]
+                for δ in 1:Pv, γ in 1:Pv, β in 1:Pv
+                    if ND == 2
+                        f[β, γ, δ, ax, ay, b] = zero(FT)
+                    else
+                        f[β, γ, δ, ax, ay, az, b] = zero(FT)
+                    end
+                end
+            end
+            return
+        end
+
+        n_hat = obstacle_normal(obs, x, y, z)
+        nx_h, ny_h, nz_h = Float64(n_hat[1]), Float64(n_hat[2]), Float64(n_hat[3])
+
+        @inbounds if is_specular
+            n_in = 0.0
+            for k in 1:n_cell
+                b = blks[k]
+                ivx = Int(block_coords[ND + 1, b])
+                ivy = Int(block_coords[ND + 2, b])
+                ivz = Int(block_coords[ND + 3, b])
+                for δ in 1:Pv
+                    vz = vz_tbl[δ, ivz]; wz = wv[δ]
+                    for γ in 1:Pv
+                        vy = vy_tbl[γ, ivy]; wyz = wv[γ] * wz
+                        for β in 1:Pv
+                            val = ND == 2 ? Float64(f[β, γ, δ, ax, ay, b]) : Float64(f[β, γ, δ, ax, ay, az, b])
+                            f_snap[β, γ, δ, k] = val
+                            vn = vx_tbl[β, ivx] * nx_h + vy * ny_h + vz * nz_h
+                            if vn < 0.0 && val > 0.0
+                                n_in += (wv[β] * wyz) * val
+                            end
+                        end
+                    end
+                end
+            end
+            if n_in <= 1.0e-30
+                for k in 1:n_cell
+                    b = blks[k]
+                    ivx = Int(block_coords[ND + 1, b])
+                    ivy = Int(block_coords[ND + 2, b])
+                    ivz = Int(block_coords[ND + 3, b])
+                    for δ in 1:Pv
+                        vz = vz_tbl[δ, ivz]
+                        for γ in 1:Pv
+                            vy = vy_tbl[γ, ivy]
+                            for β in 1:Pv
+                                vn = vx_tbl[β, ivx] * nx_h + vy * ny_h + vz * nz_h
+                                if vn <= 0.0
+                                    if ND == 2
+                                        f[β, γ, δ, ax, ay, b] = zero(FT)
+                                    else
+                                        f[β, γ, δ, ax, ay, az, b] = zero(FT)
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            else
+                n_ref = 0.0
+                for k in 1:n_cell
+                    b = blks[k]
+                    ivx = Int(block_coords[ND + 1, b])
+                    ivy = Int(block_coords[ND + 2, b])
+                    ivz = Int(block_coords[ND + 3, b])
+                    for δ in 1:Pv
+                        vz = vz_tbl[δ, ivz]; wz = wv[δ]
+                        for γ in 1:Pv
+                            vy = vy_tbl[γ, ivy]; wyz = wv[γ] * wz
+                            for β in 1:Pv
+                                vx = vx_tbl[β, ivx]
+                                vn = vx * nx_h + vy * ny_h + vz * nz_h
+                                if vn > 0.0
+                                    v_rx = vx - 2.0 * vn * nx_h
+                                    v_ry = vy - 2.0 * vn * ny_h
+                                    v_rz = vz - 2.0 * vn * nz_h
+                                    sx = (v_rx - vmin1) * inv_dv1
+                                    sy = (v_ry - vmin2) * inv_dv2
+                                    sz = (v_rz - vmin3) * inv_dv3
+                                    val_r = 0.0
+                                    if 0.0 <= sx <= nvx && 0.0 <= sy <= nvy && 0.0 <= sz <= nvz
+                                        ix_r = clamp(floor(Int, sx) + 1, 1, nvx)
+                                        iy_r = clamp(floor(Int, sy) + 1, 1, nvy)
+                                        iz_r = clamp(floor(Int, sz) + 1, 1, nvz)
+                                        kr = v_to_b[ix_r, iy_r, iz_r]
+                                        if kr > 0
+                                            ξ1 = clamp(2.0 * (sx - (ix_r - 1)) - 1.0, -1.0, 1.0)
+                                            ξ2 = clamp(2.0 * (sy - (iy_r - 1)) - 1.0, -1.0, 1.0)
+                                            ξ3 = clamp(2.0 * (sz - (iz_r - 1)) - 1.0, -1.0, 1.0)
+                                            val_r = max(
+                                                0.0,
+                                                _obs_interp_3d(
+                                                    f_snap, kr,
+                                                    _obs_lagrange_1d(ξv, ξ1),
+                                                    _obs_lagrange_1d(ξv, ξ2),
+                                                    _obs_lagrange_1d(ξv, ξ3),
+                                                ),
+                                            )
+                                        end
+                                    end
+                                    f_delta[β, γ, δ, k] = val_r
+                                    n_ref += (wv[β] * wyz) * val_r
+                                end
+                            end
+                        end
+                    end
+                end
+                n_ref *= Jv
+                n_in_phys = n_in * Jv
+                scale = n_ref > 1.0e-30 ? (n_in_phys / n_ref) : 0.0
+                for k in 1:n_cell
+                    b = blks[k]
+                    ivx = Int(block_coords[ND + 1, b])
+                    ivy = Int(block_coords[ND + 2, b])
+                    ivz = Int(block_coords[ND + 3, b])
+                    for δ in 1:Pv
+                        vz = vz_tbl[δ, ivz]
+                        for γ in 1:Pv
+                            vy = vy_tbl[γ, ivy]
+                            for β in 1:Pv
+                                vn = vx_tbl[β, ivx] * nx_h + vy * ny_h + vz * nz_h
+                                if vn > 0.0
+                                    if ND == 2
+                                        f[β, γ, δ, ax, ay, b] += FT(scale * f_delta[β, γ, δ, k])
+                                    else
+                                        f[β, γ, δ, ax, ay, az, b] += FT(scale * f_delta[β, γ, δ, k])
+                                    end
+                                else
+                                    if ND == 2
+                                        f[β, γ, δ, ax, ay, b] = zero(FT)
+                                    else
+                                        f[β, γ, δ, ax, ay, az, b] = zero(FT)
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        else # :thermal
+            n_in = 0.0
+            for k in 1:n_cell
+                b = blks[k]
+                ivx = Int(block_coords[ND + 1, b])
+                ivy = Int(block_coords[ND + 2, b])
+                ivz = Int(block_coords[ND + 3, b])
+                for δ in 1:Pv
+                    vz = vz_tbl[δ, ivz]; wz = wv[δ]
+                    for γ in 1:Pv
+                        vy = vy_tbl[γ, ivy]; wyz = wv[γ] * wz
+                        for β in 1:Pv
+                            vn = vx_tbl[β, ivx] * nx_h + vy * ny_h + vz * nz_h
+                            if vn < 0.0
+                                val = ND == 2 ? Float64(f[β, γ, δ, ax, ay, b]) : Float64(f[β, γ, δ, ax, ay, az, b])
+                                val > 0.0 && (n_in += (wv[β] * wyz) * val)
+                            end
+                        end
+                    end
+                end
+            end
+            n_in *= Jv
+            if n_in <= 1.0e-30
+                for k in 1:n_cell
+                    b = blks[k]
+                    ivx = Int(block_coords[ND + 1, b])
+                    ivy = Int(block_coords[ND + 2, b])
+                    ivz = Int(block_coords[ND + 3, b])
+                    for δ in 1:Pv
+                        vz = vz_tbl[δ, ivz]
+                        for γ in 1:Pv
+                            vy = vy_tbl[γ, ivy]
+                            for β in 1:Pv
+                                vn = vx_tbl[β, ivx] * nx_h + vy * ny_h + vz * nz_h
+                                if vn <= 0.0
+                                    if ND == 2
+                                        f[β, γ, δ, ax, ay, b] = zero(FT)
+                                    else
+                                        f[β, γ, δ, ax, ay, az, b] = zero(FT)
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            else
+                N_g = 0.0
+                for k in 1:n_cell
+                    b = blks[k]
+                    ivx = Int(block_coords[ND + 1, b])
+                    ivy = Int(block_coords[ND + 2, b])
+                    ivz = Int(block_coords[ND + 3, b])
+                    for δ in 1:Pv
+                        vz = vz_tbl[δ, ivz]; wz = wv[δ]; vz2 = vz * vz
+                        for γ in 1:Pv
+                            vy = vy_tbl[γ, ivy]; wyz = wv[γ] * wz; vyz2 = vy * vy + vz2
+                            for β in 1:Pv
+                                vx = vx_tbl[β, ivx]
+                                vn = vx * nx_h + vy * ny_h + vz * nz_h
+                                if vn > 0.0
+                                    g_v = vn * exp(-(vx * vx + vyz2) * inv_2T)
+                                    f_delta[β, γ, δ, k] = g_v
+                                    N_g += (wv[β] * wyz) * g_v
+                                end
+                            end
+                        end
+                    end
+                end
+                N_g *= Jv
+                alpha = N_g > 1.0e-30 ? (n_in / N_g) : 0.0
+                for k in 1:n_cell
+                    b = blks[k]
+                    ivx = Int(block_coords[ND + 1, b])
+                    ivy = Int(block_coords[ND + 2, b])
+                    ivz = Int(block_coords[ND + 3, b])
+                    for δ in 1:Pv
+                        vz = vz_tbl[δ, ivz]
+                        for γ in 1:Pv
+                            vy = vy_tbl[γ, ivy]
+                            for β in 1:Pv
+                                vn = vx_tbl[β, ivx] * nx_h + vy * ny_h + vz * nz_h
+                                if vn > 0.0
+                                    if ND == 2
+                                        f[β, γ, δ, ax, ay, b] += FT(alpha * f_delta[β, γ, δ, k])
+                                    else
+                                        f[β, γ, δ, ax, ay, az, b] += FT(alpha * f_delta[β, γ, δ, k])
+                                    end
+                                else
+                                    if ND == 2
+                                        f[β, γ, δ, ax, ay, b] = zero(FT)
+                                    else
+                                        f[β, γ, δ, ax, ay, az, b] = zero(FT)
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        return nothing
+    end
+
+    @inbounds for ((ix, iy, iz), blks) in obs_cells
+        n_cell = length(blks)
+        if is_specular
+            for k in 1:n_cell
+                b = blks[k]
+                v_to_b[Int(block_coords[ND + 1, b]), Int(block_coords[ND + 2, b]), Int(block_coords[ND + 3, b])] = k
+            end
+        end
+        xc = lo1 + (ix - 1) * h1
+        yc = lo2 + (iy - 1) * h2
+        if ND == 2
+            for ay in 1:P
+                y = yc + 0.5 * (Float64(ξx[ay]) + 1.0) * h2
+                for ax in 1:P
+                    x = xc + 0.5 * (Float64(ξx[ax]) + 1.0) * h1
+                    _process_node!(blks, n_cell, ax, ay, 1, x, y, 0.0)
+                end
+            end
+        else
+            zc = lo3 + (iz - 1) * h3
+            for az in 1:P
+                z = zc + 0.5 * (Float64(ξx[az]) + 1.0) * h3
+                for ay in 1:P
+                    y = yc + 0.5 * (Float64(ξx[ay]) + 1.0) * h2
+                    for ax in 1:P
+                        x = xc + 0.5 * (Float64(ξx[ax]) + 1.0) * h1
+                        _process_node!(blks, n_cell, ax, ay, az, x, y, z)
+                    end
+                end
+            end
+        end
+        if is_specular
+            for k in 1:n_cell
+                b = blks[k]
+                v_to_b[Int(block_coords[ND + 1, b]), Int(block_coords[ND + 2, b]), Int(block_coords[ND + 3, b])] = 0
+            end
+        end
+    end
+    return nothing
+end
+
 """
     apply_obstacle_particles_2d!(pool, obs, grid, basis, n_active)
 
-Apply obstacle particle boundary conditions to the 2D3V distribution function.
-Inside the obstacle body (``r \\le R_B``), particles are absorbed (or reflected/neutralized).
+Apply obstacle particle boundary conditions (`:absorbing`, `:specular`, `:thermal`)
+to the 2D3V distribution function.
 """
 function apply_obstacle_particles_2d!(
         pool::PhaseSpacePool2D3V,
@@ -256,6 +699,16 @@ function apply_obstacle_particles_2d!(
         basis::GLLBasis,
         n_active::Integer
     ) where {FTO, FT}
+    if obs.particle_bc !== :absorbing
+        _use_native_cpu(pool.f) || throw(ArgumentError("Obstacle :$(obs.particle_bc) particle BC currently requires CPU host arrays"))
+        Pv = size(pool.f, 1)
+        basis_v = Pv == length(basis.ξ) ? basis : gll_basis(Val(Pv), FT)
+        return _apply_obstacle_particles_reflect_nd!(
+            pool.f, pool.block_coords, obs,
+            (grid.xmin, grid.ymin, zero(FT)), (grid.dx, grid.dy, one(FT)),
+            grid.vmin, grid.dv, basis, basis_v, n_active, Val(2),
+        )
+    end
     if !_use_native_cpu(pool.f)
         return _obstacle_particles_device!(pool.f, pool.block_coords, obs, (grid.xmin, grid.ymin, zero(FT)), (grid.dx, grid.dy, zero(FT)), basis, n_active, Val(2))
     end
@@ -279,19 +732,8 @@ function apply_obstacle_particles_2d!(
                 x = x_cell + FT(0.5) * (ξ[ax] + one(FT)) * dx
 
                 if is_inside_obstacle(obs, x, y, zero(FT))
-                    if obs.particle_bc == :absorbing
-                        for δ in 1:Pv, γ in 1:Pv, β in 1:Pv
-                            f[β, γ, δ, ax, ay, b] = zero(FT)
-                        end
-                    elseif obs.particle_bc == :specular
-                        # At internal core nodes, absorbed to prevent accumulation
-                        for δ in 1:Pv, γ in 1:Pv, β in 1:Pv
-                            f[β, γ, δ, ax, ay, b] = zero(FT)
-                        end
-                    elseif obs.particle_bc == :thermal
-                        for δ in 1:Pv, γ in 1:Pv, β in 1:Pv
-                            f[β, γ, δ, ax, ay, b] = zero(FT)
-                        end
+                    for δ in 1:Pv, γ in 1:Pv, β in 1:Pv
+                        f[β, γ, δ, ax, ay, b] = zero(FT)
                     end
                 end
             end
@@ -397,8 +839,23 @@ function apply_obstacle_particles_3d!(
         xmin::Real, ymin::Real, zmin::Real,
         dx::Real, dy::Real, dz::Real,
         basis::GLLBasis,
-        n_active::Integer
+        n_active::Integer;
+        vmin = nothing,
+        dv = nothing,
     ) where {FT, FTO}
+    if obs.particle_bc !== :absorbing
+        _use_native_cpu(f) || throw(ArgumentError("Obstacle :$(obs.particle_bc) particle BC currently requires CPU host arrays"))
+        (vmin !== nothing && dv !== nothing) || throw(
+            ArgumentError("vmin and dv keyword arguments are required for :$(obs.particle_bc) particle BC in apply_obstacle_particles_3d!")
+        )
+        Pv = size(f, 1)
+        basis_v = Pv == length(basis.ξ) ? basis : gll_basis(Val(Pv), FT)
+        return _apply_obstacle_particles_reflect_nd!(
+            f, block_coords, obs,
+            (FT(xmin), FT(ymin), FT(zmin)), (FT(dx), FT(dy), FT(dz)),
+            vmin, dv, basis, basis_v, n_active, Val(3),
+        )
+    end
     if !_use_native_cpu(f)
         return _obstacle_particles_device!(f, block_coords, obs, (FT(xmin), FT(ymin), FT(zmin)), (FT(dx), FT(dy), FT(dz)), basis, n_active, Val(3))
     end
@@ -539,7 +996,11 @@ function apply_obstacle_particles_3d!(
         basis::GLLBasis,
         n_active::Integer = size(pool.block_coords, 2)
     )
-    return apply_obstacle_particles_3d!(pool.f, pool.block_coords, obs, grid.xmin, grid.ymin, grid.zmin, grid.dx, grid.dy, grid.dz, basis, n_active)
+    return apply_obstacle_particles_3d!(
+        pool.f, pool.block_coords, obs, grid.xmin, grid.ymin, grid.zmin,
+        grid.dx, grid.dy, grid.dz, basis, n_active;
+        vmin = grid.vmin, dv = grid.dv,
+    )
 end
 
 """

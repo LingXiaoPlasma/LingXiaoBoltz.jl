@@ -1198,4 +1198,175 @@ using LingXiaoBoltz
         )
         @test isapprox(_mass3(dest3), m0_3; rtol = 1.0e-13)
     end
+
+    @testset "Genuine Conservative :specular & :thermal Particle BCs (2D & 3D)" begin
+        @test_throws ArgumentError SphericalObstacle(; particle_bc = :bogus)
+        @test_throws ArgumentError CylindricalObstacle(; particle_bc = :bogus)
+        @test_throws ArgumentError EllipsoidalObstacle(; particle_bc = :bogus)
+
+        b3 = gll_basis(Val(3), Float64)
+        wv3 = b3.w
+
+        function _eval_boltz_surface(dim::Int, pbc::Symbol; surface_temp::Float64 = 0.2)
+            ctr = dim == 2 ? (5.0, 5.0, 0.0) : (5.0, 5.0, 5.0)
+            rad = dim == 2 ? 2.2 : 2.6
+            obs = SphericalObstacle(; center = ctr, radius = rad, particle_bc = pbc, surface_temp = surface_temp)
+            sim = dim == 2 ?
+                Simulation(
+                    backend; dim = 2, Nx = 8, Ny = 8, Nv = (4, 4, 2), P = 3,
+                    x_bounds = (0.0, 10.0), y_bounds = (0.0, 10.0),
+                    v_bounds = ((-4.0, 4.0), (-4.0, 4.0), (-2.0, 2.0)),
+                ) :
+                Simulation(
+                    backend; dim = 3, Nx = 4, Ny = 4, Nz = 4, Nv = (4, 4, 2), P = 3,
+                    x_bounds = (0.0, 10.0), y_bounds = (0.0, 10.0), z_bounds = (0.0, 10.0),
+                    v_bounds = ((-4.0, 4.0), (-4.0, 4.0), (-2.0, 2.0)),
+                )
+            grid = sim.grid
+            pool = sim.pool
+            n_act = sim.mgr.n_active
+            hmax = dim == 2 ? max(grid.dx, grid.dy) : max(grid.dx, grid.dy, grid.dz)
+            delta_p = min(rad, 1.5 * hmax)
+            Jv = (0.5 * grid.dv[1]) * (0.5 * grid.dv[2]) * (0.5 * grid.dv[3])
+
+            target = nothing
+            for b in 1:n_act
+                ix = Int(pool.block_coords[1, b]); iy = Int(pool.block_coords[2, b])
+                iz = dim == 3 ? Int(pool.block_coords[3, b]) : 1
+                xc = grid.xmin + (ix - 1) * grid.dx
+                yc = grid.ymin + (iy - 1) * grid.dy
+                zc = dim == 3 ? (grid.zmin + (iz - 1) * grid.dz) : 0.0
+                if dim == 2
+                    for ay in 1:3, ax in 1:3
+                        x = xc + 0.5 * (b3.ξ[ax] + 1.0) * grid.dx
+                        y = yc + 0.5 * (b3.ξ[ay] + 1.0) * grid.dy
+                        d = obstacle_distance(obs, x, y, 0.0)
+                        if -0.8 * delta_p < d < -1.0e-3
+                            target = (ix, iy, iz, ax, ay, 1, obstacle_normal(obs, x, y, 0.0))
+                            break
+                        end
+                    end
+                else
+                    for az in 1:3, ay in 1:3, ax in 1:3
+                        x = xc + 0.5 * (b3.ξ[ax] + 1.0) * grid.dx
+                        y = yc + 0.5 * (b3.ξ[ay] + 1.0) * grid.dy
+                        z = zc + 0.5 * (b3.ξ[az] + 1.0) * grid.dz
+                        d = obstacle_distance(obs, x, y, z)
+                        if -0.8 * delta_p < d < -1.0e-3
+                            target = (ix, iy, iz, ax, ay, az, obstacle_normal(obs, x, y, z))
+                            break
+                        end
+                    end
+                end
+                target !== nothing && break
+            end
+            ix_t, iy_t, iz_t, ax_t, ay_t, az_t, n_hat = target
+            tx, ty, tz = (-n_hat[2], n_hat[1], 0.0)
+            tn = hypot(tx, ty)
+            if tn < 1.0e-6
+                tx, ty, tz = (1.0, 0.0, 0.0)
+            else
+                tx /= tn; ty /= tn
+            end
+            ux_seed = -1.2 * n_hat[1] + 0.6 * tx
+            uy_seed = -1.2 * n_hat[2] + 0.6 * ty
+            uz_seed = -1.2 * n_hat[3] + 0.6 * tz
+
+            fill!(pool.f, 0.0)
+            for b in 1:n_act
+                Int(pool.block_coords[1, b]) == ix_t || continue
+                Int(pool.block_coords[2, b]) == iy_t || continue
+                dim == 3 && (Int(pool.block_coords[3, b]) == iz_t || continue)
+                ivx = Int(pool.block_coords[dim + 1, b])
+                ivy = Int(pool.block_coords[dim + 2, b])
+                ivz = Int(pool.block_coords[dim + 3, b])
+                for δ in 1:3, γ in 1:3, β in 1:3
+                    vx = grid.vmin[1] + grid.dv[1] * ((ivx - 1) + 0.5 * (b3.ξ[β] + 1.0))
+                    vy = grid.vmin[2] + grid.dv[2] * ((ivy - 1) + 0.5 * (b3.ξ[γ] + 1.0))
+                    vz = grid.vmin[3] + grid.dv[3] * ((ivz - 1) + 0.5 * (b3.ξ[δ] + 1.0))
+                    if vx * n_hat[1] + vy * n_hat[2] + vz * n_hat[3] < -0.15
+                        val = exp(-((vx - ux_seed)^2 + (vy - uy_seed)^2 + (vz - uz_seed)^2) / 0.35)
+                        if dim == 2
+                            pool.f[β, γ, δ, ax_t, ay_t, b] = val
+                        else
+                            pool.f[β, γ, δ, ax_t, ay_t, az_t, b] = val
+                        end
+                    end
+                end
+            end
+
+            function _stats()
+                n_tot = 0.0; ux_s = 0.0; uy_s = 0.0; uz_s = 0.0; ke_s = 0.0; in_max = 0.0
+                for b in 1:n_act
+                    Int(pool.block_coords[1, b]) == ix_t || continue
+                    Int(pool.block_coords[2, b]) == iy_t || continue
+                    dim == 3 && (Int(pool.block_coords[3, b]) == iz_t || continue)
+                    ivx = Int(pool.block_coords[dim + 1, b])
+                    ivy = Int(pool.block_coords[dim + 2, b])
+                    ivz = Int(pool.block_coords[dim + 3, b])
+                    for δ in 1:3, γ in 1:3, β in 1:3
+                        val = dim == 2 ? pool.f[β, γ, δ, ax_t, ay_t, b] : pool.f[β, γ, δ, ax_t, ay_t, az_t, b]
+                        vx = grid.vmin[1] + grid.dv[1] * ((ivx - 1) + 0.5 * (b3.ξ[β] + 1.0))
+                        vy = grid.vmin[2] + grid.dv[2] * ((ivy - 1) + 0.5 * (b3.ξ[γ] + 1.0))
+                        vz = grid.vmin[3] + grid.dv[3] * ((ivz - 1) + 0.5 * (b3.ξ[δ] + 1.0))
+                        vn = vx * n_hat[1] + vy * n_hat[2] + vz * n_hat[3]
+                        vn <= 0.0 && (in_max = max(in_max, abs(val)))
+                        w = Jv * wv3[β] * wv3[γ] * wv3[δ] * val
+                        n_tot += w
+                        ux_s += w * vx; uy_s += w * vy; uz_s += w * vz
+                        ke_s += 0.5 * w * (vx * vx + vy * vy + vz * vz)
+                    end
+                end
+                inv_n = n_tot > 0.0 ? inv(n_tot) : 0.0
+                u_n = (ux_s * n_hat[1] + uy_s * n_hat[2] + uz_s * n_hat[3]) * inv_n
+                u_t = (ux_s * tx + uy_s * ty + uz_s * tz) * inv_n
+                return (; n = n_tot, u_n, u_t, ke = ke_s, in_max)
+            end
+
+            before = _stats()
+            if dim == 2
+                apply_obstacle_particles_2d!(pool, obs, grid, b3, n_act)
+            else
+                apply_obstacle_particles_3d!(pool, obs, grid, b3, n_act)
+            end
+            after = _stats()
+            return before, after
+        end
+
+        for dim in (2, 3)
+            _, a_abs = _eval_boltz_surface(dim, :absorbing)
+            @test a_abs.n == 0.0
+
+            b_sp, a_sp = _eval_boltz_surface(dim, :specular)
+            @test b_sp.n > 0.0
+            @test isapprox(a_sp.n, b_sp.n; rtol = 1.0e-11)
+            @test a_sp.in_max == 0.0
+            @test b_sp.u_n < 0.0 && a_sp.u_n > 0.0
+            @test isapprox(a_sp.u_t, b_sp.u_t; rtol = 0.05)
+            @test isapprox(a_sp.ke, b_sp.ke; rtol = 0.05)
+
+            b_th1, a_th1 = _eval_boltz_surface(dim, :thermal; surface_temp = 0.15)
+            _, a_th2 = _eval_boltz_surface(dim, :thermal; surface_temp = 0.8)
+            @test isapprox(a_th1.n, b_th1.n; rtol = 1.0e-11)
+            @test a_th1.in_max == 0.0
+            @test a_th1.u_n > 0.0
+            @test abs(a_th1.u_t) < 1.0e-10
+            @test a_th2.ke > a_th1.ke
+        end
+
+        # 1-step step! smoke test in 2D with :specular and :thermal
+        for pbc in (:specular, :thermal)
+            sim_s = Simulation(
+                backend; dim = 2, Nx = 6, Ny = 6, Nv = (2, 2, 2), P = 3,
+                x_bounds = (-3.0, 3.0), y_bounds = (-3.0, 3.0),
+                v_bounds = ((-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0)),
+            )
+            sim_s.pool.f .= 0.5
+            sim_s.pool.f0 .= 0.5
+            obs_s = SphericalObstacle(; center = (0.0, 0.0, 0.0), radius = 1.2, particle_bc = pbc, surface_temp = 0.2)
+            step!(sim_s; dt = 0.005, obstacle = obs_s)
+            @test all(isfinite, sim_s.pool.f)
+            @test minimum(sim_s.pool.f) >= 0.0
+        end
+    end
 end
