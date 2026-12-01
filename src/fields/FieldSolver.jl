@@ -4,7 +4,8 @@ using KernelAbstractions
 using Krylov: gmres
 using LinearAlgebra: LinearAlgebra, mul!, norm
 using MuladdMacro: @muladd
-using ..BasisGLL
+using ..BasisGLL: BasisGLL, GLLBasis, _sv_get, _sm_get
+using ..BackendServices: _sync_cpu_ka!
 using ..Grids
 using ..Workspace: StepWorkspace, validate_electron_model, inertia_workspace!,
     cgl_workspace!, refresh_adiabatic_pressure!
@@ -1167,6 +1168,12 @@ faraday_glm_rhs_3d!(
 ) where {FTF} = _faraday_glm_rhs_nd!(dBx, dBy, dBz, dpsi, fields, basis, grid, _norm_periodic(periodic, Val(3)), work)
 
 function _w_dot_1d(u::AbstractMatrix{FTF}, v::AbstractMatrix{FTF}, w) where {FTF}
+    if !_use_native_cpu(u, v)
+        P = size(u, 1)
+        wt = similar(u, P, 1)
+        copyto!(wt, reshape(FTF[FTF(w[α]) for α in 1:P], P, 1))
+        return FTF(sum(wt .* u .* v))
+    end
     s = zero(FTF)
     @inbounds for ix in axes(u, 2), α in axes(u, 1)
         s += FTF(w[α]) * u[α, ix] * v[α, ix]
@@ -1195,9 +1202,7 @@ with the inertial contribution `+(m_e / n) ∂_t J`.
     me = FTF(electron_mass)
     nf = FTF(n_floor)
     coef = similar(dBy)
-    @inbounds for i in eachindex(coef)
-        coef[i] = me / max(fields.n[i], nf)
-    end
+    @. coef = me / max(fields.n, nf)
     tmp1 = similar(dBy)
     tmp2 = similar(dBy)
     r = similar(dBy)
@@ -1207,13 +1212,9 @@ with the inertial contribution `+(m_e / n) ∂_t J`.
 
     function apply_A!(out, u)
         spatial_derivative_gll!(tmp1, u, basis, dx_inv; periodic = periodic)
-        @inbounds for i in eachindex(tmp1)
-            tmp1[i] *= coef[i]
-        end
+        @. tmp1 *= coef
         spatial_derivative_gll!(tmp2, tmp1, basis, dx_inv; periodic = periodic)
-        @inbounds for i in eachindex(out)
-            out[i] = u[i] - tmp2[i]
-        end
+        @. out = u - tmp2
         return nothing
     end
 
@@ -1239,10 +1240,8 @@ with the inertial contribution `+(m_e / n) ∂_t J`.
 
     spatial_derivative_gll!(tmp1, dBz, basis, dx_inv; periodic = periodic)
     spatial_derivative_gll!(tmp2, dBy, basis, dx_inv; periodic = periodic)
-    @inbounds for i in eachindex(fields.Ey)
-        fields.Ey[i] -= coef[i] * tmp1[i]
-        fields.Ez[i] += coef[i] * tmp2[i]
-    end
+    @. fields.Ey -= coef * tmp1
+    @. fields.Ez += coef * tmp2
     return nothing
 end
 
@@ -1504,13 +1503,13 @@ end
 # Matrix-Free Newton–Krylov Implicit Midpoint Hall–Faraday–GLM Solver
 # ==============================================================================
 
-struct _FaradayJFNKOp{F, FT}
+struct _FaradayJFNKOp{F, FT, V <: AbstractVector{FT}}
     n::Int
     eval_rhs!::F
-    y_mid::Vector{FT}
-    r_mid::Vector{FT}
-    y_pert::Vector{FT}
-    r_pert::Vector{FT}
+    y_mid::V
+    r_mid::V
+    y_pert::V
+    r_pert::V
     half_dt::FT
     norm_y::FT
 end
@@ -1529,20 +1528,16 @@ function LinearAlgebra.mul!(w::AbstractVector{FT}, op::_FaradayJFNKOp{F, FT}, v:
     inv_eps = op.half_dt / eps_fd
     y_mid = op.y_mid
     y_pert = op.y_pert
-    @inbounds for i in 1:op.n
-        y_pert[i] = y_mid[i] + eps_fd * v[i]
-    end
+    @. y_pert = y_mid + eps_fd * v
     op.eval_rhs!(op.r_pert, y_pert)
     r_mid = op.r_mid
     r_pert = op.r_pert
-    @inbounds for i in 1:op.n
-        w[i] = v[i] - inv_eps * (r_pert[i] - r_mid[i])
-    end
+    @. w = v - inv_eps * (r_pert - r_mid)
     return w
 end
 
 function _implicit_midpoint_jfnk!(
-        eval_rhs!, y0::Vector{FT}, dt_sub::FT;
+        eval_rhs!, y0::AbstractVector{FT}, dt_sub::FT;
         newton_max::Int = 8,
         newton_rtol::Real = 1.0e-10,
         newton_atol::Real = 1.0e-12,
@@ -1566,9 +1561,7 @@ function _implicit_midpoint_jfnk!(
 
     for iter in 1:newton_max
         eval_rhs!(r_mid, y_mid)
-        @inbounds for i in 1:n
-            neg_g[i] = -(y_mid[i] - y0[i] - half_dt * r_mid[i])
-        end
+        @. neg_g = -(y_mid - y0 - half_dt * r_mid)
         gnorm = norm(neg_g)
         if iter == 1
             g0_norm = gnorm
@@ -1579,15 +1572,11 @@ function _implicit_midpoint_jfnk!(
         end
         op = _FaradayJFNKOp(n, eval_rhs!, y_mid, r_mid, y_pert, r_pert, half_dt, norm(y_mid))
         dy, _ = gmres(op, neg_g; atol = FT(1.0e-14), rtol = g_rtol_f, itmax = itmax_gmres, memory = mem_gmres)
-        @inbounds for i in 1:n
-            y_mid[i] += dy[i]
-        end
+        @. y_mid += dy
     end
 
     # y_new = 2 * y_mid - y0 (overwrite y0 in-place)
-    @inbounds for i in 1:n
-        y0[i] = FT(2) * y_mid[i] - y0[i]
-    end
+    @. y0 = FT(2) * y_mid - y0
     return y0
 end
 
@@ -1598,14 +1587,14 @@ end
         B0_arr, post_stage_callback!, electron_model, gamma_e, electron_mass, nu_en, un,
         work, u_bulk
     ) where {FTF}
-    require_host_arrays("solve_fields_subcycled! (field_solver = :implicit_midpoint)", fields.By, fields.Bz, fields.Ex)
     dt_sub = FTF(dt_macro / n_sub)
     inertial = electron_model === :inertial && electron_mass > 0.0
     ohm_model = inertial ? :isothermal : electron_model
     n1 = length(fields.By)
-    y0 = Vector{FTF}(undef, 2 * n1)
+    y0 = similar(fields.By, FTF, 2 * n1)
+    use_host = _use_native_cpu(fields.By, fields.Bz, fields.Ex)
 
-    eval_rhs! = function (r::Vector{FTF}, y::Vector{FTF})
+    eval_rhs! = function (r::AbstractVector{FTF}, y::AbstractVector{FTF})
         copyto!(fields.By, 1, y, 1, n1)
         copyto!(fields.Bz, 1, y, n1 + 1, n1)
         compute_ohm_electric_field!(
@@ -1622,7 +1611,7 @@ end
                 dBy, dBz, fields, basis, dx_inv;
                 periodic = periodic, Te = Te, gamma_e = gamma_e, n_floor = n_floor,
                 electron_model = ohm_model, B0_arr = B0_arr, u_bulk = u_bulk,
-                phi_floor = upwind_floor, alpha_w = upwind_alpha_w, use_host = true
+                phi_floor = upwind_floor, alpha_w = upwind_alpha_w, use_host = use_host
             )
         end
         inertial && _solve_inertial_helmholtz_1d!(
@@ -1666,15 +1655,15 @@ end
         B0x, B0y, B0z, post_stage_callback!, electron_model, gamma_e, electron_mass, nu_en, un,
         work, u_bulk
     ) where {ND, FTF}
-    require_host_arrays("solve_fields_subcycled! (field_solver = :implicit_midpoint)", fields.Bx, fields.By, fields.Bz, fields.psi)
     dt_sub = FTF(dt_macro / n_sub)
     inertial = electron_model === :inertial && electron_mass > 0.0
     ohm_model = inertial ? :isothermal : electron_model
     invs = ND == 3 ? (grid.dx_inv, grid.dy_inv, grid.dz_inv) : (grid.dx_inv, grid.dy_inv)
     n1 = length(fields.Bx)
-    y0 = Vector{FTF}(undef, 4 * n1)
+    y0 = similar(fields.Bx, FTF, 4 * n1)
+    use_host = _use_native_cpu(fields.Bx, fields.By, fields.Bz, fields.psi)
 
-    eval_rhs! = function (r::Vector{FTF}, y::Vector{FTF})
+    eval_rhs! = function (r::AbstractVector{FTF}, y::AbstractVector{FTF})
         copyto!(fields.Bx, 1, y, 1, n1)
         copyto!(fields.By, 1, y, n1 + 1, n1)
         copyto!(fields.Bz, 1, y, 2 * n1 + 1, n1)
@@ -1694,7 +1683,7 @@ end
                 periodic = per, Te = Te, gamma_e = gamma_e, n_floor = n_floor,
                 electron_model = ohm_model, B0x = B0x, B0y = B0y, B0z = B0z,
                 u_bulk = u_bulk, phi_floor = upwind_floor, alpha_w = upwind_alpha_w,
-                use_host = true
+                use_host = use_host
             )
         end
         inertial && _solve_inertial_helmholtz_nd!(
@@ -2109,6 +2098,78 @@ Uses exact polynomial antiderivative integration on GLL nodes (the nodal
 antiderivative matrix is precomputed for any degree), ensuring C⁰ continuity
 and eliminating numerical grid-scale oscillations.
 """
+@kernel function _poisson_1d_elem_q_kernel!(
+        elem_q, @Const(n), w, half_dx::FTF, q_val::FTF, n0_val::FTF, ::Val{P}
+    ) where {FTF, P}
+    ix = @index(Global, Linear)
+    @inbounds begin
+        s = zero(FTF)
+        for α in 1:P
+            s += FTF(_sv_get(w, α)) * (q_val * (n[α, ix] - n0_val))
+        end
+        elem_q[ix] = half_dx * s
+    end
+end
+
+@kernel function _poisson_1d_eval_kernel!(
+        Ex, elem_E, @Const(n), @Const(iface_cum), w, @Const(M_int_dev),
+        half_dx::FTF, q_val::FTF, n0_val::FTF, mean_corr::FTF, ::Val{P}
+    ) where {FTF, P}
+    ix = @index(Global, Linear)
+    @inbounds begin
+        iface = ix == 1 ? zero(FTF) : iface_cum[ix - 1]
+        se = zero(FTF)
+        for α in 1:P
+            local_int = zero(FTF)
+            for β in 1:P
+                rho_val = q_val * (n[β, ix] - n0_val) - mean_corr
+                local_int += M_int_dev[α, β] * rho_val
+            end
+            val = iface + half_dx * local_int
+            Ex[α, ix] = val
+            se += FTF(_sv_get(w, α)) * half_dx * val
+        end
+        elem_E[ix] = se
+    end
+end
+
+function _solve_poisson_1d_device!(
+        Ex::AbstractMatrix{FTF},
+        n::AbstractMatrix{FTF},
+        dx::Real,
+        basis::GLLBasis{P, FTB},
+        q_val::FTF,
+        n0_val::FTF
+    ) where {FTF, P, FTB}
+    Nx = size(n, 2)
+    half_dx = FTF(0.5 * dx)
+    dx_ft = FTF(dx)
+    L = FTF(Nx * dx)
+    be = get_backend(Ex)
+    elem_q = similar(Ex, FTF, Nx)
+    _poisson_1d_elem_q_kernel!(be)(elem_q, n, basis.w, half_dx, q_val, n0_val, Val(P); ndrange = Nx)
+    _sync_cpu_ka!(be)
+    total_q = FTF(sum(elem_q))
+    mean_corr = total_q / L
+
+    elem_net = similar(elem_q)
+    @. elem_net = elem_q - dx_ft * mean_corr
+    iface_cum = similar(elem_q)
+    cumsum!(iface_cum, elem_net)
+
+    M_int_dev = similar(Ex, FTF, P, P)
+    copyto!(M_int_dev, FTF.(Matrix(basis.M_int)))
+    elem_E = similar(elem_q)
+    _poisson_1d_eval_kernel!(be)(
+        Ex, elem_E, n, iface_cum, basis.w, M_int_dev,
+        half_dx, q_val, n0_val, mean_corr, Val(P); ndrange = Nx
+    )
+    _sync_cpu_ka!(be)
+    mean_E = FTF(sum(elem_E)) / L
+    @. Ex -= mean_E
+    return nothing
+end
+
 @muladd function solve_poisson_1d!(
         Ex::AbstractMatrix{FTF},
         n::AbstractMatrix{FTF},
@@ -2117,13 +2178,15 @@ and eliminating numerical grid-scale oscillations.
         q::Real = -1.0,
         n0::Real = 1.0
     ) where {FTF, P, FTB}
-    require_host_arrays("solve_poisson_1d!", Ex, n)
+    q_val = FTF(q)
+    n0_val = FTF(n0)
+    if !_use_native_cpu(Ex, n)
+        return _solve_poisson_1d_device!(Ex, n, dx, basis, q_val, n0_val)
+    end
     Nx = size(n, 2)
     w = basis.w
     M_int = basis.M_int
     half_dx = FTF(0.5 * dx)
-    q_val = FTF(q)
-    n0_val = FTF(n0)
 
     total_q = zero(FTF)
     @inbounds for ix in 1:Nx
@@ -2181,6 +2244,57 @@ with collisional electron Pedersen/Hall mobility ``\\boldsymbol{\\mu}_e(\\mathbf
 imposing zero net periodic potential drop ``\\int_0^{L_x} E_{1x}\\,dx = 0``
 on periodic domains (`periodic = true`) and updating `fields.Ex`, `fields.Ey`, `fields.Ez`.
 """
+@kernel function _qn_1d_pass1_kernel!(
+        I_num_arr, I_den_arr, ue0x_arr, inv_muxx_arr, n_safe_arr,
+        @Const(n_arr), @Const(By_arr), @Const(Bz_arr), @Const(ubx), @Const(dn_dx), @Const(B0),
+        w, Bx_const::Float64, half_dx::Float64, floor_val::Float64, alpha_e::Float64,
+        Te_val::Float64, e0x::Float64, e0y::Float64, e0z::Float64,
+        unx::Float64, uny::Float64, unz::Float64,
+        has_B0::Bool, has_grad::Bool, pe_model::Bool
+    )
+    α, ix = @index(Global, NTuple)
+    @inbounds begin
+        wt = Float64(_sv_get(w, α)) * half_dx
+        n_safe = max(Float64(n_arr[α, ix]), floor_val)
+        bx = Bx_const + (has_B0 ? Float64(B0[α, ix, 1]) : 0.0)
+        by = Float64(By_arr[α, ix]) + (has_B0 ? Float64(B0[α, ix, 2]) : 0.0)
+        bz = Float64(Bz_arr[α, ix]) + (has_B0 ? Float64(B0[α, ix, 3]) : 0.0)
+        μ = electron_mobility_tensor(bx, by, bz, alpha_e)
+        gp_x = if has_grad
+            pe_model ? (Float64(dn_dx[α, ix]) / n_safe) : (Te_val * Float64(dn_dx[α, ix]) / n_safe)
+        else
+            0.0
+        end
+        f0x = e0x + (uny * bz - unz * by) + gp_x
+        f0y = e0y + (unz * bx - unx * bz)
+        f0z = e0z + (unx * by - uny * bx)
+        ue0x = unx - (μ[1, 1] * f0x + μ[1, 2] * f0y + μ[1, 3] * f0z)
+        inv_muxx = inv(μ[1, 1])
+        I_num_arr[α, ix] = wt * (Float64(ubx[α, ix]) - ue0x) * inv_muxx
+        I_den_arr[α, ix] = wt * inv_muxx / n_safe
+        ue0x_arr[α, ix] = ue0x
+        inv_muxx_arr[α, ix] = inv_muxx
+        n_safe_arr[α, ix] = n_safe
+    end
+end
+
+@kernel function _qn_1d_pass2_kernel!(
+        Ex_arr, Ey_arr, Ez_arr,
+        @Const(ue0x_arr), @Const(inv_muxx_arr), @Const(n_safe_arr), @Const(ubx),
+        J0x::Float64, e0x::Float64, e0y::Float64, e0z::Float64
+    )
+    α, ix = @index(Global, NTuple)
+    @inbounds begin
+        FTF = eltype(Ex_arr)
+        n_safe = n_safe_arr[α, ix]
+        ue0x = ue0x_arr[α, ix]
+        inv_muxx = inv_muxx_arr[α, ix]
+        Ex_arr[α, ix] = FTF(e0x + (J0x / n_safe - (Float64(ubx[α, ix]) - ue0x)) * inv_muxx)
+        Ey_arr[α, ix] = FTF(e0y)
+        Ez_arr[α, ix] = FTF(e0z)
+    end
+end
+
 function solve_quasineutral_1d!(
         fields::HybridFields1D{FTF},
         basis::GLLBasis{P},
@@ -2218,7 +2332,6 @@ function solve_quasineutral_1d!(
     )
 
     ubx = u_bulk === nothing ? fields.ux : u_bulk[1]
-    require_host_arrays("solve_quasineutral_1d!", fields.Ex, fields.n, ubx)
 
     dn_dx = work === nothing ? similar(fields.n) : work.d_dz
     pe_model = electron_model === :pe || electron_model === :adiabatic
@@ -2251,6 +2364,43 @@ function solve_quasineutral_1d!(
     Ex_arr = fields.Ex
     Ey_arr = fields.Ey
     Ez_arr = fields.Ez
+
+    if !_use_native_cpu(Ex_arr, n_arr, ubx)
+        be = get_backend(Ex_arr)
+        I_num_arr = similar(n_arr, Float64)
+        I_den_arr = similar(n_arr, Float64)
+        ue0x_arr = similar(n_arr, Float64)
+        inv_muxx_arr = similar(n_arr, Float64)
+        n_safe_arr = similar(n_arr, Float64)
+        has_B0 = B0_arr !== nothing
+        b0_dev = if !has_B0
+            n_arr
+        elseif B0_arr isa Array
+            tmp_b0 = similar(n_arr, eltype(B0_arr), size(B0_arr))
+            copyto!(tmp_b0, B0_arr)
+            tmp_b0
+        else
+            B0_arr
+        end
+        _qn_1d_pass1_kernel!(be)(
+            I_num_arr, I_den_arr, ue0x_arr, inv_muxx_arr, n_safe_arr,
+            n_arr, By_arr, Bz_arr, ubx, dn_dx, b0_dev,
+            w, Bx_const, half_dx, floor_val, alpha_e,
+            Te_val, e0x, e0y, e0z, unx, uny, unz,
+            has_B0, has_grad, pe_model;
+            ndrange = (P, Nx)
+        )
+        _sync_cpu_ka!(be)
+        J0x = Float64(sum(I_num_arr)) / Float64(sum(I_den_arr))
+        _qn_1d_pass2_kernel!(be)(
+            Ex_arr, Ey_arr, Ez_arr,
+            ue0x_arr, inv_muxx_arr, n_safe_arr, ubx,
+            J0x, e0x, e0y, e0z;
+            ndrange = (P, Nx)
+        )
+        _sync_cpu_ka!(be)
+        return nothing
+    end
 
     I_num = 0.0
     I_den = 0.0

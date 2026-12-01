@@ -99,7 +99,7 @@ end
     @test isapprox(a.pool.f, b.pool.f; rtol = 1.0e-13)
     @test isapprox(a.fields.By, b.fields.By; rtol = 1.0e-13)
 
-    # 2D Zhang-Shu positivity limiter: bitwise agreement with KA kernel for all P.
+    # 2D Zhang-Shu positivity limiter: agreement up to parallel tree-reduction round-off for all P.
     for P in _CPU_PS_2D
         sim_l = _random_2d(P; seed = 41 + P)
         f_orig = copy(sim_l.pool.f)
@@ -114,7 +114,7 @@ end
             _K2._FORCE_KA_CPU[] = false
         end
         zhang_shu_limiter_2d!(f_host, sim_l.basis, size(f_host, 6))
-        @test f_host == f_ka
+        @test isapprox(f_host, f_ka; rtol = 1.0e-14)
     end
 
     # 2D Masked Zhang-Shu & Subcell limiters + cut-cell sub-cell FV stage update: bitwise KA vs native CPU for all P.
@@ -154,7 +154,11 @@ end
                 _K2._FORCE_KA_CPU[] = false
             end
             lim!(f_host, sim_m.basis, n_act, mask2.ext_mask, mask2.cell_type, sim_m.pool.block_coords)
-            @test f_host == f_ka
+            if lim! === zhang_shu_limiter_2d!
+                @test isapprox(f_host, f_ka; rtol = 1.0e-14)
+            else
+                @test f_host == f_ka
+            end
             @test minimum(f_host) >= 0
         end
     end
@@ -222,7 +226,7 @@ _stage_3d(sim, dest) = vlasov_dg_stage_update_3d!(
     @test isapprox(a.fields.By, b.fields.By; rtol = 1.0e-13)
 end
 
-@testset "Native CPU 3D3V limiter == KernelAbstractions kernel (bitwise)" begin
+@testset "Native CPU 3D3V limiter == KernelAbstractions kernel (round-off / bitwise)" begin
     for P in _CPU_PS_3D
         sim = _random_3d(P; seed = 11)
         # Mix of blocks: some with negative nodes (limited), some all-positive.
@@ -232,11 +236,11 @@ end
         n = size(a, 7)
         _with_ka(() -> zhang_shu_limiter_3d!(a, sim.basis, n), true)
         _with_ka(() -> zhang_shu_limiter_3d!(b, sim.basis, n), false)
-        @test a == b
+        @test isapprox(a, b; rtol = 1.0e-14)
         @test minimum(b) >= 0
     end
 
-    # 3D Masked Zhang-Shu & Subcell limiters + cut-cell sub-cell FV stage update (including Pv != P): bitwise KA vs native CPU.
+    # 3D Masked Zhang-Shu (round-off) & Subcell (bitwise) limiters + cut-cell sub-cell FV stage update (including Pv != P): KA vs native CPU.
     obs3 = SphericalObstacle(; center = (0.5, 0.5, 0.5), radius = 0.35, field_bc = :insulating)
     for (P, Pv) in ((4, 4), (4, 2))
         sim = Simulation(
@@ -262,14 +266,18 @@ end
             a, b = copy(sim.pool.f), copy(sim.pool.f)
             _with_ka(() -> lim!(a, sim.basis, n, mask3.ext_mask, mask3.cell_type, sim.pool.block_coords), true)
             _with_ka(() -> lim!(b, sim.basis, n, mask3.ext_mask, mask3.cell_type, sim.pool.block_coords), false)
-            @test a == b
+            if lim! === zhang_shu_limiter_3d!
+                @test isapprox(a, b; rtol = 1.0e-14)
+            else
+                @test a == b
+            end
             @test minimum(b) >= 0
         end
         if P == Pv
             a7, b7 = copy(sim.pool.f), copy(sim.pool.f)
             _with_ka(() -> zhang_shu_limiter_3d!(a7, sim.basis, sim.basis, n, mask3.ext_mask, mask3.cell_type, sim.pool.block_coords), true)
             _with_ka(() -> zhang_shu_limiter_3d!(b7, sim.basis, sim.basis, n, mask3.ext_mask, mask3.cell_type, sim.pool.block_coords), false)
-            @test a7 == b7
+            @test isapprox(a7, b7; rtol = 1.0e-14)
             @test minimum(b7) >= 0
         end
     end
@@ -326,7 +334,7 @@ _stage_1d(sim, dest) = vlasov_dg_stage_update!(
         n = size(a, 5)
         _with_ka(() -> zhang_shu_limiter!(a, sim.basis, n), true)
         _with_ka(() -> zhang_shu_limiter!(b, sim.basis, n), false)
-        @test a == b
+        @test isapprox(a, b; rtol = 1.0e-14)
         @test minimum(b) >= 0
     end
 

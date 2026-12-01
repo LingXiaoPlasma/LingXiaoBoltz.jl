@@ -4,6 +4,7 @@ using KernelAbstractions
 using LinearAlgebra: cholesky, Symmetric, issuccess
 using StaticArrays
 using ..BasisGLL
+using ..BasisGLL: _sv_get
 using ..Grids
 using ..KernelsVlasovCPU: cpu_limiter_1d!, cpu_limiter_2d!, cpu_limiter_3d!, _use_native_cpu
 using ..TimerUtils: @_cpu_batch, @_fma
@@ -17,12 +18,39 @@ export zhang_shu_limiter!, zhang_shu_limiter_kernel!,
     moment_preserving_limiter!, moment_preserving_limiter_2d!, moment_preserving_limiter_3d!
 
 # ------------------------------------------------------------------------------
+# Shared-memory tree-reduction builder for Zhang-Shu limiter kernels
+# ------------------------------------------------------------------------------
+function _zhang_shu_tree_reduce_exprs(Pv::Int, P::Int, has_wt::Bool)
+    n_tot = Pv^3 * P
+    strides = Int[]
+    st = prevpow(2, n_tot - 1)
+    while st >= 1
+        push!(strides, st)
+        st >>= 1
+    end
+    return [
+        quote
+            @inbounds begin
+                tid_r = β + $Pv * ((γ - 1) + $Pv * ((δ - 1) + $Pv * (α_x - 1)))
+                if tid_r <= $s && tid_r + $s <= $n_tot
+                    sh_w[tid_r] += sh_w[tid_r + $s]
+                    sh_min[tid_r] = min(sh_min[tid_r], sh_min[tid_r + $s])
+                    $(has_wt ? :(sh_wt[tid_r] += sh_wt[tid_r + $s]) : :nothing)
+                end
+            end
+            @synchronize
+        end for s in strides
+    ]
+end
+
+# ------------------------------------------------------------------------------
 # 1D3V limiter
 # ------------------------------------------------------------------------------
 macro _limiter_1d_kernels(P)
     P isa Integer || error("@_limiter_1d_kernels requires an integer literal")
     kname = Symbol("zhang_shu_limiter_kernel_", P)
     inv_norm = 1.0 / (2.0^4)
+    red_exprs = _zhang_shu_tree_reduce_exprs(P, P, false)
     return esc(
         quote
             @kernel unsafe_indices = true function $(kname)(
@@ -32,56 +60,50 @@ macro _limiter_1d_kernels(P)
                     eps_tiny::FT
                 ) where {FT}
                 # One workgroup per 4D element b
-                β, γ, δ, α = @index(Local, NTuple)
+                β, γ, δ, α_x = @index(Local, NTuple)
                 b = @index(Group, Linear)
 
-                sh = @localmem FT ($P, $P, $P, $P)
                 sh_w = @localmem FT ($P, $P, $P, $P)
+                sh_min = @localmem FT ($P, $P, $P, $P)
 
-                w = basis.w
-                val = f[β, γ, δ, α, b]
-                weight = w[β] * w[γ] * w[δ] * w[α]
+                @inbounds begin
+                    w = basis.w
+                    val = f[β, γ, δ, α_x, b]
+                    weight = _sv_get(w, β) * _sv_get(w, γ) * _sv_get(w, δ) * _sv_get(w, α_x)
 
-                sh[β, γ, δ, α] = val
-                sh_w[β, γ, δ, α] = val * weight
-                @synchronize
-
-                # Thread (1, 1, 1, 1) computes element average f_bar and f_min
-                if β == 1 && γ == 1 && δ == 1 && α == 1
-                    sum_w = zero(FT)
-                    f_min = sh[1, 1, 1, 1]
-                    for a in 1:$P, d in 1:$P, c in 1:$P, r in 1:$P
-                        v = sh[r, c, d, a]
-                        sum_w += sh_w[r, c, d, a]
-                        f_min = min(f_min, v)
-                    end
-                    # The integral of weights over [-1, 1]⁴ is 2⁴
-                    f_bar = sum_w * FT($inv_norm)
-
-                    theta = one(FT)
-                    if f_min < zero(FT) && f_bar > zero(FT)
-                        theta = min(one(FT), f_bar / (f_bar - f_min + eps_tiny))
-                    elseif f_bar <= zero(FT)
-                        theta = zero(FT)
-                    end
-
-                    # Store theta and f_bar for broadcast
-                    sh[1, 1, 1, 1] = theta
-                    sh[1, 1, 1, 2] = f_bar
-                    sh_w[1, 1, 1, 1] = f_min
+                    sh_w[β, γ, δ, α_x] = val * weight
+                    sh_min[β, γ, δ, α_x] = val
                 end
                 @synchronize
 
-                if sh_w[1, 1, 1, 1] < zero(FT)
-                    theta = sh[1, 1, 1, 1]
-                    f_bar = sh[1, 1, 1, 2]
+                $(red_exprs...)
 
-                    # Rescale nodal values.  `f` is re-read rather than reusing `val`: the
-                    # KernelAbstractions 0.9 CPU backend does not carry plain variables across
-                    # `@synchronize`.  No work-item writes `f` before this point, so it is the
-                    # same value.
-                    val = f[β, γ, δ, α, b]
-                    @_fma f[β, γ, δ, α, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
+                if β == 1 && γ == 1 && δ == 1 && α_x == 1
+                    @inbounds begin
+                        sum_w = sh_w[1, 1, 1, 1]
+                        f_min = sh_min[1, 1, 1, 1]
+                        # The integral of weights over [-1, 1]⁴ is 2⁴
+                        f_bar = sum_w * FT($inv_norm)
+
+                        theta = one(FT)
+                        if f_min < zero(FT) && f_bar > zero(FT)
+                            theta = min(one(FT), f_bar / (f_bar - f_min + eps_tiny))
+                        elseif f_bar <= zero(FT)
+                            theta = zero(FT)
+                        end
+
+                        sh_w[1, 1, 1, 1] = theta
+                        sh_w[2, 1, 1, 1] = f_bar
+                        sh_min[1, 1, 1, 1] = f_min
+                    end
+                end
+                @synchronize
+
+                @inbounds if sh_min[1, 1, 1, 1] < zero(FT)
+                    theta = sh_w[1, 1, 1, 1]
+                    f_bar = sh_w[2, 1, 1, 1]
+                    val = f[β, γ, δ, α_x, b]
+                    @_fma f[β, γ, δ, α_x, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
                 end
             end
 
@@ -113,6 +135,8 @@ macro _limiter_2d_kernels(P)
     kname = Symbol("zhang_shu_limiter_2d_kernel_", P)
     kname_m = Symbol("zhang_shu_limiter_2d_masked_kernel_", P)
     inv_norm = 1.0 / (2.0^5)
+    red_exprs = _zhang_shu_tree_reduce_exprs(P, P, false)
+    red_exprs_m = _zhang_shu_tree_reduce_exprs(P, P, true)
     return esc(
         quote
             @kernel unsafe_indices = true function $(kname)(
@@ -125,52 +149,54 @@ macro _limiter_2d_kernels(P)
                 β, γ, δ, α_x = @index(Local, NTuple)
                 b = @index(Group, Linear)
 
-                w = basis.w
-                w_spatial_x = w[α_x]
-                w_vel = w[β] * w[γ] * w[δ]
-
                 sh_w = @localmem FT ($P, $P, $P, $P)
                 sh_min = @localmem FT ($P, $P, $P, $P)
 
-                # Each thread reduces along α_y
-                sum_y = zero(FT)
-                min_y = f[β, γ, δ, α_x, 1, b]
-                for α_y in 1:$P
-                    val = f[β, γ, δ, α_x, α_y, b]
-                    sum_y += val * (w_vel * w_spatial_x * w[α_y])
-                    min_y = min(min_y, val)
-                end
+                @inbounds begin
+                    w = basis.w
+                    w_spatial_x = _sv_get(w, α_x)
+                    w_vel = _sv_get(w, β) * _sv_get(w, γ) * _sv_get(w, δ)
 
-                sh_w[β, γ, δ, α_x] = sum_y
-                sh_min[β, γ, δ, α_x] = min_y
+                    # Each thread reduces along α_y
+                    sum_y = zero(FT)
+                    min_y = f[β, γ, δ, α_x, 1, b]
+                    for α_y in 1:$P
+                        val = f[β, γ, δ, α_x, α_y, b]
+                        sum_y += val * (w_vel * w_spatial_x * _sv_get(w, α_y))
+                        min_y = min(min_y, val)
+                    end
+
+                    sh_w[β, γ, δ, α_x] = sum_y
+                    sh_min[β, γ, δ, α_x] = min_y
+                end
                 @synchronize
+
+                $(red_exprs...)
 
                 if β == 1 && γ == 1 && δ == 1 && α_x == 1
-                    sum_total = zero(FT)
-                    f_min = sh_min[1, 1, 1, 1]
-                    for a in 1:$P, d in 1:$P, c in 1:$P, r in 1:$P
-                        sum_total += sh_w[r, c, d, a]
-                        f_min = min(f_min, sh_min[r, c, d, a])
-                    end
-                    # The integral of weights over [-1, 1]⁵ is 2⁵
-                    f_bar = sum_total * FT($inv_norm)
+                    @inbounds begin
+                        sum_total = sh_w[1, 1, 1, 1]
+                        f_min = sh_min[1, 1, 1, 1]
+                        # The integral of weights over [-1, 1]⁵ is 2⁵
+                        f_bar = sum_total * FT($inv_norm)
 
-                    theta = one(FT)
-                    if f_min < zero(FT) && f_bar > zero(FT)
-                        theta = min(one(FT), f_bar / (f_bar - f_min + eps_tiny))
-                    elseif f_bar <= zero(FT)
-                        theta = zero(FT)
-                    end
+                        theta = one(FT)
+                        if f_min < zero(FT) && f_bar > zero(FT)
+                            theta = min(one(FT), f_bar / (f_bar - f_min + eps_tiny))
+                        elseif f_bar <= zero(FT)
+                            theta = zero(FT)
+                        end
 
-                    sh_w[1, 1, 1, 1] = theta
-                    sh_w[1, 1, 1, 2] = f_bar
-                    sh_min[1, 1, 1, 1] = f_min
+                        sh_w[1, 1, 1, 1] = theta
+                        sh_w[2, 1, 1, 1] = f_bar
+                        sh_min[1, 1, 1, 1] = f_min
+                    end
                 end
                 @synchronize
 
-                if sh_min[1, 1, 1, 1] < zero(FT)
+                @inbounds if sh_min[1, 1, 1, 1] < zero(FT)
                     theta = sh_w[1, 1, 1, 1]
-                    f_bar = sh_w[1, 1, 1, 2]
+                    f_bar = sh_w[2, 1, 1, 1]
 
                     for α_y in 1:$P
                         val = f[β, γ, δ, α_x, α_y, b]
@@ -191,110 +217,112 @@ macro _limiter_2d_kernels(P)
                 β, γ, δ, α_x = @index(Local, NTuple)
                 b = @index(Group, Linear)
 
-                ix = Int(block_coords[1, b])
-                iy = Int(block_coords[2, b])
-                ct = cell_type[ix, iy]
-
                 sh_w = @localmem FT ($P, $P, $P, $P)
                 sh_wt = @localmem FT ($P, $P, $P, $P)
                 sh_min = @localmem FT ($P, $P, $P, $P)
 
-                if ct == Int8(2)
-                    w = basis.w
-                    w_spatial_x = w[α_x]
-                    w_vel = w[β] * w[γ] * w[δ]
-                    sum_y = zero(FT)
-                    min_y = f[β, γ, δ, α_x, 1, b]
-                    for α_y in 1:$P
-                        val = f[β, γ, δ, α_x, α_y, b]
-                        sum_y += val * (w_vel * w_spatial_x * w[α_y])
-                        min_y = min(min_y, val)
-                    end
-                    sh_w[β, γ, δ, α_x] = sum_y
-                    sh_min[β, γ, δ, α_x] = min_y
-                elseif ct == Int8(1)
-                    w = basis.w
-                    w_spatial_x = w[α_x]
-                    w_vel = w[β] * w[γ] * w[δ]
-                    sum_y = zero(FT)
-                    wt_y = zero(FT)
-                    min_y = typemax(FT)
-                    for α_y in 1:$P
-                        if ext_mask[α_x, α_y, ix, iy]
-                            wt = w_vel * w_spatial_x * w[α_y]
+                @inbounds begin
+                    ix = Int(block_coords[1, b])
+                    iy = Int(block_coords[2, b])
+                    ct = cell_type[ix, iy]
+
+                    if ct == Int8(2)
+                        w = basis.w
+                        w_spatial_x = _sv_get(w, α_x)
+                        w_vel = _sv_get(w, β) * _sv_get(w, γ) * _sv_get(w, δ)
+                        sum_y = zero(FT)
+                        min_y = f[β, γ, δ, α_x, 1, b]
+                        for α_y in 1:$P
                             val = f[β, γ, δ, α_x, α_y, b]
-                            sum_y += val * wt
-                            wt_y += wt
+                            sum_y += val * (w_vel * w_spatial_x * _sv_get(w, α_y))
                             min_y = min(min_y, val)
                         end
-                    end
-                    sh_w[β, γ, δ, α_x] = sum_y
-                    sh_wt[β, γ, δ, α_x] = wt_y
-                    sh_min[β, γ, δ, α_x] = min_y
-                end
-                @synchronize
-
-                ix = Int(block_coords[1, b])
-                iy = Int(block_coords[2, b])
-                ct = cell_type[ix, iy]
-                if ct != Int8(0) && β == 1 && γ == 1 && δ == 1 && α_x == 1
-                    sum_total = zero(FT)
-                    sum_w = zero(FT)
-                    f_min = ct == Int8(2) ? sh_min[1, 1, 1, 1] : typemax(FT)
-                    for a in 1:$P, d in 1:$P, c in 1:$P, r in 1:$P
-                        sum_total += sh_w[r, c, d, a]
-                        if ct == Int8(1)
-                            sum_w += sh_wt[r, c, d, a]
-                        end
-                        f_min = min(f_min, sh_min[r, c, d, a])
-                    end
-                    f_bar = ct == Int8(2) ? (sum_total * FT($inv_norm)) : (sum_w > zero(FT) ? (sum_total / sum_w) : zero(FT))
-
-                    theta = one(FT)
-                    if f_min < zero(FT) && f_bar > zero(FT)
-                        theta = min(one(FT), f_bar / (f_bar - f_min + eps_tiny))
-                    elseif f_bar <= zero(FT)
-                        theta = zero(FT)
-                    end
-
-                    sh_w[1, 1, 1, 1] = theta
-                    sh_w[1, 1, 1, 2] = f_bar
-                    sh_min[1, 1, 1, 1] = f_min
-                end
-                @synchronize
-
-                ix = Int(block_coords[1, b])
-                iy = Int(block_coords[2, b])
-                ct = cell_type[ix, iy]
-                if ct == Int8(0)
-                    for α_y in 1:$P
-                        f[β, γ, δ, α_x, α_y, b] = zero(FT)
-                    end
-                elseif ct == Int8(2)
-                    if sh_min[1, 1, 1, 1] < zero(FT)
-                        theta = sh_w[1, 1, 1, 1]
-                        f_bar = sh_w[1, 1, 1, 2]
-                        for α_y in 1:$P
-                            val = f[β, γ, δ, α_x, α_y, b]
-                            @_fma f[β, γ, δ, α_x, α_y, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
-                        end
-                    end
-                else
-                    if sh_min[1, 1, 1, 1] < zero(FT)
-                        theta = sh_w[1, 1, 1, 1]
-                        f_bar = sh_w[1, 1, 1, 2]
+                        sh_w[β, γ, δ, α_x] = sum_y
+                        sh_wt[β, γ, δ, α_x] = zero(FT)
+                        sh_min[β, γ, δ, α_x] = min_y
+                    elseif ct == Int8(1)
+                        w = basis.w
+                        w_spatial_x = _sv_get(w, α_x)
+                        w_vel = _sv_get(w, β) * _sv_get(w, γ) * _sv_get(w, δ)
+                        sum_y = zero(FT)
+                        wt_y = zero(FT)
+                        min_y = typemax(FT)
                         for α_y in 1:$P
                             if ext_mask[α_x, α_y, ix, iy]
+                                wt = w_vel * w_spatial_x * _sv_get(w, α_y)
+                                val = f[β, γ, δ, α_x, α_y, b]
+                                sum_y += val * wt
+                                wt_y += wt
+                                min_y = min(min_y, val)
+                            end
+                        end
+                        sh_w[β, γ, δ, α_x] = sum_y
+                        sh_wt[β, γ, δ, α_x] = wt_y
+                        sh_min[β, γ, δ, α_x] = min_y
+                    end
+                end
+                @synchronize
+
+                $(red_exprs_m...)
+
+                @inbounds begin
+                    ix = Int(block_coords[1, b])
+                    iy = Int(block_coords[2, b])
+                    ct = cell_type[ix, iy]
+                    if ct != Int8(0) && β == 1 && γ == 1 && δ == 1 && α_x == 1
+                        sum_total = sh_w[1, 1, 1, 1]
+                        sum_w = sh_wt[1, 1, 1, 1]
+                        f_min = sh_min[1, 1, 1, 1]
+                        f_bar = ct == Int8(2) ? (sum_total * FT($inv_norm)) : (sum_w > zero(FT) ? (sum_total / sum_w) : zero(FT))
+
+                        theta = one(FT)
+                        if f_min < zero(FT) && f_bar > zero(FT)
+                            theta = min(one(FT), f_bar / (f_bar - f_min + eps_tiny))
+                        elseif f_bar <= zero(FT)
+                            theta = zero(FT)
+                        end
+
+                        sh_w[1, 1, 1, 1] = theta
+                        sh_w[2, 1, 1, 1] = f_bar
+                        sh_min[1, 1, 1, 1] = f_min
+                    end
+                end
+                @synchronize
+
+                @inbounds begin
+                    ix = Int(block_coords[1, b])
+                    iy = Int(block_coords[2, b])
+                    ct = cell_type[ix, iy]
+                    if ct == Int8(0)
+                        for α_y in 1:$P
+                            f[β, γ, δ, α_x, α_y, b] = zero(FT)
+                        end
+                    elseif ct == Int8(2)
+                        if sh_min[1, 1, 1, 1] < zero(FT)
+                            theta = sh_w[1, 1, 1, 1]
+                            f_bar = sh_w[2, 1, 1, 1]
+                            for α_y in 1:$P
                                 val = f[β, γ, δ, α_x, α_y, b]
                                 @_fma f[β, γ, δ, α_x, α_y, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
-                            else
-                                f[β, γ, δ, α_x, α_y, b] = zero(FT)
                             end
                         end
                     else
-                        for α_y in 1:$P
-                            if !ext_mask[α_x, α_y, ix, iy]
-                                f[β, γ, δ, α_x, α_y, b] = zero(FT)
+                        if sh_min[1, 1, 1, 1] < zero(FT)
+                            theta = sh_w[1, 1, 1, 1]
+                            f_bar = sh_w[2, 1, 1, 1]
+                            for α_y in 1:$P
+                                if ext_mask[α_x, α_y, ix, iy]
+                                    val = f[β, γ, δ, α_x, α_y, b]
+                                    @_fma f[β, γ, δ, α_x, α_y, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
+                                else
+                                    f[β, γ, δ, α_x, α_y, b] = zero(FT)
+                                end
+                            end
+                        else
+                            for α_y in 1:$P
+                                if !ext_mask[α_x, α_y, ix, iy]
+                                    f[β, γ, δ, α_x, α_y, b] = zero(FT)
+                                end
                             end
                         end
                     end
@@ -370,6 +398,8 @@ macro _limiter_2d_pair_kernels(P, Pv)
     kname = Symbol("zhang_shu_limiter_2d_kernel_", P, "_", Pv)
     kname_m = Symbol("zhang_shu_limiter_2d_masked_kernel_", P, "_", Pv)
     inv_norm = 1.0 / (2.0^5)
+    red_exprs = _zhang_shu_tree_reduce_exprs(Pv, P, false)
+    red_exprs_m = _zhang_shu_tree_reduce_exprs(Pv, P, true)
     return esc(
         quote
             @kernel unsafe_indices = true function $(kname)(
@@ -382,51 +412,53 @@ macro _limiter_2d_pair_kernels(P, Pv)
                 β, γ, δ, α_x = @index(Local, NTuple)
                 b = @index(Group, Linear)
 
-                w = basis.w
-                wv = basis_v.w
-                w_spatial_x = w[α_x]
-                w_vel = wv[β] * wv[γ] * wv[δ]
-
                 sh_w = @localmem FT ($Pv, $Pv, $Pv, $P)
                 sh_min = @localmem FT ($Pv, $Pv, $Pv, $P)
 
-                sum_y = zero(FT)
-                min_y = f[β, γ, δ, α_x, 1, b]
-                for α_y in 1:$P
-                    val = f[β, γ, δ, α_x, α_y, b]
-                    sum_y += val * (w_vel * w_spatial_x * w[α_y])
-                    min_y = min(min_y, val)
-                end
+                @inbounds begin
+                    w = basis.w
+                    wv = basis_v.w
+                    w_spatial_x = _sv_get(w, α_x)
+                    w_vel = _sv_get(wv, β) * _sv_get(wv, γ) * _sv_get(wv, δ)
 
-                sh_w[β, γ, δ, α_x] = sum_y
-                sh_min[β, γ, δ, α_x] = min_y
+                    sum_y = zero(FT)
+                    min_y = f[β, γ, δ, α_x, 1, b]
+                    for α_y in 1:$P
+                        val = f[β, γ, δ, α_x, α_y, b]
+                        sum_y += val * (w_vel * w_spatial_x * _sv_get(w, α_y))
+                        min_y = min(min_y, val)
+                    end
+
+                    sh_w[β, γ, δ, α_x] = sum_y
+                    sh_min[β, γ, δ, α_x] = min_y
+                end
                 @synchronize
+
+                $(red_exprs...)
 
                 if β == 1 && γ == 1 && δ == 1 && α_x == 1
-                    sum_total = zero(FT)
-                    f_min = sh_min[1, 1, 1, 1]
-                    for a in 1:$P, d in 1:$Pv, c in 1:$Pv, r in 1:$Pv
-                        sum_total += sh_w[r, c, d, a]
-                        f_min = min(f_min, sh_min[r, c, d, a])
-                    end
-                    f_bar = sum_total * FT($inv_norm)
+                    @inbounds begin
+                        sum_total = sh_w[1, 1, 1, 1]
+                        f_min = sh_min[1, 1, 1, 1]
+                        f_bar = sum_total * FT($inv_norm)
 
-                    theta = one(FT)
-                    if f_min < zero(FT) && f_bar > zero(FT)
-                        theta = min(one(FT), f_bar / (f_bar - f_min + eps_tiny))
-                    elseif f_bar <= zero(FT)
-                        theta = zero(FT)
-                    end
+                        theta = one(FT)
+                        if f_min < zero(FT) && f_bar > zero(FT)
+                            theta = min(one(FT), f_bar / (f_bar - f_min + eps_tiny))
+                        elseif f_bar <= zero(FT)
+                            theta = zero(FT)
+                        end
 
-                    sh_w[1, 1, 1, 1] = theta
-                    sh_w[1, 1, 1, 2] = f_bar
-                    sh_min[1, 1, 1, 1] = f_min
+                        sh_w[1, 1, 1, 1] = theta
+                        sh_w[2, 1, 1, 1] = f_bar
+                        sh_min[1, 1, 1, 1] = f_min
+                    end
                 end
                 @synchronize
 
-                if sh_min[1, 1, 1, 1] < zero(FT)
+                @inbounds if sh_min[1, 1, 1, 1] < zero(FT)
                     theta = sh_w[1, 1, 1, 1]
-                    f_bar = sh_w[1, 1, 1, 2]
+                    f_bar = sh_w[2, 1, 1, 1]
 
                     for α_y in 1:$P
                         val = f[β, γ, δ, α_x, α_y, b]
@@ -448,112 +480,114 @@ macro _limiter_2d_pair_kernels(P, Pv)
                 β, γ, δ, α_x = @index(Local, NTuple)
                 b = @index(Group, Linear)
 
-                ix = Int(block_coords[1, b])
-                iy = Int(block_coords[2, b])
-                ct = cell_type[ix, iy]
-
                 sh_w = @localmem FT ($Pv, $Pv, $Pv, $P)
                 sh_wt = @localmem FT ($Pv, $Pv, $Pv, $P)
                 sh_min = @localmem FT ($Pv, $Pv, $Pv, $P)
 
-                if ct == Int8(2)
-                    w = basis.w
-                    wv = basis_v.w
-                    w_spatial_x = w[α_x]
-                    w_vel = wv[β] * wv[γ] * wv[δ]
-                    sum_y = zero(FT)
-                    min_y = f[β, γ, δ, α_x, 1, b]
-                    for α_y in 1:$P
-                        val = f[β, γ, δ, α_x, α_y, b]
-                        sum_y += val * (w_vel * w_spatial_x * w[α_y])
-                        min_y = min(min_y, val)
-                    end
-                    sh_w[β, γ, δ, α_x] = sum_y
-                    sh_min[β, γ, δ, α_x] = min_y
-                elseif ct == Int8(1)
-                    w = basis.w
-                    wv = basis_v.w
-                    w_spatial_x = w[α_x]
-                    w_vel = wv[β] * wv[γ] * wv[δ]
-                    sum_y = zero(FT)
-                    wt_y = zero(FT)
-                    min_y = typemax(FT)
-                    for α_y in 1:$P
-                        if ext_mask[α_x, α_y, ix, iy]
-                            wt = w_vel * w_spatial_x * w[α_y]
+                @inbounds begin
+                    ix = Int(block_coords[1, b])
+                    iy = Int(block_coords[2, b])
+                    ct = cell_type[ix, iy]
+
+                    if ct == Int8(2)
+                        w = basis.w
+                        wv = basis_v.w
+                        w_spatial_x = _sv_get(w, α_x)
+                        w_vel = _sv_get(wv, β) * _sv_get(wv, γ) * _sv_get(wv, δ)
+                        sum_y = zero(FT)
+                        min_y = f[β, γ, δ, α_x, 1, b]
+                        for α_y in 1:$P
                             val = f[β, γ, δ, α_x, α_y, b]
-                            sum_y += val * wt
-                            wt_y += wt
+                            sum_y += val * (w_vel * w_spatial_x * _sv_get(w, α_y))
                             min_y = min(min_y, val)
                         end
-                    end
-                    sh_w[β, γ, δ, α_x] = sum_y
-                    sh_wt[β, γ, δ, α_x] = wt_y
-                    sh_min[β, γ, δ, α_x] = min_y
-                end
-                @synchronize
-
-                ix = Int(block_coords[1, b])
-                iy = Int(block_coords[2, b])
-                ct = cell_type[ix, iy]
-                if ct != Int8(0) && β == 1 && γ == 1 && δ == 1 && α_x == 1
-                    sum_total = zero(FT)
-                    sum_w = zero(FT)
-                    f_min = ct == Int8(2) ? sh_min[1, 1, 1, 1] : typemax(FT)
-                    for a in 1:$P, d in 1:$Pv, c in 1:$Pv, r in 1:$Pv
-                        sum_total += sh_w[r, c, d, a]
-                        if ct == Int8(1)
-                            sum_w += sh_wt[r, c, d, a]
-                        end
-                        f_min = min(f_min, sh_min[r, c, d, a])
-                    end
-                    f_bar = ct == Int8(2) ? (sum_total * FT($inv_norm)) : (sum_w > zero(FT) ? (sum_total / sum_w) : zero(FT))
-
-                    theta = one(FT)
-                    if f_min < zero(FT) && f_bar > zero(FT)
-                        theta = min(one(FT), f_bar / (f_bar - f_min + eps_tiny))
-                    elseif f_bar <= zero(FT)
-                        theta = zero(FT)
-                    end
-
-                    sh_w[1, 1, 1, 1] = theta
-                    sh_w[1, 1, 1, 2] = f_bar
-                    sh_min[1, 1, 1, 1] = f_min
-                end
-                @synchronize
-
-                ix = Int(block_coords[1, b])
-                iy = Int(block_coords[2, b])
-                ct = cell_type[ix, iy]
-                if ct == Int8(0)
-                    for α_y in 1:$P
-                        f[β, γ, δ, α_x, α_y, b] = zero(FT)
-                    end
-                elseif ct == Int8(2)
-                    if sh_min[1, 1, 1, 1] < zero(FT)
-                        theta = sh_w[1, 1, 1, 1]
-                        f_bar = sh_w[1, 1, 1, 2]
-                        for α_y in 1:$P
-                            val = f[β, γ, δ, α_x, α_y, b]
-                            @_fma f[β, γ, δ, α_x, α_y, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
-                        end
-                    end
-                else
-                    if sh_min[1, 1, 1, 1] < zero(FT)
-                        theta = sh_w[1, 1, 1, 1]
-                        f_bar = sh_w[1, 1, 1, 2]
+                        sh_w[β, γ, δ, α_x] = sum_y
+                        sh_wt[β, γ, δ, α_x] = zero(FT)
+                        sh_min[β, γ, δ, α_x] = min_y
+                    elseif ct == Int8(1)
+                        w = basis.w
+                        wv = basis_v.w
+                        w_spatial_x = _sv_get(w, α_x)
+                        w_vel = _sv_get(wv, β) * _sv_get(wv, γ) * _sv_get(wv, δ)
+                        sum_y = zero(FT)
+                        wt_y = zero(FT)
+                        min_y = typemax(FT)
                         for α_y in 1:$P
                             if ext_mask[α_x, α_y, ix, iy]
+                                wt = w_vel * w_spatial_x * _sv_get(w, α_y)
+                                val = f[β, γ, δ, α_x, α_y, b]
+                                sum_y += val * wt
+                                wt_y += wt
+                                min_y = min(min_y, val)
+                            end
+                        end
+                        sh_w[β, γ, δ, α_x] = sum_y
+                        sh_wt[β, γ, δ, α_x] = wt_y
+                        sh_min[β, γ, δ, α_x] = min_y
+                    end
+                end
+                @synchronize
+
+                $(red_exprs_m...)
+
+                @inbounds begin
+                    ix = Int(block_coords[1, b])
+                    iy = Int(block_coords[2, b])
+                    ct = cell_type[ix, iy]
+                    if ct != Int8(0) && β == 1 && γ == 1 && δ == 1 && α_x == 1
+                        sum_total = sh_w[1, 1, 1, 1]
+                        sum_w = sh_wt[1, 1, 1, 1]
+                        f_min = sh_min[1, 1, 1, 1]
+                        f_bar = ct == Int8(2) ? (sum_total * FT($inv_norm)) : (sum_w > zero(FT) ? (sum_total / sum_w) : zero(FT))
+
+                        theta = one(FT)
+                        if f_min < zero(FT) && f_bar > zero(FT)
+                            theta = min(one(FT), f_bar / (f_bar - f_min + eps_tiny))
+                        elseif f_bar <= zero(FT)
+                            theta = zero(FT)
+                        end
+
+                        sh_w[1, 1, 1, 1] = theta
+                        sh_w[2, 1, 1, 1] = f_bar
+                        sh_min[1, 1, 1, 1] = f_min
+                    end
+                end
+                @synchronize
+
+                @inbounds begin
+                    ix = Int(block_coords[1, b])
+                    iy = Int(block_coords[2, b])
+                    ct = cell_type[ix, iy]
+                    if ct == Int8(0)
+                        for α_y in 1:$P
+                            f[β, γ, δ, α_x, α_y, b] = zero(FT)
+                        end
+                    elseif ct == Int8(2)
+                        if sh_min[1, 1, 1, 1] < zero(FT)
+                            theta = sh_w[1, 1, 1, 1]
+                            f_bar = sh_w[2, 1, 1, 1]
+                            for α_y in 1:$P
                                 val = f[β, γ, δ, α_x, α_y, b]
                                 @_fma f[β, γ, δ, α_x, α_y, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
-                            else
-                                f[β, γ, δ, α_x, α_y, b] = zero(FT)
                             end
                         end
                     else
-                        for α_y in 1:$P
-                            if !ext_mask[α_x, α_y, ix, iy]
-                                f[β, γ, δ, α_x, α_y, b] = zero(FT)
+                        if sh_min[1, 1, 1, 1] < zero(FT)
+                            theta = sh_w[1, 1, 1, 1]
+                            f_bar = sh_w[2, 1, 1, 1]
+                            for α_y in 1:$P
+                                if ext_mask[α_x, α_y, ix, iy]
+                                    val = f[β, γ, δ, α_x, α_y, b]
+                                    @_fma f[β, γ, δ, α_x, α_y, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
+                                else
+                                    f[β, γ, δ, α_x, α_y, b] = zero(FT)
+                                end
+                            end
+                        else
+                            for α_y in 1:$P
+                                if !ext_mask[α_x, α_y, ix, iy]
+                                    f[β, γ, δ, α_x, α_y, b] = zero(FT)
+                                end
                             end
                         end
                     end
@@ -602,6 +636,8 @@ macro _limiter_3d_kernels(P)
     kname = Symbol("zhang_shu_limiter_3d_kernel_", P)
     kname_m = Symbol("zhang_shu_limiter_3d_masked_kernel_", P)
     inv_norm = 1.0 / (2.0^6)
+    red_exprs = _zhang_shu_tree_reduce_exprs(P, P, false)
+    red_exprs_m = _zhang_shu_tree_reduce_exprs(P, P, true)
     return esc(
         quote
             @kernel unsafe_indices = true function $(kname)(
@@ -614,51 +650,56 @@ macro _limiter_3d_kernels(P)
                 β, γ, δ, α_x = @index(Local, NTuple)
                 b = @index(Group, Linear)
 
-                w = basis.w
-                w_spatial_x = w[α_x]
-                w_vel = w[β] * w[γ] * w[δ]
-
                 sh_w = @localmem FT ($P, $P, $P, $P)
                 sh_min = @localmem FT ($P, $P, $P, $P)
 
-                sum_yz = zero(FT)
-                min_yz = f[β, γ, δ, α_x, 1, 1, b]
-                for α_z in 1:$P, α_y in 1:$P
-                    val = f[β, γ, δ, α_x, α_y, α_z, b]
-                    sum_yz += val * (w_vel * w_spatial_x * w[α_y] * w[α_z])
-                    min_yz = min(min_yz, val)
-                end
+                @inbounds begin
+                    w = basis.w
+                    w_spatial_x = _sv_get(w, α_x)
+                    w_vel = _sv_get(w, β) * _sv_get(w, γ) * _sv_get(w, δ)
 
-                sh_w[β, γ, δ, α_x] = sum_yz
-                sh_min[β, γ, δ, α_x] = min_yz
+                    sum_yz = zero(FT)
+                    min_yz = f[β, γ, δ, α_x, 1, 1, b]
+                    for α_z in 1:$P
+                        wz = _sv_get(w, α_z)
+                        for α_y in 1:$P
+                            val = f[β, γ, δ, α_x, α_y, α_z, b]
+                            sum_yz += val * (w_vel * w_spatial_x * _sv_get(w, α_y) * wz)
+                            min_yz = min(min_yz, val)
+                        end
+                    end
+
+                    sh_w[β, γ, δ, α_x] = sum_yz
+                    sh_min[β, γ, δ, α_x] = min_yz
+                end
                 @synchronize
+
+                $(red_exprs...)
 
                 if β == 1 && γ == 1 && δ == 1 && α_x == 1
-                    sum_total = zero(FT)
-                    f_min = sh_min[1, 1, 1, 1]
-                    for a in 1:$P, d in 1:$P, c in 1:$P, r in 1:$P
-                        sum_total += sh_w[r, c, d, a]
-                        f_min = min(f_min, sh_min[r, c, d, a])
-                    end
-                    # The integral of weights over [-1, 1]⁶ is 2⁶
-                    f_bar = sum_total * FT($inv_norm)
+                    @inbounds begin
+                        sum_total = sh_w[1, 1, 1, 1]
+                        f_min = sh_min[1, 1, 1, 1]
+                        # The integral of weights over [-1, 1]⁶ is 2⁶
+                        f_bar = sum_total * FT($inv_norm)
 
-                    theta = one(FT)
-                    if f_min < zero(FT) && f_bar > zero(FT)
-                        theta = min(one(FT), f_bar / (f_bar - f_min + eps_tiny))
-                    elseif f_bar <= zero(FT)
-                        theta = zero(FT)
-                    end
+                        theta = one(FT)
+                        if f_min < zero(FT) && f_bar > zero(FT)
+                            theta = min(one(FT), f_bar / (f_bar - f_min + eps_tiny))
+                        elseif f_bar <= zero(FT)
+                            theta = zero(FT)
+                        end
 
-                    sh_w[1, 1, 1, 1] = theta
-                    sh_w[1, 1, 1, 2] = f_bar
-                    sh_min[1, 1, 1, 1] = f_min
+                        sh_w[1, 1, 1, 1] = theta
+                        sh_w[2, 1, 1, 1] = f_bar
+                        sh_min[1, 1, 1, 1] = f_min
+                    end
                 end
                 @synchronize
 
-                if sh_min[1, 1, 1, 1] < zero(FT)
+                @inbounds if sh_min[1, 1, 1, 1] < zero(FT)
                     theta = sh_w[1, 1, 1, 1]
-                    f_bar = sh_w[1, 1, 1, 2]
+                    f_bar = sh_w[2, 1, 1, 1]
 
                     for α_z in 1:$P, α_y in 1:$P
                         val = f[β, γ, δ, α_x, α_y, α_z, b]
@@ -679,113 +720,121 @@ macro _limiter_3d_kernels(P)
                 β, γ, δ, α_x = @index(Local, NTuple)
                 b = @index(Group, Linear)
 
-                ix = Int(block_coords[1, b])
-                iy = Int(block_coords[2, b])
-                iz = Int(block_coords[3, b])
-                ct = cell_type[ix, iy, iz]
-
                 sh_w = @localmem FT ($P, $P, $P, $P)
                 sh_wt = @localmem FT ($P, $P, $P, $P)
                 sh_min = @localmem FT ($P, $P, $P, $P)
 
-                if ct == Int8(2)
-                    w = basis.w
-                    w_spatial_x = w[α_x]
-                    w_vel = w[β] * w[γ] * w[δ]
-                    sum_yz = zero(FT)
-                    min_yz = f[β, γ, δ, α_x, 1, 1, b]
-                    for α_z in 1:$P, α_y in 1:$P
-                        val = f[β, γ, δ, α_x, α_y, α_z, b]
-                        sum_yz += val * (w_vel * w_spatial_x * w[α_y] * w[α_z])
-                        min_yz = min(min_yz, val)
-                    end
-                    sh_w[β, γ, δ, α_x] = sum_yz
-                    sh_min[β, γ, δ, α_x] = min_yz
-                elseif ct == Int8(1)
-                    w = basis.w
-                    w_spatial_x = w[α_x]
-                    w_vel = w[β] * w[γ] * w[δ]
-                    sum_yz = zero(FT)
-                    wt_yz = zero(FT)
-                    min_yz = typemax(FT)
-                    for α_z in 1:$P, α_y in 1:$P
-                        if ext_mask[α_x, α_y, α_z, ix, iy, iz]
-                            wt = w_vel * w_spatial_x * w[α_y] * w[α_z]
-                            val = f[β, γ, δ, α_x, α_y, α_z, b]
-                            sum_yz += val * wt
-                            wt_yz += wt
-                            min_yz = min(min_yz, val)
+                @inbounds begin
+                    ix = Int(block_coords[1, b])
+                    iy = Int(block_coords[2, b])
+                    iz = Int(block_coords[3, b])
+                    ct = cell_type[ix, iy, iz]
+
+                    if ct == Int8(2)
+                        w = basis.w
+                        w_spatial_x = _sv_get(w, α_x)
+                        w_vel = _sv_get(w, β) * _sv_get(w, γ) * _sv_get(w, δ)
+                        sum_yz = zero(FT)
+                        min_yz = f[β, γ, δ, α_x, 1, 1, b]
+                        for α_z in 1:$P
+                            wz = _sv_get(w, α_z)
+                            for α_y in 1:$P
+                                val = f[β, γ, δ, α_x, α_y, α_z, b]
+                                sum_yz += val * (w_vel * w_spatial_x * _sv_get(w, α_y) * wz)
+                                min_yz = min(min_yz, val)
+                            end
                         end
+                        sh_w[β, γ, δ, α_x] = sum_yz
+                        sh_wt[β, γ, δ, α_x] = zero(FT)
+                        sh_min[β, γ, δ, α_x] = min_yz
+                    elseif ct == Int8(1)
+                        w = basis.w
+                        w_spatial_x = _sv_get(w, α_x)
+                        w_vel = _sv_get(w, β) * _sv_get(w, γ) * _sv_get(w, δ)
+                        sum_yz = zero(FT)
+                        wt_yz = zero(FT)
+                        min_yz = typemax(FT)
+                        for α_z in 1:$P
+                            wz = _sv_get(w, α_z)
+                            for α_y in 1:$P
+                                if ext_mask[α_x, α_y, α_z, ix, iy, iz]
+                                    wt = w_vel * w_spatial_x * _sv_get(w, α_y) * wz
+                                    val = f[β, γ, δ, α_x, α_y, α_z, b]
+                                    sum_yz += val * wt
+                                    wt_yz += wt
+                                    min_yz = min(min_yz, val)
+                                end
+                            end
+                        end
+                        sh_w[β, γ, δ, α_x] = sum_yz
+                        sh_wt[β, γ, δ, α_x] = wt_yz
+                        sh_min[β, γ, δ, α_x] = min_yz
                     end
-                    sh_w[β, γ, δ, α_x] = sum_yz
-                    sh_wt[β, γ, δ, α_x] = wt_yz
-                    sh_min[β, γ, δ, α_x] = min_yz
                 end
                 @synchronize
 
-                ix = Int(block_coords[1, b])
-                iy = Int(block_coords[2, b])
-                iz = Int(block_coords[3, b])
-                ct = cell_type[ix, iy, iz]
-                if ct != Int8(0) && β == 1 && γ == 1 && δ == 1 && α_x == 1
-                    sum_total = zero(FT)
-                    sum_w = zero(FT)
-                    f_min = ct == Int8(2) ? sh_min[1, 1, 1, 1] : typemax(FT)
-                    for a in 1:$P, d in 1:$P, c in 1:$P, r in 1:$P
-                        sum_total += sh_w[r, c, d, a]
-                        if ct == Int8(1)
-                            sum_w += sh_wt[r, c, d, a]
+                $(red_exprs_m...)
+
+                @inbounds begin
+                    ix = Int(block_coords[1, b])
+                    iy = Int(block_coords[2, b])
+                    iz = Int(block_coords[3, b])
+                    ct = cell_type[ix, iy, iz]
+                    if ct != Int8(0) && β == 1 && γ == 1 && δ == 1 && α_x == 1
+                        sum_total = sh_w[1, 1, 1, 1]
+                        sum_w = sh_wt[1, 1, 1, 1]
+                        f_min = sh_min[1, 1, 1, 1]
+                        f_bar = ct == Int8(2) ? (sum_total * FT($inv_norm)) : (sum_w > zero(FT) ? (sum_total / sum_w) : zero(FT))
+
+                        theta = one(FT)
+                        if f_min < zero(FT) && f_bar > zero(FT)
+                            theta = min(one(FT), f_bar / (f_bar - f_min + eps_tiny))
+                        elseif f_bar <= zero(FT)
+                            theta = zero(FT)
                         end
-                        f_min = min(f_min, sh_min[r, c, d, a])
-                    end
-                    f_bar = ct == Int8(2) ? (sum_total * FT($inv_norm)) : (sum_w > zero(FT) ? (sum_total / sum_w) : zero(FT))
 
-                    theta = one(FT)
-                    if f_min < zero(FT) && f_bar > zero(FT)
-                        theta = min(one(FT), f_bar / (f_bar - f_min + eps_tiny))
-                    elseif f_bar <= zero(FT)
-                        theta = zero(FT)
+                        sh_w[1, 1, 1, 1] = theta
+                        sh_w[2, 1, 1, 1] = f_bar
+                        sh_min[1, 1, 1, 1] = f_min
                     end
-
-                    sh_w[1, 1, 1, 1] = theta
-                    sh_w[1, 1, 1, 2] = f_bar
-                    sh_min[1, 1, 1, 1] = f_min
                 end
                 @synchronize
 
-                ix = Int(block_coords[1, b])
-                iy = Int(block_coords[2, b])
-                iz = Int(block_coords[3, b])
-                ct = cell_type[ix, iy, iz]
-                if ct == Int8(0)
-                    for α_z in 1:$P, α_y in 1:$P
-                        f[β, γ, δ, α_x, α_y, α_z, b] = zero(FT)
-                    end
-                elseif ct == Int8(2)
-                    if sh_min[1, 1, 1, 1] < zero(FT)
-                        theta = sh_w[1, 1, 1, 1]
-                        f_bar = sh_w[1, 1, 1, 2]
+                @inbounds begin
+                    ix = Int(block_coords[1, b])
+                    iy = Int(block_coords[2, b])
+                    iz = Int(block_coords[3, b])
+                    ct = cell_type[ix, iy, iz]
+                    if ct == Int8(0)
                         for α_z in 1:$P, α_y in 1:$P
-                            val = f[β, γ, δ, α_x, α_y, α_z, b]
-                            @_fma f[β, γ, δ, α_x, α_y, α_z, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
+                            f[β, γ, δ, α_x, α_y, α_z, b] = zero(FT)
                         end
-                    end
-                else
-                    if sh_min[1, 1, 1, 1] < zero(FT)
-                        theta = sh_w[1, 1, 1, 1]
-                        f_bar = sh_w[1, 1, 1, 2]
-                        for α_z in 1:$P, α_y in 1:$P
-                            if ext_mask[α_x, α_y, α_z, ix, iy, iz]
+                    elseif ct == Int8(2)
+                        if sh_min[1, 1, 1, 1] < zero(FT)
+                            theta = sh_w[1, 1, 1, 1]
+                            f_bar = sh_w[2, 1, 1, 1]
+                            for α_z in 1:$P, α_y in 1:$P
                                 val = f[β, γ, δ, α_x, α_y, α_z, b]
                                 @_fma f[β, γ, δ, α_x, α_y, α_z, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
-                            else
-                                f[β, γ, δ, α_x, α_y, α_z, b] = zero(FT)
                             end
                         end
                     else
-                        for α_z in 1:$P, α_y in 1:$P
-                            if !ext_mask[α_x, α_y, α_z, ix, iy, iz]
-                                f[β, γ, δ, α_x, α_y, α_z, b] = zero(FT)
+                        if sh_min[1, 1, 1, 1] < zero(FT)
+                            theta = sh_w[1, 1, 1, 1]
+                            f_bar = sh_w[2, 1, 1, 1]
+                            for α_z in 1:$P, α_y in 1:$P
+                                if ext_mask[α_x, α_y, α_z, ix, iy, iz]
+                                    val = f[β, γ, δ, α_x, α_y, α_z, b]
+                                    @_fma f[β, γ, δ, α_x, α_y, α_z, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
+                                else
+                                    f[β, γ, δ, α_x, α_y, α_z, b] = zero(FT)
+                                end
+                            end
+                        else
+                            for α_z in 1:$P, α_y in 1:$P
+                                if !ext_mask[α_x, α_y, α_z, ix, iy, iz]
+                                    f[β, γ, δ, α_x, α_y, α_z, b] = zero(FT)
+                                end
                             end
                         end
                     end
@@ -863,6 +912,8 @@ macro _limiter_3d_pair_kernels(P, Pv)
     kname = Symbol("zhang_shu_limiter_3d_kernel_", P, "_", Pv)
     kname_m = Symbol("zhang_shu_limiter_3d_masked_kernel_", P, "_", Pv)
     inv_norm = 1.0 / (2.0^6)
+    red_exprs = _zhang_shu_tree_reduce_exprs(Pv, P, false)
+    red_exprs_m = _zhang_shu_tree_reduce_exprs(Pv, P, true)
     return esc(
         quote
             @kernel unsafe_indices = true function $(kname)(
@@ -875,51 +926,56 @@ macro _limiter_3d_pair_kernels(P, Pv)
                 β, γ, δ, α_x = @index(Local, NTuple)
                 b = @index(Group, Linear)
 
-                w = basis.w
-                wv = basis_v.w
-                w_spatial_x = w[α_x]
-                w_vel = wv[β] * wv[γ] * wv[δ]
-
                 sh_w = @localmem FT ($Pv, $Pv, $Pv, $P)
                 sh_min = @localmem FT ($Pv, $Pv, $Pv, $P)
 
-                sum_yz = zero(FT)
-                min_yz = f[β, γ, δ, α_x, 1, 1, b]
-                for α_z in 1:$P, α_y in 1:$P
-                    val = f[β, γ, δ, α_x, α_y, α_z, b]
-                    sum_yz += val * (w_vel * w_spatial_x * w[α_y] * w[α_z])
-                    min_yz = min(min_yz, val)
-                end
+                @inbounds begin
+                    w = basis.w
+                    wv = basis_v.w
+                    w_spatial_x = _sv_get(w, α_x)
+                    w_vel = _sv_get(wv, β) * _sv_get(wv, γ) * _sv_get(wv, δ)
 
-                sh_w[β, γ, δ, α_x] = sum_yz
-                sh_min[β, γ, δ, α_x] = min_yz
+                    sum_yz = zero(FT)
+                    min_yz = f[β, γ, δ, α_x, 1, 1, b]
+                    for α_z in 1:$P
+                        wz = _sv_get(w, α_z)
+                        for α_y in 1:$P
+                            val = f[β, γ, δ, α_x, α_y, α_z, b]
+                            sum_yz += val * (w_vel * w_spatial_x * _sv_get(w, α_y) * wz)
+                            min_yz = min(min_yz, val)
+                        end
+                    end
+
+                    sh_w[β, γ, δ, α_x] = sum_yz
+                    sh_min[β, γ, δ, α_x] = min_yz
+                end
                 @synchronize
+
+                $(red_exprs...)
 
                 if β == 1 && γ == 1 && δ == 1 && α_x == 1
-                    sum_total = zero(FT)
-                    f_min = sh_min[1, 1, 1, 1]
-                    for a in 1:$P, d in 1:$Pv, c in 1:$Pv, r in 1:$Pv
-                        sum_total += sh_w[r, c, d, a]
-                        f_min = min(f_min, sh_min[r, c, d, a])
-                    end
-                    f_bar = sum_total * FT($inv_norm)
+                    @inbounds begin
+                        sum_total = sh_w[1, 1, 1, 1]
+                        f_min = sh_min[1, 1, 1, 1]
+                        f_bar = sum_total * FT($inv_norm)
 
-                    theta = one(FT)
-                    if f_min < zero(FT) && f_bar > zero(FT)
-                        theta = min(one(FT), f_bar / (f_bar - f_min + eps_tiny))
-                    elseif f_bar <= zero(FT)
-                        theta = zero(FT)
-                    end
+                        theta = one(FT)
+                        if f_min < zero(FT) && f_bar > zero(FT)
+                            theta = min(one(FT), f_bar / (f_bar - f_min + eps_tiny))
+                        elseif f_bar <= zero(FT)
+                            theta = zero(FT)
+                        end
 
-                    sh_w[1, 1, 1, 1] = theta
-                    sh_w[1, 1, 1, 2] = f_bar
-                    sh_min[1, 1, 1, 1] = f_min
+                        sh_w[1, 1, 1, 1] = theta
+                        sh_w[2, 1, 1, 1] = f_bar
+                        sh_min[1, 1, 1, 1] = f_min
+                    end
                 end
                 @synchronize
 
-                if sh_min[1, 1, 1, 1] < zero(FT)
+                @inbounds if sh_min[1, 1, 1, 1] < zero(FT)
                     theta = sh_w[1, 1, 1, 1]
-                    f_bar = sh_w[1, 1, 1, 2]
+                    f_bar = sh_w[2, 1, 1, 1]
 
                     for α_z in 1:$P, α_y in 1:$P
                         val = f[β, γ, δ, α_x, α_y, α_z, b]
@@ -941,115 +997,123 @@ macro _limiter_3d_pair_kernels(P, Pv)
                 β, γ, δ, α_x = @index(Local, NTuple)
                 b = @index(Group, Linear)
 
-                ix = Int(block_coords[1, b])
-                iy = Int(block_coords[2, b])
-                iz = Int(block_coords[3, b])
-                ct = cell_type[ix, iy, iz]
-
                 sh_w = @localmem FT ($Pv, $Pv, $Pv, $P)
                 sh_wt = @localmem FT ($Pv, $Pv, $Pv, $P)
                 sh_min = @localmem FT ($Pv, $Pv, $Pv, $P)
 
-                if ct == Int8(2)
-                    w = basis.w
-                    wv = basis_v.w
-                    w_spatial_x = w[α_x]
-                    w_vel = wv[β] * wv[γ] * wv[δ]
-                    sum_yz = zero(FT)
-                    min_yz = f[β, γ, δ, α_x, 1, 1, b]
-                    for α_z in 1:$P, α_y in 1:$P
-                        val = f[β, γ, δ, α_x, α_y, α_z, b]
-                        sum_yz += val * (w_vel * w_spatial_x * w[α_y] * w[α_z])
-                        min_yz = min(min_yz, val)
-                    end
-                    sh_w[β, γ, δ, α_x] = sum_yz
-                    sh_min[β, γ, δ, α_x] = min_yz
-                elseif ct == Int8(1)
-                    w = basis.w
-                    wv = basis_v.w
-                    w_spatial_x = w[α_x]
-                    w_vel = wv[β] * wv[γ] * wv[δ]
-                    sum_yz = zero(FT)
-                    wt_yz = zero(FT)
-                    min_yz = typemax(FT)
-                    for α_z in 1:$P, α_y in 1:$P
-                        if ext_mask[α_x, α_y, α_z, ix, iy, iz]
-                            wt = w_vel * w_spatial_x * w[α_y] * w[α_z]
-                            val = f[β, γ, δ, α_x, α_y, α_z, b]
-                            sum_yz += val * wt
-                            wt_yz += wt
-                            min_yz = min(min_yz, val)
+                @inbounds begin
+                    ix = Int(block_coords[1, b])
+                    iy = Int(block_coords[2, b])
+                    iz = Int(block_coords[3, b])
+                    ct = cell_type[ix, iy, iz]
+
+                    if ct == Int8(2)
+                        w = basis.w
+                        wv = basis_v.w
+                        w_spatial_x = _sv_get(w, α_x)
+                        w_vel = _sv_get(wv, β) * _sv_get(wv, γ) * _sv_get(wv, δ)
+                        sum_yz = zero(FT)
+                        min_yz = f[β, γ, δ, α_x, 1, 1, b]
+                        for α_z in 1:$P
+                            wz = _sv_get(w, α_z)
+                            for α_y in 1:$P
+                                val = f[β, γ, δ, α_x, α_y, α_z, b]
+                                sum_yz += val * (w_vel * w_spatial_x * _sv_get(w, α_y) * wz)
+                                min_yz = min(min_yz, val)
+                            end
                         end
+                        sh_w[β, γ, δ, α_x] = sum_yz
+                        sh_wt[β, γ, δ, α_x] = zero(FT)
+                        sh_min[β, γ, δ, α_x] = min_yz
+                    elseif ct == Int8(1)
+                        w = basis.w
+                        wv = basis_v.w
+                        w_spatial_x = _sv_get(w, α_x)
+                        w_vel = _sv_get(wv, β) * _sv_get(wv, γ) * _sv_get(wv, δ)
+                        sum_yz = zero(FT)
+                        wt_yz = zero(FT)
+                        min_yz = typemax(FT)
+                        for α_z in 1:$P
+                            wz = _sv_get(w, α_z)
+                            for α_y in 1:$P
+                                if ext_mask[α_x, α_y, α_z, ix, iy, iz]
+                                    wt = w_vel * w_spatial_x * _sv_get(w, α_y) * wz
+                                    val = f[β, γ, δ, α_x, α_y, α_z, b]
+                                    sum_yz += val * wt
+                                    wt_yz += wt
+                                    min_yz = min(min_yz, val)
+                                end
+                            end
+                        end
+                        sh_w[β, γ, δ, α_x] = sum_yz
+                        sh_wt[β, γ, δ, α_x] = wt_yz
+                        sh_min[β, γ, δ, α_x] = min_yz
                     end
-                    sh_w[β, γ, δ, α_x] = sum_yz
-                    sh_wt[β, γ, δ, α_x] = wt_yz
-                    sh_min[β, γ, δ, α_x] = min_yz
                 end
                 @synchronize
 
-                ix = Int(block_coords[1, b])
-                iy = Int(block_coords[2, b])
-                iz = Int(block_coords[3, b])
-                ct = cell_type[ix, iy, iz]
-                if ct != Int8(0) && β == 1 && γ == 1 && δ == 1 && α_x == 1
-                    sum_total = zero(FT)
-                    sum_w = zero(FT)
-                    f_min = ct == Int8(2) ? sh_min[1, 1, 1, 1] : typemax(FT)
-                    for a in 1:$P, d in 1:$Pv, c in 1:$Pv, r in 1:$Pv
-                        sum_total += sh_w[r, c, d, a]
-                        if ct == Int8(1)
-                            sum_w += sh_wt[r, c, d, a]
+                $(red_exprs_m...)
+
+                @inbounds begin
+                    ix = Int(block_coords[1, b])
+                    iy = Int(block_coords[2, b])
+                    iz = Int(block_coords[3, b])
+                    ct = cell_type[ix, iy, iz]
+                    if ct != Int8(0) && β == 1 && γ == 1 && δ == 1 && α_x == 1
+                        sum_total = sh_w[1, 1, 1, 1]
+                        sum_w = sh_wt[1, 1, 1, 1]
+                        f_min = sh_min[1, 1, 1, 1]
+                        f_bar = ct == Int8(2) ? (sum_total * FT($inv_norm)) : (sum_w > zero(FT) ? (sum_total / sum_w) : zero(FT))
+
+                        theta = one(FT)
+                        if f_min < zero(FT) && f_bar > zero(FT)
+                            theta = min(one(FT), f_bar / (f_bar - f_min + eps_tiny))
+                        elseif f_bar <= zero(FT)
+                            theta = zero(FT)
                         end
-                        f_min = min(f_min, sh_min[r, c, d, a])
-                    end
-                    f_bar = ct == Int8(2) ? (sum_total * FT($inv_norm)) : (sum_w > zero(FT) ? (sum_total / sum_w) : zero(FT))
 
-                    theta = one(FT)
-                    if f_min < zero(FT) && f_bar > zero(FT)
-                        theta = min(one(FT), f_bar / (f_bar - f_min + eps_tiny))
-                    elseif f_bar <= zero(FT)
-                        theta = zero(FT)
+                        sh_w[1, 1, 1, 1] = theta
+                        sh_w[2, 1, 1, 1] = f_bar
+                        sh_min[1, 1, 1, 1] = f_min
                     end
-
-                    sh_w[1, 1, 1, 1] = theta
-                    sh_w[1, 1, 1, 2] = f_bar
-                    sh_min[1, 1, 1, 1] = f_min
                 end
                 @synchronize
 
-                ix = Int(block_coords[1, b])
-                iy = Int(block_coords[2, b])
-                iz = Int(block_coords[3, b])
-                ct = cell_type[ix, iy, iz]
-                if ct == Int8(0)
-                    for α_z in 1:$P, α_y in 1:$P
-                        f[β, γ, δ, α_x, α_y, α_z, b] = zero(FT)
-                    end
-                elseif ct == Int8(2)
-                    if sh_min[1, 1, 1, 1] < zero(FT)
-                        theta = sh_w[1, 1, 1, 1]
-                        f_bar = sh_w[1, 1, 1, 2]
+                @inbounds begin
+                    ix = Int(block_coords[1, b])
+                    iy = Int(block_coords[2, b])
+                    iz = Int(block_coords[3, b])
+                    ct = cell_type[ix, iy, iz]
+                    if ct == Int8(0)
                         for α_z in 1:$P, α_y in 1:$P
-                            val = f[β, γ, δ, α_x, α_y, α_z, b]
-                            @_fma f[β, γ, δ, α_x, α_y, α_z, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
+                            f[β, γ, δ, α_x, α_y, α_z, b] = zero(FT)
                         end
-                    end
-                else
-                    if sh_min[1, 1, 1, 1] < zero(FT)
-                        theta = sh_w[1, 1, 1, 1]
-                        f_bar = sh_w[1, 1, 1, 2]
-                        for α_z in 1:$P, α_y in 1:$P
-                            if ext_mask[α_x, α_y, α_z, ix, iy, iz]
+                    elseif ct == Int8(2)
+                        if sh_min[1, 1, 1, 1] < zero(FT)
+                            theta = sh_w[1, 1, 1, 1]
+                            f_bar = sh_w[2, 1, 1, 1]
+                            for α_z in 1:$P, α_y in 1:$P
                                 val = f[β, γ, δ, α_x, α_y, α_z, b]
                                 @_fma f[β, γ, δ, α_x, α_y, α_z, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
-                            else
-                                f[β, γ, δ, α_x, α_y, α_z, b] = zero(FT)
                             end
                         end
                     else
-                        for α_z in 1:$P, α_y in 1:$P
-                            if !ext_mask[α_x, α_y, α_z, ix, iy, iz]
-                                f[β, γ, δ, α_x, α_y, α_z, b] = zero(FT)
+                        if sh_min[1, 1, 1, 1] < zero(FT)
+                            theta = sh_w[1, 1, 1, 1]
+                            f_bar = sh_w[2, 1, 1, 1]
+                            for α_z in 1:$P, α_y in 1:$P
+                                if ext_mask[α_x, α_y, α_z, ix, iy, iz]
+                                    val = f[β, γ, δ, α_x, α_y, α_z, b]
+                                    @_fma f[β, γ, δ, α_x, α_y, α_z, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
+                                else
+                                    f[β, γ, δ, α_x, α_y, α_z, b] = zero(FT)
+                                end
+                            end
+                        else
+                            for α_z in 1:$P, α_y in 1:$P
+                                if !ext_mask[α_x, α_y, α_z, ix, iy, iz]
+                                    f[β, γ, δ, α_x, α_y, α_z, b] = zero(FT)
+                                end
                             end
                         end
                     end
@@ -1582,11 +1646,10 @@ end
     w = basis.w
     wv = basis_v.w
     if _use_native_cpu(f_array)
-        f_vec = vec(f_array)
         vp = Val(P)
         vpv = Val(Pv)
         @_cpu_batch for b in 1:n_active
-            _subcell_block_nd!(f_vec, w, wv, b, eps_ft, vp, vpv, vnd)
+            _subcell_block_nd!(f_array, w, wv, b, eps_ft, vp, vpv, vnd)
         end
         return nothing
     end
@@ -1607,11 +1670,10 @@ end
     w = basis.w
     wv = basis_v.w
     if _use_native_cpu(f_array, ext_mask, cell_type, block_coords)
-        f_vec = vec(f_array)
         vp = Val(P)
         vpv = Val(Pv)
         @_cpu_batch for b in 1:n_active
-            _subcell_block_nd_masked!(f_vec, w, wv, block_coords, ext_mask, cell_type, b, eps_ft, vp, vpv, vnd)
+            _subcell_block_nd_masked!(f_array, w, wv, block_coords, ext_mask, cell_type, b, eps_ft, vp, vpv, vnd)
         end
         return nothing
     end
@@ -2390,11 +2452,10 @@ end
     wv = basis_v.w
     s_dv, c0 = _mp_normalize_dv2(dv, FT)
     if _use_native_cpu(f_array)
-        f_vec = vec(f_array)
         vp = Val(P)
         vpv = Val(Pv)
         @_cpu_batch for b in 1:n_active
-            _mp_block_nd!(f_vec, w, ξv, wv, s_dv, c0, b, eps_ft, vp, vpv, vnd)
+            _mp_block_nd!(f_array, w, ξv, wv, s_dv, c0, b, eps_ft, vp, vpv, vnd)
         end
         return nothing
     end
@@ -2417,11 +2478,10 @@ end
     wv = basis_v.w
     s_dv, c0 = _mp_normalize_dv2(dv, FT)
     if _use_native_cpu(f_array, ext_mask, cell_type, block_coords)
-        f_vec = vec(f_array)
         vp = Val(P)
         vpv = Val(Pv)
         @_cpu_batch for b in 1:n_active
-            _mp_block_nd_masked!(f_vec, w, ξv, wv, s_dv, c0, block_coords, ext_mask, cell_type, b, eps_ft, vp, vpv, vnd)
+            _mp_block_nd_masked!(f_array, w, ξv, wv, s_dv, c0, block_coords, ext_mask, cell_type, b, eps_ft, vp, vpv, vnd)
         end
         return nothing
     end

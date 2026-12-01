@@ -1,6 +1,7 @@
 module LingXiaoBoltzMPIExt
 
 using MPI: MPI
+using LingXiaoBase: mpi_has_cuda
 using LingXiaoBoltz.DistributedDomain:
     GhostExchange,
     pack_ghost_elements!,
@@ -11,27 +12,44 @@ import LingXiaoBoltz.DistributedDomain:
     mpi_ghost_exchange_end!
 
 @inline _peer_tag(i::Int) = i + (isodd(i) ? 1 : -1)
+@inline _use_direct_gpu(ex::GhostExchange, comm::MPI.Comm) =
+    ex.dev_send !== nothing && (ex.gpu_aware_mpi === true || (ex.gpu_aware_mpi === :auto && mpi_has_cuda(comm)))
+
+const _REQ_CACHE = WeakKeyDict{Any, Vector{MPI.Request}}()
+const _REQ_LOCK = ReentrantLock()
+
+@inline function _get_request_buf(ex::GhostExchange)
+    return lock(_REQ_LOCK) do
+        get!(_REQ_CACHE, ex.send) do
+            MPI.Request[]
+        end
+    end
+end
 
 function mpi_ghost_exchange_begin!(
         ex::GhostExchange, pool, _partition, comm::MPI.Comm;
         tag_base::Int = 300,
     )
-    pack_ghost_elements!(ex, pool)
-    requests = MPI.Request[]
+    direct = _use_direct_gpu(ex, comm)
+    pack_ghost_elements!(ex, pool; direct_gpu = direct)
+    requests = _get_request_buf(ex)
+    empty!(requests)
+    send_bufs = direct ? ex.dev_send : ex.send
+    recv_bufs = direct ? ex.dev_recv : ex.recv
     for i in 1:(2 * ex.dim)
         nb = ex.nbr[i]
         nb >= 0 || continue
-        push!(requests, MPI.Irecv!(ex.recv[i], comm; source = nb, tag = tag_base + _peer_tag(i)))
-        push!(requests, MPI.Isend(ex.send[i], comm; dest = nb, tag = tag_base + i))
+        push!(requests, MPI.Irecv!(recv_bufs[i], comm; source = nb, tag = tag_base + _peer_tag(i)))
+        push!(requests, MPI.Isend(send_bufs[i], comm; dest = nb, tag = tag_base + i))
     end
     return requests
 end
 
 function mpi_ghost_exchange_end!(
-        ex::GhostExchange, pool, ::MPI.Comm, requests::Vector{MPI.Request}
+        ex::GhostExchange, pool, comm::MPI.Comm, requests::Vector{MPI.Request}
     )
-    isempty(requests) || MPI.Waitall!(requests)
-    unpack_ghost_elements!(pool, ex)
+    isempty(requests) || MPI.Waitall(requests)
+    unpack_ghost_elements!(pool, ex; direct_gpu = _use_direct_gpu(ex, comm))
     return nothing
 end
 

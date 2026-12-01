@@ -2,7 +2,7 @@ module Collisions
 
 using KernelAbstractions
 using StaticArrays
-using ..BasisGLL: GLLBasis
+using ..BasisGLL: GLLBasis, _sv_get, _sm_get, gll_basis
 using ..Grids: PhaseGrid1D3V, HybridFields1D, PhaseSpacePool1D3V, BlockManager
 using ..Grids: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V
 using ..Grids: PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V
@@ -12,6 +12,8 @@ using ..TimeIntegration: ssp_rk2_lowstorage_hybrid_step!,
 using ..Workspace: StepWorkspace, collision_workspace!, collision_rhs_buffer!,
     collision_stage_buffer!, collision_cell_map!
 using ..TimerUtils: @_cpu_batch, @_fast_bcast!, @_fma, _host_array
+using ..KernelsVlasovCPU: _use_native_cpu
+using ..BackendServices: _sync_cpu_ka!, device_block_extents, device_spatial_csr
 
 export DoughertyCollisionOperator,
     compute_dougherty_collisions!,
@@ -764,9 +766,501 @@ function _dougherty_cell_3d!(
     return nothing
 end
 
-# ==============================================================================
-# 1. 1D3V Dougherty Collisions Kernel & Driver
-# ==============================================================================
+@kernel function _add_active_coll_kernel!(dst, @Const(src))
+    idx = @index(Global)
+    @inbounds dst[idx] += src[idx]
+end
+
+macro _dougherty_csr_kernels(Pv)
+    Pv isa Integer || error("@_dougherty_csr_kernels requires an integer literal")
+    knc = Symbol("_dougherty_csr_nc_kernel_", Pv)
+    kc = Symbol("_dougherty_csr_c_kernel_", Pv)
+    nv_nodes = Pv^3
+    strides = Int[]
+    st = prevpow(2, nv_nodes - 1)
+    while st >= 1
+        push!(strides, st)
+        st >>= 1
+    end
+    red5_exprs = [
+        quote
+            @inbounds begin
+                tid_r = β + $Pv * ((γ - 1) + $Pv * (δ - 1))
+                if tid_r <= $s && tid_r + $s <= $nv_nodes
+                    for col in 1:5
+                        sh[tid_r, col] += sh[tid_r + $s, col]
+                    end
+                end
+            end
+            @synchronize
+        end for s in strides
+    ]
+    red20_exprs = [
+        quote
+            @inbounds begin
+                tid_r = β + $Pv * ((γ - 1) + $Pv * (δ - 1))
+                if tid_r <= $s && tid_r + $s <= $nv_nodes
+                    for col in 1:20
+                        sh[tid_r, col] += sh[tid_r + $s, col]
+                    end
+                end
+            end
+            @synchronize
+        end for s in strides
+    ]
+
+    pass1_block = quote
+        tid = β + $Pv * ((γ - 1) + $Pv * (δ - 1))
+        g = @index(Group, Linear)
+        s = (g - 1) % n_sp + 1
+        c = (g - 1) ÷ n_sp + 1
+        b_start = Int(offsets[c])
+        b_end = Int(offsets[c + 1]) - 1
+        ξv = basis_v.ξ
+        wv = basis_v.w
+        w_vel = Float64(_sv_get(wv, β)) * Float64(_sv_get(wv, γ)) * Float64(_sv_get(wv, δ)) * vol_factor
+        off_x = (Float64(_sv_get(ξv, β)) + 1.0) * 0.5
+        off_y = (Float64(_sv_get(ξv, γ)) + 1.0) * 0.5
+        off_z = (Float64(_sv_get(ξv, δ)) + 1.0) * 0.5
+
+        n_loc = 0.0
+        px_loc = 0.0
+        py_loc = 0.0
+        pz_loc = 0.0
+        e2_loc = 0.0
+        for ptr in b_start:b_end
+            b = Int(cell_blocks[ptr])
+            vx = vmin1 + dv1 * (Float64(coords[ND + 1, b] - 1) + off_x)
+            vy = vmin2 + dv2 * (Float64(coords[ND + 2, b] - 1) + off_y)
+            vz = vmin3 + dv3 * (Float64(coords[ND + 3, b] - 1) + off_z)
+            v2 = vx * vx + vy * vy + vz * vz
+            lin = β + $Pv * ((γ - 1) + $Pv * ((δ - 1) + $Pv * ((s - 1) + n_sp * (b - 1))))
+            fv = Float64(f_arr[lin])
+            wf = w_vel * fv
+            n_loc += wf
+            px_loc += wf * vx
+            py_loc += wf * vy
+            pz_loc += wf * vz
+            e2_loc += wf * v2
+        end
+        sh[tid, 1] = n_loc
+        sh[tid, 2] = px_loc
+        sh[tid, 3] = py_loc
+        sh[tid, 4] = pz_loc
+        sh[tid, 5] = e2_loc
+    end
+
+    return esc(
+        quote
+            @kernel unsafe_indices = true function $(knc)(
+                    R_raw, @Const(f_arr), @Const(coords), @Const(neigh),
+                    @Const(offsets), @Const(cell_blocks),
+                    basis_v::GLLBasis{$Pv}, D2,
+                    vmin1::Float64, vmin2::Float64, vmin3::Float64,
+                    dv1::Float64, dv2::Float64, dv3::Float64,
+                    inv_dv1::Float64, inv_dv2::Float64, inv_dv3::Float64,
+                    vol_factor::Float64, nu::Float64, sigma::Float64,
+                    dens_floor::Float64, vth_floor_sq::Float64,
+                    n_sp::Int, ::Val{ND}
+                ) where {ND}
+                β, γ, δ = @index(Local, NTuple)
+                sh = @localmem Float64 ($nv_nodes, 5)
+
+                @inbounds begin
+                    $pass1_block
+                end
+                @synchronize
+
+                $(red5_exprs...)
+
+                @inbounds begin
+                    FT = eltype(R_raw)
+                    g2 = @index(Group, Linear)
+                    s2 = (g2 - 1) % n_sp + 1
+                    c2 = (g2 - 1) ÷ n_sp + 1
+                    b_start2 = Int(offsets[c2])
+                    b_end2 = Int(offsets[c2 + 1]) - 1
+                    n_val = sh[1, 1]
+                    if n_val < dens_floor
+                        for ptr in b_start2:b_end2
+                            b = Int(cell_blocks[ptr])
+                            lin = β + $Pv * ((γ - 1) + $Pv * ((δ - 1) + $Pv * ((s2 - 1) + n_sp * (b - 1))))
+                            R_raw[lin] = zero(FT)
+                        end
+                    else
+                        ux = sh[1, 2] / n_val
+                        uy = sh[1, 3] / n_val
+                        uz = sh[1, 4] / n_val
+                        vth2 = max(vth_floor_sq, (sh[1, 5] / n_val - (ux * ux + uy * uy + uz * uz)) / 3.0)
+                        s2x = 2.0 * inv_dv1; s2y = 2.0 * inv_dv2; s2z = 2.0 * inv_dv3
+                        s2x2 = s2x * s2x; s2y2 = s2y * s2y; s2z2 = s2z * s2z
+                        ξv2 = basis_v.ξ
+                        winv2 = basis_v.w_inv
+                        Dv = basis_v.D
+                        off2_x = (Float64(_sv_get(ξv2, β)) + 1.0) * 0.5
+                        off2_y = (Float64(_sv_get(ξv2, γ)) + 1.0) * 0.5
+                        off2_z = (Float64(_sv_get(ξv2, δ)) + 1.0) * 0.5
+                        winv_β = Float64(_sv_get(winv2, β))
+                        winv_γ = Float64(_sv_get(winv2, γ))
+                        winv_δ = Float64(_sv_get(winv2, δ))
+
+                        for ptr in b_start2:b_end2
+                            b = Int(cell_blocks[ptr])
+                            vx = vmin1 + dv1 * (Float64(coords[ND + 1, b] - 1) + off2_x)
+                            vy = vmin2 + dv2 * (Float64(coords[ND + 2, b] - 1) + off2_y)
+                            vz = vmin3 + dv3 * (Float64(coords[ND + 3, b] - 1) + off2_z)
+
+                            nb_px = Int(neigh[2 * ND + 1, b]); nb_mx = Int(neigh[2 * ND + 2, b])
+                            nb_py = Int(neigh[2 * ND + 3, b]); nb_my = Int(neigh[2 * ND + 4, b])
+                            nb_pz = Int(neigh[2 * ND + 5, b]); nb_mz = Int(neigh[2 * ND + 6, b])
+
+                            s1x = 0.0; s1y = 0.0; s1z = 0.0
+                            s2vx = 0.0; s2vy = 0.0; s2vz = 0.0
+                            sb_off = $Pv * $Pv * $Pv * ((s2 - 1) + n_sp * (b - 1))
+                            @_fma for m in 1:$Pv
+                                fxm = Float64(f_arr[m + $Pv * ((γ - 1) + $Pv * (δ - 1)) + sb_off])
+                                fym = Float64(f_arr[β + $Pv * ((m - 1) + $Pv * (δ - 1)) + sb_off])
+                                fzm = Float64(f_arr[β + $Pv * ((γ - 1) + $Pv * (m - 1)) + sb_off])
+                                s1x += Float64(_sm_get(Dv, β, m)) * fxm
+                                s1y += Float64(_sm_get(Dv, γ, m)) * fym
+                                s1z += Float64(_sm_get(Dv, δ, m)) * fzm
+                                s2vx += Float64(_sm_get(D2, β, m)) * fxm
+                                s2vy += Float64(_sm_get(D2, γ, m)) * fym
+                                s2vz += Float64(_sm_get(D2, δ, m)) * fzm
+                            end
+
+                            lin = β + $Pv * ((γ - 1) + $Pv * (δ - 1)) + sb_off
+                            val_f = Float64(f_arr[lin])
+                            div_drag = 3.0 * val_f + (vx - ux) * (s2x * s1x) + (vy - uy) * (s2y * s1y) + (vz - uz) * (s2z * s1z)
+                            lap_diff = vth2 * (s2x2 * s2vx + s2y2 * s2vy + s2z2 * s2vz)
+
+                            pen_vx = 0.0
+                            if β == $Pv && nb_px > 0
+                                lnb = 1 + $Pv * ((γ - 1) + $Pv * ((δ - 1) + $Pv * ((s2 - 1) + n_sp * (nb_px - 1))))
+                                pen_vx = (sigma * inv_dv1 * vth2) * (Float64(f_arr[lnb]) - val_f) * winv_β
+                            elseif β == 1 && nb_mx > 0
+                                lnb = $Pv + $Pv * ((γ - 1) + $Pv * ((δ - 1) + $Pv * ((s2 - 1) + n_sp * (nb_mx - 1))))
+                                pen_vx = (sigma * inv_dv1 * vth2) * (Float64(f_arr[lnb]) - val_f) * winv_β
+                            end
+
+                            pen_vy = 0.0
+                            if γ == $Pv && nb_py > 0
+                                lnb = β + $Pv * (0 + $Pv * ((δ - 1) + $Pv * ((s2 - 1) + n_sp * (nb_py - 1))))
+                                pen_vy = (sigma * inv_dv2 * vth2) * (Float64(f_arr[lnb]) - val_f) * winv_γ
+                            elseif γ == 1 && nb_my > 0
+                                lnb = β + $Pv * (($Pv - 1) + $Pv * ((δ - 1) + $Pv * ((s2 - 1) + n_sp * (nb_my - 1))))
+                                pen_vy = (sigma * inv_dv2 * vth2) * (Float64(f_arr[lnb]) - val_f) * winv_γ
+                            end
+
+                            pen_vz = 0.0
+                            if δ == $Pv && nb_pz > 0
+                                lnb = β + $Pv * ((γ - 1) + $Pv * (0 + $Pv * ((s2 - 1) + n_sp * (nb_pz - 1))))
+                                pen_vz = (sigma * inv_dv3 * vth2) * (Float64(f_arr[lnb]) - val_f) * winv_δ
+                            elseif δ == 1 && nb_mz > 0
+                                lnb = β + $Pv * ((γ - 1) + $Pv * (($Pv - 1) + $Pv * ((s2 - 1) + n_sp * (nb_mz - 1))))
+                                pen_vz = (sigma * inv_dv3 * vth2) * (Float64(f_arr[lnb]) - val_f) * winv_δ
+                            end
+
+                            R_raw[lin] = FT(nu * (div_drag + lap_diff + pen_vx + pen_vy + pen_vz))
+                        end
+                    end
+                end
+            end
+
+            @kernel unsafe_indices = true function $(kc)(
+                    R_raw, @Const(f_arr), @Const(coords), @Const(neigh),
+                    @Const(offsets), @Const(cell_blocks),
+                    basis_v::GLLBasis{$Pv}, D2,
+                    vmin1::Float64, vmin2::Float64, vmin3::Float64,
+                    dv1::Float64, dv2::Float64, dv3::Float64,
+                    inv_dv1::Float64, inv_dv2::Float64, inv_dv3::Float64,
+                    vol_factor::Float64, nu::Float64, sigma::Float64,
+                    dens_floor::Float64, vth_floor_sq::Float64, cond_est::Float64,
+                    n_sp::Int, ::Val{ND}
+                ) where {ND}
+                β, γ, δ = @index(Local, NTuple)
+                sh = @localmem Float64 ($nv_nodes, 20)
+                mom = @localmem Float64 5
+
+                @inbounds begin
+                    $pass1_block
+                end
+                @synchronize
+
+                $(red5_exprs...)
+
+                @inbounds begin
+                    tid_m = β + $Pv * ((γ - 1) + $Pv * (δ - 1))
+                    if tid_m == 1
+                        nv = sh[1, 1]
+                        mom[1] = nv
+                        if nv >= dens_floor
+                            uxm = sh[1, 2] / nv
+                            uym = sh[1, 3] / nv
+                            uzm = sh[1, 4] / nv
+                            mom[2] = uxm
+                            mom[3] = uym
+                            mom[4] = uzm
+                            mom[5] = max(vth_floor_sq, (sh[1, 5] / nv - (uxm * uxm + uym * uym + uzm * uzm)) / 3.0)
+                        else
+                            mom[2] = 0.0; mom[3] = 0.0; mom[4] = 0.0; mom[5] = vth_floor_sq
+                        end
+                    end
+                end
+                @synchronize
+
+                @inbounds begin
+                    FT = eltype(R_raw)
+                    tid2 = β + $Pv * ((γ - 1) + $Pv * (δ - 1))
+                    g2 = @index(Group, Linear)
+                    s2 = (g2 - 1) % n_sp + 1
+                    c2 = (g2 - 1) ÷ n_sp + 1
+                    b_start2 = Int(offsets[c2])
+                    b_end2 = Int(offsets[c2 + 1]) - 1
+                    n_val = mom[1]
+                    b1 = 0.0; b2 = 0.0; b3 = 0.0; b4 = 0.0; b5 = 0.0
+                    a11 = 0.0; a12 = 0.0; a13 = 0.0; a14 = 0.0; a15 = 0.0
+                    a22 = 0.0; a23 = 0.0; a24 = 0.0; a25 = 0.0
+                    a33 = 0.0; a34 = 0.0; a35 = 0.0
+                    a44 = 0.0; a45 = 0.0; a55 = 0.0
+
+                    if n_val < dens_floor
+                        for ptr in b_start2:b_end2
+                            b = Int(cell_blocks[ptr])
+                            lin = β + $Pv * ((γ - 1) + $Pv * ((δ - 1) + $Pv * ((s2 - 1) + n_sp * (b - 1))))
+                            R_raw[lin] = zero(FT)
+                        end
+                    else
+                        ux = mom[2]; uy = mom[3]; uz = mom[4]; vth2 = mom[5]
+                        s2x = 2.0 * inv_dv1; s2y = 2.0 * inv_dv2; s2z = 2.0 * inv_dv3
+                        s2x2 = s2x * s2x; s2y2 = s2y * s2y; s2z2 = s2z * s2z
+                        ξv2 = basis_v.ξ; wv2 = basis_v.w; winv2 = basis_v.w_inv; Dv = basis_v.D
+                        w_vel = Float64(_sv_get(wv2, β)) * Float64(_sv_get(wv2, γ)) * Float64(_sv_get(wv2, δ)) * vol_factor
+                        off2_x = (Float64(_sv_get(ξv2, β)) + 1.0) * 0.5
+                        off2_y = (Float64(_sv_get(ξv2, γ)) + 1.0) * 0.5
+                        off2_z = (Float64(_sv_get(ξv2, δ)) + 1.0) * 0.5
+                        winv_β = Float64(_sv_get(winv2, β))
+                        winv_γ = Float64(_sv_get(winv2, γ))
+                        winv_δ = Float64(_sv_get(winv2, δ))
+                        norm_M = n_val / ((2.0 * Float64(π) * vth2)^1.5)
+                        inv_2vth2 = 0.5 / vth2
+
+                        for ptr in b_start2:b_end2
+                            b = Int(cell_blocks[ptr])
+                            vx = vmin1 + dv1 * (Float64(coords[ND + 1, b] - 1) + off2_x)
+                            vy = vmin2 + dv2 * (Float64(coords[ND + 2, b] - 1) + off2_y)
+                            vz = vmin3 + dv3 * (Float64(coords[ND + 3, b] - 1) + off2_z)
+                            v2 = vx * vx + vy * vy + vz * vz
+
+                            nb_px = Int(neigh[2 * ND + 1, b]); nb_mx = Int(neigh[2 * ND + 2, b])
+                            nb_py = Int(neigh[2 * ND + 3, b]); nb_my = Int(neigh[2 * ND + 4, b])
+                            nb_pz = Int(neigh[2 * ND + 5, b]); nb_mz = Int(neigh[2 * ND + 6, b])
+
+                            s1x = 0.0; s1y = 0.0; s1z = 0.0
+                            s2vx = 0.0; s2vy = 0.0; s2vz = 0.0
+                            sb_off = $Pv * $Pv * $Pv * ((s2 - 1) + n_sp * (b - 1))
+                            @_fma for m in 1:$Pv
+                                fxm = Float64(f_arr[m + $Pv * ((γ - 1) + $Pv * (δ - 1)) + sb_off])
+                                fym = Float64(f_arr[β + $Pv * ((m - 1) + $Pv * (δ - 1)) + sb_off])
+                                fzm = Float64(f_arr[β + $Pv * ((γ - 1) + $Pv * (m - 1)) + sb_off])
+                                s1x += Float64(_sm_get(Dv, β, m)) * fxm
+                                s1y += Float64(_sm_get(Dv, γ, m)) * fym
+                                s1z += Float64(_sm_get(Dv, δ, m)) * fzm
+                                s2vx += Float64(_sm_get(D2, β, m)) * fxm
+                                s2vy += Float64(_sm_get(D2, γ, m)) * fym
+                                s2vz += Float64(_sm_get(D2, δ, m)) * fzm
+                            end
+
+                            lin = β + $Pv * ((γ - 1) + $Pv * (δ - 1)) + sb_off
+                            val_f = Float64(f_arr[lin])
+                            div_drag = 3.0 * val_f + (vx - ux) * (s2x * s1x) + (vy - uy) * (s2y * s1y) + (vz - uz) * (s2z * s1z)
+                            lap_diff = vth2 * (s2x2 * s2vx + s2y2 * s2vy + s2z2 * s2vz)
+
+                            pen_vx = 0.0
+                            if β == $Pv && nb_px > 0
+                                lnb = 1 + $Pv * ((γ - 1) + $Pv * ((δ - 1) + $Pv * ((s2 - 1) + n_sp * (nb_px - 1))))
+                                pen_vx = (sigma * inv_dv1 * vth2) * (Float64(f_arr[lnb]) - val_f) * winv_β
+                            elseif β == 1 && nb_mx > 0
+                                lnb = $Pv + $Pv * ((γ - 1) + $Pv * ((δ - 1) + $Pv * ((s2 - 1) + n_sp * (nb_mx - 1))))
+                                pen_vx = (sigma * inv_dv1 * vth2) * (Float64(f_arr[lnb]) - val_f) * winv_β
+                            end
+
+                            pen_vy = 0.0
+                            if γ == $Pv && nb_py > 0
+                                lnb = β + $Pv * (0 + $Pv * ((δ - 1) + $Pv * ((s2 - 1) + n_sp * (nb_py - 1))))
+                                pen_vy = (sigma * inv_dv2 * vth2) * (Float64(f_arr[lnb]) - val_f) * winv_γ
+                            elseif γ == 1 && nb_my > 0
+                                lnb = β + $Pv * (($Pv - 1) + $Pv * ((δ - 1) + $Pv * ((s2 - 1) + n_sp * (nb_my - 1))))
+                                pen_vy = (sigma * inv_dv2 * vth2) * (Float64(f_arr[lnb]) - val_f) * winv_γ
+                            end
+
+                            pen_vz = 0.0
+                            if δ == $Pv && nb_pz > 0
+                                lnb = β + $Pv * ((γ - 1) + $Pv * (0 + $Pv * ((s2 - 1) + n_sp * (nb_pz - 1))))
+                                pen_vz = (sigma * inv_dv3 * vth2) * (Float64(f_arr[lnb]) - val_f) * winv_δ
+                            elseif δ == 1 && nb_mz > 0
+                                lnb = β + $Pv * ((γ - 1) + $Pv * (($Pv - 1) + $Pv * ((s2 - 1) + n_sp * (nb_mz - 1))))
+                                pen_vz = (sigma * inv_dv3 * vth2) * (Float64(f_arr[lnb]) - val_f) * winv_δ
+                            end
+
+                            r_val = FT(nu * (div_drag + lap_diff + pen_vx + pen_vy + pen_vz))
+                            R_raw[lin] = r_val
+                            wr = w_vel * Float64(r_val)
+                            b1 += wr; b2 += wr * vx; b3 += wr * vy; b4 += wr * vz; b5 += wr * v2
+
+                            dist2 = (vx - ux)^2 + (vy - uy)^2 + (vz - uz)^2
+                            wtf = w_vel * (norm_M * exp(-dist2 * inv_2vth2))
+                            a11 += wtf; a12 += wtf * vx; a13 += wtf * vy; a14 += wtf * vz; a15 += wtf * v2
+                            a22 += wtf * vx * vx; a23 += wtf * vx * vy; a24 += wtf * vx * vz; a25 += wtf * vx * v2
+                            a33 += wtf * vy * vy; a34 += wtf * vy * vz; a35 += wtf * vy * v2
+                            a44 += wtf * vz * vz; a45 += wtf * vz * v2; a55 += wtf * v2 * v2
+                        end
+                    end
+
+                    sh[tid2, 1] = b1; sh[tid2, 2] = b2; sh[tid2, 3] = b3; sh[tid2, 4] = b4; sh[tid2, 5] = b5
+                    sh[tid2, 6] = a11; sh[tid2, 7] = a12; sh[tid2, 8] = a13; sh[tid2, 9] = a14; sh[tid2, 10] = a15
+                    sh[tid2, 11] = a22; sh[tid2, 12] = a23; sh[tid2, 13] = a24; sh[tid2, 14] = a25
+                    sh[tid2, 15] = a33; sh[tid2, 16] = a34; sh[tid2, 17] = a35
+                    sh[tid2, 18] = a44; sh[tid2, 19] = a45; sh[tid2, 20] = a55
+                end
+                @synchronize
+
+                $(red20_exprs...)
+
+                @inbounds begin
+                    FT3 = eltype(R_raw)
+                    g3 = @index(Group, Linear)
+                    s3 = (g3 - 1) % n_sp + 1
+                    c3 = (g3 - 1) ÷ n_sp + 1
+                    b_start3 = Int(offsets[c3])
+                    b_end3 = Int(offsets[c3 + 1]) - 1
+                    n_val3 = mom[1]
+                    if n_val3 >= dens_floor
+                        ux3 = mom[2]; uy3 = mom[3]; uz3 = mom[4]; vth2_3 = mom[5]
+                        b_vec = SVector{5, Float64}(sh[1, 1], sh[1, 2], sh[1, 3], sh[1, 4], sh[1, 5])
+                        s11 = sh[1, 6] + cond_est; s12 = sh[1, 7]; s13 = sh[1, 8]; s14 = sh[1, 9]; s15 = sh[1, 10]
+                        s22 = sh[1, 11] + cond_est; s23 = sh[1, 12]; s24 = sh[1, 13]; s25 = sh[1, 14]
+                        s33 = sh[1, 15] + cond_est; s34 = sh[1, 16]; s35 = sh[1, 17]
+                        s44 = sh[1, 18] + cond_est; s45 = sh[1, 19]; s55 = sh[1, 20] + cond_est
+                        A_static = SMatrix{5, 5, Float64, 25}(
+                            s11, s12, s13, s14, s15,
+                            s12, s22, s23, s24, s25,
+                            s13, s23, s33, s34, s35,
+                            s14, s24, s34, s44, s45,
+                            s15, s25, s35, s45, s55
+                        )
+                        lambda_vec = A_static \ b_vec
+                        ξv3 = basis_v.ξ
+                        off3_x = (Float64(_sv_get(ξv3, β)) + 1.0) * 0.5
+                        off3_y = (Float64(_sv_get(ξv3, γ)) + 1.0) * 0.5
+                        off3_z = (Float64(_sv_get(ξv3, δ)) + 1.0) * 0.5
+                        norm_M3 = n_val3 / ((2.0 * Float64(π) * vth2_3)^1.5)
+                        inv_2vth2_3 = 0.5 / vth2_3
+
+                        for ptr in b_start3:b_end3
+                            b = Int(cell_blocks[ptr])
+                            vx = vmin1 + dv1 * (Float64(coords[ND + 1, b] - 1) + off3_x)
+                            vy = vmin2 + dv2 * (Float64(coords[ND + 2, b] - 1) + off3_y)
+                            vz = vmin3 + dv3 * (Float64(coords[ND + 3, b] - 1) + off3_z)
+                            v2 = vx * vx + vy * vy + vz * vz
+                            dist2 = (vx - ux3)^2 + (vy - uy3)^2 + (vz - uz3)^2
+                            f_M = norm_M3 * exp(-dist2 * inv_2vth2_3)
+                            corr_dot = @_fma(
+                                lambda_vec[1] + lambda_vec[2] * vx +
+                                    lambda_vec[3] * vy + lambda_vec[4] * vz + lambda_vec[5] * v2
+                            )
+                            lin = β + $Pv * ((γ - 1) + $Pv * ((δ - 1) + $Pv * ((s3 - 1) + n_sp * (b - 1))))
+                            R_raw[lin] -= FT3(corr_dot * f_M)
+                        end
+                    end
+                end
+            end
+        end
+    )
+end
+
+@_dougherty_csr_kernels 2
+@_dougherty_csr_kernels 3
+@_dougherty_csr_kernels 4
+@_dougherty_csr_kernels 5
+
+function _compute_dougherty_device!(
+        rhs::AbstractArray{FT},
+        pool,
+        basis::GLLBasis,
+        grid,
+        n_act::Int,
+        op::DoughertyCollisionOperator,
+        accumulate::Bool,
+        ::Val{ND}
+    ) where {FT, ND}
+    be = get_backend(pool.f)
+    Pv = size(pool.f, 1)
+    Px = size(pool.f, 4)
+    n_sp = Px^ND
+    basis_v = Pv == length(basis.ξ) ? basis : gll_basis(Val(Pv), FT)
+    D2 = basis_v.D * basis_v.D
+
+    ncells, _ = device_block_extents(pool, n_act, Val(ND))
+    n_cells = prod(ncells)
+    if n_cells == 0
+        if !accumulate
+            fill!(rhs, zero(FT))
+        end
+        return nothing
+    end
+    offsets_d, blocks_d, _ = device_spatial_csr(pool, n_act, ncells)
+
+    vmin1, vmin2, vmin3 = Float64(grid.vmin[1]), Float64(grid.vmin[2]), Float64(grid.vmin[3])
+    dv1, dv2, dv3 = Float64(grid.dv[1]), Float64(grid.dv[2]), Float64(grid.dv[3])
+    inv_dv1, inv_dv2, inv_dv3 = Float64(grid.dv_inv[1]), Float64(grid.dv_inv[2]), Float64(grid.dv_inv[3])
+    vol_factor = (dv1 * dv2 * dv3) * 0.125
+    nu = Float64(op.nu)
+    sigma = Float64(op.sigma)
+    dens_floor = Float64(op.floor)
+    vth_floor_sq = Float64(op.vth_floor)^2
+    cond_est = Float64(op.vth_floor) * 1.0e-12
+
+    direct_write = !accumulate && rhs !== pool.f
+    R_raw = direct_write ? rhs : similar(rhs)
+
+    if op.conservative
+        kern_c = Pv == 2 ? _dougherty_csr_c_kernel_2 :
+            Pv == 3 ? _dougherty_csr_c_kernel_3 :
+            Pv == 4 ? _dougherty_csr_c_kernel_4 : _dougherty_csr_c_kernel_5
+        kern_c(be, (Pv, Pv, Pv))(
+            R_raw, pool.f, pool.block_coords, pool.neighbors, offsets_d, blocks_d,
+            basis_v, D2,
+            vmin1, vmin2, vmin3, dv1, dv2, dv3, inv_dv1, inv_dv2, inv_dv3,
+            vol_factor, nu, sigma, dens_floor, vth_floor_sq, cond_est, n_sp, Val(ND);
+            ndrange = (Pv * n_sp, Pv, Pv * n_cells)
+        )
+    else
+        kern_nc = Pv == 2 ? _dougherty_csr_nc_kernel_2 :
+            Pv == 3 ? _dougherty_csr_nc_kernel_3 :
+            Pv == 4 ? _dougherty_csr_nc_kernel_4 : _dougherty_csr_nc_kernel_5
+        kern_nc(be, (Pv, Pv, Pv))(
+            R_raw, pool.f, pool.block_coords, pool.neighbors, offsets_d, blocks_d,
+            basis_v, D2,
+            vmin1, vmin2, vmin3, dv1, dv2, dv3, inv_dv1, inv_dv2, inv_dv3,
+            vol_factor, nu, sigma, dens_floor, vth_floor_sq, n_sp, Val(ND);
+            ndrange = (Pv * n_sp, Pv, Pv * n_cells)
+        )
+    end
+    _sync_cpu_ka!(be)
+
+    if !direct_write
+        stride = length(rhs) ÷ size(rhs, ndims(rhs))
+        n_tot = stride * n_act
+        if accumulate
+            _add_active_coll_kernel!(be)(rhs, R_raw; ndrange = n_tot)
+            _sync_cpu_ka!(be)
+        else
+            copyto!(rhs, 1, R_raw, 1, n_tot)
+        end
+    end
+    return nothing
+end
 
 """
     compute_dougherty_collisions!(rhs, pool, basis, grid, mgr; op=DoughertyCollisionOperator())
@@ -790,6 +1284,9 @@ function compute_dougherty_collisions!(
             fill!(rhs, zero(FT))
         end
         return nothing
+    end
+    if !_use_native_cpu(pool.f, rhs)
+        return _compute_dougherty_device!(rhs, pool, basis, grid, n_act, op, accumulate, Val(1))
     end
 
     f_arr = _host_array(pool.f)
@@ -862,6 +1359,9 @@ function compute_dougherty_collisions!(
             fill!(rhs, zero(FT))
         end
         return nothing
+    end
+    if !_use_native_cpu(pool.f, rhs)
+        return _compute_dougherty_device!(rhs, pool, basis, grid, n_act, op, accumulate, Val(2))
     end
 
     f_arr = _host_array(pool.f)
@@ -936,6 +1436,9 @@ function compute_dougherty_collisions!(
             fill!(rhs, zero(FT))
         end
         return nothing
+    end
+    if !_use_native_cpu(pool.f, rhs)
+        return _compute_dougherty_device!(rhs, pool, basis, grid, n_act, op, accumulate, Val(3))
     end
 
     f_arr = _host_array(pool.f)

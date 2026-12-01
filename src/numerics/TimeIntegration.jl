@@ -14,6 +14,7 @@ using ..Obstacles
 using ..IonosphereCoupling: IonosphereCoupler, update_ionosphere!,
     apply_ionosphere_fields_3d!, apply_ionosphere_particles_3d!
 using ..Workspace: StepWorkspace, validate_electron_model
+using ..BackendServices: _sync_cpu_ka!
 using ..ElectronClosure: advance_electron_pressure_cgl!, advance_electron_pressure_pe!
 using ..NeutralBGK: BGKCollisionOperator, bgk_etd2rk_stage1!, bgk_etd2rk_stage2!
 using ..PoissonSolvers: QuasineutralSolver2D, QuasineutralSolver3D,
@@ -554,7 +555,7 @@ function ssp_rk3_vlasov_step!(
         if bc !== nothing
             @optional_timeit timer "Boundary Conditions" apply_boundary_conditions!(fields, pool, basis, grid, bc)
         end
-        KernelAbstractions.synchronize(backend)
+        _sync_cpu_ka!(backend)
         return nothing
     end
 
@@ -593,7 +594,7 @@ function ssp_rk3_vlasov_step!(
     if bc !== nothing
         @optional_timeit timer "Boundary Conditions" apply_boundary_conditions!(fields, pool, basis, grid, bc)
     end
-    KernelAbstractions.synchronize(backend)
+    _sync_cpu_ka!(backend)
     return nothing
 end
 
@@ -700,7 +701,7 @@ function ssp_rk2_lowstorage_vlasov_step!(
     if bc !== nothing
         @optional_timeit timer "Boundary Conditions" apply_boundary_conditions!(fields, pool, basis, grid, bc)
     end
-    KernelAbstractions.synchronize(backend)
+    _sync_cpu_ka!(backend)
     return nothing
 end
 
@@ -808,7 +809,7 @@ function ssp_rk2_lowstorage_poisson_step!(
     @optional_timeit timer "Moment Reductions" compute_moments!(fields, pool, basis, grid, n_active)
     @optional_timeit timer "Poisson Solver" solve_poisson_1d!(fields.Ex, fields.n, grid.dx, basis; q = q, n0 = n0)
 
-    KernelAbstractions.synchronize(backend)
+    _sync_cpu_ka!(backend)
     return nothing
 end
 
@@ -1564,7 +1565,7 @@ function _strang_hybrid_step!(scheme::Val, hs, moments!, dt::Real)
     end
     _hs_field_half_step!(hs, moments!, τ, n_half)
     dyn_pe && _hs_pressure_half_step!(hs, moments!, τ)
-    KernelAbstractions.synchronize(get_backend(h1.pool.f))
+    _sync_cpu_ka!(get_backend(h1.pool.f))
     return nothing
 end
 
@@ -1608,7 +1609,7 @@ function _quasineutral_step_impl!(pool, fields, basis, grid, n_active::Int, dt::
     @optional_timeit h1.o.timer "Field Solver (Ohm's Law)" _hs_ohm!(h1)
     _hs_halo_wait(h1, tok)
     _hs_post!(h1)
-    KernelAbstractions.synchronize(get_backend(pool.f))
+    _sync_cpu_ka!(get_backend(pool.f))
     return nothing
 end
 

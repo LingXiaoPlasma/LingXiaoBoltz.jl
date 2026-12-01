@@ -4,6 +4,7 @@ using KernelAbstractions
 using ..BasisGLL
 using ..Grids
 using ..KernelsVlasovCPU: cpu_moments_1d!, cpu_moments_2d!, cpu_moments_3d!, _use_native_cpu
+using ..BackendServices: _sync_cpu_ka!
 using ..FieldKernels: moments_device!
 using ..TimerUtils: @_cpu_batch
 
@@ -29,27 +30,27 @@ function _compute_moments!(
     uy_arr = fields.uy
     uz_arr = fields.uz
 
-    fill!(n_arr, zero(FTF))
-    fill!(ux_arr, zero(FTF))
-    fill!(uy_arr, zero(FTF))
-    fill!(uz_arr, zero(FTF))
-
     # Integral factor: (Δvx/2) * (Δvy/2) * (Δvz/2) = Δvx Δvy Δvz / 8
     vol_factor = (grid.dv[1] * grid.dv[2] * grid.dv[3]) * FT(0.125)
+    floor_val = FTF(n_floor)
 
     use_host = _use_native_cpu(n_arr, pool.f, pool.block_coords)
     if use_host
+        fill!(n_arr, zero(FTF))
+        fill!(ux_arr, zero(FTF))
+        fill!(uy_arr, zero(FTF))
+        fill!(uz_arr, zero(FTF))
         _cpu_moments_dispatch(fields, pool, basis, grid, vol_factor, n_active, Val(ND))
     else
         backend = get_backend(pool.f)
         moments_device!(
-            n_arr, ux_arr, uy_arr, uz_arr, pool.f, pool.block_coords,
-            basis, grid, vol_factor, n_active, Val(ND)
+            n_arr, ux_arr, uy_arr, uz_arr, pool,
+            basis, grid, vol_factor, n_active, floor_val, Val(ND)
         )
-        KernelAbstractions.synchronize(backend)
+        _sync_cpu_ka!(backend)
+        return nothing
     end
 
-    floor_val = FTF(n_floor)
     if n_arr isa Array
         if length(n_arr) >= 4096
             @_cpu_batch for i in eachindex(n_arr)

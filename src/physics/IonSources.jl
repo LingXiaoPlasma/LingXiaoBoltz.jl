@@ -1,12 +1,15 @@
 module IonSources
 
 using Exosphere: ExosphereProfile, exosphere_profile
+using KernelAbstractions
 using StaticArrays
-using ..BasisGLL: GLLBasis, gll_basis
+using ..BasisGLL: GLLBasis, gll_basis, _sv_get
 using ..Grids: PhaseGrid, PhaseGrid1D3V, PhaseGrid2D3V, PhaseGrid3D3V,
     PhaseSpacePool, BlockManager
 using ..Workspace: StepWorkspace, collision_cell_map!
-using ..TimerUtils: @_cpu_batch, @_fma, _host_array
+using ..TimerUtils: @_cpu_batch, @_fma
+using ..KernelsVlasovCPU: _use_native_cpu
+using ..BackendServices: _sync_cpu_ka!, device_block_extents, device_spatial_csr
 
 export IonNeutralSource, ExosphereProfile, exosphere_profile, ion_source_step!
 
@@ -289,6 +292,244 @@ Unconditionally positivity-preserving, stiff-stable for arbitrary ``\\nu_{\\text
 and exact in discrete GLL density balance. Works in 1D3V, 2D3V, and 3D3V across
 `P ∈ {2,3,4,5}` and decoupled `(Px, Pv)`.
 """
+@inline _dev_eval_rate(
+    r::Float64, ::Int, ::Int, ::Any, ::Any, ::Int, ::Int, ::Val{ND}, ::Val{Px}
+) where {ND, Px} = r
+
+@inline _dev_eval_rate(
+    mat::AbstractMatrix{Float64}, s::Int, cell::Int, ::Any, ::Any, ::Int, ::Int, ::Val{ND}, ::Val{Px}
+) where {ND, Px} = @inbounds max(mat[s, cell], 0.0)
+
+@inline function _dev_eval_rate(
+        prof::ExosphereProfile, s::Int, cell::Int,
+        grid::PhaseGrid1D3V, ξx, ::Int, ::Int, ::Val{1}, ::Val{Px}
+    ) where {Px}
+    x = Float64(grid.xmin) + Float64(grid.dx) * (cell - 1 + 0.5 * (Float64(_sv_get(ξx, s)) + 1.0))
+    return max(Float64(prof(x)), 0.0)
+end
+
+@inline function _dev_eval_rate(
+        prof::ExosphereProfile, s::Int, cell::Int,
+        grid::PhaseGrid2D3V, ξx, Nx::Int, ::Int, ::Val{2}, ::Val{Px}
+    ) where {Px}
+    ix = (cell - 1) % Nx + 1
+    iy = (cell - 1) ÷ Nx + 1
+    ax = (s - 1) % Px + 1
+    ay = (s - 1) ÷ Px + 1
+    x = Float64(grid.xmin) + Float64(grid.dx) * (ix - 1 + 0.5 * (Float64(_sv_get(ξx, ax)) + 1.0))
+    y = Float64(grid.ymin) + Float64(grid.dy) * (iy - 1 + 0.5 * (Float64(_sv_get(ξx, ay)) + 1.0))
+    return max(Float64(prof(x, y)), 0.0)
+end
+
+@inline function _dev_eval_rate(
+        prof::ExosphereProfile, s::Int, cell::Int,
+        grid::PhaseGrid3D3V, ξx, Nx::Int, Ny::Int, ::Val{3}, ::Val{Px}
+    ) where {Px}
+    ix = (cell - 1) % Nx + 1
+    iy = ((cell - 1) ÷ Nx) % Ny + 1
+    iz = (cell - 1) ÷ (Nx * Ny) + 1
+    ax = (s - 1) % Px + 1
+    ay = ((s - 1) ÷ Px) % Px + 1
+    az = (s - 1) ÷ (Px * Px) + 1
+    x = Float64(grid.xmin) + Float64(grid.dx) * (ix - 1 + 0.5 * (Float64(_sv_get(ξx, ax)) + 1.0))
+    y = Float64(grid.ymin) + Float64(grid.dy) * (iy - 1 + 0.5 * (Float64(_sv_get(ξx, ay)) + 1.0))
+    z = Float64(grid.zmin) + Float64(grid.dz) * (iz - 1 + 0.5 * (Float64(_sv_get(ξx, az)) + 1.0))
+    return max(Float64(prof(x, y, z)), 0.0)
+end
+
+function _prepare_dev_rate(
+        rate, template, basis_x::GLLBasis{Px}, grid::PhaseGrid{ND}, ncells::NTuple{ND, Int}, ::Val{ND}, ::Val{Px}
+    ) where {ND, Px}
+    if rate isa Float64 || rate isa ExosphereProfile
+        return rate
+    end
+    n_sp = Px^ND
+    n_cells = prod(ncells)
+    ξx = basis_x.ξ
+    mat_h = Matrix{Float64}(undef, n_sp, n_cells)
+    @inbounds for cell in 1:n_cells, s in 1:n_sp
+        mat_h[s, cell] = if ND == 1
+            pos = _spatial_pos(grid, ξx, cell, s, Val(Px))
+            _eval_rate(rate, pos[1])
+        elseif ND == 2
+            pos = _spatial_pos(grid, ξx, cell, s, ncells[1], Val(Px))
+            _eval_rate(rate, pos[1], pos[2])
+        else
+            pos = _spatial_pos(grid, ξx, cell, s, ncells[1], ncells[2], Val(Px))
+            _eval_rate(rate, pos[1], pos[2], pos[3])
+        end
+    end
+    mat_d = similar(template, Float64, n_sp, n_cells)
+    copyto!(mat_d, mat_h)
+    return mat_d
+end
+
+macro _ion_source_csr_kernel(Pv)
+    Pv isa Integer || error("@_ion_source_csr_kernel requires an integer literal")
+    kname = Symbol("_ion_source_csr_kernel_", Pv)
+    nv_nodes = Pv^3
+    strides = Int[]
+    st = prevpow(2, nv_nodes - 1)
+    while st >= 1
+        push!(strides, st)
+        st >>= 1
+    end
+    red_exprs = [
+        quote
+            @inbounds begin
+                tid_r = β + $Pv * ((γ - 1) + $Pv * (δ - 1))
+                if tid_r <= $s && tid_r + $s <= $nv_nodes
+                    sh[tid_r, 1] += sh[tid_r + $s, 1]
+                    sh[tid_r, 2] += sh[tid_r + $s, 2]
+                end
+            end
+            @synchronize
+        end for s in strides
+    ]
+    return esc(
+        quote
+            @kernel unsafe_indices = true function $(kname)(
+                    f_arr, @Const(coords), @Const(offsets), @Const(blocks),
+                    basis_x::GLLBasis{Px, FT}, basis_v::GLLBasis{$Pv, FT},
+                    grid::PhaseGrid{ND, FT}, Nx::Int, Ny::Int,
+                    q_src, cx_src, dt_f::Float64,
+                    unx::FT, uny::FT, unz::FT, inv_2Tn::FT, vol_v::Float64,
+                    ::Val{ND}, ::Val{Px}
+                ) where {FT, ND, Px}
+                β, γ, δ = @index(Local, NTuple)
+                g = @index(Group, Linear)
+                sh = @localmem Float64 ($nv_nodes, 2)
+                n_sp = Px^ND
+
+                @inbounds begin
+                    tid = β + $Pv * ((γ - 1) + $Pv * (δ - 1))
+                    s = (g - 1) % n_sp + 1
+                    cell = (g - 1) ÷ n_sp + 1
+                    p_start = Int(offsets[cell])
+                    p_end = Int(offsets[cell + 1]) - 1
+                    q_val = _dev_eval_rate(q_src, s, cell, grid, basis_x.ξ, Nx, Ny, Val(ND), Val(Px))
+                    nu_val = _dev_eval_rate(cx_src, s, cell, grid, basis_x.ξ, Nx, Ny, Val(ND), Val(Px))
+
+                    z_loc = 0.0
+                    n_loc = 0.0
+                    if !(q_val == 0.0 && nu_val == 0.0) && p_start <= p_end
+                        ξ = basis_v.ξ
+                        w = basis_v.w
+                        w_vel = Float64(_sv_get(w, β)) * Float64(_sv_get(w, γ)) * Float64(_sv_get(w, δ))
+                        off_vx = (_sv_get(ξ, β) + one(FT)) * FT(0.5)
+                        off_vy = (_sv_get(ξ, γ) + one(FT)) * FT(0.5)
+                        off_vz = (_sv_get(ξ, δ) + one(FT)) * FT(0.5)
+                        vmin = grid.vmin
+                        dv = grid.dv
+                        for ptr in p_start:p_end
+                            b = Int(blocks[ptr])
+                            vx = vmin[1] + dv[1] * (FT(coords[ND + 1, b] - 1) + off_vx)
+                            vy = vmin[2] + dv[2] * (FT(coords[ND + 2, b] - 1) + off_vy)
+                            vz = vmin[3] + dv[3] * (FT(coords[ND + 3, b] - 1) + off_vz)
+                            dxv = vx - unx; dyv = vy - uny; dzv = vz - unz
+                            g_val = exp(-(dxv * dxv + dyv * dyv + dzv * dzv) * inv_2Tn)
+                            z_loc += w_vel * Float64(g_val)
+                            if nu_val > 0.0
+                                lin = β + $Pv * ((γ - 1) + $Pv * ((δ - 1) + $Pv * ((s - 1) + n_sp * (b - 1))))
+                                n_loc += w_vel * Float64(f_arr[lin])
+                            end
+                        end
+                    end
+                    sh[tid, 1] = z_loc * vol_v
+                    sh[tid, 2] = n_loc * vol_v
+                end
+                @synchronize
+
+                $(red_exprs...)
+
+                @inbounds begin
+                    g2 = @index(Group, Linear)
+                    n_sp2 = Px^ND
+                    s2 = (g2 - 1) % n_sp2 + 1
+                    cell2 = (g2 - 1) ÷ n_sp2 + 1
+                    p_start2 = Int(offsets[cell2])
+                    p_end2 = Int(offsets[cell2 + 1]) - 1
+                    Z_M = sh[1, 1]
+                    n0 = sh[1, 2]
+                    q_val2 = _dev_eval_rate(q_src, s2, cell2, grid, basis_x.ξ, Nx, Ny, Val(ND), Val(Px))
+                    nu_val2 = _dev_eval_rate(cx_src, s2, cell2, grid, basis_x.ξ, Nx, Ny, Val(ND), Val(Px))
+                    if !(q_val2 == 0.0 && nu_val2 == 0.0) && Z_M > 0.0 && p_start2 <= p_end2
+                        z_dt = nu_val2 * dt_f
+                        ez = FT(exp(-z_dt))
+                        one_m_ez = -expm1(-z_dt)
+                        amp = FT((one_m_ez * n0 + q_val2 * dt_f) / Z_M)
+                        ξ2 = basis_v.ξ
+                        off2_vx = (_sv_get(ξ2, β) + one(FT)) * FT(0.5)
+                        off2_vy = (_sv_get(ξ2, γ) + one(FT)) * FT(0.5)
+                        off2_vz = (_sv_get(ξ2, δ) + one(FT)) * FT(0.5)
+                        vmin2 = grid.vmin
+                        dv2 = grid.dv
+                        for ptr in p_start2:p_end2
+                            b = Int(blocks[ptr])
+                            vx = vmin2[1] + dv2[1] * (FT(coords[ND + 1, b] - 1) + off2_vx)
+                            vy = vmin2[2] + dv2[2] * (FT(coords[ND + 2, b] - 1) + off2_vy)
+                            vz = vmin2[3] + dv2[3] * (FT(coords[ND + 3, b] - 1) + off2_vz)
+                            dxv = vx - unx; dyv = vy - uny; dzv = vz - unz
+                            g_val = exp(-(dxv * dxv + dyv * dyv + dzv * dzv) * inv_2Tn)
+                            lin = β + $Pv * ((γ - 1) + $Pv * ((δ - 1) + $Pv * ((s2 - 1) + n_sp2 * (b - 1))))
+                            f_arr[lin] = ez * f_arr[lin] + amp * g_val
+                        end
+                    end
+                end
+            end
+        end
+    )
+end
+
+@_ion_source_csr_kernel 2
+@_ion_source_csr_kernel 3
+@_ion_source_csr_kernel 4
+@_ion_source_csr_kernel 5
+
+function _ion_source_device!(
+        pool::PhaseSpacePool{ND},
+        basis::GLLBasis{Px, FT},
+        grid::PhaseGrid{ND, FT},
+        n_act::Int,
+        dt_f::Float64,
+        src::IonNeutralSource
+    ) where {ND, Px, FT}
+    ncells, _ = device_block_extents(pool, n_act, Val(ND))
+    n_cells = prod(ncells)
+    n_cells == 0 && return nothing
+    offsets_d, blocks_d, _ = device_spatial_csr(pool, n_act, ncells)
+    Pv = size(pool.f, 1)
+    basis_v = Pv == Px ? basis :
+        Pv == 2 ? gll_basis(Val(2), FT) :
+        Pv == 3 ? gll_basis(Val(3), FT) :
+        Pv == 4 ? gll_basis(Val(4), FT) :
+        Pv == 5 ? gll_basis(Val(5), FT) :
+        throw(ArgumentError("Unsupported velocity polynomial node count Pv = $Pv (expected 2..5)"))
+
+    q_dev = _prepare_dev_rate(src.photoionization_rate, pool.f, basis, grid, ncells, Val(ND), Val(Px))
+    cx_dev = _prepare_dev_rate(src.charge_exchange_rate, pool.f, basis, grid, ncells, Val(ND), Val(Px))
+    Nx = ncells[1]
+    Ny = ND >= 2 ? ncells[2] : 1
+    n_sp = Px^ND
+    vol_v = Float64(grid.dv[1]) * Float64(grid.dv[2]) * Float64(grid.dv[3]) * 0.125
+    unx = FT(src.un[1]); uny = FT(src.un[2]); unz = FT(src.un[3])
+    inv_2Tn = FT(0.5 / src.Tn)
+    be = get_backend(pool.f)
+    kfn = Pv == 2 ? _ion_source_csr_kernel_2 :
+        Pv == 3 ? _ion_source_csr_kernel_3 :
+        Pv == 4 ? _ion_source_csr_kernel_4 : _ion_source_csr_kernel_5
+    kern = kfn(be, (Pv, Pv, Pv))
+    kern(
+        pool.f, pool.block_coords, offsets_d, blocks_d,
+        basis, basis_v, grid, Nx, Ny,
+        q_dev, cx_dev, dt_f, unx, uny, unz, inv_2Tn, vol_v,
+        Val(ND), Val(Px);
+        ndrange = (Pv * n_sp, Pv, Pv * n_cells)
+    )
+    _sync_cpu_ka!(be)
+    return nothing
+end
+
 function ion_source_step!(
         pool::PhaseSpacePool{ND},
         basis::GLLBasis{Px, FT},
@@ -303,8 +544,12 @@ function ion_source_step!(
     n_act = _n_active(mgr)
     n_act == 0 && return nothing
 
-    f_host = _host_array(pool.f)
-    coords = _host_array(pool.block_coords)
+    if !(_use_native_cpu(pool.f) && pool.block_coords isa Array)
+        return _ion_source_device!(pool, basis, grid, n_act, dt_f, source)
+    end
+
+    f_host = pool.f
+    coords = pool.block_coords
     ncells = ntuple(d -> _max_coord(coords, n_act, d), Val(ND))
     offsets, blocks = if work === nothing
         collision_cell_map!(Vector{Int32}(undef, prod(ncells) + 1), Vector{Int32}(undef, n_act), coords, n_act, ncells)
@@ -327,7 +572,6 @@ function ion_source_step!(
         throw(ArgumentError("Unsupported velocity polynomial node count Pv = $Pv (expected 2..5)"))
     end
 
-    f_host !== pool.f && copyto!(pool.f, f_host)
     return nothing
 end
 

@@ -39,10 +39,10 @@ using CUDA, LingXiaoBoltz
 backend = CUDA.CUDABackend()
 ```
 
-> [!WARNING]
-> Kernel *execution* on a CUDA device is currently blocked upstream: `CUDACore` requires
-> `KernelAbstractions = "0.9.38"`, while the kernels are written against the 0.10 macro semantics and
-> no resolvable CUDA release accepts KA 0.10. CPU execution is the only fully verified path today.
+> [!NOTE]
+> CUDA execution is verified locally on NVIDIA hardware (`CUDA.jl` 6 with KernelAbstractions 0.9,
+> and kernels also target KernelAbstractions 0.10). CPU (`CPU()`) remains the default and is the
+> backend exercised in CI.
 
 Other vendors are reached through `KernelAbstractions.jl` directly — no package-specific extension is
 shipped for them. Bring your own vendor package and pass its backend:

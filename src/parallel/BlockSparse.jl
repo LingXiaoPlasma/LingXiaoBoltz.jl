@@ -5,6 +5,7 @@ using StaticArrays
 using ..BasisGLL
 using ..Grids
 using ..Grids: ensure_bc_capacity!
+using ..BackendServices: invalidate_device_topology!
 using ..TimerUtils: _host_array
 
 export create_sparse_grid_1d3v,
@@ -116,6 +117,7 @@ function reorder_and_compact_blocks!(
         keep_indices::Union{Nothing, Vector{Int}} = nothing
     )
     nvx, nvy, nvz = Nv
+    invalidate_device_topology!(pool)
     active_indices = keep_indices === nothing ? collect(1:mgr.n_active) : copy(keep_indices)
     N_new = length(active_indices)
     @assert N_new <= mgr.max_blocks
@@ -699,6 +701,7 @@ function reorder_and_compact_blocks!(
         keep_indices::Union{Nothing, Vector{Int}} = nothing
     )
     nvx, nvy, nvz = Nv
+    invalidate_device_topology!(pool)
     active_indices = keep_indices === nothing ? collect(1:mgr.n_active) : copy(keep_indices)
     N_new = length(active_indices)
     @assert N_new <= mgr.max_blocks
@@ -1215,6 +1218,7 @@ function reorder_and_compact_blocks!(
         keep_indices::Union{Nothing, Vector{Int}} = nothing
     )
     nvx, nvy, nvz = Nv
+    invalidate_device_topology!(pool)
     active_indices = keep_indices === nothing ? collect(1:mgr.n_active) : copy(keep_indices)
     N_new = length(active_indices)
     @assert N_new <= mgr.max_blocks

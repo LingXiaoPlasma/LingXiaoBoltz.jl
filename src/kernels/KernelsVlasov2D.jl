@@ -3,6 +3,7 @@ module KernelsVlasov2D
 using KernelAbstractions
 using StaticArrays
 using ..BasisGLL
+using ..BasisGLL: _sv_get, _sm_get
 using ..Grids
 using ..TimerUtils: @_fma
 # Host arrays use the native element loops of `KernelsVlasovCPU`; see `_use_native_cpu`.
@@ -54,6 +55,30 @@ macro _vlasov_2d_kernels(P)
     P isa Integer || error("@_vlasov_2d_kernels requires an integer literal")
     rhs_name = Symbol("vlasov_dg_rhs_2d_kernel_", P)
     stage_name = Symbol("vlasov_dg_stage_update_2d_kernel_", P)
+    vol_x_vel_exprs = [
+        quote
+            Lx = Lx + _sm_get(Dw, ax, Val($m)) * sh[β, γ, δ, $m]
+            Lvx = Lvx + _sm_get(Dw, β, Val($m)) * sh[$m, γ, δ, ax]
+            Lvy = Lvy + _sm_get(Dw, γ, Val($m)) * sh[β, $m, δ, ax]
+            Lvz = Lvz + _sm_get(Dw, δ, Val($m)) * sh[β, γ, $m, ax]
+        end for m in 1:P
+    ]
+    vol_vel_exprs = [
+        quote
+            Lvx = Lvx + _sm_get(Dw, β, Val($m)) * sh[$m, γ, δ, ax]
+            Lvy = Lvy + _sm_get(Dw, γ, Val($m)) * sh[β, $m, δ, ax]
+            Lvz = Lvz + _sm_get(Dw, δ, Val($m)) * sh[β, γ, $m, ax]
+        end for m in 1:P
+    ]
+    vol_x_exprs = [
+        :(Lx = Lx + _sm_get(Dw, ax, Val($m)) * sh[β, γ, δ, $m]) for m in 1:P
+    ]
+    vol_y_rhs_exprs = [
+        :(Ly = Ly + _sm_get(Dw, ay, Val($m)) * f[β, γ, δ, ax, $m, b]) for m in 1:P
+    ]
+    vol_y_stage_exprs = [
+        :(Ly = Ly + _sm_get(Dw, ay, Val($m)) * f_src[β, γ, δ, ax, $m, b]) for m in 1:P
+    ]
     return esc(
         quote
             """
@@ -98,11 +123,12 @@ macro _vlasov_2d_kernels(P)
                         ξ = basis.ξ
                         Dw = basis.D_weak
                         winv = basis.w_inv
+                        f_own = sh[β, γ, δ, ax]
 
                         # Velocity coordinates
-                        vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
-                        vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
-                        vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
+                        vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (_sv_get(ξ, β) + one(FT)) * FT(0.5))
+                        vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (_sv_get(ξ, γ) + one(FT)) * FT(0.5))
+                        vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (_sv_get(ξ, δ) + one(FT)) * FT(0.5))
 
                         ex = FT(Ex[ax, ay, ix, iy])
                         ey = FT(Ey[ax, ay, ix, iy])
@@ -122,12 +148,7 @@ macro _vlasov_2d_kernels(P)
                         Lvy = zero(FT)
                         Lvz = zero(FT)
 
-                        for m in 1:$P
-                            Lx = Lx + Dw[ax, m] * sh[β, γ, δ, m]
-                            Lvx = Lvx + Dw[β, m] * sh[m, γ, δ, ax]
-                            Lvy = Lvy + Dw[γ, m] * sh[β, m, δ, ax]
-                            Lvz = Lvz + Dw[δ, m] * sh[β, γ, m, ax]
-                        end
+                        $(vol_x_vel_exprs...)
 
                         Lx *= vx
                         Lvx *= ax_acc
@@ -136,9 +157,7 @@ macro _vlasov_2d_kernels(P)
 
                         # Volume term in y
                         Ly = zero(FT)
-                        for m in 1:$P
-                            Ly = Ly + Dw[ay, m] * f[β, γ, δ, ax, m, b]
-                        end
+                        $(vol_y_rhs_exprs...)
                         Ly *= vy
 
                         # 1. Surface fluxes in vx (faces 5 & 6)
@@ -189,11 +208,11 @@ macro _vlasov_2d_kernels(P)
                         if ay == $P
                             nb = neighbors[3, b]
                             fp = nb > 0 ? f[β, γ, δ, ax, 1, nb] : (nb < 0 ? f_bc_y_right[β, γ, δ, ax, -nb] : zero(FT))
-                            Ly = Ly + upwind_flux(vy, f[β, γ, δ, ax, $P, b], fp) * winv[$P]
+                            Ly = Ly + upwind_flux(vy, f_own, fp) * winv[$P]
                         elseif ay == 1
                             nb = neighbors[4, b]
                             fm = nb > 0 ? f[β, γ, δ, ax, $P, nb] : (nb < 0 ? f_bc_y_left[β, γ, δ, ax, -nb] : zero(FT))
-                            Ly = Ly - upwind_flux(vy, fm, f[β, γ, δ, ax, 1, b]) * winv[1]
+                            Ly = Ly - upwind_flux(vy, fm, f_own) * winv[1]
                         end
 
                         # Assemble full 5D semi-discrete RHS
@@ -255,10 +274,11 @@ macro _vlasov_2d_kernels(P)
                         ξ = basis.ξ
                         Dw = basis.D_weak
                         winv = basis.w_inv
+                        f_own = sh[β, γ, δ, ax]
 
-                        vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
-                        vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
-                        vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
+                        vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (_sv_get(ξ, β) + one(FT)) * FT(0.5))
+                        vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (_sv_get(ξ, γ) + one(FT)) * FT(0.5))
+                        vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (_sv_get(ξ, δ) + one(FT)) * FT(0.5))
 
                         ex = FT(Ex[ax, ay, ix, iy])
                         ey = FT(Ey[ax, ay, ix, iy])
@@ -275,11 +295,7 @@ macro _vlasov_2d_kernels(P)
                         Lvy = zero(FT)
                         Lvz = zero(FT)
 
-                        for m in 1:$P
-                            Lvx = Lvx + Dw[β, m] * sh[m, γ, δ, ax]
-                            Lvy = Lvy + Dw[γ, m] * sh[β, m, δ, ax]
-                            Lvz = Lvz + Dw[δ, m] * sh[β, γ, m, ax]
-                        end
+                        $(vol_vel_exprs...)
 
                         Lvx *= ax_acc
                         Lvy *= ay_acc
@@ -317,29 +333,25 @@ macro _vlasov_2d_kernels(P)
                         end
 
                         if is_cut
-                            own = sh[β, γ, δ, ax]
+                            own = f_own
                             nb_xm = neighbors[2, b]
                             nb_xp = neighbors[1, b]
                             fl_x = ax == 1 ? (nb_xm > 0 ? f_src[β, γ, δ, $P, ay, nb_xm] : (nb_xm < 0 ? f_bc_x_left[β, γ, δ, ay, -nb_xm] : zero(FT))) : sh[β, γ, δ, ax - 1]
                             fr_x = ax == $P ? (nb_xp > 0 ? f_src[β, γ, δ, 1, ay, nb_xp] : (nb_xp < 0 ? f_bc_x_right[β, γ, δ, ay, -nb_xp] : zero(FT))) : sh[β, γ, δ, ax + 1]
-                            Lx = (upwind_flux(vx, own, fr_x) - upwind_flux(vx, fl_x, own)) * winv[ax]
+                            Lx = (upwind_flux(vx, own, fr_x) - upwind_flux(vx, fl_x, own)) * _sv_get(winv, ax)
 
                             nb_ym = neighbors[4, b]
                             nb_yp = neighbors[3, b]
                             fl_y = ay == 1 ? (nb_ym > 0 ? f_src[β, γ, δ, ax, $P, nb_ym] : (nb_ym < 0 ? f_bc_y_left[β, γ, δ, ax, -nb_ym] : zero(FT))) : f_src[β, γ, δ, ax, ay - 1, b]
                             fr_y = ay == $P ? (nb_yp > 0 ? f_src[β, γ, δ, ax, 1, nb_yp] : (nb_yp < 0 ? f_bc_y_right[β, γ, δ, ax, -nb_yp] : zero(FT))) : f_src[β, γ, δ, ax, ay + 1, b]
-                            Ly = (upwind_flux(vy, own, fr_y) - upwind_flux(vy, fl_y, own)) * winv[ay]
+                            Ly = (upwind_flux(vy, own, fr_y) - upwind_flux(vy, fl_y, own)) * _sv_get(winv, ay)
                         else
                             Lx = zero(FT)
-                            for m in 1:$P
-                                Lx = Lx + Dw[ax, m] * sh[β, γ, δ, m]
-                            end
+                            $(vol_x_exprs...)
                             Lx *= vx
 
                             Ly = zero(FT)
-                            for m in 1:$P
-                                Ly = Ly + Dw[ay, m] * f_src[β, γ, δ, ax, m, b]
-                            end
+                            $(vol_y_stage_exprs...)
                             Ly *= vy
 
                             if ax == $P
@@ -355,11 +367,11 @@ macro _vlasov_2d_kernels(P)
                             if ay == $P
                                 nb = neighbors[3, b]
                                 fp = nb > 0 ? f_src[β, γ, δ, ax, 1, nb] : (nb < 0 ? f_bc_y_right[β, γ, δ, ax, -nb] : zero(FT))
-                                Ly = Ly + upwind_flux(vy, f_src[β, γ, δ, ax, $P, b], fp) * winv[$P]
+                                Ly = Ly + upwind_flux(vy, f_own, fp) * winv[$P]
                             elseif ay == 1
                                 nb = neighbors[4, b]
                                 fm = nb > 0 ? f_src[β, γ, δ, ax, $P, nb] : (nb < 0 ? f_bc_y_left[β, γ, δ, ax, -nb] : zero(FT))
-                                Ly = Ly - upwind_flux(vy, fm, f_src[β, γ, δ, ax, 1, b]) * winv[1]
+                                Ly = Ly - upwind_flux(vy, fm, f_own) * winv[1]
                             end
                         end
 
@@ -372,7 +384,7 @@ macro _vlasov_2d_kernels(P)
                         )
 
                         dest[β, γ, δ, ax, ay, b] = c_base * f_base[β, γ, δ, ax, ay, b] +
-                            c_src * f_src[β, γ, δ, ax, ay, b] +
+                            c_src * f_own +
                             c_dt * val_rhs
                     end
                     @synchronize
@@ -496,6 +508,16 @@ macro _vlasov_2d_pair_kernels(P, Pv)
     (P isa Integer && Pv isa Integer) || error("@_vlasov_2d_pair_kernels requires integer literals")
     rhs_name = Symbol("vlasov_dg_rhs_2d_kernel_", P, "_", Pv)
     stage_name = Symbol("vlasov_dg_stage_update_2d_kernel_", P, "_", Pv)
+    vol_x_exprs = [:(Lx = Lx + _sm_get(Dwx, ax, Val($m)) * sh[β, γ, δ, $m]) for m in 1:P]
+    vol_v_exprs = [
+        quote
+            Lvx = Lvx + _sm_get(Dwv, β, Val($m)) * sh[$m, γ, δ, ax]
+            Lvy = Lvy + _sm_get(Dwv, γ, Val($m)) * sh[β, $m, δ, ax]
+            Lvz = Lvz + _sm_get(Dwv, δ, Val($m)) * sh[β, γ, $m, ax]
+        end for m in 1:Pv
+    ]
+    vol_y_rhs_exprs = [:(Ly = Ly + _sm_get(Dwx, ay, Val($m)) * f[β, γ, δ, ax, $m, b]) for m in 1:P]
+    vol_y_stage_exprs = [:(Ly = Ly + _sm_get(Dwx, ay, Val($m)) * f_src[β, γ, δ, ax, $m, b]) for m in 1:P]
     return esc(
         quote
             @kernel unsafe_indices = true function $(rhs_name)(
@@ -517,10 +539,11 @@ macro _vlasov_2d_pair_kernels(P, Pv)
                         ivx = block_coords[3, b]; ivy = block_coords[4, b]; ivz = block_coords[5, b]
                         Dwx = basis.D_weak; winvx = basis.w_inv
                         ξ = basis_v.ξ; Dwv = basis_v.D_weak; winvv = basis_v.w_inv
+                        f_own = sh[β, γ, δ, ax]
 
-                        vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
-                        vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
-                        vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
+                        vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (_sv_get(ξ, β) + one(FT)) * FT(0.5))
+                        vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (_sv_get(ξ, γ) + one(FT)) * FT(0.5))
+                        vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (_sv_get(ξ, δ) + one(FT)) * FT(0.5))
 
                         ex = FT(Ex[ax, ay, ix, iy]); ey = FT(Ey[ax, ay, ix, iy]); ez = FT(Ez[ax, ay, ix, iy])
                         bx = FT(Bx[ax, ay, ix, iy]); by = FT(By[ax, ay, ix, iy]); bz = FT(Bz[ax, ay, ix, iy])
@@ -530,20 +553,12 @@ macro _vlasov_2d_pair_kernels(P, Pv)
                         az_acc = grid.qm * (ez + vx * by - vy * bx)
 
                         Lx = zero(FT); Lvx = zero(FT); Lvy = zero(FT); Lvz = zero(FT)
-                        for m in 1:$P
-                            Lx = Lx + Dwx[ax, m] * sh[β, γ, δ, m]
-                        end
-                        for m in 1:$Pv
-                            Lvx = Lvx + Dwv[β, m] * sh[m, γ, δ, ax]
-                            Lvy = Lvy + Dwv[γ, m] * sh[β, m, δ, ax]
-                            Lvz = Lvz + Dwv[δ, m] * sh[β, γ, m, ax]
-                        end
+                        $(vol_x_exprs...)
+                        $(vol_v_exprs...)
                         Lx *= vx; Lvx *= ax_acc; Lvy *= ay_acc; Lvz *= az_acc
 
                         Ly = zero(FT)
-                        for m in 1:$P
-                            Ly = Ly + Dwx[ay, m] * f[β, γ, δ, ax, m, b]
-                        end
+                        $(vol_y_rhs_exprs...)
                         Ly *= vy
 
                         if β == $Pv
@@ -589,11 +604,11 @@ macro _vlasov_2d_pair_kernels(P, Pv)
                         if ay == $P
                             nb = neighbors[3, b]
                             fp = nb > 0 ? f[β, γ, δ, ax, 1, nb] : (nb < 0 ? f_bc_y_right[β, γ, δ, ax, -nb] : zero(FT))
-                            Ly = Ly + upwind_flux(vy, f[β, γ, δ, ax, $P, b], fp) * winvx[$P]
+                            Ly = Ly + upwind_flux(vy, f_own, fp) * winvx[$P]
                         elseif ay == 1
                             nb = neighbors[4, b]
                             fm = nb > 0 ? f[β, γ, δ, ax, $P, nb] : (nb < 0 ? f_bc_y_left[β, γ, δ, ax, -nb] : zero(FT))
-                            Ly = Ly - upwind_flux(vy, fm, f[β, γ, δ, ax, 1, b]) * winvx[1]
+                            Ly = Ly - upwind_flux(vy, fm, f_own) * winvx[1]
                         end
 
                         rhs[β, γ, δ, ax, ay, b] = -(
@@ -647,10 +662,11 @@ macro _vlasov_2d_pair_kernels(P, Pv)
                         is_cut = cell_type !== nothing && cell_type[ix, iy] == Int8(1)
                         Dwx = basis.D_weak; winvx = basis.w_inv
                         ξ = basis_v.ξ; Dwv = basis_v.D_weak; winvv = basis_v.w_inv
+                        f_own = sh[β, γ, δ, ax]
 
-                        vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
-                        vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
-                        vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
+                        vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (_sv_get(ξ, β) + one(FT)) * FT(0.5))
+                        vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (_sv_get(ξ, γ) + one(FT)) * FT(0.5))
+                        vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (_sv_get(ξ, δ) + one(FT)) * FT(0.5))
 
                         ex = FT(Ex[ax, ay, ix, iy]); ey = FT(Ey[ax, ay, ix, iy]); ez = FT(Ez[ax, ay, ix, iy])
                         bx = FT(Bx[ax, ay, ix, iy]); by = FT(By[ax, ay, ix, iy]); bz = FT(Bz[ax, ay, ix, iy])
@@ -660,11 +676,7 @@ macro _vlasov_2d_pair_kernels(P, Pv)
                         az_acc = grid.qm * (ez + vx * by - vy * bx)
 
                         Lvx = zero(FT); Lvy = zero(FT); Lvz = zero(FT)
-                        for m in 1:$Pv
-                            Lvx = Lvx + Dwv[β, m] * sh[m, γ, δ, ax]
-                            Lvy = Lvy + Dwv[γ, m] * sh[β, m, δ, ax]
-                            Lvz = Lvz + Dwv[δ, m] * sh[β, γ, m, ax]
-                        end
+                        $(vol_v_exprs...)
                         Lvx = Lvx * ax_acc; Lvy = Lvy * ay_acc; Lvz = Lvz * az_acc
 
                         if β == $Pv
@@ -698,29 +710,25 @@ macro _vlasov_2d_pair_kernels(P, Pv)
                         end
 
                         if is_cut
-                            own = sh[β, γ, δ, ax]
+                            own = f_own
                             nb_xm = neighbors[2, b]
                             nb_xp = neighbors[1, b]
                             fl_x = ax == 1 ? (nb_xm > 0 ? f_src[β, γ, δ, $P, ay, nb_xm] : (nb_xm < 0 ? f_bc_x_left[β, γ, δ, ay, -nb_xm] : zero(FT))) : sh[β, γ, δ, ax - 1]
                             fr_x = ax == $P ? (nb_xp > 0 ? f_src[β, γ, δ, 1, ay, nb_xp] : (nb_xp < 0 ? f_bc_x_right[β, γ, δ, ay, -nb_xp] : zero(FT))) : sh[β, γ, δ, ax + 1]
-                            Lx = (upwind_flux(vx, own, fr_x) - upwind_flux(vx, fl_x, own)) * winvx[ax]
+                            Lx = (upwind_flux(vx, own, fr_x) - upwind_flux(vx, fl_x, own)) * _sv_get(winvx, ax)
 
                             nb_ym = neighbors[4, b]
                             nb_yp = neighbors[3, b]
                             fl_y = ay == 1 ? (nb_ym > 0 ? f_src[β, γ, δ, ax, $P, nb_ym] : (nb_ym < 0 ? f_bc_y_left[β, γ, δ, ax, -nb_ym] : zero(FT))) : f_src[β, γ, δ, ax, ay - 1, b]
                             fr_y = ay == $P ? (nb_yp > 0 ? f_src[β, γ, δ, ax, 1, nb_yp] : (nb_yp < 0 ? f_bc_y_right[β, γ, δ, ax, -nb_yp] : zero(FT))) : f_src[β, γ, δ, ax, ay + 1, b]
-                            Ly = (upwind_flux(vy, own, fr_y) - upwind_flux(vy, fl_y, own)) * winvx[ay]
+                            Ly = (upwind_flux(vy, own, fr_y) - upwind_flux(vy, fl_y, own)) * _sv_get(winvx, ay)
                         else
                             Lx = zero(FT)
-                            for m in 1:$P
-                                Lx = Lx + Dwx[ax, m] * sh[β, γ, δ, m]
-                            end
+                            $(vol_x_exprs...)
                             Lx = Lx * vx
 
                             Ly = zero(FT)
-                            for m in 1:$P
-                                Ly = Ly + Dwx[ay, m] * f_src[β, γ, δ, ax, m, b]
-                            end
+                            $(vol_y_stage_exprs...)
                             Ly = Ly * vy
 
                             if ax == $P
@@ -736,11 +744,11 @@ macro _vlasov_2d_pair_kernels(P, Pv)
                             if ay == $P
                                 nb = neighbors[3, b]
                                 fp = nb > 0 ? f_src[β, γ, δ, ax, 1, nb] : (nb < 0 ? f_bc_y_right[β, γ, δ, ax, -nb] : zero(FT))
-                                Ly = Ly + upwind_flux(vy, f_src[β, γ, δ, ax, $P, b], fp) * winvx[$P]
+                                Ly = Ly + upwind_flux(vy, f_own, fp) * winvx[$P]
                             elseif ay == 1
                                 nb = neighbors[4, b]
                                 fm = nb > 0 ? f_src[β, γ, δ, ax, $P, nb] : (nb < 0 ? f_bc_y_left[β, γ, δ, ax, -nb] : zero(FT))
-                                Ly = Ly - upwind_flux(vy, fm, f_src[β, γ, δ, ax, 1, b]) * winvx[1]
+                                Ly = Ly - upwind_flux(vy, fm, f_own) * winvx[1]
                             end
                         end
 
@@ -753,7 +761,7 @@ macro _vlasov_2d_pair_kernels(P, Pv)
                         )
 
                         dest[β, γ, δ, ax, ay, b] = c_base * f_base[β, γ, δ, ax, ay, b] +
-                            c_src * f_src[β, γ, δ, ax, ay, b] +
+                            c_src * f_own +
                             c_dt * val_rhs
                     end
                     @synchronize

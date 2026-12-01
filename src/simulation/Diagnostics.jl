@@ -1,11 +1,14 @@
 module Diagnostics
 
+using KernelAbstractions
 using StaticArrays
 using Polyester: Polyester
 using FastInterpolations: linear_interp, cubic_interp, pchip_interp
-using ..BasisGLL
+using ..BasisGLL: GLLBasis, gll_basis, _sv_get
 using ..Grids
 using ..TimerUtils: _host_array, _try_enter_cpu_batch, _exit_cpu_batch, @_fma
+using ..KernelsVlasovCPU: _use_native_cpu
+using ..BackendServices: _sync_cpu_ka!
 using ..SimulationModule: Simulation, AbstractCallback
 
 export compute_total_mass, compute_total_momentum,
@@ -108,9 +111,179 @@ end
 Compute total mass by integrating macroscopic plasma density n across the spatial domain.
 Supports 1D, 2D, and 3D spatial grids with high-order GLL quadrature.
 """
+@inline _sweight_dev(w, I::CartesianIndex{2}, ::Val{1}, sfac::Float64) = Float64(_sv_get(w, I[1])) * sfac
+@inline _sweight_dev(w, I::CartesianIndex{4}, ::Val{2}, sfac::Float64) = Float64(_sv_get(w, I[1])) * Float64(_sv_get(w, I[2])) * sfac
+@inline _sweight_dev(w, I::CartesianIndex{6}, ::Val{3}, sfac::Float64) =
+    Float64(_sv_get(w, I[1])) * Float64(_sv_get(w, I[2])) * Float64(_sv_get(w, I[3])) * sfac
+
+@inline function _sp_weight_dev(w, s::Int, Px::Int, ::Val{1})
+    return Float64(_sv_get(w, s))
+end
+@inline function _sp_weight_dev(w, s::Int, Px::Int, ::Val{2})
+    ax = (s - 1) % Px + 1
+    ay = (s - 1) ÷ Px + 1
+    return Float64(_sv_get(w, ax)) * Float64(_sv_get(w, ay))
+end
+@inline function _sp_weight_dev(w, s::Int, Px::Int, ::Val{3})
+    ax = (s - 1) % Px + 1
+    ay = ((s - 1) ÷ Px) % Px + 1
+    az = (s - 1) ÷ (Px * Px) + 1
+    return Float64(_sv_get(w, ax)) * Float64(_sv_get(w, ay)) * Float64(_sv_get(w, az))
+end
+
+@kernel function _diag_field_mass_kernel!(out, @Const(n_arr), w, nd::Val{ND}, sfac::Float64) where {ND}
+    I = @index(Global, Cartesian)
+    @inbounds out[I] = _sweight_dev(w, I, nd, sfac) * Float64(n_arr[I])
+end
+
+@kernel function _diag_kinetic_mass_kernel!(
+        out, @Const(f_arr), wv, wx, Pv::Int, Px::Int, n_sp::Int, ::Val{ND}, scale::Float64
+    ) where {ND}
+    tid, b = @index(Global, NTuple)
+    @inbounds begin
+        β = (tid - 1) % Pv + 1
+        γ = ((tid - 1) ÷ Pv) % Pv + 1
+        δ = (tid - 1) ÷ (Pv * Pv) + 1
+        w_vel = Float64(_sv_get(wv, β)) * Float64(_sv_get(wv, γ)) * Float64(_sv_get(wv, δ))
+        nv = Pv * Pv * Pv
+        base = tid + nv * n_sp * (b - 1)
+        acc = 0.0
+        for s in 1:n_sp
+            w_sp = _sp_weight_dev(wx, s, Px, Val(ND))
+            acc += w_sp * Float64(f_arr[base + nv * (s - 1)])
+        end
+        out[tid, b] = acc * (w_vel * scale)
+    end
+end
+
+@kernel function _diag_field_mom_kernel!(
+        px_out, py_out, pz_out, @Const(n_arr), @Const(ux_arr), @Const(uy_arr), @Const(uz_arr),
+        w, nd::Val{ND}, sfac::Float64
+    ) where {ND}
+    I = @index(Global, Cartesian)
+    @inbounds begin
+        wn = _sweight_dev(w, I, nd, sfac) * Float64(n_arr[I])
+        px_out[I] = wn * Float64(ux_arr[I])
+        py_out[I] = wn * Float64(uy_arr[I])
+        pz_out[I] = wn * Float64(uz_arr[I])
+    end
+end
+
+@kernel function _diag_kinetic_mom_kernel!(
+        px_out, py_out, pz_out, @Const(f_arr), @Const(coords),
+        wv, wx, ξv, vmin::NTuple{3, Float64}, dv::NTuple{3, Float64},
+        Pv::Int, Px::Int, n_sp::Int, vrow::Int, ::Val{ND}, scale::Float64
+    ) where {ND}
+    tid, b = @index(Global, NTuple)
+    @inbounds begin
+        β = (tid - 1) % Pv + 1
+        γ = ((tid - 1) ÷ Pv) % Pv + 1
+        δ = (tid - 1) ÷ (Pv * Pv) + 1
+        w_vel = Float64(_sv_get(wv, β)) * Float64(_sv_get(wv, γ)) * Float64(_sv_get(wv, δ))
+        nv = Pv * Pv * Pv
+        base = tid + nv * n_sp * (b - 1)
+        acc = 0.0
+        for s in 1:n_sp
+            w_sp = _sp_weight_dev(wx, s, Px, Val(ND))
+            acc += w_sp * Float64(f_arr[base + nv * (s - 1)])
+        end
+        wf = acc * (w_vel * scale)
+        ivx = Int(coords[vrow, b]); ivy = Int(coords[vrow + 1, b]); ivz = Int(coords[vrow + 2, b])
+        vx = vmin[1] + dv[1] * ((ivx - 1) + (Float64(_sv_get(ξv, β)) + 1.0) * 0.5)
+        vy = vmin[2] + dv[2] * ((ivy - 1) + (Float64(_sv_get(ξv, γ)) + 1.0) * 0.5)
+        vz = vmin[3] + dv[3] * ((ivz - 1) + (Float64(_sv_get(ξv, δ)) + 1.0) * 0.5)
+        px_out[tid, b] = wf * vx
+        py_out[tid, b] = wf * vy
+        pz_out[tid, b] = wf * vz
+    end
+end
+
+@kernel function _diag_energy_fields_kernel!(
+        em_out, ee_out, mass_out, pe_out, pep_out, peper_out,
+        @Const(n_arr), @Const(bx_arr), @Const(by_arr), @Const(bz_arr),
+        @Const(ex_arr), @Const(ey_arr), @Const(ez_arr),
+        @Const(pe_arr), @Const(pe_par), @Const(pe_perp),
+        w, nd::Val{ND}, sfac::Float64, bx_1d_sq::Float64, is_1d::Bool, use_pe::Bool, has_cgl::Bool
+    ) where {ND}
+    I = @index(Global, Cartesian)
+    @inbounds begin
+        wt = _sweight_dev(w, I, nd, sfac)
+        bx_sq = is_1d ? bx_1d_sq : Float64(bx_arr[I])^2
+        B_sq = bx_sq + Float64(by_arr[I])^2 + Float64(bz_arr[I])^2
+        E_sq = Float64(ex_arr[I])^2 + Float64(ey_arr[I])^2 + Float64(ez_arr[I])^2
+        em_out[I] = 0.5 * wt * B_sq
+        ee_out[I] = 0.5 * wt * E_sq
+        mass_out[I] = wt * Float64(n_arr[I])
+        pe_out[I] = use_pe ? wt * Float64(pe_arr[I]) : 0.0
+        pep_out[I] = has_cgl ? 0.5 * wt * Float64(pe_par[I]) : 0.0
+        peper_out[I] = has_cgl ? wt * Float64(pe_perp[I]) : 0.0
+    end
+end
+
+@kernel function _diag_kinetic_energy_kernel!(
+        out, @Const(f_arr), @Const(coords),
+        wv, wx, ξv, vmin::NTuple{3, Float64}, dv::NTuple{3, Float64},
+        Pv::Int, Px::Int, n_sp::Int, vrow::Int, ::Val{ND}, scale::Float64
+    ) where {ND}
+    tid, b = @index(Global, NTuple)
+    @inbounds begin
+        β = (tid - 1) % Pv + 1
+        γ = ((tid - 1) ÷ Pv) % Pv + 1
+        δ = (tid - 1) ÷ (Pv * Pv) + 1
+        w_vel = Float64(_sv_get(wv, β)) * Float64(_sv_get(wv, γ)) * Float64(_sv_get(wv, δ))
+        nv = Pv * Pv * Pv
+        base = tid + nv * n_sp * (b - 1)
+        acc = 0.0
+        for s in 1:n_sp
+            w_sp = _sp_weight_dev(wx, s, Px, Val(ND))
+            acc += w_sp * Float64(f_arr[base + nv * (s - 1)])
+        end
+        ivx = Int(coords[vrow, b]); ivy = Int(coords[vrow + 1, b]); ivz = Int(coords[vrow + 2, b])
+        vx = vmin[1] + dv[1] * ((ivx - 1) + (Float64(_sv_get(ξv, β)) + 1.0) * 0.5)
+        vy = vmin[2] + dv[2] * ((ivy - 1) + (Float64(_sv_get(ξv, γ)) + 1.0) * 0.5)
+        vz = vmin[3] + dv[3] * ((ivz - 1) + (Float64(_sv_get(ξv, δ)) + 1.0) * 0.5)
+        v_sq = vx * vx + vy * vy + vz * vz
+        out[tid, b] = 0.5 * v_sq * acc * (w_vel * scale)
+    end
+end
+
+@kernel function _diag_casimir_kernel!(
+        c2_out, s_out, @Const(f_arr), wv, wx,
+        Pv::Int, Px::Int, n_sp::Int, ::Val{ND}, scale::Float64, eps_val::Float64
+    ) where {ND}
+    tid, b = @index(Global, NTuple)
+    @inbounds begin
+        β = (tid - 1) % Pv + 1
+        γ = ((tid - 1) ÷ Pv) % Pv + 1
+        δ = (tid - 1) ÷ (Pv * Pv) + 1
+        w_vel = Float64(_sv_get(wv, β)) * Float64(_sv_get(wv, γ)) * Float64(_sv_get(wv, δ))
+        nv = Pv * Pv * Pv
+        base = tid + nv * n_sp * (b - 1)
+        c2_loc = 0.0
+        s_loc = 0.0
+        for s in 1:n_sp
+            wt = w_vel * _sp_weight_dev(wx, s, Px, Val(ND)) * scale
+            fv = Float64(f_arr[base + nv * (s - 1)])
+            c2_loc += 0.5 * wt * (fv * fv)
+            if fv > 0.0
+                s_loc -= wt * fv * log(fv + eps_val)
+            end
+        end
+        c2_out[tid, b] = c2_loc
+        s_out[tid, b] = s_loc
+    end
+end
+
 function compute_total_mass(fields::HybridFields{ND}, basis::GLLBasis, grid::PhaseGrid{ND}) where {ND}
-    n_arr = _host_array(fields.n)
-    return _reduce_field_mass(n_arr, basis.w, Val(ND), _spatial_factor(grid))
+    sfac = _spatial_factor(grid)
+    if _use_native_cpu(fields.n)
+        return _reduce_field_mass(fields.n, basis.w, Val(ND), sfac)
+    end
+    be = get_backend(fields.n)
+    out = similar(fields.n, Float64)
+    _diag_field_mass_kernel!(be)(out, fields.n, basis.w, Val(ND), sfac; ndrange = size(fields.n))
+    _sync_cpu_ka!(be)
+    return Float64(sum(out))
 end
 
 """
@@ -122,15 +295,33 @@ Compute total mass by directly integrating the kinetic distribution function f i
 @noinline _reduce_kinetic_mass_dyn(f_arr, basis::GLLBasis{P, FT}, Pv::Int, dims_nod, n_act::Int, scale::Float64) where {P, FT} =
     _reduce_kinetic_mass(f_arr, gll_basis(Val(Pv), FT).w, basis.w, dims_nod, n_act, scale)::Float64
 
+function _kinetic_mass_device(
+        f_arr, wv, wx, Pv::Int, Px::Int, n_act::Int, ::Val{ND}, scale::Float64
+    ) where {ND}
+    n_act == 0 && return 0.0
+    be = get_backend(f_arr)
+    nv = Pv^3
+    out = similar(f_arr, Float64, nv, n_act)
+    _diag_kinetic_mass_kernel!(be)(
+        out, f_arr, wv, wx, Pv, Px, Px^ND, Val(ND), scale; ndrange = (nv, n_act)
+    )
+    _sync_cpu_ka!(be)
+    return Float64(sum(out))
+end
+
 function compute_total_mass(pool::PhaseSpacePool{ND}, basis::GLLBasis{P, FT}, grid::PhaseGrid{ND}, mgr::ManagerOrInt) where {ND, P, FT}
     w = basis.w
     sfac = _spatial_factor(grid)
     vol_factor = (Float64(grid.dv[1]) * Float64(grid.dv[2]) * Float64(grid.dv[3])) * 0.125
     scale = vol_factor * sfac
-    f_arr = _host_array(pool.f)
     n_act = _get_n_active(mgr)
-    Pv = size(f_arr, 1)
-    Px = size(f_arr, 4)
+    Pv = size(pool.f, 1)
+    Px = size(pool.f, 4)
+    if !_use_native_cpu(pool.f)
+        wv = Pv == P ? w : gll_basis(Val(Pv), FT).w
+        return _kinetic_mass_device(pool.f, wv, w, Pv, Px, n_act, Val(ND), scale)
+    end
+    f_arr = pool.f
     dims_nod = ntuple(d -> d <= 3 ? Pv : Px, Val(3 + ND))
     if Pv == P
         return _reduce_kinetic_mass(f_arr, w, w, dims_nod, n_act, scale)
@@ -234,10 +425,23 @@ end
 Compute total plasma momentum vector P = [Px, Py, Pz] across the spatial domain.
 """
 function compute_total_momentum(fields::HybridFields{ND}, basis::GLLBasis, grid::PhaseGrid{ND}) where {ND}
-    return _reduce_field_momentum(
-        _host_array(fields.n), _host_array(fields.ux), _host_array(fields.uy), _host_array(fields.uz),
-        basis.w, Val(ND), _spatial_factor(grid)
+    sfac = _spatial_factor(grid)
+    if _use_native_cpu(fields.n, fields.ux, fields.uy, fields.uz)
+        return _reduce_field_momentum(
+            fields.n, fields.ux, fields.uy, fields.uz,
+            basis.w, Val(ND), sfac
+        )
+    end
+    be = get_backend(fields.n)
+    px_out = similar(fields.n, Float64)
+    py_out = similar(fields.n, Float64)
+    pz_out = similar(fields.n, Float64)
+    _diag_field_mom_kernel!(be)(
+        px_out, py_out, pz_out, fields.n, fields.ux, fields.uy, fields.uz,
+        basis.w, Val(ND), sfac; ndrange = size(fields.n)
     )
+    _sync_cpu_ka!(be)
+    return SVector{3, Float64}(Float64(sum(px_out)), Float64(sum(py_out)), Float64(sum(pz_out)))
 end
 
 """
@@ -251,15 +455,41 @@ P = ∫∫ v f d³v d^d x.
     return _reduce_kinetic_momentum(f_arr, coords, bv.w, basis.w, bv.ξ, grid, dims_nod, n_act, vrow, scale)::SVector{3, Float64}
 end
 
+function _kinetic_momentum_device(
+        f_arr, coords, wv, wx, ξv, grid::PhaseGrid{ND}, Pv::Int, Px::Int, n_act::Int, vrow::Int, scale::Float64
+    ) where {ND}
+    n_act == 0 && return SVector{3, Float64}(0.0, 0.0, 0.0)
+    be = get_backend(f_arr)
+    nv = Pv^3
+    px_out = similar(f_arr, Float64, nv, n_act)
+    py_out = similar(f_arr, Float64, nv, n_act)
+    pz_out = similar(f_arr, Float64, nv, n_act)
+    vmin_t = (Float64(grid.vmin[1]), Float64(grid.vmin[2]), Float64(grid.vmin[3]))
+    dv_t = (Float64(grid.dv[1]), Float64(grid.dv[2]), Float64(grid.dv[3]))
+    _diag_kinetic_mom_kernel!(be)(
+        px_out, py_out, pz_out, f_arr, coords,
+        wv, wx, ξv, vmin_t, dv_t, Pv, Px, Px^ND, vrow, Val(ND), scale;
+        ndrange = (nv, n_act)
+    )
+    _sync_cpu_ka!(be)
+    return SVector{3, Float64}(Float64(sum(px_out)), Float64(sum(py_out)), Float64(sum(pz_out)))
+end
+
 function compute_total_momentum(pool::PhaseSpacePool{ND}, basis::GLLBasis{P, FT}, grid::PhaseGrid{ND}, mgr::ManagerOrInt) where {ND, P, FT}
     sfac = _spatial_factor(grid)
     vol_factor = (Float64(grid.dv[1]) * Float64(grid.dv[2]) * Float64(grid.dv[3])) * 0.125
     scale = vol_factor * sfac
-    f_arr = _host_array(pool.f)
-    coords = _host_array(pool.block_coords)
     n_act = _get_n_active(mgr)
-    Pv = size(f_arr, 1)
-    Psp = size(f_arr, 4)
+    Pv = size(pool.f, 1)
+    Psp = size(pool.f, 4)
+    if !_use_native_cpu(pool.f)
+        bv = Pv == P ? basis : gll_basis(Val(Pv), FT)
+        return _kinetic_momentum_device(
+            pool.f, pool.block_coords, bv.w, basis.w, bv.ξ, grid, Pv, Psp, n_act, ND + 1, scale
+        )
+    end
+    f_arr = pool.f
+    coords = pool.block_coords
     dims_nod = ntuple(d -> d <= 3 ? Pv : Psp, Val(3 + ND))
     if Pv == P
         return _reduce_kinetic_momentum(f_arr, coords, basis.w, basis.w, basis.ξ, grid, dims_nod, n_act, ND + 1, scale)
@@ -443,6 +673,58 @@ Returns NamedTuple: `(E_tot, E_kin, E_mag, E_elec, E_fluid, E_pe_par, E_pe_perp)
     return _reduce_energy_kinetic(f_arr, coords, bv.w, w, bv.ξ, grid, dims_nod, n_act, vrow, scale)::Float64
 end
 
+function _reduce_energy_fields_device(
+        fields::HybridFields{ND}, grid::PhaseGrid{ND}, w, sfac::Float64, use_pe::Bool, has_cgl::Bool
+    ) where {ND}
+    be = get_backend(fields.n)
+    em_out = similar(fields.n, Float64)
+    ee_out = similar(fields.n, Float64)
+    mass_out = similar(fields.n, Float64)
+    pe_out = similar(fields.n, Float64)
+    pep_out = similar(fields.n, Float64)
+    peper_out = similar(fields.n, Float64)
+    bx_arr = _bx_arr(fields, grid)
+    pe_par = fields.Pe_par === nothing ? fields.n : fields.Pe_par
+    pe_perp = fields.Pe_perp === nothing ? fields.n : fields.Pe_perp
+    is_1d = ND == 1
+    bx_1d_sq = is_1d ? Float64(grid.Bx)^2 : 0.0
+    _diag_energy_fields_kernel!(be)(
+        em_out, ee_out, mass_out, pe_out, pep_out, peper_out,
+        fields.n, bx_arr, fields.By, fields.Bz,
+        fields.Ex, fields.Ey, fields.Ez,
+        fields.Pe, pe_par, pe_perp,
+        w, Val(ND), sfac, bx_1d_sq, is_1d, use_pe, has_cgl;
+        ndrange = size(fields.n)
+    )
+    _sync_cpu_ka!(be)
+    return (
+        Float64(sum(em_out)),
+        Float64(sum(ee_out)),
+        Float64(sum(mass_out)),
+        use_pe ? Float64(sum(pe_out)) : 0.0,
+        has_cgl ? Float64(sum(pep_out)) : 0.0,
+        has_cgl ? Float64(sum(peper_out)) : 0.0,
+    )
+end
+
+function _reduce_energy_kinetic_device(
+        f_arr, coords, wv, wx, ξv, grid::PhaseGrid{ND}, Pv::Int, Px::Int, n_act::Int, vrow::Int, scale::Float64
+    ) where {ND}
+    n_act == 0 && return 0.0
+    be = get_backend(f_arr)
+    nv = Pv^3
+    out = similar(f_arr, Float64, nv, n_act)
+    vmin_t = (Float64(grid.vmin[1]), Float64(grid.vmin[2]), Float64(grid.vmin[3]))
+    dv_t = (Float64(grid.dv[1]), Float64(grid.dv[2]), Float64(grid.dv[3]))
+    _diag_kinetic_energy_kernel!(be)(
+        out, f_arr, coords, wv, wx, ξv, vmin_t, dv_t,
+        Pv, Px, Px^ND, vrow, Val(ND), scale;
+        ndrange = (nv, n_act)
+    )
+    _sync_cpu_ka!(be)
+    return Float64(sum(out))
+end
+
 function _compute_energy_partition(
         fields::HybridFields{ND},
         pool::PhaseSpacePool{ND},
@@ -463,48 +745,55 @@ function _compute_energy_partition(
     has_cgl = fields.Pe_par !== nothing
     use_pe = electron_model === :adiabatic || electron_model === :pe
 
-    n_arr = _host_array(fields.n)
-    bx_arr = _host_array(_bx_arr(fields, grid))
-    by_arr = _host_array(fields.By)
-    bz_arr = _host_array(fields.Bz)
-    ex_arr = _host_array(fields.Ex)
-    ey_arr = _host_array(fields.Ey)
-    ez_arr = _host_array(fields.Ez)
-    pe_arr = _host_array(fields.Pe)
-    pe_par = fields.Pe_par === nothing ? n_arr : _host_array(fields.Pe_par)
-    pe_perp = fields.Pe_perp === nothing ? n_arr : _host_array(fields.Pe_perp)
-
-    E_mag, E_elec, total_mass, total_pe, E_pe_par, E_pe_perp = _reduce_energy_fields(
-        n_arr, bx_arr, by_arr, bz_arr, ex_arr, ey_arr, ez_arr, pe_arr, pe_par, pe_perp,
-        w, grid, Val(ND), sfac, use_pe, has_cgl
-    )
-
-    coords = _host_array(pool.block_coords)
-    f_arr = _host_array(pool.f)
-    n_act = _get_n_active(mgr)
-    Pv = size(f_arr, 1)
-    Psp = size(f_arr, 4)
-    dims_nod = ntuple(d -> d <= 3 ? Pv : Psp, Val(3 + ND))
-    E_kin = if Pv == P
-        _reduce_energy_kinetic(f_arr, coords, w, ξ, grid, dims_nod, n_act, ND + 1, scale)
-    elseif Pv == 2
-        let bv = gll_basis(Val(2), FTB)
-            _reduce_energy_kinetic(f_arr, coords, bv.w, w, bv.ξ, grid, dims_nod, n_act, ND + 1, scale)
-        end
-    elseif Pv == 3
-        let bv = gll_basis(Val(3), FTB)
-            _reduce_energy_kinetic(f_arr, coords, bv.w, w, bv.ξ, grid, dims_nod, n_act, ND + 1, scale)
-        end
-    elseif Pv == 4
-        let bv = gll_basis(Val(4), FTB)
-            _reduce_energy_kinetic(f_arr, coords, bv.w, w, bv.ξ, grid, dims_nod, n_act, ND + 1, scale)
-        end
-    elseif Pv == 5
-        let bv = gll_basis(Val(5), FTB)
-            _reduce_energy_kinetic(f_arr, coords, bv.w, w, bv.ξ, grid, dims_nod, n_act, ND + 1, scale)
-        end
+    if _use_native_cpu(fields.n)
+        n_arr = fields.n
+        bx_arr = _bx_arr(fields, grid)
+        pe_par = fields.Pe_par === nothing ? n_arr : fields.Pe_par
+        pe_perp = fields.Pe_perp === nothing ? n_arr : fields.Pe_perp
+        E_mag, E_elec, total_mass, total_pe, E_pe_par, E_pe_perp = _reduce_energy_fields(
+            n_arr, bx_arr, fields.By, fields.Bz, fields.Ex, fields.Ey, fields.Ez,
+            fields.Pe, pe_par, pe_perp,
+            w, grid, Val(ND), sfac, use_pe, has_cgl
+        )
     else
-        _reduce_energy_kinetic_dyn(f_arr, coords, w, FTB, Pv, grid, dims_nod, n_act, ND + 1, scale)
+        E_mag, E_elec, total_mass, total_pe, E_pe_par, E_pe_perp = _reduce_energy_fields_device(
+            fields, grid, w, sfac, use_pe, has_cgl
+        )
+    end
+
+    n_act = _get_n_active(mgr)
+    Pv = size(pool.f, 1)
+    Psp = size(pool.f, 4)
+    E_kin = if !_use_native_cpu(pool.f)
+        bv = Pv == P ? basis : gll_basis(Val(Pv), FTB)
+        _reduce_energy_kinetic_device(
+            pool.f, pool.block_coords, bv.w, w, bv.ξ, grid, Pv, Psp, n_act, ND + 1, scale
+        )
+    else
+        coords = pool.block_coords
+        f_arr = pool.f
+        dims_nod = ntuple(d -> d <= 3 ? Pv : Psp, Val(3 + ND))
+        if Pv == P
+            _reduce_energy_kinetic(f_arr, coords, w, ξ, grid, dims_nod, n_act, ND + 1, scale)
+        elseif Pv == 2
+            let bv = gll_basis(Val(2), FTB)
+                _reduce_energy_kinetic(f_arr, coords, bv.w, w, bv.ξ, grid, dims_nod, n_act, ND + 1, scale)
+            end
+        elseif Pv == 3
+            let bv = gll_basis(Val(3), FTB)
+                _reduce_energy_kinetic(f_arr, coords, bv.w, w, bv.ξ, grid, dims_nod, n_act, ND + 1, scale)
+            end
+        elseif Pv == 4
+            let bv = gll_basis(Val(4), FTB)
+                _reduce_energy_kinetic(f_arr, coords, bv.w, w, bv.ξ, grid, dims_nod, n_act, ND + 1, scale)
+            end
+        elseif Pv == 5
+            let bv = gll_basis(Val(5), FTB)
+                _reduce_energy_kinetic(f_arr, coords, bv.w, w, bv.ξ, grid, dims_nod, n_act, ND + 1, scale)
+            end
+        else
+            _reduce_energy_kinetic_dyn(f_arr, coords, w, FTB, Pv, grid, dims_nod, n_act, ND + 1, scale)
+        end
     end
 
     E_fluid = has_cgl ? (E_pe_par + E_pe_perp) :
@@ -610,6 +899,22 @@ Compute kinetic Casimir invariants and entropy across the phase-space volume:
 @noinline _reduce_casimir_dyn(f_arr, basis::GLLBasis{P, FT}, Pv::Int, dims_nod, n_act::Int, scale::Float64, eps_val::Float64) where {P, FT} =
     _reduce_casimir(f_arr, gll_basis(Val(Pv), FT).w, basis.w, dims_nod, n_act, scale, eps_val)::NamedTuple{(:C2, :entropy), Tuple{Float64, Float64}}
 
+function _casimir_device(
+        f_arr, wv, wx, Pv::Int, Px::Int, n_act::Int, ::Val{ND}, scale::Float64, eps_val::Float64
+    ) where {ND}
+    n_act == 0 && return (C2 = 0.0, entropy = 0.0)
+    be = get_backend(f_arr)
+    nv = Pv^3
+    c2_out = similar(f_arr, Float64, nv, n_act)
+    s_out = similar(f_arr, Float64, nv, n_act)
+    _diag_casimir_kernel!(be)(
+        c2_out, s_out, f_arr, wv, wx, Pv, Px, Px^ND, Val(ND), scale, eps_val;
+        ndrange = (nv, n_act)
+    )
+    _sync_cpu_ka!(be)
+    return (C2 = Float64(sum(c2_out)), entropy = Float64(sum(s_out)))
+end
+
 function compute_casimir_invariants(pool::PhaseSpacePool{ND}, basis::GLLBasis{P, FT}, grid::PhaseGrid{ND}, mgr::ManagerOrInt; epsilon::Real = 1.0e-12) where {ND, P, FT}
     w = basis.w
     sfac = _spatial_factor(grid)
@@ -617,10 +922,14 @@ function compute_casimir_invariants(pool::PhaseSpacePool{ND}, basis::GLLBasis{P,
     scale = vol_factor * sfac
     eps_val = Float64(epsilon)
 
-    f_arr = _host_array(pool.f)
     n_act = _get_n_active(mgr)
-    Pv = size(f_arr, 1)
-    Psp = size(f_arr, 4)
+    Pv = size(pool.f, 1)
+    Psp = size(pool.f, 4)
+    if !_use_native_cpu(pool.f)
+        wv = Pv == P ? w : gll_basis(Val(Pv), FT).w
+        return _casimir_device(pool.f, wv, w, Pv, Psp, n_act, Val(ND), scale, eps_val)
+    end
+    f_arr = pool.f
     dims_nod = ntuple(d -> d <= 3 ? Pv : Psp, Val(3 + ND))
     if Pv == P
         return _reduce_casimir(f_arr, w, w, dims_nod, n_act, scale, eps_val)

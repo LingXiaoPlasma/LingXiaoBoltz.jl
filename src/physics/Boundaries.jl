@@ -7,6 +7,7 @@ using ..Grids: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V, ensure_bc_capa
 using ..Grids: PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V
 using KernelAbstractions
 using ..KernelsVlasovCPU: _use_native_cpu
+using ..BackendServices: device_block_extents
 
 export BoundaryCondition1D, apply_boundary_conditions!, apply_boundary_conditions_fields!,
     AbstractBoundaryCondition,
@@ -1696,10 +1697,7 @@ function _bc_1d_device!(fields, pool, basis::GLLBasis{P, FT}, grid, bc) where {P
     left, right = _face_code(bc.left), _face_code(bc.right)
     _bc_1d_fields_kernel!(be)(fields.By, fields.Bz, left, right, bc.B_sw; ndrange = 1)
     (left == 0 && right == 0) && return nothing
-    coords_h = Array(pool.block_coords)
-    nvx = Int(maximum(@view coords_h[2, :]))
-    nvy = Int(maximum(@view coords_h[3, :]))
-    nvz = Int(maximum(@view coords_h[4, :]))
+    _, (nvx, nvy, nvz) = device_block_extents(pool, -1, Val(1))
     nv_tot = nvx * nvy * nvz
     if (left != 0 && size(pool.f_bc_left, 4) == 1 && nv_tot > 1) ||
             (right != 0 && size(pool.f_bc_right, 4) == 1 && nv_tot > 1)
@@ -1974,8 +1972,7 @@ function _bc_2d_device!(fields, pool, basis::GLLBasis{P, FT}, grid, bcs, n_activ
     all(==(0), codes) && return nothing
     Pv = size(pool.f, 1)
     basis_v = Pv == P ? basis : gll_basis(Val(Pv), FT)
-    coords_h = Array(@view pool.block_coords[:, 1:n_active])
-    Nvx = Int(maximum(@view coords_h[3, :])); Nvy = Int(maximum(@view coords_h[4, :])); Nvz = Int(maximum(@view coords_h[5, :]))
+    _, (Nvx, Nvy, Nvz) = device_block_extents(pool, Int(n_active), Val(2))
     norm_l = _inflow_norm_2d(bcs.x_min, grid, basis_v, Nvx, Nvy, Nvz)
     norm_r = _inflow_norm_2d(bcs.x_max, grid, basis_v, Nvx, Nvy, Nvz)
     Nx, Ny = size(fields.Bx, 3), size(fields.Bx, 4)
@@ -2158,9 +2155,7 @@ function _bc_3d_particles_device!(pool, basis::GLLBasis{P, FT}, grid, bcs, n_act
     codes = map(_face_code, faces)
     Pv = size(pool.f, 1)
     basis_v = Pv == P ? basis : gll_basis(Val(Pv), FT)
-    coords_h = Array(@view pool.block_coords[:, 1:n_active])
-    N = (Int(maximum(@view coords_h[1, :])), Int(maximum(@view coords_h[2, :])), Int(maximum(@view coords_h[3, :])))
-    nv = (Int(maximum(@view coords_h[4, :])), Int(maximum(@view coords_h[5, :])), Int(maximum(@view coords_h[6, :])))
+    N, nv = device_block_extents(pool, Int(n_active), Val(3))
     nv_tot = nv[1] * nv[2] * nv[3]
     nx_face = N[2] * N[3] * nv_tot
     ny_face = N[1] * N[3] * nv_tot

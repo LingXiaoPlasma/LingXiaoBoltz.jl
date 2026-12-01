@@ -605,8 +605,14 @@ using LingXiaoBoltz
         )
         @test size(p1p.f, 1) == 2 && size(p1p.f, 4) == 4 && g1p.dx ≈ 0.25
 
-        # 3. Poisson solvers fail clearly with ArgumentError on non-Array inputs
-        @test_throws ArgumentError solve_poisson_1d!(view(zeros(4, 2), :, 1:2), zeros(4, 2), 0.5, basis)
+        # 3. Poisson solvers accept non-Array AbstractArray views (device / KA path) and match Array results
+        rho1_p = sin.(collect(1.0:8.0)) |> x -> reshape(x, 4, 2)
+        ex1_arr = zeros(FT, 4, 2)
+        ex1_view_backing = zeros(FT, 4, 4)
+        ex1_view = view(ex1_view_backing, :, 1:2)
+        solve_poisson_1d!(ex1_arr, rho1_p, 0.5, basis)
+        solve_poisson_1d!(ex1_view, view(rho1_p, :, 1:2), 0.5, basis)
+        @test isapprox(ex1_view, ex1_arr; rtol = 1.0e-12, atol = 1.0e-12)
         g2p, _, f2p, _ = create_dense_grid_2d3v(
             backend; Nx = 2, Ny = 2, Nv = (1, 1, 1),
             x_bounds = (0.0, 1.0), y_bounds = (0.0, 1.0), v_bounds = (-1.0, 1.0),
@@ -614,6 +620,9 @@ using LingXiaoBoltz
         )
         b3 = gll_basis(Val(3), FT)
         ps2 = PoissonSolver2D(f2p, g2p, b3)
+        f2p.n .= 1.0 .+ 0.2 .* sin.(reshape(1:length(f2p.n), size(f2p.n)))
+        f2p_ref = deepcopy(f2p)
+        solve_poisson_2d!(f2p_ref, ps2, b3, g2p)
         v4 = a -> view(a, :, :, :, :)
         V4 = typeof(v4(f2p.n))
         f2_view = LingXiaoBoltz.Grids.HybridFields{2, FT, V4, V4, V4}(
@@ -622,7 +631,9 @@ using LingXiaoBoltz
             v4(f2p.ux), v4(f2p.uy), v4(f2p.uz), v4(f2p.Pe),
             nothing, nothing,
         )
-        @test_throws ArgumentError solve_poisson_2d!(f2_view, ps2, b3, g2p)
+        solve_poisson_2d!(f2_view, ps2, b3, g2p)
+        @test isapprox(f2_view.Ex, f2p_ref.Ex; rtol = 1.0e-12, atol = 1.0e-12)
+        @test isapprox(f2_view.Ey, f2p_ref.Ey; rtol = 1.0e-12, atol = 1.0e-12)
 
         # 4. Non-Array (SubArray view) _accum_species_moments! avoids scalar loop crash
         n_v = view(zeros(8), 1:4)

@@ -16,8 +16,9 @@ module FieldKernels
 using KernelAbstractions
 using Atomix
 using StaticArrays: MVector, MMatrix
-using ..BasisGLL: GLLBasis, gll_basis
-using ..Grids: HybridFields
+using ..BasisGLL: GLLBasis, gll_basis, _sv_get
+using ..Grids: HybridFields, PhaseSpacePool
+using ..BackendServices: device_spatial_csr
 using ..TimerUtils: @_cpu_batch, @_fast_bcast!, @_fma
 
 export sbp_derivative_device!, ohm_device_1d!, ohm_device_nd!,
@@ -258,12 +259,124 @@ function ohm_device_nd!(fields, ub, B0, d, dn, floor_val::FTF, Te_val::FTF, eta_
 end
 
 # --- Moment reduction ----------------------------------------------------------
-# One work-item per (spatial node, block): it sums the P³ velocity nodes itself, in
-# the (δ, γ, β) order of the original kernel, then adds to the field with atomics.
-# The original kernel let a single work-item per node do the same sum between two
-# barriers while the other P³ - 1 work-items idled; on an RTX 5070 that was 60 % of
-# a 3D3V step.  Per-block partial sums are unchanged; the atomic accumulation order
-# across blocks is backend-dependent, as before.
+# Coalesced, atomic-free workgroup CSR moment reduction for GPU/KA backends.
+# Each workgroup (Pv, Pv, Pv) computes all 4 moments (n, ux, uy, uz) at one
+# (spatial_node, spatial_cell) across all velocity blocks mapped to that cell.
+
+macro _moments_csr_kernel(Pv)
+    Pv isa Integer || error("@_moments_csr_kernel requires an integer literal")
+    kname = Symbol("_moments_csr_kernel_", Pv)
+    nv_nodes = Pv^3
+    strides = Int[]
+    st = prevpow(2, nv_nodes - 1)
+    while st >= 1
+        push!(strides, st)
+        st >>= 1
+    end
+    red_exprs = [
+        quote
+            @inbounds begin
+                tid_r = β + $Pv * ((γ - 1) + $Pv * (δ - 1))
+                if tid_r <= $s && tid_r + $s <= $nv_nodes
+                    sh[tid_r, 1] += sh[tid_r + $s, 1]
+                    sh[tid_r, 2] += sh[tid_r + $s, 2]
+                    sh[tid_r, 3] += sh[tid_r + $s, 3]
+                    sh[tid_r, 4] += sh[tid_r + $s, 4]
+                end
+            end
+            @synchronize
+        end for s in strides
+    ]
+    return esc(
+        quote
+            @kernel unsafe_indices = true function $(kname)(
+                    n, ux, uy, uz,
+                    @Const(f), @Const(block_coords),
+                    @Const(offsets), @Const(blocks),
+                    basis_v::GLLBasis{$Pv, FT}, vmin, dv, vol_factor::FT,
+                    floor_val::FTF, ::Val{P}, ::Val{ND}, ::Val{NORMALIZE}
+                ) where {FT, FTF, P, ND, NORMALIZE}
+                β, γ, δ = @index(Local, NTuple)
+                g = @index(Group, Linear)
+                sh = @localmem FTF ($nv_nodes, 4)
+                n_sp_nodes = P^ND
+
+                @inbounds @_fma begin
+                    tid = β + $Pv * ((γ - 1) + $Pv * (δ - 1))
+                    s = (g - 1) % n_sp_nodes + 1
+                    cell = (g - 1) ÷ n_sp_nodes + 1
+                    sn = ntuple(d -> ((s - 1) ÷ P^(d - 1)) % P + 1, Val(ND))
+
+                    ξ = basis_v.ξ
+                    w = basis_v.w
+                    w_vel = _sv_get(w, β) * _sv_get(w, γ) * _sv_get(w, δ)
+                    off_vx = (_sv_get(ξ, β) + one(FT)) * FT(0.5)
+                    off_vy = (_sv_get(ξ, γ) + one(FT)) * FT(0.5)
+                    off_vz = (_sv_get(ξ, δ) + one(FT)) * FT(0.5)
+
+                    s0 = zero(FTF)
+                    s1x = zero(FTF)
+                    s1y = zero(FTF)
+                    s1z = zero(FTF)
+                    p_start = Int(offsets[cell])
+                    p_end = Int(offsets[cell + 1]) - 1
+                    for ptr in p_start:p_end
+                        b = Int(blocks[ptr])
+                        ivx = block_coords[ND + 1, b]
+                        ivy = block_coords[ND + 2, b]
+                        ivz = block_coords[ND + 3, b]
+                        vx = vmin[1] + dv[1] * (FT(ivx - 1) + off_vx)
+                        vy = vmin[2] + dv[2] * (FT(ivy - 1) + off_vy)
+                        vz = vmin[3] + dv[3] * (FT(ivz - 1) + off_vz)
+                        m0 = FTF(f[CartesianIndex(β, γ, δ, sn..., b)] * w_vel)
+                        s0 = s0 + m0
+                        s1x = s1x + FTF(vx) * m0
+                        s1y = s1y + FTF(vy) * m0
+                        s1z = s1z + FTF(vz) * m0
+                    end
+                    vf = FTF(vol_factor)
+                    sh[tid, 1] = s0 * vf
+                    sh[tid, 2] = s1x * vf
+                    sh[tid, 3] = s1y * vf
+                    sh[tid, 4] = s1z * vf
+                end
+                @synchronize
+
+                $(red_exprs...)
+
+                if β == 1 && γ == 1 && δ == 1
+                    @inbounds begin
+                        g_out = @index(Group, Linear)
+                        n_sp_out = P^ND
+                        s_out = (g_out - 1) % n_sp_out + 1
+                        c_out = (g_out - 1) ÷ n_sp_out + 1
+                        dst_lin = s_out + n_sp_out * (c_out - 1)
+                        n_val = sh[1, 1]
+                        jx = sh[1, 2]
+                        jy = sh[1, 3]
+                        jz = sh[1, 4]
+                        n[dst_lin] = n_val
+                        if NORMALIZE
+                            inv_d = inv(max(n_val, floor_val))
+                            ux[dst_lin] = jx * inv_d
+                            uy[dst_lin] = jy * inv_d
+                            uz[dst_lin] = jz * inv_d
+                        else
+                            ux[dst_lin] = jx
+                            uy[dst_lin] = jy
+                            uz[dst_lin] = jz
+                        end
+                    end
+                end
+            end
+        end
+    )
+end
+
+@_moments_csr_kernel 2
+@_moments_csr_kernel 3
+@_moments_csr_kernel 4
+@_moments_csr_kernel 5
 
 @kernel function _moments_kernel!(
         n, nux, nuy, nuz, @Const(f), @Const(block_coords),
@@ -298,7 +411,7 @@ end
 Accumulate the zeroth and first velocity moments of the first `n_active` blocks of an
 `ND`-dimensional phase-space pool into the (zeroed) field arrays, on the backend of `f`.
 """
-function moments_device!(n, nux, nuy, nuz, f, block_coords, basis::GLLBasis{P, FT}, grid, vol_factor, n_active::Int, nd::Val{ND}) where {P, FT, ND}
+function moments_device!(n, nux, nuy, nuz, f::AbstractArray, block_coords::AbstractMatrix, basis::GLLBasis{P, FT}, grid, vol_factor, n_active::Int, nd::Val{ND}) where {P, FT, ND}
     n_active == 0 && return nothing
     backend = get_backend(f)
     Pv = size(f, 1)
@@ -315,6 +428,56 @@ function moments_device!(n, nux, nuy, nuz, f, block_coords, basis::GLLBasis{P, F
         kern(n, nux, nuy, nuz, f, block_coords, basis, gll_basis(Val(4), FT), grid.vmin, grid.dv, vf, nd; ndrange = ndrng)
     elseif Pv == 5
         kern(n, nux, nuy, nuz, f, block_coords, basis, gll_basis(Val(5), FT), grid.vmin, grid.dv, vf, nd; ndrange = ndrng)
+    else
+        throw(ArgumentError("Unsupported velocity polynomial node count Pv = $Pv (expected 2..5)"))
+    end
+    return nothing
+end
+
+function _launch_moments_csr!(
+        kern_fn, Pv::Int, backend, n, ux, uy, uz, f, block_coords, offsets, blocks,
+        basis_v, vmin, dv, vf, floor_val, n_sp_nodes::Int, n_cells::Int,
+        vp::Val{P}, nd::Val{ND}, vnorm::Val{NORMALIZE}
+    ) where {P, ND, NORMALIZE}
+    kern = kern_fn(backend, (Pv, Pv, Pv))
+    kern(
+        n, ux, uy, uz, f, block_coords, offsets, blocks,
+        basis_v, vmin, dv, vf, floor_val, vp, nd, vnorm;
+        ndrange = (Pv, Pv, Pv * n_sp_nodes * n_cells)
+    )
+    return nothing
+end
+
+function moments_device!(
+        n, ux, uy, uz, pool::PhaseSpacePool{ND}, basis::GLLBasis{P, FT}, grid,
+        vol_factor, n_active::Int, floor_val::FTF, nd::Val{ND};
+        normalize::Bool = true
+    ) where {P, FT, FTF, ND}
+    if n_active == 0
+        z = zero(FTF)
+        fill!(n, z); fill!(ux, z); fill!(uy, z); fill!(uz, z)
+        return nothing
+    end
+    ncells = ntuple(d -> size(n, ND + d), Val(ND))
+    offsets, blocks, _ = device_spatial_csr(pool, n_active, ncells)
+    backend = get_backend(pool.f)
+    Pv = size(pool.f, 1)
+    vf = FT(vol_factor)
+    n_sp_nodes = P^ND
+    n_cells = prod(ncells)
+    vnorm = normalize ? Val(true) : Val(false)
+    if Pv == 2
+        bv = P == 2 ? basis : gll_basis(Val(2), FT)
+        _launch_moments_csr!(_moments_csr_kernel_2, 2, backend, n, ux, uy, uz, pool.f, pool.block_coords, offsets, blocks, bv, grid.vmin, grid.dv, vf, floor_val, n_sp_nodes, n_cells, Val(P), nd, vnorm)
+    elseif Pv == 3
+        bv = P == 3 ? basis : gll_basis(Val(3), FT)
+        _launch_moments_csr!(_moments_csr_kernel_3, 3, backend, n, ux, uy, uz, pool.f, pool.block_coords, offsets, blocks, bv, grid.vmin, grid.dv, vf, floor_val, n_sp_nodes, n_cells, Val(P), nd, vnorm)
+    elseif Pv == 4
+        bv = P == 4 ? basis : gll_basis(Val(4), FT)
+        _launch_moments_csr!(_moments_csr_kernel_4, 4, backend, n, ux, uy, uz, pool.f, pool.block_coords, offsets, blocks, bv, grid.vmin, grid.dv, vf, floor_val, n_sp_nodes, n_cells, Val(P), nd, vnorm)
+    elseif Pv == 5
+        bv = P == 5 ? basis : gll_basis(Val(5), FT)
+        _launch_moments_csr!(_moments_csr_kernel_5, 5, backend, n, ux, uy, uz, pool.f, pool.block_coords, offsets, blocks, bv, grid.vmin, grid.dv, vf, floor_val, n_sp_nodes, n_cells, Val(P), nd, vnorm)
     else
         throw(ArgumentError("Unsupported velocity polynomial node count Pv = $Pv (expected 2..5)"))
     end
@@ -1863,6 +2026,26 @@ end
     return nothing
 end
 
+@inline function _upwind_faraday_2d_elem_packed!(
+        dBx, dBy, dBz, Bx, By, Bz, n, ubx, uby, ubz, b0x, b0y, b0z, Pe, p, e::Int
+    )
+    basis, fac, invs, periodic, fl, te, ge, pf, aw, hb0, cl, Nx, Ny = p
+    return _upwind_faraday_2d_elem!(
+        dBx, dBy, dBz, Bx, By, Bz, n, ubx, uby, ubz, b0x, b0y, b0z, Pe,
+        basis, fac, invs, periodic, fl, te, ge, pf, aw, hb0, cl, e, Nx, Ny
+    )
+end
+
+@inline function _upwind_faraday_3d_elem_packed!(
+        dBx, dBy, dBz, Bx, By, Bz, n, ubx, uby, ubz, b0x, b0y, b0z, Pe, p, e::Int
+    )
+    basis, fac, invs, periodic, fl, te, ge, pf, aw, hb0, cl, Nx, Ny, Nz, Nxy = p
+    return _upwind_faraday_3d_elem!(
+        dBx, dBy, dBz, Bx, By, Bz, n, ubx, uby, ubz, b0x, b0y, b0z, Pe,
+        basis, fac, invs, periodic, fl, te, ge, pf, aw, hb0, cl, e, Nx, Ny, Nz, Nxy
+    )
+end
+
 @noinline function _run_upwind_faraday_nd_host!(
         dBx, dBy, dBz, Bx, By, Bz, n, ubx, uby, ubz, b0x, b0y, b0z, Pe,
         basis::GLLBasis{P}, fac, invs, periodic::NTuple{ND, Bool},
@@ -1874,8 +2057,9 @@ end
         Nx = size(dBx, 3); Ny = size(dBx, 4)
         Ne_tot = Nx * Ny
         if len >= _MIN_FIELD_BATCH
+            p2 = (basis, fac, invs, periodic, fl, te, ge, pf, aw, hb0, cl, Nx, Ny)
             @_cpu_batch for e in 1:Ne_tot
-                _upwind_faraday_2d_elem!(dBx, dBy, dBz, Bx, By, Bz, n, ubx, uby, ubz, b0x, b0y, b0z, Pe, basis, fac, invs, periodic, fl, te, ge, pf, aw, hb0, cl, e, Nx, Ny)
+                _upwind_faraday_2d_elem_packed!(dBx, dBy, dBz, Bx, By, Bz, n, ubx, uby, ubz, b0x, b0y, b0z, Pe, p2, e)
             end
         else
             for e in 1:Ne_tot
@@ -1887,8 +2071,9 @@ end
         Nxy = Nx * Ny
         Ne_tot = Nxy * Nz
         if len >= _MIN_FIELD_BATCH
+            p3 = (basis, fac, invs, periodic, fl, te, ge, pf, aw, hb0, cl, Nx, Ny, Nz, Nxy)
             @_cpu_batch for e in 1:Ne_tot
-                _upwind_faraday_3d_elem!(dBx, dBy, dBz, Bx, By, Bz, n, ubx, uby, ubz, b0x, b0y, b0z, Pe, basis, fac, invs, periodic, fl, te, ge, pf, aw, hb0, cl, e, Nx, Ny, Nz, Nxy)
+                _upwind_faraday_3d_elem_packed!(dBx, dBy, dBz, Bx, By, Bz, n, ubx, uby, ubz, b0x, b0y, b0z, Pe, p3, e)
             end
         else
             for e in 1:Ne_tot

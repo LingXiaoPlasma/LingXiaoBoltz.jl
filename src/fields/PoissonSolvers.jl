@@ -3,15 +3,17 @@ module PoissonSolvers
 using LinearAlgebra
 using StaticArrays
 using KernelAbstractions
+using Atomix
 using TimerOutputs
 using Krylov: GmresWorkspace, gmres!
 
-using ..BasisGLL: GLLBasis
+using ..BasisGLL: GLLBasis, _sv_get, _sm_get
 using ..Grids: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V
 using ..Grids: PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V
 using ..Grids: BlockManager
 using ..TimerUtils: @optional_timeit, @_cpu_batch, @_fma
 using ..KernelsMoments: compute_moments_2d!, compute_moments_3d!
+using ..KernelsVlasovCPU: _use_native_cpu
 using ..KernelsVlasov2D: vlasov_dg_stage_update_2d!
 using ..KernelsVlasov3D: vlasov_dg_stage_update_3d!
 using ..KernelsLimiter: zhang_shu_limiter_2d!, zhang_shu_limiter_3d!,
@@ -19,7 +21,8 @@ using ..KernelsLimiter: zhang_shu_limiter_2d!, zhang_shu_limiter_3d!,
     moment_preserving_limiter_2d!, moment_preserving_limiter_3d!
 using ..NeutralBGK: electron_mobility_tensor
 using ..Workspace: StepWorkspace, refresh_adiabatic_pressure!
-using ..FieldKernels: _sbp_at, require_host_arrays
+using ..FieldKernels: _sbp_at
+using ..BackendServices: _sync_cpu_ka!
 
 export PoissonSolver2D,
     PoissonSolver3D,
@@ -40,6 +43,176 @@ export PoissonSolver2D,
         @inbounds dst[idx] = src[idx]
     end
     return nothing
+end
+
+@inline function _copy_active!(dst::AbstractArray{FT, N}, src::AbstractArray{FT, N}, n_active::Int) where {FT, N}
+    n_active <= 0 && return nothing
+    stride = length(dst) ÷ size(dst, N)
+    copyto!(dst, 1, src, 1, stride * n_active)
+    return nothing
+end
+
+const _POISSON_DEV_LOCK = ReentrantLock()
+const _POISSON_DEV_CACHES = WeakKeyDict{Any, Dict{Any, Any}}()
+
+@inline function _to_dev_like(ref_arr::AbstractArray, host_arr::AbstractArray, ::Type{T} = eltype(host_arr)) where {T}
+    d = similar(ref_arr, T, size(host_arr))
+    copyto!(d, host_arr)
+    return d
+end
+
+@kernel function _spectral_div_2d_kernel!(
+        phi_tilde, @Const(b_tilde), @Const(lam_x), @Const(lam_y),
+        bar_x::Float64, bar_y::Float64, is_qn::Bool
+    )
+    i, j = @index(Global, NTuple)
+    @inbounds begin
+        if is_qn
+            lx = i == 1 ? 0.0 : max(lam_x[i], 0.0)
+            ly = j == 1 ? 0.0 : max(lam_y[j], 0.0)
+            lam = bar_x * lx + bar_y * ly
+            phi_tilde[i, j] = (i == 1 && j == 1) || lam <= 0.0 ? 0.0 : b_tilde[i, j] / lam
+        else
+            lam = lam_x[i] + lam_y[j]
+            phi_tilde[i, j] = lam > 1.0e-10 ? b_tilde[i, j] / lam : 0.0
+        end
+    end
+end
+
+@kernel function _spectral_div_3d_kernel!(
+        phi_tilde, @Const(b_tilde), @Const(lam_x), @Const(lam_y), @Const(lam_z),
+        bar_x::Float64, bar_y::Float64, bar_z::Float64, is_qn::Bool
+    )
+    i, j, k = @index(Global, NTuple)
+    @inbounds begin
+        if is_qn
+            lx = i == 1 ? 0.0 : max(lam_x[i], 0.0)
+            ly = j == 1 ? 0.0 : max(lam_y[j], 0.0)
+            lz = k == 1 ? 0.0 : max(lam_z[k], 0.0)
+            lam = bar_x * lx + bar_y * ly + bar_z * lz
+            phi_tilde[i, j, k] = (i == 1 && j == 1 && k == 1) || lam <= 0.0 ? 0.0 : b_tilde[i, j, k] / lam
+        else
+            lam = lam_x[i] + lam_y[j] + lam_z[k]
+            phi_tilde[i, j, k] = lam > 1.0e-10 ? b_tilde[i, j, k] / lam : 0.0
+        end
+    end
+end
+
+@kernel function _scatter_2d_kernel!(phi_elem, @Const(phi_glob), @Const(e2gx), @Const(e2gy))
+    ax, ay, ix, iy = @index(Global, NTuple)
+    @inbounds begin
+        gx = e2gx[ax, ix]
+        gy = e2gy[ay, iy]
+        phi_elem[ax, ay, ix, iy] = (gx > 0 && gy > 0) ? phi_glob[gx, gy] : 0.0
+    end
+end
+
+@kernel function _scatter_3d_kernel!(phi_elem, @Const(phi_glob), @Const(e2gx), @Const(e2gy), @Const(e2gz))
+    ax, ay, az, ix, iy, iz = @index(Global, NTuple)
+    @inbounds begin
+        gx = e2gx[ax, ix]
+        gy = e2gy[ay, iy]
+        gz = e2gz[az, iz]
+        phi_elem[ax, ay, az, ix, iy, iz] = (gx > 0 && gy > 0 && gz > 0) ? phi_glob[gx, gy, gz] : 0.0
+    end
+end
+
+@kernel function _grad_2d_kernel!(
+        ex, ey, ez, @Const(phi_elem), D,
+        inv_hdx::Float64, inv_hdy::Float64,
+        e0x::Float64, e0y::Float64, e0z::Float64,
+        write_ez::Bool, ::Val{P}
+    ) where {P}
+    ax, ay, ix, iy = @index(Global, NTuple)
+    FTF = eltype(ex)
+    @inbounds begin
+        dpx = 0.0
+        dpy = 0.0
+        @_fma for m in 1:P
+            dpx += Float64(_sm_get(D, ax, m)) * Float64(phi_elem[m, ay, ix, iy])
+            dpy += Float64(_sm_get(D, ay, m)) * Float64(phi_elem[ax, m, ix, iy])
+        end
+        ex[ax, ay, ix, iy] = FTF(e0x - inv_hdx * dpx)
+        ey[ax, ay, ix, iy] = FTF(e0y - inv_hdy * dpy)
+        if write_ez
+            ez[ax, ay, ix, iy] = FTF(e0z)
+        end
+    end
+end
+
+@kernel function _grad_3d_kernel!(
+        ex, ey, ez, @Const(phi_elem), D,
+        inv_hdx::Float64, inv_hdy::Float64, inv_hdz::Float64,
+        e0x::Float64, e0y::Float64, e0z::Float64, ::Val{P}
+    ) where {P}
+    ax, ay, az, ix, iy, iz = @index(Global, NTuple)
+    FTF = eltype(ex)
+    @inbounds begin
+        dpx = 0.0
+        dpy = 0.0
+        dpz = 0.0
+        @_fma for m in 1:P
+            dpx += Float64(_sm_get(D, ax, m)) * Float64(phi_elem[m, ay, az, ix, iy, iz])
+            dpy += Float64(_sm_get(D, ay, m)) * Float64(phi_elem[ax, m, az, ix, iy, iz])
+            dpz += Float64(_sm_get(D, az, m)) * Float64(phi_elem[ax, ay, m, ix, iy, iz])
+        end
+        ex[ax, ay, az, ix, iy, iz] = FTF(e0x - inv_hdx * dpx)
+        ey[ax, ay, az, ix, iy, iz] = FTF(e0y - inv_hdy * dpy)
+        ez[ax, ay, az, ix, iy, iz] = FTF(e0z - inv_hdz * dpz)
+    end
+end
+
+@kernel function _poisson2d_totq_kernel!(
+        dst, @Const(src), w, weight_scale::Float64, q_val::Float64, n0_val::Float64
+    )
+    ax, ay, ix, iy = @index(Global, NTuple)
+    @inbounds begin
+        wt = Float64(_sv_get(w, ax)) * Float64(_sv_get(w, ay)) * weight_scale
+        dst[ax, ay, ix, iy] = wt * (q_val * (Float64(src[ax, ay, ix, iy]) - n0_val))
+    end
+end
+
+@kernel function _poisson2d_assemble_kernel!(
+        B_glob, @Const(src), @Const(e2gx), @Const(e2gy), w,
+        weight_scale::Float64, q_val::Float64, n0_val::Float64, mean_corr::Float64
+    )
+    ax, ay, ix, iy = @index(Global, NTuple)
+    @inbounds begin
+        gx = e2gx[ax, ix]
+        gy = e2gy[ay, iy]
+        if gx > 0 && gy > 0
+            wt = Float64(_sv_get(w, ax)) * Float64(_sv_get(w, ay)) * weight_scale
+            rho_val = (q_val * (Float64(src[ax, ay, ix, iy]) - n0_val)) - mean_corr
+            Atomix.@atomic B_glob[gx, gy] += wt * rho_val
+        end
+    end
+end
+
+@kernel function _poisson3d_totq_kernel!(
+        dst, @Const(src), w, weight_scale::Float64, q_val::Float64, n0_val::Float64
+    )
+    ax, ay, az, ix, iy, iz = @index(Global, NTuple)
+    @inbounds begin
+        wt = Float64(_sv_get(w, ax)) * Float64(_sv_get(w, ay)) * Float64(_sv_get(w, az)) * weight_scale
+        dst[ax, ay, az, ix, iy, iz] = wt * (q_val * (Float64(src[ax, ay, az, ix, iy, iz]) - n0_val))
+    end
+end
+
+@kernel function _poisson3d_assemble_kernel!(
+        B_glob, @Const(src), @Const(e2gx), @Const(e2gy), @Const(e2gz), w,
+        weight_scale::Float64, q_val::Float64, n0_val::Float64, mean_corr::Float64
+    )
+    ax, ay, az, ix, iy, iz = @index(Global, NTuple)
+    @inbounds begin
+        gx = e2gx[ax, ix]
+        gy = e2gy[ay, iy]
+        gz = e2gz[az, iz]
+        if gx > 0 && gy > 0 && gz > 0
+            wt = Float64(_sv_get(w, ax)) * Float64(_sv_get(w, ay)) * Float64(_sv_get(w, az)) * weight_scale
+            rho_val = (q_val * (Float64(src[ax, ay, az, ix, iy, iz]) - n0_val)) - mean_corr
+            Atomix.@atomic B_glob[gx, gy, gz] += wt * rho_val
+        end
+    end
 end
 
 @inline function _copy_active!(dst, src, n_active::Int)
@@ -211,6 +384,112 @@ function PoissonSolver2D(
     return PoissonSolver2D(Nx, Ny, Lx, Ly, basis; periodic = periodic)
 end
 
+struct _Poisson2DDevCache{M2 <: AbstractMatrix{Float64}, V1 <: AbstractVector{Float64}, MI <: AbstractMatrix{Int}, A4 <: AbstractArray{Float64, 4}}
+    Vx::M2
+    Vy::M2
+    Lambda_x::V1
+    Lambda_y::V1
+    M_diag_all::V1
+    elem2glob_x::MI
+    elem2glob_y::MI
+    B_glob::M2
+    B_tilde::M2
+    Phi_tilde::M2
+    Phi_glob::M2
+    tmp::M2
+    Phi_elem::A4
+end
+
+function _get_poisson2d_dev(ps::PoissonSolver2D, ref_arr::AbstractArray)
+    dev_key = typeof(similar(ref_arr, Float64, 0))
+    return lock(_POISSON_DEV_LOCK) do
+        inner = get!(_POISSON_DEV_CACHES, ps.B_glob) do
+            Dict{Any, Any}()
+        end
+        cached = get(inner, dev_key, nothing)
+        cached !== nothing && return cached
+        m_all = vec([ps.M_diag_x[i] * ps.M_diag_y[j] for i in 1:ps.Ndof_x, j in 1:ps.Ndof_y])
+        c = _Poisson2DDevCache(
+            _to_dev_like(ref_arr, ps.Vx),
+            _to_dev_like(ref_arr, ps.Vy),
+            _to_dev_like(ref_arr, ps.Lambda_x),
+            _to_dev_like(ref_arr, ps.Lambda_y),
+            _to_dev_like(ref_arr, m_all),
+            _to_dev_like(ref_arr, ps.elem2glob_x, Int),
+            _to_dev_like(ref_arr, ps.elem2glob_y, Int),
+            similar(ref_arr, Float64, size(ps.B_glob)),
+            similar(ref_arr, Float64, size(ps.B_tilde)),
+            similar(ref_arr, Float64, size(ps.Phi_tilde)),
+            similar(ref_arr, Float64, size(ps.Phi_glob)),
+            similar(ref_arr, Float64, size(ps.tmp)),
+            similar(ref_arr, Float64, size(ps.Phi_elem)),
+        )
+        inner[dev_key] = c
+        return c
+    end
+end
+
+function _solve_poisson_2d_dev!(
+        Ex::AbstractArray,
+        Ey::AbstractArray,
+        Ez,
+        Phi_out,
+        src::AbstractArray,
+        solver::PoissonSolver2D,
+        basis::GLLBasis{P},
+        dx::Real,
+        dy::Real,
+        q_val::Float64,
+        n0_val::Float64,
+        subtract_mean::Bool,
+        write_ez::Bool
+    ) where {P}
+    be = get_backend(Ex)
+    dc = _get_poisson2d_dev(solver, Ex)
+    Nx, Ny = solver.Nx, solver.Ny
+    half_dx = 0.5 * Float64(dx)
+    half_dy = 0.5 * Float64(dy)
+    wscale = half_dx * half_dy
+
+    mean_corr = 0.0
+    if subtract_mean && solver.periodic[1] && solver.periodic[2]
+        _poisson2d_totq_kernel!(be)(dc.Phi_elem, src, basis.w, wscale, q_val, n0_val; ndrange = (P, P, Nx, Ny))
+        _sync_cpu_ka!(be)
+        mean_corr = Float64(sum(dc.Phi_elem)) / (solver.Lx * solver.Ly)
+    end
+
+    fill!(dc.B_glob, 0.0)
+    _poisson2d_assemble_kernel!(be)(
+        dc.B_glob, src, dc.elem2glob_x, dc.elem2glob_y, basis.w,
+        wscale, q_val, n0_val, mean_corr; ndrange = (P, P, Nx, Ny)
+    )
+    _sync_cpu_ka!(be)
+
+    mul!(dc.tmp, dc.Vx', dc.B_glob)
+    mul!(dc.B_tilde, dc.tmp, dc.Vy)
+    _spectral_div_2d_kernel!(be)(
+        dc.Phi_tilde, dc.B_tilde, dc.Lambda_x, dc.Lambda_y, 1.0, 1.0, false;
+        ndrange = (solver.Ndof_x, solver.Ndof_y)
+    )
+    _sync_cpu_ka!(be)
+
+    mul!(dc.tmp, dc.Vx, dc.Phi_tilde)
+    mul!(dc.Phi_glob, dc.tmp, dc.Vy')
+
+    phi_dst = Phi_out === nothing ? dc.Phi_elem : Phi_out
+    _scatter_2d_kernel!(be)(phi_dst, dc.Phi_glob, dc.elem2glob_x, dc.elem2glob_y; ndrange = (P, P, Nx, Ny))
+    _sync_cpu_ka!(be)
+
+    ez_arr = Ez === nothing ? Ex : Ez
+    _grad_2d_kernel!(be)(
+        Ex, Ey, ez_arr, phi_dst, basis.D,
+        1.0 / half_dx, 1.0 / half_dy, 0.0, 0.0, 0.0, write_ez, Val(P);
+        ndrange = (P, P, Nx, Ny)
+    )
+    _sync_cpu_ka!(be)
+    return nothing
+end
+
 """
     solve_poisson_2d!(fields::HybridFields2D, solver::PoissonSolver2D, basis::GLLBasis, grid::PhaseGrid2D3V; q=-1.0, n0=1.0)
 
@@ -224,7 +503,12 @@ function solve_poisson_2d!(
         q::Real = -1.0,
         n0::Real = 1.0
     ) where {FTF, P}
-    require_host_arrays("solve_poisson_2d!", fields.Ex, fields.Ey, fields.n)
+    if !_use_native_cpu(fields.Ex, fields.Ey, fields.n)
+        return _solve_poisson_2d_dev!(
+            fields.Ex, fields.Ey, fields.Ez, nothing, fields.n,
+            solver, basis, grid.dx, grid.dy, Float64(q), Float64(n0), true, true
+        )
+    end
     Nx, Ny = solver.Nx, solver.Ny
     w = basis.w
     half_dx = Float64(grid.dx * 0.5)
@@ -339,6 +623,12 @@ function solve_poisson_2d!(
         dy::Real;
         subtract_mean::Bool = true
     ) where {FT, P}
+    if !_use_native_cpu(Ex, Ey, Phi, rho)
+        return _solve_poisson_2d_dev!(
+            Ex, Ey, nothing, Phi, rho,
+            solver, basis, dx, dy, 1.0, 0.0, subtract_mean, false
+        )
+    end
     Nx, Ny = solver.Nx, solver.Ny
     w = basis.w
     half_dx = Float64(dx * 0.5)
@@ -551,6 +841,160 @@ function PoissonSolver3D(
     return PoissonSolver3D(Nx, Ny, Nz, Lx, Ly, Lz, basis; periodic = periodic)
 end
 
+struct _Poisson3DDevCache{A3 <: AbstractArray{Float64, 3}, M2 <: AbstractMatrix{Float64}, V1 <: AbstractVector{Float64}, MI <: AbstractMatrix{Int}, A6 <: AbstractArray{Float64, 6}}
+    Vx::M2
+    Vy::M2
+    Vz::M2
+    Lambda_x::V1
+    Lambda_y::V1
+    Lambda_z::V1
+    M_diag_all::V1
+    elem2glob_x::MI
+    elem2glob_y::MI
+    elem2glob_z::MI
+    B_glob::A3
+    B_tilde::A3
+    Phi_tilde::A3
+    Phi_glob::A3
+    Phi_elem::A6
+    work1::A3
+    perm_yxz::A3
+    work2::A3
+    perm_zxy::A3
+    work3::A3
+    b_glob_2d::M2
+    phi_tilde_2d::M2
+    work1_2d::M2
+    perm_yxz_2d::M2
+    work2_2d::M2
+    perm_zxy_2d::M2
+    work3_2d::M2
+end
+
+function _get_poisson3d_dev(ps::PoissonSolver3D, ref_arr::AbstractArray)
+    dev_key = typeof(similar(ref_arr, Float64, 0))
+    return lock(_POISSON_DEV_LOCK) do
+        inner = get!(_POISSON_DEV_CACHES, ps.B_glob) do
+            Dict{Any, Any}()
+        end
+        cached = get(inner, dev_key, nothing)
+        cached !== nothing && return cached
+        nx, ny, nz = ps.Ndof_x, ps.Ndof_y, ps.Ndof_z
+        m_all = vec([ps.M_diag_x[i] * ps.M_diag_y[j] * ps.M_diag_z[k] for i in 1:nx, j in 1:ny, k in 1:nz])
+        b_glob = similar(ref_arr, Float64, size(ps.B_glob))
+        phi_tilde = similar(ref_arr, Float64, size(ps.Phi_tilde))
+        work1 = similar(ref_arr, Float64, size(ps.work1))
+        perm_yxz = similar(ref_arr, Float64, size(ps.perm_yxz))
+        work2 = similar(ref_arr, Float64, size(ps.work2))
+        perm_zxy = similar(ref_arr, Float64, size(ps.perm_zxy))
+        work3 = similar(ref_arr, Float64, size(ps.work3))
+        c = _Poisson3DDevCache(
+            _to_dev_like(ref_arr, ps.Vx),
+            _to_dev_like(ref_arr, ps.Vy),
+            _to_dev_like(ref_arr, ps.Vz),
+            _to_dev_like(ref_arr, ps.Lambda_x),
+            _to_dev_like(ref_arr, ps.Lambda_y),
+            _to_dev_like(ref_arr, ps.Lambda_z),
+            _to_dev_like(ref_arr, m_all),
+            _to_dev_like(ref_arr, ps.elem2glob_x, Int),
+            _to_dev_like(ref_arr, ps.elem2glob_y, Int),
+            _to_dev_like(ref_arr, ps.elem2glob_z, Int),
+            b_glob,
+            similar(ref_arr, Float64, size(ps.B_tilde)),
+            phi_tilde,
+            similar(ref_arr, Float64, size(ps.Phi_glob)),
+            similar(ref_arr, Float64, size(ps.Phi_elem)),
+            work1,
+            perm_yxz,
+            work2,
+            perm_zxy,
+            work3,
+            reshape(b_glob, nx, ny * nz),
+            reshape(phi_tilde, nx, ny * nz),
+            reshape(work1, nx, ny * nz),
+            reshape(perm_yxz, ny, nx * nz),
+            reshape(work2, ny, nx * nz),
+            reshape(perm_zxy, nz, nx * ny),
+            reshape(work3, nz, nx * ny),
+        )
+        inner[dev_key] = c
+        return c
+    end
+end
+
+function _solve_poisson_3d_dev!(
+        Ex::AbstractArray,
+        Ey::AbstractArray,
+        Ez::AbstractArray,
+        Phi_out,
+        src::AbstractArray,
+        solver::PoissonSolver3D,
+        basis::GLLBasis{P},
+        dx::Real,
+        dy::Real,
+        dz::Real,
+        q_val::Float64,
+        n0_val::Float64,
+        subtract_mean::Bool
+    ) where {P}
+    be = get_backend(Ex)
+    dc = _get_poisson3d_dev(solver, Ex)
+    Nx, Ny, Nz = solver.Nx, solver.Ny, solver.Nz
+    half_dx = 0.5 * Float64(dx)
+    half_dy = 0.5 * Float64(dy)
+    half_dz = 0.5 * Float64(dz)
+    wscale = half_dx * half_dy * half_dz
+
+    mean_corr = 0.0
+    if subtract_mean && solver.periodic[1] && solver.periodic[2] && solver.periodic[3]
+        _poisson3d_totq_kernel!(be)(dc.Phi_elem, src, basis.w, wscale, q_val, n0_val; ndrange = (P, P, P, Nx, Ny, Nz))
+        _sync_cpu_ka!(be)
+        mean_corr = Float64(sum(dc.Phi_elem)) / (solver.Lx * solver.Ly * solver.Lz)
+    end
+
+    fill!(dc.B_glob, 0.0)
+    _poisson3d_assemble_kernel!(be)(
+        dc.B_glob, src, dc.elem2glob_x, dc.elem2glob_y, dc.elem2glob_z, basis.w,
+        wscale, q_val, n0_val, mean_corr; ndrange = (P, P, P, Nx, Ny, Nz)
+    )
+    _sync_cpu_ka!(be)
+
+    mul!(dc.work1_2d, dc.Vx', dc.b_glob_2d)
+    permutedims!(dc.perm_yxz, dc.work1, (2, 1, 3))
+    mul!(dc.work2_2d, dc.Vy', dc.perm_yxz_2d)
+    permutedims!(dc.perm_zxy, dc.work2, (3, 2, 1))
+    mul!(dc.work3_2d, dc.Vz', dc.perm_zxy_2d)
+    permutedims!(dc.B_tilde, dc.work3, (2, 3, 1))
+
+    _spectral_div_3d_kernel!(be)(
+        dc.Phi_tilde, dc.B_tilde, dc.Lambda_x, dc.Lambda_y, dc.Lambda_z, 1.0, 1.0, 1.0, false;
+        ndrange = (solver.Ndof_x, solver.Ndof_y, solver.Ndof_z)
+    )
+    _sync_cpu_ka!(be)
+
+    mul!(dc.work1_2d, dc.Vx, dc.phi_tilde_2d)
+    permutedims!(dc.perm_yxz, dc.work1, (2, 1, 3))
+    mul!(dc.work2_2d, dc.Vy, dc.perm_yxz_2d)
+    permutedims!(dc.perm_zxy, dc.work2, (3, 2, 1))
+    mul!(dc.work3_2d, dc.Vz, dc.perm_zxy_2d)
+    permutedims!(dc.Phi_glob, dc.work3, (2, 3, 1))
+
+    phi_dst = Phi_out === nothing ? dc.Phi_elem : Phi_out
+    _scatter_3d_kernel!(be)(
+        phi_dst, dc.Phi_glob, dc.elem2glob_x, dc.elem2glob_y, dc.elem2glob_z;
+        ndrange = (P, P, P, Nx, Ny, Nz)
+    )
+    _sync_cpu_ka!(be)
+
+    _grad_3d_kernel!(be)(
+        Ex, Ey, Ez, phi_dst, basis.D,
+        1.0 / half_dx, 1.0 / half_dy, 1.0 / half_dz, 0.0, 0.0, 0.0, Val(P);
+        ndrange = (P, P, P, Nx, Ny, Nz)
+    )
+    _sync_cpu_ka!(be)
+    return nothing
+end
+
 """
     solve_poisson_3d!(fields::HybridFields3D, solver::PoissonSolver3D, basis::GLLBasis, grid::PhaseGrid3D3V; q=-1.0, n0=1.0)
 
@@ -564,7 +1008,12 @@ function solve_poisson_3d!(
         q::Real = -1.0,
         n0::Real = 1.0
     ) where {FTF, P}
-    require_host_arrays("solve_poisson_3d!", fields.Ex, fields.Ey, fields.Ez, fields.n)
+    if !_use_native_cpu(fields.Ex, fields.Ey, fields.Ez, fields.n)
+        return _solve_poisson_3d_dev!(
+            fields.Ex, fields.Ey, fields.Ez, nothing, fields.n,
+            solver, basis, grid.dx, grid.dy, grid.dz, Float64(q), Float64(n0), true
+        )
+    end
     Nx, Ny, Nz = solver.Nx, solver.Ny, solver.Nz
     w = basis.w
     half_dx = Float64(grid.dx * 0.5)
@@ -695,6 +1144,12 @@ function solve_poisson_3d!(
         dz::Real;
         subtract_mean::Bool = true
     ) where {FT, P}
+    if !_use_native_cpu(Ex, Ey, Ez, Phi, rho)
+        return _solve_poisson_3d_dev!(
+            Ex, Ey, Ez, Phi, rho,
+            solver, basis, dx, dy, dz, 1.0, 0.0, subtract_mean
+        )
+    end
     Nx, Ny, Nz = solver.Nx, solver.Ny, solver.Nz
     w = basis.w
     half_dx = Float64(dx * 0.5)
@@ -862,7 +1317,7 @@ function ssp_rk2_lowstorage_poisson_step_2d!(
     @optional_timeit timer "Moment Reductions" compute_moments_2d!(fields, pool, basis, grid, n_active)
     @optional_timeit timer "Poisson Solver" solve_poisson_2d!(fields, solver, basis, grid; q = q, n0 = n0)
 
-    KernelAbstractions.synchronize(backend)
+    _sync_cpu_ka!(backend)
     return nothing
 end
 
@@ -927,7 +1382,7 @@ function ssp_rk2_lowstorage_poisson_step_3d!(
     @optional_timeit timer "Moment Reductions" compute_moments_3d!(fields, pool, basis, grid, n_active)
     @optional_timeit timer "Poisson Solver" solve_poisson_3d!(fields, solver, basis, grid; q = q, n0 = n0)
 
-    KernelAbstractions.synchronize(backend)
+    _sync_cpu_ka!(backend)
     return nothing
 end
 
@@ -988,6 +1443,212 @@ function QuasineutralSolver2D(
         GmresWorkspace(ndof, ndof, Vector{Float64}; memory = mem),
         ones(Float64, 2)
     )
+end
+
+struct _QN2DDevCache{PC, A4 <: AbstractArray{Float64, 4}, V1 <: AbstractVector{Float64}, GWS}
+    ps_dev::PC
+    nmu_xx::A4
+    nmu_xy::A4
+    nmu_yx::A4
+    nmu_yy::A4
+    qx_buf::A4
+    qy_buf::A4
+    fx_elem::A4
+    fy_elem::A4
+    b_prec::V1
+    gmres_ws::GWS
+end
+
+function _get_qn2d_dev(solver::QuasineutralSolver2D, ref_arr::AbstractArray)
+    dev_key = typeof(similar(ref_arr, Float64, 0))
+    return lock(_POISSON_DEV_LOCK) do
+        inner = get!(_POISSON_DEV_CACHES, solver.b_prec) do
+            Dict{Any, Any}()
+        end
+        cached = get(inner, dev_key, nothing)
+        cached !== nothing && return cached
+        ps_dev = _get_poisson2d_dev(solver.poisson, ref_arr)
+        ndof = length(solver.b_prec)
+        mem = length(solver.gmres_ws.V)
+        sz = size(solver.nmu_xx)
+        c = _QN2DDevCache(
+            ps_dev,
+            similar(ref_arr, Float64, sz),
+            similar(ref_arr, Float64, sz),
+            similar(ref_arr, Float64, sz),
+            similar(ref_arr, Float64, sz),
+            similar(ref_arr, Float64, sz),
+            similar(ref_arr, Float64, sz),
+            similar(ref_arr, Float64, sz),
+            similar(ref_arr, Float64, sz),
+            similar(ref_arr, Float64, ndof),
+            GmresWorkspace(ndof, ndof, dev_key; memory = mem),
+        )
+        inner[dev_key] = c
+        return c
+    end
+end
+
+@kernel function _qn2d_setup_kernel!(
+        nmu_xx, nmu_xy, nmu_yx, nmu_yy, qx_buf, qy_buf,
+        @Const(n_arr), @Const(Bx_arr), @Const(By_arr), @Const(Bz_arr),
+        @Const(b0x_arr), @Const(b0y_arr), @Const(b0z_arr),
+        @Const(p_src), @Const(ubx), @Const(uby), basis::GLLBasis{P},
+        hb0x::Bool, hb0y::Bool, hb0z::Bool, has_grad::Bool, pe_model::Bool,
+        per_x::Bool, per_y::Bool,
+        inv_dx2::Float64, inv_dy2::Float64, alpha_e::Float64, floor_val::Float64, Te_val::Float64,
+        e0x::Float64, e0y::Float64, e0z::Float64, unx::Float64, uny::Float64, unz::Float64
+    ) where {P}
+    ax, ay, ix, iy = @index(Global, NTuple)
+    @inbounds begin
+        n_safe = max(Float64(n_arr[ax, ay, ix, iy]), floor_val)
+        bx = Float64(Bx_arr[ax, ay, ix, iy]) + (hb0x ? Float64(b0x_arr[ax, ay, ix, iy]) : 0.0)
+        by = Float64(By_arr[ax, ay, ix, iy]) + (hb0y ? Float64(b0y_arr[ax, ay, ix, iy]) : 0.0)
+        bz = Float64(Bz_arr[ax, ay, ix, iy]) + (hb0z ? Float64(b0z_arr[ax, ay, ix, iy]) : 0.0)
+        μ = electron_mobility_tensor(bx, by, bz, alpha_e)
+
+        nmu_xx[ax, ay, ix, iy] = n_safe * μ[1, 1]
+        nmu_xy[ax, ay, ix, iy] = n_safe * μ[1, 2]
+        nmu_yx[ax, ay, ix, iy] = n_safe * μ[2, 1]
+        nmu_yy[ax, ay, ix, iy] = n_safe * μ[2, 2]
+
+        gp_x = 0.0
+        gp_y = 0.0
+        if has_grad
+            t = (ax, ay, ix, iy)
+            dp_dx = Float64(_sbp_at(p_src, t, basis, inv_dx2, per_x, Val(2), Val(1)))
+            dp_dy = Float64(_sbp_at(p_src, t, basis, inv_dy2, per_y, Val(2), Val(2)))
+            fac = pe_model ? inv(n_safe) : Te_val / n_safe
+            gp_x = fac * dp_dx
+            gp_y = fac * dp_dy
+        end
+        f0x = e0x + (uny * bz - unz * by) + gp_x
+        f0y = e0y + (unz * bx - unx * bz) + gp_y
+        f0z = e0z + (unx * by - uny * bx)
+        ue0x = unx - (μ[1, 1] * f0x + μ[1, 2] * f0y + μ[1, 3] * f0z)
+        ue0y = uny - (μ[2, 1] * f0x + μ[2, 2] * f0y + μ[2, 3] * f0z)
+        qx_buf[ax, ay, ix, iy] = n_safe * (Float64(ubx[ax, ay, ix, iy]) - ue0x)
+        qy_buf[ax, ay, ix, iy] = n_safe * (Float64(uby[ax, ay, ix, iy]) - ue0y)
+    end
+end
+
+@kernel function _qn2d_flux_kernel!(
+        fx_elem, fy_elem, @Const(phi_elem),
+        @Const(nmu_xx), @Const(nmu_xy), @Const(nmu_yx), @Const(nmu_yy),
+        D, inv_hdx::Float64, inv_hdy::Float64, ::Val{P}
+    ) where {P}
+    ax, ay, ix, iy = @index(Global, NTuple)
+    @inbounds begin
+        dpx = 0.0
+        dpy = 0.0
+        @_fma for m in 1:P
+            dpx += Float64(_sm_get(D, ax, m)) * phi_elem[m, ay, ix, iy]
+            dpy += Float64(_sm_get(D, ay, m)) * phi_elem[ax, m, ix, iy]
+        end
+        gx = inv_hdx * dpx
+        gy = inv_hdy * dpy
+        fx_elem[ax, ay, ix, iy] = nmu_xx[ax, ay, ix, iy] * gx + nmu_xy[ax, ay, ix, iy] * gy
+        fy_elem[ax, ay, ix, iy] = nmu_yx[ax, ay, ix, iy] * gx + nmu_yy[ax, ay, ix, iy] * gy
+    end
+end
+
+@kernel function _qn2d_div_add_kernel!(
+        B_glob, @Const(e2gx), @Const(e2gy), @Const(fx), @Const(fy),
+        D, w, half_dx::Float64, half_dy::Float64, ::Val{P}
+    ) where {P}
+    m_loc, n_loc, ix, iy = @index(Global, NTuple)
+    @inbounds begin
+        gx_i = e2gx[m_loc, ix]
+        gy_i = e2gy[n_loc, iy]
+        if gx_i > 0 && gy_i > 0
+            sx = 0.0
+            sy = 0.0
+            @_fma for k in 1:P
+                wk = Float64(_sv_get(w, k))
+                sx += Float64(_sm_get(D, k, m_loc)) * wk * fx[k, n_loc, ix, iy]
+                sy += Float64(_sm_get(D, k, n_loc)) * wk * fy[m_loc, k, ix, iy]
+            end
+            val = half_dy * Float64(_sv_get(w, n_loc)) * sx + half_dx * Float64(_sv_get(w, m_loc)) * sy
+            Atomix.@atomic B_glob[gx_i, gy_i] += val
+        end
+    end
+end
+
+function _apply_qn_precond_2d_dev!(
+        dst::AbstractVector{Float64}, ps_dev::_Poisson2DDevCache,
+        ps::PoissonSolver2D, bar_x::Float64, bar_y::Float64
+    )
+    be = get_backend(dst)
+    mul!(ps_dev.tmp, ps_dev.Vx', ps_dev.B_glob)
+    mul!(ps_dev.B_tilde, ps_dev.tmp, ps_dev.Vy)
+    _spectral_div_2d_kernel!(be)(
+        ps_dev.Phi_tilde, ps_dev.B_tilde, ps_dev.Lambda_x, ps_dev.Lambda_y,
+        bar_x, bar_y, true; ndrange = (ps.Ndof_x, ps.Ndof_y)
+    )
+    _sync_cpu_ka!(be)
+    mul!(ps_dev.tmp, ps_dev.Vx, ps_dev.Phi_tilde)
+    mul!(ps_dev.Phi_glob, ps_dev.tmp, ps_dev.Vy')
+    copyto!(dst, 1, ps_dev.Phi_glob, 1, length(dst))
+    return nothing
+end
+
+struct _QuasineutralOp2DDev{P, B <: GLLBasis{P}, PS <: PoissonSolver2D, PC <: _Poisson2DDevCache, QC <: _QN2DDevCache}
+    ps::PS
+    ps_dev::PC
+    qn_dev::QC
+    basis::B
+    n::Int
+    bar_x::Float64
+    bar_y::Float64
+end
+Base.size(op::_QuasineutralOp2DDev) = (op.n, op.n)
+Base.size(op::_QuasineutralOp2DDev, d::Integer) = d <= 2 ? op.n : 1
+Base.eltype(::Type{<:_QuasineutralOp2DDev}) = Float64
+Base.eltype(::_QuasineutralOp2DDev) = Float64
+
+function LinearAlgebra.mul!(
+        y::AbstractVector{Float64}, op::_QuasineutralOp2DDev{P}, x::AbstractVector{Float64}
+    ) where {P}
+    ps = op.ps
+    ps_dev = op.ps_dev
+    qn_dev = op.qn_dev
+    be = get_backend(y)
+    Nx, Ny = ps.Nx, ps.Ny
+    Ndof_x, Ndof_y = ps.Ndof_x, ps.Ndof_y
+
+    x_2d = reshape(x, Ndof_x, Ndof_y)
+    _scatter_2d_kernel!(be)(
+        ps_dev.Phi_elem, x_2d, ps_dev.elem2glob_x, ps_dev.elem2glob_y;
+        ndrange = (P, P, Nx, Ny)
+    )
+    _sync_cpu_ka!(be)
+
+    half_dx = 0.5 * ps.dx
+    half_dy = 0.5 * ps.dy
+    _qn2d_flux_kernel!(be)(
+        qn_dev.fx_elem, qn_dev.fy_elem, ps_dev.Phi_elem,
+        qn_dev.nmu_xx, qn_dev.nmu_xy, qn_dev.nmu_yx, qn_dev.nmu_yy,
+        op.basis.D, 1.0 / half_dx, 1.0 / half_dy, Val(P);
+        ndrange = (P, P, Nx, Ny)
+    )
+    _sync_cpu_ka!(be)
+
+    fill!(ps_dev.B_glob, 0.0)
+    _qn2d_div_add_kernel!(be)(
+        ps_dev.B_glob, ps_dev.elem2glob_x, ps_dev.elem2glob_y,
+        qn_dev.fx_elem, qn_dev.fy_elem,
+        op.basis.D, op.basis.w, half_dx, half_dy, Val(P);
+        ndrange = (P, P, Nx, Ny)
+    )
+    _sync_cpu_ka!(be)
+
+    _apply_qn_precond_2d_dev!(y, ps_dev, ps, op.bar_x, op.bar_y)
+
+    if ps.periodic[1] && ps.periodic[2]
+        mean_x = Float64(dot(ps_dev.M_diag_all, x)) / (ps.Lx * ps.Ly)
+        y .+= mean_x
+    end
+    return y
 end
 
 function QuasineutralSolver2D(
@@ -1195,7 +1856,6 @@ function solve_quasineutral_2d!(
 
     ubx = u_bulk === nothing ? fields.ux : u_bulk[1]
     uby = u_bulk === nothing ? fields.uy : u_bulk[2]
-    require_host_arrays("solve_quasineutral_2d!", fields.Ex, fields.n, ubx, uby)
 
     if electron_model === :adiabatic
         refresh_adiabatic_pressure!(fields, Te, gamma_e)
@@ -1219,6 +1879,71 @@ function solve_quasineutral_2d!(
     _b0x = hb0x ? B0x : fields.n
     _b0y = hb0y ? B0y : fields.n
     _b0z = hb0z ? B0z : fields.n
+
+    if !_use_native_cpu(fields.Ex, fields.n, ubx, uby)
+        be = get_backend(fields.Ex)
+        qn_dev = _get_qn2d_dev(solver, fields.Ex)
+        ps_dev = qn_dev.ps_dev
+        _qn2d_setup_kernel!(be)(
+            qn_dev.nmu_xx, qn_dev.nmu_xy, qn_dev.nmu_yx, qn_dev.nmu_yy,
+            qn_dev.qx_buf, qn_dev.qy_buf,
+            fields.n, fields.Bx, fields.By, fields.Bz,
+            _b0x, _b0y, _b0z, p_src, ubx, uby, basis,
+            hb0x, hb0y, hb0z, has_grad, pe_model, per_x, per_y,
+            inv_dx2, inv_dy2, alpha_e, floor_val, Te_val,
+            e0x, e0y, e0z, unx, uny, unz;
+            ndrange = (P, P, Nx, Ny)
+        )
+        _sync_cpu_ka!(be)
+
+        n_nodes = length(qn_dev.nmu_xx)
+        bar_x = max(Float64(sum(qn_dev.nmu_xx)) / n_nodes, 1.0e-30)
+        bar_y = max(Float64(sum(qn_dev.nmu_yy)) / n_nodes, 1.0e-30)
+        max_q = max(Float64(maximum(abs, qn_dev.qx_buf)), Float64(maximum(abs, qn_dev.qy_buf)))
+
+        fill!(ps_dev.B_glob, 0.0)
+        half_dx = 0.5 * ps.dx
+        half_dy = 0.5 * ps.dy
+        _qn2d_div_add_kernel!(be)(
+            ps_dev.B_glob, ps_dev.elem2glob_x, ps_dev.elem2glob_y,
+            qn_dev.qx_buf, qn_dev.qy_buf, basis.D, basis.w, half_dx, half_dy, Val(P);
+            ndrange = (P, P, Nx, Ny)
+        )
+        _sync_cpu_ka!(be)
+
+        rhs_scale = max(half_dx, half_dy) * max_q
+        if Float64(maximum(abs, ps_dev.B_glob)) <= max(1.0e-30, 1.0e-14 * rhs_scale)
+            fill!(fields.Ex, FTF(e0x))
+            fill!(fields.Ey, FTF(e0y))
+            fill!(fields.Ez, FTF(e0z))
+            return nothing
+        end
+
+        _apply_qn_precond_2d_dev!(qn_dev.b_prec, ps_dev, ps, bar_x, bar_y)
+        op_dev = _QuasineutralOp2DDev(ps, ps_dev, qn_dev, basis, length(qn_dev.b_prec), bar_x, bar_y)
+        gws_dev = qn_dev.gmres_ws
+        actual_itmax = itmax > 0 ? itmax : max(1000, 2 * length(qn_dev.b_prec))
+        gmres!(gws_dev, op_dev, qn_dev.b_prec; atol = 0.0, rtol = 1.0e-12, itmax = actual_itmax)
+        gws_dev.stats.solved || error(
+            "Quasineutral 2D GMRES failed to converge in $(gws_dev.stats.niter) iterations " *
+                "(status: $(gws_dev.stats.status)); increase qn_itmax/itmax or check density and magnetic field regularity"
+        )
+
+        x_2d = reshape(gws_dev.x, ps.Ndof_x, ps.Ndof_y)
+        _scatter_2d_kernel!(be)(
+            ps_dev.Phi_elem, x_2d, ps_dev.elem2glob_x, ps_dev.elem2glob_y;
+            ndrange = (P, P, Nx, Ny)
+        )
+        _sync_cpu_ka!(be)
+
+        _grad_2d_kernel!(be)(
+            fields.Ex, fields.Ey, fields.Ez, ps_dev.Phi_elem, basis.D,
+            1.0 / half_dx, 1.0 / half_dy, e0x, e0y, e0z, true, Val(P);
+            ndrange = (P, P, Nx, Ny)
+        )
+        _sync_cpu_ka!(be)
+        return nothing
+    end
 
     n_arr = fields.n
     Bx_arr = fields.Bx; By_arr = fields.By; Bz_arr = fields.Bz
@@ -1405,6 +2130,270 @@ function QuasineutralSolver3D(
         GmresWorkspace(ndof, ndof, Vector{Float64}; memory = mem),
         ones(Float64, 3)
     )
+end
+
+struct _QN3DDevCache{PC, A6 <: AbstractArray{Float64, 6}, V1 <: AbstractVector{Float64}, GWS}
+    ps_dev::PC
+    nmu_xx::A6
+    nmu_xy::A6
+    nmu_xz::A6
+    nmu_yx::A6
+    nmu_yy::A6
+    nmu_yz::A6
+    nmu_zx::A6
+    nmu_zy::A6
+    nmu_zz::A6
+    qx_buf::A6
+    qy_buf::A6
+    qz_buf::A6
+    fx_elem::A6
+    fy_elem::A6
+    fz_elem::A6
+    b_prec::V1
+    gmres_ws::GWS
+end
+
+function _get_qn3d_dev(solver::QuasineutralSolver3D, ref_arr::AbstractArray)
+    dev_key = typeof(similar(ref_arr, Float64, 0))
+    return lock(_POISSON_DEV_LOCK) do
+        inner = get!(_POISSON_DEV_CACHES, solver.b_prec) do
+            Dict{Any, Any}()
+        end
+        cached = get(inner, dev_key, nothing)
+        cached !== nothing && return cached
+        ps_dev = _get_poisson3d_dev(solver.poisson, ref_arr)
+        ndof = length(solver.b_prec)
+        mem = length(solver.gmres_ws.V)
+        sz = size(solver.nmu_xx)
+        c = _QN3DDevCache(
+            ps_dev,
+            similar(ref_arr, Float64, sz),
+            similar(ref_arr, Float64, sz),
+            similar(ref_arr, Float64, sz),
+            similar(ref_arr, Float64, sz),
+            similar(ref_arr, Float64, sz),
+            similar(ref_arr, Float64, sz),
+            similar(ref_arr, Float64, sz),
+            similar(ref_arr, Float64, sz),
+            similar(ref_arr, Float64, sz),
+            similar(ref_arr, Float64, sz),
+            similar(ref_arr, Float64, sz),
+            similar(ref_arr, Float64, sz),
+            similar(ref_arr, Float64, sz),
+            similar(ref_arr, Float64, sz),
+            similar(ref_arr, Float64, sz),
+            similar(ref_arr, Float64, ndof),
+            GmresWorkspace(ndof, ndof, dev_key; memory = mem),
+        )
+        inner[dev_key] = c
+        return c
+    end
+end
+
+@kernel function _qn3d_setup_kernel!(
+        nmu_xx, nmu_xy, nmu_xz, nmu_yx, nmu_yy, nmu_yz, nmu_zx, nmu_zy, nmu_zz,
+        qx_buf, qy_buf, qz_buf,
+        @Const(n_arr), @Const(Bx_arr), @Const(By_arr), @Const(Bz_arr),
+        @Const(b0x_arr), @Const(b0y_arr), @Const(b0z_arr),
+        @Const(p_src), @Const(ubx), @Const(uby), @Const(ubz), basis::GLLBasis{P},
+        hb0x::Bool, hb0y::Bool, hb0z::Bool, has_grad::Bool, pe_model::Bool,
+        per_x::Bool, per_y::Bool, per_z::Bool,
+        inv_dx2::Float64, inv_dy2::Float64, inv_dz2::Float64,
+        alpha_e::Float64, floor_val::Float64, Te_val::Float64,
+        e0x::Float64, e0y::Float64, e0z::Float64, unx::Float64, uny::Float64, unz::Float64
+    ) where {P}
+    ax, ay, az, ix, iy, iz = @index(Global, NTuple)
+    @inbounds begin
+        n_safe = max(Float64(n_arr[ax, ay, az, ix, iy, iz]), floor_val)
+        bx = Float64(Bx_arr[ax, ay, az, ix, iy, iz]) + (hb0x ? Float64(b0x_arr[ax, ay, az, ix, iy, iz]) : 0.0)
+        by = Float64(By_arr[ax, ay, az, ix, iy, iz]) + (hb0y ? Float64(b0y_arr[ax, ay, az, ix, iy, iz]) : 0.0)
+        bz = Float64(Bz_arr[ax, ay, az, ix, iy, iz]) + (hb0z ? Float64(b0z_arr[ax, ay, az, ix, iy, iz]) : 0.0)
+        μ = electron_mobility_tensor(bx, by, bz, alpha_e)
+
+        nmu_xx[ax, ay, az, ix, iy, iz] = n_safe * μ[1, 1]
+        nmu_xy[ax, ay, az, ix, iy, iz] = n_safe * μ[1, 2]
+        nmu_xz[ax, ay, az, ix, iy, iz] = n_safe * μ[1, 3]
+        nmu_yx[ax, ay, az, ix, iy, iz] = n_safe * μ[2, 1]
+        nmu_yy[ax, ay, az, ix, iy, iz] = n_safe * μ[2, 2]
+        nmu_yz[ax, ay, az, ix, iy, iz] = n_safe * μ[2, 3]
+        nmu_zx[ax, ay, az, ix, iy, iz] = n_safe * μ[3, 1]
+        nmu_zy[ax, ay, az, ix, iy, iz] = n_safe * μ[3, 2]
+        nmu_zz[ax, ay, az, ix, iy, iz] = n_safe * μ[3, 3]
+
+        gp_x = 0.0; gp_y = 0.0; gp_z = 0.0
+        if has_grad
+            t = (ax, ay, az, ix, iy, iz)
+            dp_dx = Float64(_sbp_at(p_src, t, basis, inv_dx2, per_x, Val(3), Val(1)))
+            dp_dy = Float64(_sbp_at(p_src, t, basis, inv_dy2, per_y, Val(3), Val(2)))
+            dp_dz = Float64(_sbp_at(p_src, t, basis, inv_dz2, per_z, Val(3), Val(3)))
+            fac = pe_model ? inv(n_safe) : Te_val / n_safe
+            gp_x = fac * dp_dx
+            gp_y = fac * dp_dy
+            gp_z = fac * dp_dz
+        end
+        f0x = e0x + (uny * bz - unz * by) + gp_x
+        f0y = e0y + (unz * bx - unx * bz) + gp_y
+        f0z = e0z + (unx * by - uny * bx) + gp_z
+        ue0x = unx - (μ[1, 1] * f0x + μ[1, 2] * f0y + μ[1, 3] * f0z)
+        ue0y = uny - (μ[2, 1] * f0x + μ[2, 2] * f0y + μ[2, 3] * f0z)
+        ue0z = unz - (μ[3, 1] * f0x + μ[3, 2] * f0y + μ[3, 3] * f0z)
+        qx_buf[ax, ay, az, ix, iy, iz] = n_safe * (Float64(ubx[ax, ay, az, ix, iy, iz]) - ue0x)
+        qy_buf[ax, ay, az, ix, iy, iz] = n_safe * (Float64(uby[ax, ay, az, ix, iy, iz]) - ue0y)
+        qz_buf[ax, ay, az, ix, iy, iz] = n_safe * (Float64(ubz[ax, ay, az, ix, iy, iz]) - ue0z)
+    end
+end
+
+@kernel function _qn3d_flux_kernel!(
+        fx_elem, fy_elem, fz_elem, @Const(phi_elem),
+        @Const(nmu_xx), @Const(nmu_xy), @Const(nmu_xz),
+        @Const(nmu_yx), @Const(nmu_yy), @Const(nmu_yz),
+        @Const(nmu_zx), @Const(nmu_zy), @Const(nmu_zz),
+        D, inv_hdx::Float64, inv_hdy::Float64, inv_hdz::Float64, ::Val{P}
+    ) where {P}
+    ax, ay, az, ix, iy, iz = @index(Global, NTuple)
+    @inbounds begin
+        dpx = 0.0; dpy = 0.0; dpz = 0.0
+        @_fma for m in 1:P
+            dpx += Float64(_sm_get(D, ax, m)) * phi_elem[m, ay, az, ix, iy, iz]
+            dpy += Float64(_sm_get(D, ay, m)) * phi_elem[ax, m, az, ix, iy, iz]
+            dpz += Float64(_sm_get(D, az, m)) * phi_elem[ax, ay, m, ix, iy, iz]
+        end
+        gx = inv_hdx * dpx
+        gy = inv_hdy * dpy
+        gz = inv_hdz * dpz
+        fx_elem[ax, ay, az, ix, iy, iz] =
+            nmu_xx[ax, ay, az, ix, iy, iz] * gx +
+            nmu_xy[ax, ay, az, ix, iy, iz] * gy +
+            nmu_xz[ax, ay, az, ix, iy, iz] * gz
+        fy_elem[ax, ay, az, ix, iy, iz] =
+            nmu_yx[ax, ay, az, ix, iy, iz] * gx +
+            nmu_yy[ax, ay, az, ix, iy, iz] * gy +
+            nmu_yz[ax, ay, az, ix, iy, iz] * gz
+        fz_elem[ax, ay, az, ix, iy, iz] =
+            nmu_zx[ax, ay, az, ix, iy, iz] * gx +
+            nmu_zy[ax, ay, az, ix, iy, iz] * gy +
+            nmu_zz[ax, ay, az, ix, iy, iz] * gz
+    end
+end
+
+@kernel function _qn3d_div_add_kernel!(
+        B_glob, @Const(e2gx), @Const(e2gy), @Const(e2gz),
+        @Const(fx), @Const(fy), @Const(fz),
+        D, w, half_dx::Float64, half_dy::Float64, half_dz::Float64, ::Val{P}
+    ) where {P}
+    m_loc, n_loc, p_loc, ix, iy, iz = @index(Global, NTuple)
+    @inbounds begin
+        gx_i = e2gx[m_loc, ix]
+        gy_i = e2gy[n_loc, iy]
+        gz_i = e2gz[p_loc, iz]
+        if gx_i > 0 && gy_i > 0 && gz_i > 0
+            sx = 0.0; sy = 0.0; sz = 0.0
+            @_fma for k in 1:P
+                wk = Float64(_sv_get(w, k))
+                sx += Float64(_sm_get(D, k, m_loc)) * wk * fx[k, n_loc, p_loc, ix, iy, iz]
+                sy += Float64(_sm_get(D, k, n_loc)) * wk * fy[m_loc, k, p_loc, ix, iy, iz]
+                sz += Float64(_sm_get(D, k, p_loc)) * wk * fz[m_loc, n_loc, k, ix, iy, iz]
+            end
+            wm = Float64(_sv_get(w, m_loc))
+            wn = Float64(_sv_get(w, n_loc))
+            wp = Float64(_sv_get(w, p_loc))
+            val = (half_dy * half_dz) * wn * wp * sx +
+                (half_dx * half_dz) * wm * wp * sy +
+                (half_dx * half_dy) * wm * wn * sz
+            Atomix.@atomic B_glob[gx_i, gy_i, gz_i] += val
+        end
+    end
+end
+
+function _apply_qn_precond_3d_dev!(
+        dst::AbstractVector{Float64}, ps_dev::_Poisson3DDevCache,
+        ps::PoissonSolver3D, bar_x::Float64, bar_y::Float64, bar_z::Float64
+    )
+    be = get_backend(dst)
+    mul!(ps_dev.work1_2d, ps_dev.Vx', ps_dev.b_glob_2d)
+    permutedims!(ps_dev.perm_yxz, ps_dev.work1, (2, 1, 3))
+    mul!(ps_dev.work2_2d, ps_dev.Vy', ps_dev.perm_yxz_2d)
+    permutedims!(ps_dev.perm_zxy, ps_dev.work2, (3, 2, 1))
+    mul!(ps_dev.work3_2d, ps_dev.Vz', ps_dev.perm_zxy_2d)
+    permutedims!(ps_dev.B_tilde, ps_dev.work3, (2, 3, 1))
+
+    _spectral_div_3d_kernel!(be)(
+        ps_dev.Phi_tilde, ps_dev.B_tilde, ps_dev.Lambda_x, ps_dev.Lambda_y, ps_dev.Lambda_z,
+        bar_x, bar_y, bar_z, true; ndrange = (ps.Ndof_x, ps.Ndof_y, ps.Ndof_z)
+    )
+    _sync_cpu_ka!(be)
+
+    mul!(ps_dev.work1_2d, ps_dev.Vx, ps_dev.phi_tilde_2d)
+    permutedims!(ps_dev.perm_yxz, ps_dev.work1, (2, 1, 3))
+    mul!(ps_dev.work2_2d, ps_dev.Vy, ps_dev.perm_yxz_2d)
+    permutedims!(ps_dev.perm_zxy, ps_dev.work2, (3, 2, 1))
+    mul!(ps_dev.work3_2d, ps_dev.Vz, ps_dev.perm_zxy_2d)
+    permutedims!(ps_dev.Phi_glob, ps_dev.work3, (2, 3, 1))
+    copyto!(dst, 1, ps_dev.Phi_glob, 1, length(dst))
+    return nothing
+end
+
+struct _QuasineutralOp3DDev{P, B <: GLLBasis{P}, PS <: PoissonSolver3D, PC <: _Poisson3DDevCache, QC <: _QN3DDevCache}
+    ps::PS
+    ps_dev::PC
+    qn_dev::QC
+    basis::B
+    n::Int
+    bar_x::Float64
+    bar_y::Float64
+    bar_z::Float64
+end
+Base.size(op::_QuasineutralOp3DDev) = (op.n, op.n)
+Base.size(op::_QuasineutralOp3DDev, d::Integer) = d <= 2 ? op.n : 1
+Base.eltype(::Type{<:_QuasineutralOp3DDev}) = Float64
+Base.eltype(::_QuasineutralOp3DDev) = Float64
+
+function LinearAlgebra.mul!(
+        y::AbstractVector{Float64}, op::_QuasineutralOp3DDev{P}, x::AbstractVector{Float64}
+    ) where {P}
+    ps = op.ps
+    ps_dev = op.ps_dev
+    qn_dev = op.qn_dev
+    be = get_backend(y)
+    Nx, Ny, Nz = ps.Nx, ps.Ny, ps.Nz
+    Ndof_x, Ndof_y, Ndof_z = ps.Ndof_x, ps.Ndof_y, ps.Ndof_z
+
+    x_3d = reshape(x, Ndof_x, Ndof_y, Ndof_z)
+    _scatter_3d_kernel!(be)(
+        ps_dev.Phi_elem, x_3d, ps_dev.elem2glob_x, ps_dev.elem2glob_y, ps_dev.elem2glob_z;
+        ndrange = (P, P, P, Nx, Ny, Nz)
+    )
+    _sync_cpu_ka!(be)
+
+    half_dx = 0.5 * ps.dx
+    half_dy = 0.5 * ps.dy
+    half_dz = 0.5 * ps.dz
+    _qn3d_flux_kernel!(be)(
+        qn_dev.fx_elem, qn_dev.fy_elem, qn_dev.fz_elem, ps_dev.Phi_elem,
+        qn_dev.nmu_xx, qn_dev.nmu_xy, qn_dev.nmu_xz,
+        qn_dev.nmu_yx, qn_dev.nmu_yy, qn_dev.nmu_yz,
+        qn_dev.nmu_zx, qn_dev.nmu_zy, qn_dev.nmu_zz,
+        op.basis.D, 1.0 / half_dx, 1.0 / half_dy, 1.0 / half_dz, Val(P);
+        ndrange = (P, P, P, Nx, Ny, Nz)
+    )
+    _sync_cpu_ka!(be)
+
+    fill!(ps_dev.B_glob, 0.0)
+    _qn3d_div_add_kernel!(be)(
+        ps_dev.B_glob, ps_dev.elem2glob_x, ps_dev.elem2glob_y, ps_dev.elem2glob_z,
+        qn_dev.fx_elem, qn_dev.fy_elem, qn_dev.fz_elem,
+        op.basis.D, op.basis.w, half_dx, half_dy, half_dz, Val(P);
+        ndrange = (P, P, P, Nx, Ny, Nz)
+    )
+    _sync_cpu_ka!(be)
+
+    _apply_qn_precond_3d_dev!(y, ps_dev, ps, op.bar_x, op.bar_y, op.bar_z)
+
+    if ps.periodic[1] && ps.periodic[2] && ps.periodic[3]
+        mean_x = Float64(dot(ps_dev.M_diag_all, x)) / (ps.Lx * ps.Ly * ps.Lz)
+        y .+= mean_x
+    end
+    return y
 end
 
 function QuasineutralSolver3D(
@@ -1657,7 +2646,6 @@ function solve_quasineutral_3d!(
     ubx = u_bulk === nothing ? fields.ux : u_bulk[1]
     uby = u_bulk === nothing ? fields.uy : u_bulk[2]
     ubz = u_bulk === nothing ? fields.uz : u_bulk[3]
-    require_host_arrays("solve_quasineutral_3d!", fields.Ex, fields.n, ubx, uby, ubz)
 
     if electron_model === :adiabatic
         refresh_adiabatic_pressure!(fields, Te, gamma_e)
@@ -1682,6 +2670,80 @@ function solve_quasineutral_3d!(
     _b0x = hb0x ? B0x : fields.n
     _b0y = hb0y ? B0y : fields.n
     _b0z = hb0z ? B0z : fields.n
+
+    if !_use_native_cpu(fields.Ex, fields.n, ubx, uby, ubz)
+        be = get_backend(fields.Ex)
+        qn_dev = _get_qn3d_dev(solver, fields.Ex)
+        ps_dev = qn_dev.ps_dev
+        _qn3d_setup_kernel!(be)(
+            qn_dev.nmu_xx, qn_dev.nmu_xy, qn_dev.nmu_xz,
+            qn_dev.nmu_yx, qn_dev.nmu_yy, qn_dev.nmu_yz,
+            qn_dev.nmu_zx, qn_dev.nmu_zy, qn_dev.nmu_zz,
+            qn_dev.qx_buf, qn_dev.qy_buf, qn_dev.qz_buf,
+            fields.n, fields.Bx, fields.By, fields.Bz,
+            _b0x, _b0y, _b0z, p_src, ubx, uby, ubz, basis,
+            hb0x, hb0y, hb0z, has_grad, pe_model, per_x, per_y, per_z,
+            inv_dx2, inv_dy2, inv_dz2, alpha_e, floor_val, Te_val,
+            e0x, e0y, e0z, unx, uny, unz;
+            ndrange = (P, P, P, Nx, Ny, Nz)
+        )
+        _sync_cpu_ka!(be)
+
+        n_nodes = length(qn_dev.nmu_xx)
+        bar_x = max(Float64(sum(qn_dev.nmu_xx)) / n_nodes, 1.0e-30)
+        bar_y = max(Float64(sum(qn_dev.nmu_yy)) / n_nodes, 1.0e-30)
+        bar_z = max(Float64(sum(qn_dev.nmu_zz)) / n_nodes, 1.0e-30)
+        max_q = max(
+            Float64(maximum(abs, qn_dev.qx_buf)),
+            Float64(maximum(abs, qn_dev.qy_buf)),
+            Float64(maximum(abs, qn_dev.qz_buf))
+        )
+
+        fill!(ps_dev.B_glob, 0.0)
+        half_dx = 0.5 * ps.dx
+        half_dy = 0.5 * ps.dy
+        half_dz = 0.5 * ps.dz
+        _qn3d_div_add_kernel!(be)(
+            ps_dev.B_glob, ps_dev.elem2glob_x, ps_dev.elem2glob_y, ps_dev.elem2glob_z,
+            qn_dev.qx_buf, qn_dev.qy_buf, qn_dev.qz_buf, basis.D, basis.w,
+            half_dx, half_dy, half_dz, Val(P);
+            ndrange = (P, P, P, Nx, Ny, Nz)
+        )
+        _sync_cpu_ka!(be)
+
+        rhs_scale = max(half_dx * half_dy, half_dx * half_dz, half_dy * half_dz) * max_q
+        if Float64(maximum(abs, ps_dev.B_glob)) <= max(1.0e-30, 1.0e-14 * rhs_scale)
+            fill!(fields.Ex, FTF(e0x))
+            fill!(fields.Ey, FTF(e0y))
+            fill!(fields.Ez, FTF(e0z))
+            return nothing
+        end
+
+        _apply_qn_precond_3d_dev!(qn_dev.b_prec, ps_dev, ps, bar_x, bar_y, bar_z)
+        op_dev = _QuasineutralOp3DDev(ps, ps_dev, qn_dev, basis, length(qn_dev.b_prec), bar_x, bar_y, bar_z)
+        gws_dev = qn_dev.gmres_ws
+        actual_itmax = itmax > 0 ? itmax : max(1000, 2 * length(qn_dev.b_prec))
+        gmres!(gws_dev, op_dev, qn_dev.b_prec; atol = 0.0, rtol = 1.0e-12, itmax = actual_itmax)
+        gws_dev.stats.solved || error(
+            "Quasineutral 3D GMRES failed to converge in $(gws_dev.stats.niter) iterations " *
+                "(status: $(gws_dev.stats.status)); increase qn_itmax/itmax or check density and magnetic field regularity"
+        )
+
+        x_3d = reshape(gws_dev.x, ps.Ndof_x, ps.Ndof_y, ps.Ndof_z)
+        _scatter_3d_kernel!(be)(
+            ps_dev.Phi_elem, x_3d, ps_dev.elem2glob_x, ps_dev.elem2glob_y, ps_dev.elem2glob_z;
+            ndrange = (P, P, P, Nx, Ny, Nz)
+        )
+        _sync_cpu_ka!(be)
+
+        _grad_3d_kernel!(be)(
+            fields.Ex, fields.Ey, fields.Ez, ps_dev.Phi_elem, basis.D,
+            1.0 / half_dx, 1.0 / half_dy, 1.0 / half_dz, e0x, e0y, e0z, Val(P);
+            ndrange = (P, P, P, Nx, Ny, Nz)
+        )
+        _sync_cpu_ka!(be)
+        return nothing
+    end
 
     n_arr = fields.n
     Bx_arr = fields.Bx; By_arr = fields.By; Bz_arr = fields.Bz

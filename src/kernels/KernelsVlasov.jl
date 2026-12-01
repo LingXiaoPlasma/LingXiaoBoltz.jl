@@ -3,6 +3,7 @@ module KernelsVlasov
 using KernelAbstractions
 using StaticArrays
 using ..BasisGLL
+using ..BasisGLL: _sv_get, _sm_get
 using ..Grids
 using ..TimerUtils: @_fma
 # Host arrays use the native element loops of `KernelsVlasovCPU`; see `_use_native_cpu`.
@@ -26,6 +27,14 @@ macro _vlasov_1d_kernels(P)
     P isa Integer || error("@_vlasov_1d_kernels requires an integer literal")
     rhs_name = Symbol("vlasov_dg_rhs_kernel_", P)
     stage_name = Symbol("vlasov_dg_stage_update_kernel_", P)
+    vol_1d_exprs = [
+        quote
+            Lx = Lx + _sm_get(Dw, α, Val($m)) * sh[β, γ, δ, $m]
+            Lvx = Lvx + _sm_get(Dw, β, Val($m)) * sh[$m, γ, δ, α]
+            Lvy = Lvy + _sm_get(Dw, γ, Val($m)) * sh[β, $m, δ, α]
+            Lvz = Lvz + _sm_get(Dw, δ, Val($m)) * sh[β, γ, $m, α]
+        end for m in 1:P
+    ]
     return esc(
         quote
             @kernel unsafe_indices = true function $(rhs_name)(
@@ -63,9 +72,9 @@ macro _vlasov_1d_kernels(P)
                     winv = basis.w_inv
 
                     # Physical velocity coordinates at GLL nodes (β, γ, δ)
-                    vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
-                    vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
-                    vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
+                    vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (_sv_get(ξ, β) + one(FT)) * FT(0.5))
+                    vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (_sv_get(ξ, γ) + one(FT)) * FT(0.5))
+                    vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (_sv_get(ξ, δ) + one(FT)) * FT(0.5))
 
                     # Local electromagnetic fields at spatial node (α, ix)
                     ex = FT(Ex[α, ix]); ey = FT(Ey[α, ix]); ez = FT(Ez[α, ix])
@@ -82,12 +91,7 @@ macro _vlasov_1d_kernels(P)
                     Lvy = zero(FT)
                     Lvz = zero(FT)
 
-                    for m in 1:$P
-                        Lx = Lx + Dw[α, m] * sh[β, γ, δ, m]
-                        Lvx = Lvx + Dw[β, m] * sh[m, γ, δ, α]
-                        Lvy = Lvy + Dw[γ, m] * sh[β, m, δ, α]
-                        Lvz = Lvz + Dw[δ, m] * sh[β, γ, m, α]
-                    end
+                    $(vol_1d_exprs...)
 
                     Lx *= vx
                     Lvx *= ax
@@ -194,9 +198,9 @@ macro _vlasov_1d_kernels(P)
                     Dw = basis.D_weak
                     winv = basis.w_inv
 
-                    vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
-                    vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
-                    vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
+                    vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (_sv_get(ξ, β) + one(FT)) * FT(0.5))
+                    vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (_sv_get(ξ, γ) + one(FT)) * FT(0.5))
+                    vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (_sv_get(ξ, δ) + one(FT)) * FT(0.5))
 
                     ex = FT(Ex[α, ix]); ey = FT(Ey[α, ix]); ez = FT(Ez[α, ix])
                     by = FT(By[α, ix]); bz = FT(Bz[α, ix]); bx = grid.Bx
@@ -210,12 +214,7 @@ macro _vlasov_1d_kernels(P)
                     Lvy = zero(FT)
                     Lvz = zero(FT)
 
-                    for m in 1:$P
-                        Lx = Lx + Dw[α, m] * sh[β, γ, δ, m]
-                        Lvx = Lvx + Dw[β, m] * sh[m, γ, δ, α]
-                        Lvy = Lvy + Dw[γ, m] * sh[β, m, δ, α]
-                        Lvz = Lvz + Dw[δ, m] * sh[β, γ, m, α]
-                    end
+                    $(vol_1d_exprs...)
 
                     Lx *= vx
                     Lvx *= ax
@@ -277,7 +276,7 @@ macro _vlasov_1d_kernels(P)
                             FT(2) * grid.dv_inv[3] * Lvz
                     )
 
-                    dest[β, γ, δ, α, b] = c_base * f_base[β, γ, δ, α, b] + c_src * f_src[β, γ, δ, α, b] + c_dt * val_rhs
+                    dest[β, γ, δ, α, b] = c_base * f_base[β, γ, δ, α, b] + c_src * sh[β, γ, δ, α] + c_dt * val_rhs
                 end
             end
 

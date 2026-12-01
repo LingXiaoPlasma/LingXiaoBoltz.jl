@@ -451,16 +451,16 @@ All scenarios use `:lowstorage_rk2` ($N_{\text{reg}} = 2$). Distribution memory 
 | **C. 3D3V Global Magnetosphere / Bow Shock** | $64^3 \times 8^3$ | `Px=4, Pv=3`, 6%, `Float32` | 13.9 GDOF | 103.7 GiB (~1.6 GiB/rank) | 64 CPU MPI ranks ($E \approx 0.70$, ~11–18 GDOF/s agg.) | ~0.8–1.3 s | **~1.1–1.8 h** for 5,000 steps |
 | **D. 3D3V High-Fidelity Kinetic Turbulence** | $64^3 \times 8^3$ | `Px=4, Pv=4`, 10%, `Float32` | 55.0 GDOF | 409.6 GiB (~6.4 GiB/rank) | 64 CPU MPI ranks (or 16–32 data-center GPUs*) | ~3.1–5.0 s (CPU) / ~1.6–3.3 s (GPU*) | **~4.3–7.0 h** (CPU) / **~2.2–4.5 h** (GPU*) for 5,000 steps |
 
-*\*Multi-GPU estimates for Scenario D assume device-side contiguous face packing and CUDA-aware MPI (not yet implemented; see §8.4).*
+*\*Multi-GPU estimates for Scenario D assume GPU-aware MPI transport across nodes (`gpu_aware_mpi = true` in `GhostExchange`); single-node device face packing is already implemented (see §8.4).*
 
 ### 8.4 Practical Bottlenecks & Scaling Readiness
 
 Before running production 3D3V jobs at Scenarios C–D scale, account for these current implementation boundaries ([Support Matrix](support_matrix.md) §6):
 
 1. **Dynamic block sparsity (`adapt_sparse = true`):** Pass `adapt_sparse = true` to `Simulation(...; sparse = true)` to automatically activate halo blocks and prune vacated blocks inside `step!` on a configurable `adapt_interval`, budgeting `max_blocks` with 20–50 % headroom for strong shocks or reconnection exhausts (not yet supported with distributed MPI `partition`).
-2. **Host-staged MPI face packing:** On CPU clusters, keep local subdomains at least $8^3$ spatial elements per rank so the surface-to-volume ratio limits halo overhead to $\lesssim 20\%$. On multi-GPU clusters, host-staged packing would saturate PCIe bandwidth; multi-GPU scaling requires device-resident contiguous face buffers and CUDA-aware MPI.
-3. **Partition divisibility & I/O:** `DomainPartition3D` requires even divisibility along each partitioned axis (`Nx % Px == 0`, etc.), and VTK output writes one file per rank without a `.pvtr` collection file; throttle snapshot cadence on high-rank runs to avoid filesystem bottlenecks.
-4. **Faraday subcycling ratio (`n_sub`) & implicit Hall–Faraday (`field_solver = :implicit_midpoint`):** In low-$\beta$, strongly magnetized regions ($\omega_{\text{whistler}} \gg \omega_{ci}$), explicit SSP-RK3 `n_sub` grows as $B / (n \Delta x^2)$. Pass `field_solver = :implicit_midpoint` (matrix-free Newton–Krylov implicit midpoint via `Krylov.gmres`, CPU host arrays) to step stiff Hall–Faraday–GLM fields stably at $n_{\text{sub}} = 1$ without quadratic $\Delta x^2$ subcycling explosion.
+2. **MPI face packing:** On CPU clusters, keep local subdomains at least $8^3$ spatial elements per rank so the surface-to-volume ratio limits halo overhead to $\lesssim 20\%$. On multi-GPU runs, `GhostExchange` packs and unpacks faces directly on device via `dev_send`/`dev_recv` and supports `gpu_aware_mpi = false | true | :auto` (host-staged MPI transfers when CUDA-aware MPI is disabled).
+3. **Partition divisibility & I/O:** `DomainPartition3D` requires even divisibility along each partitioned axis (`Nx % Px == 0`, etc.), and VTK output writes parallel `.pvtr` collection files plus per-rank `.vtr` pieces; throttle snapshot cadence on high-rank runs to avoid filesystem bottlenecks.
+4. **Faraday subcycling ratio (`n_sub`) & implicit Hall–Faraday (`field_solver = :implicit_midpoint`):** In low-$\beta$, strongly magnetized regions ($\omega_{\text{whistler}} \gg \omega_{ci}$), explicit SSP-RK3 `n_sub` grows as $B / (n \Delta x^2)$. Pass `field_solver = :implicit_midpoint` (matrix-free Newton–Krylov implicit midpoint via `Krylov.gmres`, supported on both host and device arrays) to step stiff Hall–Faraday–GLM fields stably at $n_{\text{sub}} = 1$ without quadratic $\Delta x^2$ subcycling explosion.
 
 ---
 
@@ -469,7 +469,7 @@ Before running production 3D3V jobs at Scenarios C–D scale, account for these 
 | Backend | Status | Notes |
 | :--- | :--- | :--- |
 | CPU (`KernelAbstractions.CPU`) | **Fully supported and tested** | Default backend; host `Array`s run native CPU kernels (`Polyester.@batch`, `FastBroadcast.@..`, `@_fma`) with `0 B` steady-state allocations. Full test suite runs in CI |
-| CUDA (`CUDA.jl`) | **Coupled `step!` supported (`local-only`)** | Full 1D/2D/3D hybrid `step!` (including boundaries, obstacles, fused Faraday subcycle, `:isothermal`/`:adiabatic`/`:pe`/`:cgl`/`:inertial`) verified locally on RTX 5070 (CUDA.jl 6.4.2, KA 0.9.45; kernels work on KA 0.9 and 0.10). No GPU runner in CI; `NeutralBGK` and Coulomb collisions stage to host; `:quasineutral` is host-only; CUDA-aware MPI not implemented |
+| CUDA (`CUDA.jl`) | **Full device execution (`local-only`)** | Full 1D/2D/3D hybrid `step!` (boundaries, reflecting obstacles, fused Faraday subcycle, `:implicit_midpoint`, `:isothermal`/`:adiabatic`/`:pe`/`:cgl`/`:inertial`), 1D/2D/3D Poisson & `:quasineutral`, `NeutralBGK` (relaxation + ETD2RK), `IonNeutralSource`, `Dougherty` (`conservative = true/false`), `Diagnostics`, and GPU-packed MPI halos verified locally on RTX 5070 (CUDA.jl 6.4.2, KA 0.9.48; kernels work on KA 0.9 and 0.10). No GPU runner in CI; `CoulombCollisionOperator` stages via persistent workspace buffers |
 | AMDGPU / Metal / oneAPI | **KernelAbstractions-generic only** | No vendor-specific extension is shipped and no CI coverage exists; pass the vendor backend directly |
 
 This table summarizes [Support Matrix](support_matrix.md) §2, which is the single source of truth. `test/test_gpu_backend.jl` and the `["device"]` benchmark group skip automatically when `CUDA.functional()` is false; no device measurement on this page is a CI pass/fail condition.

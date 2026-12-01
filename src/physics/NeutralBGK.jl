@@ -2,11 +2,13 @@ module NeutralBGK
 
 using StaticArrays
 using KernelAbstractions
-using ..BasisGLL: GLLBasis, gll_basis
+using ..BasisGLL: GLLBasis, gll_basis, _sv_get
 using ..Grids: PhaseGrid, PhaseGrid1D3V, PhaseGrid2D3V, PhaseGrid3D3V,
     PhaseSpacePool, BlockManager
 using ..Workspace: StepWorkspace, collision_cell_map!
-using ..TimerUtils: @_cpu_batch, @_fma, _host_array
+using ..TimerUtils: @_cpu_batch, @_fma
+using ..KernelsVlasovCPU: _use_native_cpu
+using ..BackendServices: _sync_cpu_ka!, device_block_extents, device_spatial_csr
 
 export BGKCollisionOperator, bgk_collision_step!, electron_mobility_tensor
 
@@ -461,6 +463,215 @@ function _bgk_dispatch_pv!(
     return _throw_unsupported_pv(pv)
 end
 
+macro _bgk_csr_kernel(Pv)
+    Pv isa Integer || error("@_bgk_csr_kernel requires an integer literal")
+    kname = Symbol("_bgk_csr_kernel_", Pv)
+    nv_nodes = Pv^3
+    strides = Int[]
+    st = prevpow(2, nv_nodes - 1)
+    while st >= 1
+        push!(strides, st)
+        st >>= 1
+    end
+    red_exprs = [
+        quote
+            @inbounds begin
+                tid_r = β + $Pv * ((γ - 1) + $Pv * (δ - 1))
+                if tid_r <= $s && tid_r + $s <= $nv_nodes
+                    sh[tid_r, 1] += sh[tid_r + $s, 1]
+                    sh[tid_r, 2] += sh[tid_r + $s, 2]
+                    sh[tid_r, 3] += sh[tid_r + $s, 3]
+                end
+            end
+            @synchronize
+        end for s in strides
+    ]
+    return esc(
+        quote
+            @kernel unsafe_indices = true function $(kname)(
+                    f_dst, f_src, @Const(f_aux), @Const(coords),
+                    @Const(offsets), @Const(blocks),
+                    basis_v::GLLBasis{$Pv, FT}, vmin, dv, vol_factor::FT,
+                    c1::FT, c2::FT, c3::FT, c4::FT, c5::FT, c6::FT,
+                    unx::FT, uny::FT, unz::FT, inv_2Tn::FT,
+                    n_sp::Int, ::Val{ND}, ::Val{MODE}
+                ) where {FT, ND, MODE}
+                β, γ, δ = @index(Local, NTuple)
+                g = @index(Group, Linear)
+                sh = @localmem FT ($nv_nodes, 3)
+
+                @inbounds @_fma begin
+                    tid = β + $Pv * ((γ - 1) + $Pv * (δ - 1))
+                    s = (g - 1) % n_sp + 1
+                    cell = (g - 1) ÷ n_sp + 1
+                    p_start = Int(offsets[cell])
+                    p_end = Int(offsets[cell + 1]) - 1
+
+                    ξ = basis_v.ξ
+                    w = basis_v.w
+                    w_vel = _sv_get(w, β) * _sv_get(w, γ) * _sv_get(w, δ)
+                    off_vx = (_sv_get(ξ, β) + one(FT)) * FT(0.5)
+                    off_vy = (_sv_get(ξ, γ) + one(FT)) * FT(0.5)
+                    off_vz = (_sv_get(ξ, δ) + one(FT)) * FT(0.5)
+
+                    z_loc = zero(FT)
+                    s0_loc = zero(FT)
+                    s1_loc = zero(FT)
+                    for ptr in p_start:p_end
+                        b = Int(blocks[ptr])
+                        ivx = coords[ND + 1, b]
+                        ivy = coords[ND + 2, b]
+                        ivz = coords[ND + 3, b]
+                        vx = vmin[1] + dv[1] * (FT(ivx - 1) + off_vx)
+                        vy = vmin[2] + dv[2] * (FT(ivy - 1) + off_vy)
+                        vz = vmin[3] + dv[3] * (FT(ivz - 1) + off_vz)
+                        dxv = vx - unx
+                        dyv = vy - uny
+                        dzv = vz - unz
+                        g_val = exp(-(dxv * dxv + dyv * dyv + dzv * dzv) * inv_2Tn)
+                        z_loc = z_loc + w_vel * g_val
+                        lin = β + $Pv * ((γ - 1) + $Pv * ((δ - 1) + $Pv * ((s - 1) + n_sp * (b - 1))))
+                        if MODE === :relax
+                            s0_loc = s0_loc + w_vel * f_src[lin]
+                        elseif MODE === :etd1
+                            fn_val = f_src[lin]
+                            d1_val = f_aux[lin] - fn_val
+                            s0_loc = s0_loc + w_vel * fn_val
+                            s1_loc = s1_loc + w_vel * d1_val
+                        else
+                            d2_val = f_aux[lin] - f_dst[lin]
+                            s0_loc = s0_loc + w_vel * d2_val
+                        end
+                    end
+                    sh[tid, 1] = z_loc * vol_factor
+                    sh[tid, 2] = s0_loc * vol_factor
+                    sh[tid, 3] = s1_loc * vol_factor
+                end
+                @synchronize
+
+                $(red_exprs...)
+
+                @inbounds @_fma begin
+                    g2 = @index(Group, Linear)
+                    s2 = (g2 - 1) % n_sp + 1
+                    cell2 = (g2 - 1) ÷ n_sp + 1
+                    p_start2 = Int(offsets[cell2])
+                    p_end2 = Int(offsets[cell2 + 1]) - 1
+                    z_cell = sh[1, 1]
+                    s0_val = sh[1, 2]
+                    s1_val = sh[1, 3]
+                    if z_cell > floatmin(FT) && p_start2 <= p_end2
+                        inv_Z = inv(z_cell)
+                        ξ2 = basis_v.ξ
+                        off2_vx = (_sv_get(ξ2, β) + one(FT)) * FT(0.5)
+                        off2_vy = (_sv_get(ξ2, γ) + one(FT)) * FT(0.5)
+                        off2_vz = (_sv_get(ξ2, δ) + one(FT)) * FT(0.5)
+                        if MODE === :relax
+                            scale_M = c2 * s0_val * inv_Z
+                            for ptr in p_start2:p_end2
+                                b = Int(blocks[ptr])
+                                vx = vmin[1] + dv[1] * (FT(coords[ND + 1, b] - 1) + off2_vx)
+                                vy = vmin[2] + dv[2] * (FT(coords[ND + 2, b] - 1) + off2_vy)
+                                vz = vmin[3] + dv[3] * (FT(coords[ND + 3, b] - 1) + off2_vz)
+                                dxv = vx - unx; dyv = vy - uny; dzv = vz - unz
+                                g_val = exp(-(dxv * dxv + dyv * dyv + dzv * dzv) * inv_2Tn)
+                                lin = β + $Pv * ((γ - 1) + $Pv * ((δ - 1) + $Pv * ((s2 - 1) + n_sp * (b - 1))))
+                                f_dst[lin] = c1 * f_src[lin] + scale_M * g_val
+                            end
+                        elseif MODE === :etd1
+                            m1 = (c4 * s0_val + c5 * s1_val) * inv_Z
+                            m2_delta = c6 * s1_val * inv_Z
+                            for ptr in p_start2:p_end2
+                                b = Int(blocks[ptr])
+                                vx = vmin[1] + dv[1] * (FT(coords[ND + 1, b] - 1) + off2_vx)
+                                vy = vmin[2] + dv[2] * (FT(coords[ND + 2, b] - 1) + off2_vy)
+                                vz = vmin[3] + dv[3] * (FT(coords[ND + 3, b] - 1) + off2_vz)
+                                dxv = vx - unx; dyv = vy - uny; dzv = vz - unz
+                                g_val = exp(-(dxv * dxv + dyv * dyv + dzv * dzv) * inv_2Tn)
+                                lin = β + $Pv * ((γ - 1) + $Pv * ((δ - 1) + $Pv * ((s2 - 1) + n_sp * (b - 1))))
+                                fn_val = f_src[lin]
+                                d1_val = f_aux[lin] - fn_val
+                                f1_val = c1 * fn_val + c2 * d1_val + m1 * g_val
+                                f_dst[lin] = f1_val
+                                f_src[lin] = f1_val - c3 * d1_val - m2_delta * g_val
+                            end
+                        else
+                            m_d2 = c6 * s0_val * inv_Z
+                            for ptr in p_start2:p_end2
+                                b = Int(blocks[ptr])
+                                vx = vmin[1] + dv[1] * (FT(coords[ND + 1, b] - 1) + off2_vx)
+                                vy = vmin[2] + dv[2] * (FT(coords[ND + 2, b] - 1) + off2_vy)
+                                vz = vmin[3] + dv[3] * (FT(coords[ND + 3, b] - 1) + off2_vz)
+                                dxv = vx - unx; dyv = vy - uny; dzv = vz - unz
+                                g_val = exp(-(dxv * dxv + dyv * dyv + dzv * dzv) * inv_2Tn)
+                                lin = β + $Pv * ((γ - 1) + $Pv * ((δ - 1) + $Pv * ((s2 - 1) + n_sp * (b - 1))))
+                                d2_val = f_aux[lin] - f_dst[lin]
+                                f_dst[lin] = f_src[lin] + c1 * d2_val + m_d2 * g_val
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    )
+end
+
+@_bgk_csr_kernel 2
+@_bgk_csr_kernel 3
+@_bgk_csr_kernel 4
+@_bgk_csr_kernel 5
+
+function _launch_bgk_csr!(
+        kern_fn, Pv::Int, backend, f_dst, f_src, aux_in, coords, offsets_d, blocks_d,
+        basis_v, grid, vol_factor::FT, c1::FT, c2::FT, c3::FT, c4::FT, c5::FT, c6::FT,
+        unx::FT, uny::FT, unz::FT, inv_2Tn::FT, n_sp::Int, n_cells::Int,
+        nd::Val{ND}, mode::Val{MODE}
+    ) where {FT, ND, MODE}
+    kern = kern_fn(backend, (Pv, Pv, Pv))
+    kern(
+        f_dst, f_src, aux_in, coords, offsets_d, blocks_d,
+        basis_v, grid.vmin, grid.dv, vol_factor, c1, c2, c3, c4, c5, c6,
+        unx, uny, unz, inv_2Tn, n_sp, nd, mode;
+        ndrange = (Pv * n_sp, Pv, Pv * n_cells)
+    )
+    _sync_cpu_ka!(backend)
+    return nothing
+end
+
+function _bgk_run_device!(
+        f_dst::AbstractArray{FT, N},
+        f_src::AbstractArray{FT, N},
+        f_aux::Union{Nothing, AbstractArray{FT, N}},
+        pool::PhaseSpacePool{ND},
+        grid::PhaseGrid{ND, FT},
+        basis_v::GLLBasis{Pv, FT},
+        Px::Int,
+        n_act::Int,
+        c1::FT, c2::FT, c3::FT, c4::FT, c5::FT, c6::FT,
+        op::BGKCollisionOperator,
+        nd::Val{ND},
+        mode::Val{MODE}
+    ) where {FT, N, ND, Pv, MODE}
+    ncells, _ = device_block_extents(pool, n_act, nd)
+    n_cells = prod(ncells)
+    n_cells == 0 && return nothing
+    offsets_d, blocks_d, _ = device_spatial_csr(pool, n_act, ncells)
+    n_sp = Px^ND
+    vol_factor = (grid.dv[1] * grid.dv[2] * grid.dv[3]) * FT(0.125)
+    unx = FT(op.un[1]); uny = FT(op.un[2]); unz = FT(op.un[3])
+    inv_2Tn = inv(FT(2) * FT(op.Tn))
+    be = get_backend(f_src)
+    aux_in = f_aux === nothing ? f_src : f_aux
+    kfn = Pv == 2 ? _bgk_csr_kernel_2 :
+        Pv == 3 ? _bgk_csr_kernel_3 :
+        Pv == 4 ? _bgk_csr_kernel_4 : _bgk_csr_kernel_5
+    return _launch_bgk_csr!(
+        kfn, Pv, be, f_dst, f_src, aux_in, pool.block_coords, offsets_d, blocks_d,
+        basis_v, grid, vol_factor, c1, c2, c3, c4, c5, c6,
+        unx, uny, unz, inv_2Tn, n_sp, n_cells, nd, mode
+    )
+end
+
 function _bgk_apply!(
         f_dst::AbstractArray{FT, N},
         f_src::AbstractArray{FT, N},
@@ -480,25 +691,30 @@ function _bgk_apply!(
         mode::Val{MODE}
     ) where {FT, N, ND, Px, MODE}
     n_act == 0 && return nothing
-    if f_dst isa Array && f_src isa Array && pool.block_coords isa Array && (f_aux === nothing || f_aux isa Array)
+    if _use_native_cpu(f_dst, f_src) && pool.block_coords isa Array && (f_aux === nothing || f_aux isa Array)
         return _bgk_dispatch_pv!(
             f_dst, f_src, f_aux, pool.block_coords, grid, basis, n_act,
             c1, c2, c3, c4, c5, c6, op, work, Val(ND), mode
         )
     end
-
-    # Device fallback: stage active arrays through host memory
-    f_src_h = _host_array(f_src)
-    f_dst_h = f_dst === f_src ? f_src_h : _host_array(f_dst)
-    f_aux_h = f_aux === nothing ? nothing : (f_aux === f_src ? f_src_h : _host_array(f_aux))
-    coords_h = _host_array(pool.block_coords)
-    _bgk_dispatch_pv!(
-        f_dst_h, f_src_h, f_aux_h, coords_h, grid, basis, n_act,
-        c1, c2, c3, c4, c5, c6, op, work, Val(ND), mode
+    pv = size(f_src, 1)
+    basis_v = if pv == Px
+        basis
+    elseif pv == 2
+        _cached_basis(Val(2), FT)
+    elseif pv == 3
+        _cached_basis(Val(3), FT)
+    elseif pv == 4
+        _cached_basis(Val(4), FT)
+    elseif pv == 5
+        _cached_basis(Val(5), FT)
+    else
+        return _throw_unsupported_pv(pv)
+    end
+    return _bgk_run_device!(
+        f_dst, f_src, f_aux, pool, grid, basis_v, Px, n_act,
+        c1, c2, c3, c4, c5, c6, op, Val(ND), mode
     )
-    copyto!(f_dst, f_dst_h)
-    MODE === :etd1 && f_dst !== f_src && copyto!(f_src, f_src_h)
-    return nothing
 end
 
 """

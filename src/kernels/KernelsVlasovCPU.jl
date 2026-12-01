@@ -303,8 +303,6 @@ function _cpu_moments!(
     vpv = Val(Pv)
     vnd = Val(ND)
 
-    f_vec = vec(f)
-
     # Fixed chunk count keeps the reduction deterministic and thread-count independent while
     # keeping per-chunk spatial accumulators cache-resident (no 1+ MiB serial gather).
     n_chunks = min(16, n_active)
@@ -322,7 +320,7 @@ function _cpu_moments!(
                 for b in b_lo:b_hi
                     se_lin = _se_linear(block_coords, n, b, vnd)
                     _block_moments_reduce!(
-                        buf, c_base + 4 * se_lin * nsp, f_vec, block_coords, basis_v, grid, b,
+                        buf, c_base + 4 * se_lin * nsp, f, block_coords, basis_v, grid, b,
                         vp, vpv, vnd, Val(true)
                     )
                 end
@@ -349,7 +347,7 @@ function _cpu_moments!(
 
     part = _moment_scratch(FT, 4 * nsp * n_active)
     @_cpu_batch for b in 1:n_active
-        _block_moments_reduce!(part, 4 * nsp * (b - 1), f_vec, block_coords, basis_v, grid, b, vp, vpv, vnd, Val(false))
+        _block_moments_reduce!(part, 4 * nsp * (b - 1), f, block_coords, basis_v, grid, b, vp, vpv, vnd, Val(false))
     end
     @inbounds for b in 1:n_active
         se_lin = _se_linear(block_coords, n, b, vnd)
@@ -406,10 +404,9 @@ end
 """
     cpu_limiter_2d!(f, basis, n_active, eps_tiny)
 
-Zhang–Shu positivity limiter for 2D3V blocks, threaded over blocks.  Reproduces the
-KernelAbstractions kernel exactly: the weighted sum and minimum are first reduced over `y`
-per `(β, γ, δ, x)` node, then over those P⁴ partials in the kernel's order, so θ, f̄ and the
-limited values are bitwise identical.
+Zhang–Shu positivity limiter for 2D3V blocks, threaded over blocks.  Matches the
+KernelAbstractions tree-reduction kernel to floating-point round-off (`rtol <= 1e-14`),
+with linear reduction over `y` per `(β, γ, δ, x)` node and over those P⁴ partials.
 """
 @noinline function cpu_limiter_2d!(
         f::Array{FT, 6}, basis::GLLBasis{P, FT}, n_active::Int, eps_tiny::FT,
@@ -863,10 +860,9 @@ end
 """
     cpu_limiter_3d!(f, basis, n_active, eps_tiny)
 
-Zhang–Shu positivity limiter for 3D3V blocks, threaded over blocks.  Reproduces the
-KernelAbstractions kernel exactly: the weighted sum and the minimum are first reduced
-over (y, z) per (β, γ, δ, x) node, then over those P⁴ partials in the kernel's order,
-so θ, f̄ and the limited values are bitwise identical.
+Zhang–Shu positivity limiter for 3D3V blocks, threaded over blocks.  Matches the
+KernelAbstractions tree-reduction kernel to floating-point round-off (`rtol <= 1e-14`),
+with linear reduction over (y, z) per (β, γ, δ, x) node and over those P⁴ partials.
 """
 @noinline function cpu_limiter_3d!(
         f::Array{FT, 7}, basis::GLLBasis{P, FT}, n_active::Int, eps_tiny::FT,

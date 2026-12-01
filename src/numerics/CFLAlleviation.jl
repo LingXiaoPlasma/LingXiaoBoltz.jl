@@ -10,6 +10,7 @@ using ..KernelsVlasov: upwind_flux
 using ..KernelsVlasovCPU: _FORCE_KA_CPU
 using ..TimerUtils: _host_array, @_cpu_batch, @_fma
 using ..Workspace: StepWorkspace
+using ..BackendServices: _sync_cpu_ka!
 using ..TimeIntegration: ssp_rk2_lowstorage_hybrid_step_2d!, _strang_hybrid_step!, _hs_refresh_E!, _copy_active!
 import ..TimeIntegration: _hs_vlasov_flow!
 
@@ -584,7 +585,7 @@ function lts_vlasov_step_1d!(
         dt::Real
     ) where {FT}
     _lts_step!(vlasov_dg_stage_update_subset!, pool, fields, basis, grid, shells, FT(dt))
-    KernelAbstractions.synchronize(get_backend(pool.f))
+    _sync_cpu_ka!(get_backend(pool.f))
     return nothing
 end
 
@@ -971,7 +972,7 @@ function lts_vlasov_step_2d!(
         dt::Real
     ) where {FT}
     _lts_step!(vlasov_dg_stage_update_subset_2d!, pool, fields, basis, grid, shells, FT(dt))
-    KernelAbstractions.synchronize(get_backend(pool.f))
+    _sync_cpu_ka!(get_backend(pool.f))
     return nothing
 end
 
@@ -1360,7 +1361,7 @@ macro _boris_1d_kernels(P)
                     basis, grid, FT(dt), Nx, nvx, nvy, nvz;
                     ndrange = ($P, $P, $P, $P * n_act)
                 )
-                KernelAbstractions.synchronize(backend)
+                _sync_cpu_ka!(backend)
                 return nothing
             end
         end
@@ -1944,7 +1945,7 @@ macro _boris_2d_kernels(P)
                     basis, grid, FT(dt), Nx, Ny, nvx, nvy, nvz;
                     ndrange = ($P, $P, $P, $P * n_act)
                 )
-                KernelAbstractions.synchronize(backend)
+                _sync_cpu_ka!(backend)
                 return nothing
             end
         end
@@ -2220,7 +2221,7 @@ macro _boris_3d_kernels(P)
                     basis, grid, FT(dt), Nx, Ny, Nz, nvx, nvy, nvz;
                     ndrange = ($P, $P, $P, $P * n_act)
                 )
-                KernelAbstractions.synchronize(backend)
+                _sync_cpu_ka!(backend)
                 return nothing
             end
         end

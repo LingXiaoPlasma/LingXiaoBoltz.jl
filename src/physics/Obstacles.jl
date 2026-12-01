@@ -4,11 +4,12 @@ using LinearAlgebra: dot, norm
 using LingXiaoBase: LingXiaoBase, CylinderShape, EllipsoidShape, SphereShape, contains_point,
     geo_shape, signed_distance, surface_normal
 using StaticArrays
-using ..BasisGLL: GLLBasis, gll_basis
+using ..BasisGLL: GLLBasis, gll_basis, _sv_get
 using ..Grids: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V
 using ..Grids: PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V
 using ..Workspace: StepWorkspace
 using KernelAbstractions
+using ..BackendServices: _sync_cpu_ka!
 using ..KernelsVlasovCPU: _use_native_cpu
 
 export AbstractObstacle,
@@ -311,6 +312,7 @@ function _apply_obstacle_particles_reflect_nd!(
     vmin1, vmin2, vmin3 = Float64(vmin[1]), Float64(vmin[2]), Float64(vmin[3])
     dv1, dv2, dv3 = Float64(dv[1]), Float64(dv[2]), Float64(dv[3])
     inv_dv1, inv_dv2, inv_dv3 = 1.0 / dv1, 1.0 / dv2, 1.0 / dv3
+    vn_tol = 1.0e-12 * max(dv1, dv2, dv3)
     Jv = (0.5 * dv1) * (0.5 * dv2) * (0.5 * dv3)
     is_specular = (obs.particle_bc === :specular)
     T_eff = max(Float64(obs.surface_temp), 0.15 * (min(dv1, dv2, dv3) / Pv)^2)
@@ -431,7 +433,7 @@ function _apply_obstacle_particles_reflect_nd!(
                             val = ND == 2 ? Float64(f[β, γ, δ, ax, ay, b]) : Float64(f[β, γ, δ, ax, ay, az, b])
                             f_snap[β, γ, δ, k] = val
                             vn = vx_tbl[β, ivx] * nx_h + vy * ny_h + vz * nz_h
-                            if vn < 0.0 && val > 0.0
+                            if vn < -vn_tol && val > 0.0
                                 n_in += (wv[β] * wyz) * val
                             end
                         end
@@ -450,7 +452,7 @@ function _apply_obstacle_particles_reflect_nd!(
                             vy = vy_tbl[γ, ivy]
                             for β in 1:Pv
                                 vn = vx_tbl[β, ivx] * nx_h + vy * ny_h + vz * nz_h
-                                if vn <= 0.0
+                                if vn <= vn_tol
                                     if ND == 2
                                         f[β, γ, δ, ax, ay, b] = zero(FT)
                                     else
@@ -475,7 +477,7 @@ function _apply_obstacle_particles_reflect_nd!(
                             for β in 1:Pv
                                 vx = vx_tbl[β, ivx]
                                 vn = vx * nx_h + vy * ny_h + vz * nz_h
-                                if vn > 0.0
+                                if vn > vn_tol
                                     v_rx = vx - 2.0 * vn * nx_h
                                     v_ry = vy - 2.0 * vn * ny_h
                                     v_rz = vz - 2.0 * vn * nz_h
@@ -483,7 +485,7 @@ function _apply_obstacle_particles_reflect_nd!(
                                     sy = (v_ry - vmin2) * inv_dv2
                                     sz = (v_rz - vmin3) * inv_dv3
                                     val_r = 0.0
-                                    if 0.0 <= sx <= nvx && 0.0 <= sy <= nvy && 0.0 <= sz <= nvz
+                                    if -1.0e-12 <= sx <= nvx + 1.0e-12 && -1.0e-12 <= sy <= nvy + 1.0e-12 && -1.0e-12 <= sz <= nvz + 1.0e-12
                                         ix_r = clamp(floor(Int, sx) + 1, 1, nvx)
                                         iy_r = clamp(floor(Int, sy) + 1, 1, nvy)
                                         iz_r = clamp(floor(Int, sz) + 1, 1, nvz)
@@ -524,7 +526,7 @@ function _apply_obstacle_particles_reflect_nd!(
                             vy = vy_tbl[γ, ivy]
                             for β in 1:Pv
                                 vn = vx_tbl[β, ivx] * nx_h + vy * ny_h + vz * nz_h
-                                if vn > 0.0
+                                if vn > vn_tol
                                     if ND == 2
                                         f[β, γ, δ, ax, ay, b] += FT(scale * f_delta[β, γ, δ, k])
                                     else
@@ -555,7 +557,7 @@ function _apply_obstacle_particles_reflect_nd!(
                         vy = vy_tbl[γ, ivy]; wyz = wv[γ] * wz
                         for β in 1:Pv
                             vn = vx_tbl[β, ivx] * nx_h + vy * ny_h + vz * nz_h
-                            if vn < 0.0
+                            if vn < -vn_tol
                                 val = ND == 2 ? Float64(f[β, γ, δ, ax, ay, b]) : Float64(f[β, γ, δ, ax, ay, az, b])
                                 val > 0.0 && (n_in += (wv[β] * wyz) * val)
                             end
@@ -576,7 +578,7 @@ function _apply_obstacle_particles_reflect_nd!(
                             vy = vy_tbl[γ, ivy]
                             for β in 1:Pv
                                 vn = vx_tbl[β, ivx] * nx_h + vy * ny_h + vz * nz_h
-                                if vn <= 0.0
+                                if vn <= vn_tol
                                     if ND == 2
                                         f[β, γ, δ, ax, ay, b] = zero(FT)
                                     else
@@ -601,7 +603,7 @@ function _apply_obstacle_particles_reflect_nd!(
                             for β in 1:Pv
                                 vx = vx_tbl[β, ivx]
                                 vn = vx * nx_h + vy * ny_h + vz * nz_h
-                                if vn > 0.0
+                                if vn > vn_tol
                                     g_v = vn * exp(-(vx * vx + vyz2) * inv_2T)
                                     f_delta[β, γ, δ, k] = g_v
                                     N_g += (wv[β] * wyz) * g_v
@@ -623,7 +625,7 @@ function _apply_obstacle_particles_reflect_nd!(
                             vy = vy_tbl[γ, ivy]
                             for β in 1:Pv
                                 vn = vx_tbl[β, ivx] * nx_h + vy * ny_h + vz * nz_h
-                                if vn > 0.0
+                                if vn > vn_tol
                                     if ND == 2
                                         f[β, γ, δ, ax, ay, b] += FT(alpha * f_delta[β, γ, δ, k])
                                     else
@@ -700,10 +702,16 @@ function apply_obstacle_particles_2d!(
         n_active::Integer
     ) where {FTO, FT}
     if obs.particle_bc !== :absorbing
-        _use_native_cpu(pool.f) || throw(ArgumentError("Obstacle :$(obs.particle_bc) particle BC currently requires CPU host arrays"))
         Pv = size(pool.f, 1)
         basis_v = Pv == length(basis.ξ) ? basis : gll_basis(Val(Pv), FT)
-        return _apply_obstacle_particles_reflect_nd!(
+        if _use_native_cpu(pool.f)
+            return _apply_obstacle_particles_reflect_nd!(
+                pool.f, pool.block_coords, obs,
+                (grid.xmin, grid.ymin, zero(FT)), (grid.dx, grid.dy, one(FT)),
+                grid.vmin, grid.dv, basis, basis_v, n_active, Val(2),
+            )
+        end
+        return _apply_obstacle_particles_reflect_device!(
             pool.f, pool.block_coords, obs,
             (grid.xmin, grid.ymin, zero(FT)), (grid.dx, grid.dy, one(FT)),
             grid.vmin, grid.dv, basis, basis_v, n_active, Val(2),
@@ -844,13 +852,19 @@ function apply_obstacle_particles_3d!(
         dv = nothing,
     ) where {FT, FTO}
     if obs.particle_bc !== :absorbing
-        _use_native_cpu(f) || throw(ArgumentError("Obstacle :$(obs.particle_bc) particle BC currently requires CPU host arrays"))
         (vmin !== nothing && dv !== nothing) || throw(
             ArgumentError("vmin and dv keyword arguments are required for :$(obs.particle_bc) particle BC in apply_obstacle_particles_3d!")
         )
         Pv = size(f, 1)
         basis_v = Pv == length(basis.ξ) ? basis : gll_basis(Val(Pv), FT)
-        return _apply_obstacle_particles_reflect_nd!(
+        if _use_native_cpu(f)
+            return _apply_obstacle_particles_reflect_nd!(
+                f, block_coords, obs,
+                (FT(xmin), FT(ymin), FT(zmin)), (FT(dx), FT(dy), FT(dz)),
+                vmin, dv, basis, basis_v, n_active, Val(3),
+            )
+        end
+        return _apply_obstacle_particles_reflect_device!(
             f, block_coords, obs,
             (FT(xmin), FT(ymin), FT(zmin)), (FT(dx), FT(dy), FT(dz)),
             vmin, dv, basis, basis_v, n_active, Val(3),
@@ -1115,6 +1129,492 @@ function _obstacle_fields_device!(F, obs, lo, h, basis, delta, is_conducting, de
     _obstacle_fields_kernel!(get_backend(F[1]))(
         F..., _device_shape(obs, FT), lo, h, basis, delta, is_conducting, decay_rate, nd; ndrange = size(F[1])
     )
+    return nothing
+end
+
+@inline function _obs_node_pos(
+        lo1::Float64, lo2::Float64, lo3::Float64,
+        h1::Float64, h2::Float64, h3::Float64,
+        ξx, ix::Int, iy::Int, iz::Int, s::Int, ::Val{P}, ::Val{ND}
+    ) where {P, ND}
+    ax = (s - 1) % P + 1
+    ay = ND >= 2 ? ((s - 1) ÷ P) % P + 1 : 1
+    az = ND == 3 ? (s - 1) ÷ (P * P) + 1 : 1
+    x = (lo1 + (ix - 1) * h1) + 0.5 * (Float64(_sv_get(ξx, ax)) + 1.0) * h1
+    y = (lo2 + (iy - 1) * h2) + 0.5 * (Float64(_sv_get(ξx, ay)) + 1.0) * h2
+    z = ND == 3 ? ((lo3 + (iz - 1) * h3) + 0.5 * (Float64(_sv_get(ξx, az)) + 1.0) * h3) : 0.0
+    return x, y, z
+end
+
+@inline function _obs_lagrange_weight(ξ, x::Float64, k::Int, ::Val{Pv}) where {Pv}
+    xk = Float64(_sv_get(ξ, k))
+    wk = 1.0
+    @inbounds for j in 1:Pv
+        if j != k
+            xj = Float64(_sv_get(ξ, j))
+            wk *= (x - xj) / (xk - xj)
+        end
+    end
+    return wk
+end
+
+@inline function _obs_interp_3d_dev(
+        f_snap, s::Int, kr::Int, ξv,
+        ξ1::Float64, ξ2::Float64, ξ3::Float64, ::Val{Pv}
+    )::Float64 where {Pv}
+    val = 0.0
+    @inbounds for δ in 1:Pv
+        wz_d = _obs_lagrange_weight(ξv, ξ3, δ, Val(Pv))
+        for γ in 1:Pv
+            wyz = _obs_lagrange_weight(ξv, ξ2, γ, Val(Pv)) * wz_d
+            for β in 1:Pv
+                val += _obs_lagrange_weight(ξv, ξ1, β, Val(Pv)) * wyz * Float64(f_snap[β, γ, δ, s, kr])
+            end
+        end
+    end
+    return val
+end
+
+@kernel function _obs_snap_kernel!(
+        f_snap, @Const(f), @Const(obs_blocks), n_per_blk::Int
+    )
+    i_lin, ptr = @index(Global, NTuple)
+    @inbounds begin
+        b = Int(obs_blocks[ptr])
+        f_snap[i_lin + n_per_blk * (ptr - 1)] = f[i_lin + n_per_blk * (b - 1)]
+    end
+end
+
+macro _obs_reflect_kernels(Pv)
+    Pv isa Integer || error("@_obs_reflect_kernels requires an integer literal")
+    ktherm = Symbol("_obs_thermal_kernel_", Pv)
+    kspec = Symbol("_obs_specular_kernel_", Pv)
+    nv_nodes = Pv^3
+    strides = Int[]
+    st = prevpow(2, nv_nodes - 1)
+    while st >= 1
+        push!(strides, st)
+        st >>= 1
+    end
+    red_exprs = [
+        quote
+            @inbounds begin
+                tid_r = β + $Pv * ((γ - 1) + $Pv * (δ - 1))
+                if tid_r <= $s && tid_r + $s <= $nv_nodes
+                    sh[tid_r, 1] += sh[tid_r + $s, 1]
+                    sh[tid_r, 2] += sh[tid_r + $s, 2]
+                end
+            end
+            @synchronize
+        end for s in strides
+    ]
+    return esc(
+        quote
+            @kernel unsafe_indices = true function $(ktherm)(
+                    f, @Const(coords), @Const(obs_cells), @Const(obs_offsets), @Const(obs_blocks),
+                    shape, basis_x::GLLBasis{P}, basis_v::GLLBasis{$Pv},
+                    lo1::Float64, lo2::Float64, lo3::Float64,
+                    h1::Float64, h2::Float64, h3::Float64,
+                    vmin1::Float64, vmin2::Float64, vmin3::Float64,
+                    dv1::Float64, dv2::Float64, dv3::Float64,
+                    delta_p::Float64, inv_2T::Float64, Jv::Float64, vn_tol::Float64,
+                    ::Val{ND}
+                ) where {P, ND}
+                β, γ, δ = @index(Local, NTuple)
+                g = @index(Group, Linear)
+                sh = @localmem Float64 ($nv_nodes, 2)
+                n_sp = P^ND
+                FT = eltype(f)
+
+                @inbounds begin
+                    tid = β + $Pv * ((γ - 1) + $Pv * (δ - 1))
+                    s = (g - 1) % n_sp + 1
+                    c = (g - 1) ÷ n_sp + 1
+                    ix = Int(obs_cells[1, c]); iy = Int(obs_cells[2, c]); iz = Int(obs_cells[3, c])
+                    x, y, z = _obs_node_pos(lo1, lo2, lo3, h1, h2, h3, basis_x.ξ, ix, iy, iz, s, Val(P), Val(ND))
+                    d = Float64(signed_distance(shape, x, y, z))
+
+                    n_in_loc = 0.0
+                    ng_loc = 0.0
+                    if -delta_p <= d <= 0.0
+                        n_hat = surface_normal(shape, x, y, z)
+                        nx_h = Float64(n_hat[1]); ny_h = Float64(n_hat[2]); nz_h = Float64(n_hat[3])
+                        ξv = basis_v.ξ; wv = basis_v.w
+                        w_vel = Float64(_sv_get(wv, β)) * Float64(_sv_get(wv, γ)) * Float64(_sv_get(wv, δ))
+                        off_x = (Float64(_sv_get(ξv, β)) + 1.0) * 0.5
+                        off_y = (Float64(_sv_get(ξv, γ)) + 1.0) * 0.5
+                        off_z = (Float64(_sv_get(ξv, δ)) + 1.0) * 0.5
+                        p_start = Int(obs_offsets[c])
+                        p_end = Int(obs_offsets[c + 1]) - 1
+                        for ptr in p_start:p_end
+                            b = Int(obs_blocks[ptr])
+                            vx = vmin1 + dv1 * (Float64(coords[ND + 1, b] - 1) + off_x)
+                            vy = vmin2 + dv2 * (Float64(coords[ND + 2, b] - 1) + off_y)
+                            vz = vmin3 + dv3 * (Float64(coords[ND + 3, b] - 1) + off_z)
+                            vn = vx * nx_h + vy * ny_h + vz * nz_h
+                            if vn < -vn_tol
+                                lin = β + $Pv * ((γ - 1) + $Pv * ((δ - 1) + $Pv * ((s - 1) + n_sp * (b - 1))))
+                                val = Float64(f[lin])
+                                val > 0.0 && (n_in_loc += w_vel * val)
+                            elseif vn > vn_tol
+                                g_v = vn * exp(-(vx * vx + vy * vy + vz * vz) * inv_2T)
+                                ng_loc += w_vel * g_v
+                            end
+                        end
+                    end
+                    sh[tid, 1] = n_in_loc
+                    sh[tid, 2] = ng_loc
+                end
+                @synchronize
+
+                $(red_exprs...)
+
+                @inbounds begin
+                    FT2 = eltype(f)
+                    g2 = @index(Group, Linear)
+                    n_sp2 = P^ND
+                    s2 = (g2 - 1) % n_sp2 + 1
+                    c2 = (g2 - 1) ÷ n_sp2 + 1
+                    ix2 = Int(obs_cells[1, c2]); iy2 = Int(obs_cells[2, c2]); iz2 = Int(obs_cells[3, c2])
+                    x2, y2, z2 = _obs_node_pos(lo1, lo2, lo3, h1, h2, h3, basis_x.ξ, ix2, iy2, iz2, s2, Val(P), Val(ND))
+                    d2 = Float64(signed_distance(shape, x2, y2, z2))
+                    if d2 <= 0.0
+                        p_start2 = Int(obs_offsets[c2])
+                        p_end2 = Int(obs_offsets[c2 + 1]) - 1
+                        if d2 < -delta_p
+                            for ptr in p_start2:p_end2
+                                b = Int(obs_blocks[ptr])
+                                lin = β + $Pv * ((γ - 1) + $Pv * ((δ - 1) + $Pv * ((s2 - 1) + n_sp2 * (b - 1))))
+                                f[lin] = zero(FT2)
+                            end
+                        else
+                            n_in = sh[1, 1] * Jv
+                            N_g = sh[1, 2] * Jv
+                            alpha = (n_in > 1.0e-30 && N_g > 1.0e-30) ? (n_in / N_g) : 0.0
+                            n_hat2 = surface_normal(shape, x2, y2, z2)
+                            nx_h2 = Float64(n_hat2[1]); ny_h2 = Float64(n_hat2[2]); nz_h2 = Float64(n_hat2[3])
+                            ξv2 = basis_v.ξ
+                            off2_x = (Float64(_sv_get(ξv2, β)) + 1.0) * 0.5
+                            off2_y = (Float64(_sv_get(ξv2, γ)) + 1.0) * 0.5
+                            off2_z = (Float64(_sv_get(ξv2, δ)) + 1.0) * 0.5
+                            for ptr in p_start2:p_end2
+                                b = Int(obs_blocks[ptr])
+                                vx = vmin1 + dv1 * (Float64(coords[ND + 1, b] - 1) + off2_x)
+                                vy = vmin2 + dv2 * (Float64(coords[ND + 2, b] - 1) + off2_y)
+                                vz = vmin3 + dv3 * (Float64(coords[ND + 3, b] - 1) + off2_z)
+                                vn = vx * nx_h2 + vy * ny_h2 + vz * nz_h2
+                                lin = β + $Pv * ((γ - 1) + $Pv * ((δ - 1) + $Pv * ((s2 - 1) + n_sp2 * (b - 1))))
+                                if vn > vn_tol
+                                    if alpha > 0.0
+                                        g_v = vn * exp(-(vx * vx + vy * vy + vz * vz) * inv_2T)
+                                        f[lin] += FT2(alpha * g_v)
+                                    end
+                                else
+                                    f[lin] = zero(FT2)
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+
+            @kernel unsafe_indices = true function $(kspec)(
+                    f, @Const(f_snap), f_delta, @Const(coords),
+                    @Const(obs_cells), @Const(obs_offsets), @Const(obs_blocks), @Const(v_to_ptr),
+                    shape, basis_x::GLLBasis{P}, basis_v::GLLBasis{$Pv},
+                    lo1::Float64, lo2::Float64, lo3::Float64,
+                    h1::Float64, h2::Float64, h3::Float64,
+                    vmin1::Float64, vmin2::Float64, vmin3::Float64,
+                    dv1::Float64, dv2::Float64, dv3::Float64,
+                    inv_dv1::Float64, inv_dv2::Float64, inv_dv3::Float64,
+                    nvx::Int, nvy::Int, nvz::Int, delta_p::Float64, Jv::Float64, vn_tol::Float64,
+                    ::Val{ND}
+                ) where {P, ND}
+                β, γ, δ = @index(Local, NTuple)
+                g = @index(Group, Linear)
+                sh = @localmem Float64 ($nv_nodes, 2)
+                n_sp = P^ND
+                FT = eltype(f)
+
+                @inbounds begin
+                    tid = β + $Pv * ((γ - 1) + $Pv * (δ - 1))
+                    s = (g - 1) % n_sp + 1
+                    c = (g - 1) ÷ n_sp + 1
+                    ix = Int(obs_cells[1, c]); iy = Int(obs_cells[2, c]); iz = Int(obs_cells[3, c])
+                    x, y, z = _obs_node_pos(lo1, lo2, lo3, h1, h2, h3, basis_x.ξ, ix, iy, iz, s, Val(P), Val(ND))
+                    d = Float64(signed_distance(shape, x, y, z))
+
+                    n_in_loc = 0.0
+                    n_ref_loc = 0.0
+                    if -delta_p <= d <= 0.0
+                        n_hat = surface_normal(shape, x, y, z)
+                        nx_h = Float64(n_hat[1]); ny_h = Float64(n_hat[2]); nz_h = Float64(n_hat[3])
+                        ξv = basis_v.ξ; wv = basis_v.w
+                        w_vel = Float64(_sv_get(wv, β)) * Float64(_sv_get(wv, γ)) * Float64(_sv_get(wv, δ))
+                        off_x = (Float64(_sv_get(ξv, β)) + 1.0) * 0.5
+                        off_y = (Float64(_sv_get(ξv, γ)) + 1.0) * 0.5
+                        off_z = (Float64(_sv_get(ξv, δ)) + 1.0) * 0.5
+                        p_start = Int(obs_offsets[c])
+                        p_end = Int(obs_offsets[c + 1]) - 1
+                        for ptr in p_start:p_end
+                            b = Int(obs_blocks[ptr])
+                            vx = vmin1 + dv1 * (Float64(coords[ND + 1, b] - 1) + off_x)
+                            vy = vmin2 + dv2 * (Float64(coords[ND + 2, b] - 1) + off_y)
+                            vz = vmin3 + dv3 * (Float64(coords[ND + 3, b] - 1) + off_z)
+                            vn = vx * nx_h + vy * ny_h + vz * nz_h
+                            val = Float64(f_snap[β, γ, δ, s, ptr])
+                            if vn < -vn_tol && val > 0.0
+                                n_in_loc += w_vel * val
+                            end
+                            if vn > vn_tol
+                                v_rx = vx - 2.0 * vn * nx_h
+                                v_ry = vy - 2.0 * vn * ny_h
+                                v_rz = vz - 2.0 * vn * nz_h
+                                sx = (v_rx - vmin1) * inv_dv1
+                                sy = (v_ry - vmin2) * inv_dv2
+                                sz = (v_rz - vmin3) * inv_dv3
+                                val_r = 0.0
+                                if -1.0e-12 <= sx <= nvx + 1.0e-12 && -1.0e-12 <= sy <= nvy + 1.0e-12 && -1.0e-12 <= sz <= nvz + 1.0e-12
+                                    ix_r = clamp(floor(Int, sx) + 1, 1, nvx)
+                                    iy_r = clamp(floor(Int, sy) + 1, 1, nvy)
+                                    iz_r = clamp(floor(Int, sz) + 1, 1, nvz)
+                                    kr = Int(v_to_ptr[ix_r, iy_r, iz_r, c])
+                                    if kr > 0
+                                        ξ1 = clamp(2.0 * (sx - (ix_r - 1)) - 1.0, -1.0, 1.0)
+                                        ξ2 = clamp(2.0 * (sy - (iy_r - 1)) - 1.0, -1.0, 1.0)
+                                        ξ3 = clamp(2.0 * (sz - (iz_r - 1)) - 1.0, -1.0, 1.0)
+                                        val_r = max(0.0, _obs_interp_3d_dev(f_snap, s, kr, ξv, ξ1, ξ2, ξ3, Val($Pv)))
+                                    end
+                                end
+                                f_delta[β, γ, δ, s, ptr] = val_r
+                                n_ref_loc += w_vel * val_r
+                            else
+                                f_delta[β, γ, δ, s, ptr] = 0.0
+                            end
+                        end
+                    end
+                    sh[tid, 1] = n_in_loc
+                    sh[tid, 2] = n_ref_loc
+                end
+                @synchronize
+
+                $(red_exprs...)
+
+                @inbounds begin
+                    FT2 = eltype(f)
+                    g2 = @index(Group, Linear)
+                    n_sp2 = P^ND
+                    s2 = (g2 - 1) % n_sp2 + 1
+                    c2 = (g2 - 1) ÷ n_sp2 + 1
+                    ix2 = Int(obs_cells[1, c2]); iy2 = Int(obs_cells[2, c2]); iz2 = Int(obs_cells[3, c2])
+                    x2, y2, z2 = _obs_node_pos(lo1, lo2, lo3, h1, h2, h3, basis_x.ξ, ix2, iy2, iz2, s2, Val(P), Val(ND))
+                    d2 = Float64(signed_distance(shape, x2, y2, z2))
+                    if d2 <= 0.0
+                        p_start2 = Int(obs_offsets[c2])
+                        p_end2 = Int(obs_offsets[c2 + 1]) - 1
+                        if d2 < -delta_p
+                            for ptr in p_start2:p_end2
+                                b = Int(obs_blocks[ptr])
+                                lin = β + $Pv * ((γ - 1) + $Pv * ((δ - 1) + $Pv * ((s2 - 1) + n_sp2 * (b - 1))))
+                                f[lin] = zero(FT2)
+                            end
+                        else
+                            n_in = sh[1, 1] * Jv
+                            n_ref = sh[1, 2] * Jv
+                            scale = (n_in > 1.0e-30 && n_ref > 1.0e-30) ? (n_in / n_ref) : 0.0
+                            n_hat2 = surface_normal(shape, x2, y2, z2)
+                            nx_h2 = Float64(n_hat2[1]); ny_h2 = Float64(n_hat2[2]); nz_h2 = Float64(n_hat2[3])
+                            ξv2 = basis_v.ξ
+                            off2_x = (Float64(_sv_get(ξv2, β)) + 1.0) * 0.5
+                            off2_y = (Float64(_sv_get(ξv2, γ)) + 1.0) * 0.5
+                            off2_z = (Float64(_sv_get(ξv2, δ)) + 1.0) * 0.5
+                            for ptr in p_start2:p_end2
+                                b = Int(obs_blocks[ptr])
+                                vx = vmin1 + dv1 * (Float64(coords[ND + 1, b] - 1) + off2_x)
+                                vy = vmin2 + dv2 * (Float64(coords[ND + 2, b] - 1) + off2_y)
+                                vz = vmin3 + dv3 * (Float64(coords[ND + 3, b] - 1) + off2_z)
+                                vn = vx * nx_h2 + vy * ny_h2 + vz * nz_h2
+                                lin = β + $Pv * ((γ - 1) + $Pv * ((δ - 1) + $Pv * ((s2 - 1) + n_sp2 * (b - 1))))
+                                if vn > vn_tol
+                                    if scale > 0.0
+                                        f[lin] += FT2(scale * f_delta[β, γ, δ, s2, ptr])
+                                    end
+                                else
+                                    f[lin] = zero(FT2)
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    )
+end
+
+@_obs_reflect_kernels 2
+@_obs_reflect_kernels 3
+@_obs_reflect_kernels 4
+@_obs_reflect_kernels 5
+
+function _apply_obstacle_particles_reflect_device!(
+        f::AbstractArray{FT},
+        block_coords::AbstractMatrix{<:Integer},
+        obs::AbstractObstacle{FTO},
+        lo::Tuple{Real, Real, Real},
+        h::Tuple{Real, Real, Real},
+        vmin::AbstractVector{<:Real},
+        dv::AbstractVector{<:Real},
+        basis_x::GLLBasis{P},
+        basis_v::GLLBasis{Pv},
+        n_active::Integer,
+        ::Val{ND},
+    ) where {FT, FTO, P, Pv, ND}
+    n_act = Int(n_active)
+    n_act == 0 && return nothing
+    ξx = basis_x.ξ
+    lo1, lo2, lo3 = Float64(lo[1]), Float64(lo[2]), Float64(lo[3])
+    h1, h2, h3 = Float64(h[1]), Float64(h[2]), Float64(h[3])
+    max_h = ND == 2 ? max(h1, h2) : max(h1, h2, h3)
+    delta_p = min(Float64(characteristic_length(obs)), 1.5 * max_h)
+
+    vmin1, vmin2, vmin3 = Float64(vmin[1]), Float64(vmin[2]), Float64(vmin[3])
+    dv1, dv2, dv3 = Float64(dv[1]), Float64(dv[2]), Float64(dv[3])
+    inv_dv1, inv_dv2, inv_dv3 = 1.0 / dv1, 1.0 / dv2, 1.0 / dv3
+    vn_tol = 1.0e-12 * max(dv1, dv2, dv3)
+    Jv = (0.5 * dv1) * (0.5 * dv2) * (0.5 * dv3)
+    is_specular = (obs.particle_bc === :specular)
+    T_eff = max(Float64(obs.surface_temp), 0.15 * (min(dv1, dv2, dv3) / Pv)^2)
+    inv_2T = 0.5 / T_eff
+
+    coords_h = Matrix{Int32}(undef, ND + 3, n_act)
+    copyto!(coords_h, 1, block_coords, 1, (ND + 3) * n_act)
+
+    nvx = 1; nvy = 1; nvz = 1
+    @inbounds for b in 1:n_act
+        ivx = Int(coords_h[ND + 1, b]); ivy = Int(coords_h[ND + 2, b]); ivz = Int(coords_h[ND + 3, b])
+        ivx > nvx && (nvx = ivx)
+        ivy > nvy && (nvy = ivy)
+        ivz > nvz && (nvz = ivz)
+    end
+
+    obs_cells = Dict{NTuple{3, Int}, Vector{Int32}}()
+    cell_has_obs = Dict{NTuple{3, Int}, Bool}()
+    @inbounds for b in 1:n_act
+        ix = Int(coords_h[1, b]); iy = Int(coords_h[2, b]); iz = ND == 3 ? Int(coords_h[3, b]) : 1
+        key = (ix, iy, iz)
+        hit = get(cell_has_obs, key, nothing)
+        if hit === nothing
+            xc = lo1 + (ix - 1) * h1; yc = lo2 + (iy - 1) * h2
+            zc = ND == 3 ? (lo3 + (iz - 1) * h3) : 0.0
+            found = false
+            if ND == 2
+                for ay in 1:P
+                    y = yc + 0.5 * (Float64(ξx[ay]) + 1.0) * h2
+                    for ax in 1:P
+                        x = xc + 0.5 * (Float64(ξx[ax]) + 1.0) * h1
+                        if obstacle_distance(obs, x, y, 0.0) <= 0.0
+                            found = true; break
+                        end
+                    end
+                    found && break
+                end
+            else
+                for az in 1:P
+                    z = zc + 0.5 * (Float64(ξx[az]) + 1.0) * h3
+                    for ay in 1:P
+                        y = yc + 0.5 * (Float64(ξx[ay]) + 1.0) * h2
+                        for ax in 1:P
+                            x = xc + 0.5 * (Float64(ξx[ax]) + 1.0) * h1
+                            if obstacle_distance(obs, x, y, z) <= 0.0
+                                found = true; break
+                            end
+                        end
+                        found && break
+                    end
+                    found && break
+                end
+            end
+            cell_has_obs[key] = found
+            hit = found
+        end
+        hit || continue
+        vec = get!(obs_cells, key) do
+            Int32[]
+        end
+        push!(vec, Int32(b))
+    end
+    isempty(obs_cells) && return nothing
+
+    n_obs = length(obs_cells)
+    obs_cells_h = Matrix{Int32}(undef, 3, n_obs)
+    obs_offsets_h = Vector{Int32}(undef, n_obs + 1)
+    total_obs_blocks = 0
+    for vec in values(obs_cells)
+        total_obs_blocks += length(vec)
+    end
+    obs_blocks_h = Vector{Int32}(undef, total_obs_blocks)
+    v_to_ptr_h = is_specular ? zeros(Int32, nvx, nvy, nvz, n_obs) : Array{Int32, 4}(undef, 0, 0, 0, 0)
+
+    c_idx = 0
+    ptr_idx = 1
+    @inbounds for ((ix, iy, iz), blks) in obs_cells
+        c_idx += 1
+        obs_cells_h[1, c_idx] = Int32(ix)
+        obs_cells_h[2, c_idx] = Int32(iy)
+        obs_cells_h[3, c_idx] = Int32(iz)
+        obs_offsets_h[c_idx] = Int32(ptr_idx)
+        for b in blks
+            obs_blocks_h[ptr_idx] = b
+            if is_specular
+                bi = Int(b)
+                v_to_ptr_h[Int(coords_h[ND + 1, bi]), Int(coords_h[ND + 2, bi]), Int(coords_h[ND + 3, bi]), c_idx] = Int32(ptr_idx)
+            end
+            ptr_idx += 1
+        end
+    end
+    obs_offsets_h[n_obs + 1] = Int32(ptr_idx)
+
+    be = get_backend(f)
+    obs_cells_d = similar(block_coords, Int32, 3, n_obs); copyto!(obs_cells_d, obs_cells_h)
+    obs_offsets_d = similar(block_coords, Int32, n_obs + 1); copyto!(obs_offsets_d, obs_offsets_h)
+    obs_blocks_d = similar(block_coords, Int32, total_obs_blocks); copyto!(obs_blocks_d, obs_blocks_h)
+    n_sp = P^ND
+    shape = _device_shape(obs, Float64)
+
+    if is_specular
+        v_to_ptr_d = similar(block_coords, Int32, nvx, nvy, nvz, n_obs); copyto!(v_to_ptr_d, v_to_ptr_h)
+        f_snap = similar(f, FT, Pv, Pv, Pv, n_sp, total_obs_blocks)
+        f_delta = similar(f, Float64, Pv, Pv, Pv, n_sp, total_obs_blocks)
+        n_per_blk = Pv * Pv * Pv * n_sp
+        _obs_snap_kernel!(be)(f_snap, f, obs_blocks_d, n_per_blk; ndrange = (n_per_blk, total_obs_blocks))
+        _sync_cpu_ka!(be)
+        kspec_fn = Pv == 2 ? _obs_specular_kernel_2 :
+            Pv == 3 ? _obs_specular_kernel_3 :
+            Pv == 4 ? _obs_specular_kernel_4 : _obs_specular_kernel_5
+        kspec_fn(be, (Pv, Pv, Pv))(
+            f, f_snap, f_delta, block_coords,
+            obs_cells_d, obs_offsets_d, obs_blocks_d, v_to_ptr_d,
+            shape, basis_x, basis_v,
+            lo1, lo2, lo3, h1, h2, h3,
+            vmin1, vmin2, vmin3, dv1, dv2, dv3, inv_dv1, inv_dv2, inv_dv3,
+            nvx, nvy, nvz, delta_p, Jv, vn_tol, Val(ND);
+            ndrange = (Pv * n_sp, Pv, Pv * n_obs)
+        )
+        _sync_cpu_ka!(be)
+    else
+        ktherm_fn = Pv == 2 ? _obs_thermal_kernel_2 :
+            Pv == 3 ? _obs_thermal_kernel_3 :
+            Pv == 4 ? _obs_thermal_kernel_4 : _obs_thermal_kernel_5
+        ktherm_fn(be, (Pv, Pv, Pv))(
+            f, block_coords, obs_cells_d, obs_offsets_d, obs_blocks_d,
+            shape, basis_x, basis_v,
+            lo1, lo2, lo3, h1, h2, h3,
+            vmin1, vmin2, vmin3, dv1, dv2, dv3,
+            delta_p, inv_2T, Jv, vn_tol, Val(ND);
+            ndrange = (Pv * n_sp, Pv, Pv * n_obs)
+        )
+        _sync_cpu_ka!(be)
+    end
     return nothing
 end
 

@@ -11,22 +11,20 @@ using KernelAbstractions
 # ==============================================================================
 
 function _cuda_available()
-    Base.find_package("CUDA") === nothing && return false
+    Base.find_package("CUDA") === nothing && return nothing
     try
-        @eval import CUDA
-        return CUDA.functional()
+        Base.eval(@__MODULE__, :(import CUDA))
+        cuda_mod = Base.invokelatest(() -> getfield(@__MODULE__, :CUDA))
+        return Base.invokelatest(() -> cuda_mod.functional()) ? cuda_mod : nothing
     catch err
         @warn "CUDA.jl is present but could not be loaded; skipping device tests" exception = err
-        return false
+        return nothing
     end
 end
 
-cuda_available = _cuda_available()
+const _CUDA_MOD = _cuda_available()
 
-@testset "CUDA Backend Services" begin
-    if !cuda_available
-        @test_skip "CUDA.jl unavailable or no functional device"
-    else
+function _run_boltz_cuda_tests(CUDA)
         @test device_kind(CUDA.CUDABackend()) isa String
         ws = device_workspace(CUDA.CUDABackend(), Float64, 4, 4)
         @test ws isa CUDA.CuArray
@@ -233,5 +231,219 @@ cuda_available = _cuda_available()
         @test sgpu.pools[1].f isa CUDA.CuArray
         @test rel(sgpu.pools[1].f, scpu.pools[1].f) <= 1.0e-12
         @test rel(sgpu.pools[2].f, scpu.pools[2].f) <= 1.0e-12
+
+        # Phase 2B GPU additions (all executed under CUDA.allowscalar(false))
+
+        # 1. Ghost exchange pack / unpack on 2D and 3D device pools (direct_gpu = false & true)
+        for dim in (2, 3), direct_gpu in (false, true)
+            nbr = dim == 2 ? (1, 1, 1, 1) : (1, 1, 1, 1, 1, 1)
+            mk_gpool(be) = dim == 2 ?
+                create_dense_grid_2d3v(be; Nx = 3, Ny = 3, Nv = 2, x_bounds = (0.0, 2π), y_bounds = (0.0, 2π), v_bounds = vb, FT = Float64, FTF = Float64, P = 3, Pv = 3)[2] :
+                create_dense_grid_3d3v(be; Nx = 2, Ny = 2, Nz = 2, Nv = 2, x_bounds = (0.0, 2π), y_bounds = (0.0, 2π), z_bounds = (0.0, 2π), v_bounds = vb, FT = Float64, FTF = Float64, P = 3, Pv = 3)[2]
+            pc = mk_gpool(backend_cpu)
+            pg = mk_gpool(backend_gpu)
+            pc.f .= 0.1 .* (1 .+ 0.2 .* sin.(reshape(1:length(pc.f), size(pc.f))))
+            copyto!(pg.f, pc.f)
+            ge_c = create_ghost_exchange(pc; nbr = nbr)
+            ge_g = create_ghost_exchange(pg; nbr = nbr, gpu_aware_mpi = direct_gpu)
+            pack_ghost_elements!(ge_c, pc)
+            pack_ghost_elements!(ge_g, pg)
+            for dir in 1:(2 * dim)
+                if direct_gpu
+                    @test ge_g.dev_send[dir] !== nothing
+                    @test rel(ge_g.dev_send[dir], ge_c.send[dir]) <= 1.0e-12
+                    copyto!(ge_g.dev_recv[dir], ge_g.dev_send[dir])
+                else
+                    @test rel(ge_g.send[dir], ge_c.send[dir]) <= 1.0e-12
+                    copyto!(ge_g.recv[dir], ge_g.send[dir])
+                end
+                copyto!(ge_c.recv[dir], ge_c.send[dir])
+            end
+            unpack_ghost_elements!(pg, ge_g)
+            unpack_ghost_elements!(pc, ge_c)
+            sync_backend(backend_gpu)
+            @test rel(pg.f_bc[1], pc.f_bc[1]) <= 1.0e-12
+        end
+
+        # 2. 1D/2D/3D Poisson & Quasineutral solvers
+        # 1D
+        g1c, _, f1c, _ = create_dense_grid_1d3v(backend_cpu; Nx = 4, Nv = 2, x_bounds = (0.0, 2π), v_bounds = vb, FT = Float64, FTF = Float64, P = 4, Pv = 4)
+        g1g, _, f1g, _ = create_dense_grid_1d3v(backend_gpu; Nx = 4, Nv = 2, x_bounds = (0.0, 2π), v_bounds = vb, FT = Float64, FTF = Float64, P = 4, Pv = 4)
+        bas4 = gll_basis(Val(4), Float64)
+        n1_h = [1.0 + 0.3 * sin((ix - 1) * g1c.dx + 0.5 * (bas4.ξ[ax] + 1) * g1c.dx) for ax in 1:4, ix in 1:4]
+        copyto!(f1c.n, n1_h); copyto!(f1g.n, n1_h)
+        copyto!(f1c.ux, 0.2 .* sin.(n1_h)); copyto!(f1g.ux, f1c.ux)
+        copyto!(f1c.Bz, 1.0 .+ 0.2 .* cos.(n1_h)); copyto!(f1g.Bz, f1c.Bz)
+        solve_poisson_1d!(f1c.Ex, f1c.n, g1c.dx, bas4)
+        solve_poisson_1d!(f1g.Ex, f1g.n, g1g.dx, bas4)
+        @test rel(f1g.Ex, f1c.Ex) <= 1.0e-12
+        solve_quasineutral_1d!(f1c, bas4, g1c; Te = 0.25, electron_mass = 0.01, nu_en = 2.0)
+        solve_quasineutral_1d!(f1g, bas4, g1g; Te = 0.25, electron_mass = 0.01, nu_en = 2.0)
+        @test rel(f1g.Ex, f1c.Ex) <= 1.0e-11
+
+        # 2D & 3D Poisson + Quasineutral
+        g2c, _, f2c, _ = create_dense_grid_2d3v(backend_cpu; Nx = 3, Ny = 3, Nv = 2, x_bounds = (0.0, 2π), y_bounds = (0.0, 2π), v_bounds = vb, FT = Float64, FTF = Float64, P = 4, Pv = 4)
+        g2g, _, f2g, _ = create_dense_grid_2d3v(backend_gpu; Nx = 3, Ny = 3, Nv = 2, x_bounds = (0.0, 2π), y_bounds = (0.0, 2π), v_bounds = vb, FT = Float64, FTF = Float64, P = 4, Pv = 4)
+        f2c.n .= 1.0 .+ 0.25 .* sin.(reshape(1:length(f2c.n), size(f2c.n)))
+        f2c.ux .= 0.15 .* cos.(reshape(1:length(f2c.ux), size(f2c.ux)))
+        f2c.Bz .= 1.0 .+ 0.2 .* sin.(reshape(1:length(f2c.Bz), size(f2c.Bz)))
+        for nm in (:n, :ux, :uy, :Bx, :By, :Bz)
+            copyto!(getproperty(f2g, nm), getproperty(f2c, nm))
+        end
+        ps2 = PoissonSolver2D(f2c, g2c, bas4)
+        qs2 = QuasineutralSolver2D(f2c, g2c, bas4)
+        solve_poisson_2d!(f2c, ps2, bas4, g2c); solve_poisson_2d!(f2g, ps2, bas4, g2g)
+        @test rel(f2g.Ex, f2c.Ex) <= 1.0e-12
+        @test rel(f2g.Ey, f2c.Ey) <= 1.0e-12
+        solve_quasineutral_2d!(f2c, qs2, bas4, g2c; Te = 0.25, electron_mass = 0.01, nu_en = 2.0)
+        solve_quasineutral_2d!(f2g, qs2, bas4, g2g; Te = 0.25, electron_mass = 0.01, nu_en = 2.0)
+        @test rel(f2g.Ex, f2c.Ex) <= 1.0e-10
+        @test rel(f2g.Ey, f2c.Ey) <= 1.0e-10
+
+        g3c, _, f3c, _ = create_dense_grid_3d3v(backend_cpu; Nx = 2, Ny = 2, Nz = 2, Nv = 2, x_bounds = (0.0, 2π), y_bounds = (0.0, 2π), z_bounds = (0.0, 2π), v_bounds = vb, FT = Float64, FTF = Float64, P = 4, Pv = 4)
+        g3g, _, f3g, _ = create_dense_grid_3d3v(backend_gpu; Nx = 2, Ny = 2, Nz = 2, Nv = 2, x_bounds = (0.0, 2π), y_bounds = (0.0, 2π), z_bounds = (0.0, 2π), v_bounds = vb, FT = Float64, FTF = Float64, P = 4, Pv = 4)
+        f3c.n .= 1.0 .+ 0.25 .* sin.(reshape(1:length(f3c.n), size(f3c.n)))
+        f3c.ux .= 0.15 .* cos.(reshape(1:length(f3c.ux), size(f3c.ux)))
+        f3c.Bz .= 1.0 .+ 0.2 .* sin.(reshape(1:length(f3c.Bz), size(f3c.Bz)))
+        for nm in (:n, :ux, :uy, :uz, :Bx, :By, :Bz)
+            copyto!(getproperty(f3g, nm), getproperty(f3c, nm))
+        end
+        ps3 = PoissonSolver3D(f3c, g3c, bas4)
+        qs3 = QuasineutralSolver3D(f3c, g3c, bas4)
+        solve_poisson_3d!(f3c, ps3, bas4, g3c); solve_poisson_3d!(f3g, ps3, bas4, g3g)
+        @test rel(f3g.Ex, f3c.Ex) <= 1.0e-12
+        @test rel(f3g.Ez, f3c.Ez) <= 1.0e-12
+        solve_quasineutral_3d!(f3c, qs3, bas4, g3c; Te = 0.25, electron_mass = 0.01, nu_en = 2.0)
+        solve_quasineutral_3d!(f3g, qs3, bas4, g3g; Te = 0.25, electron_mass = 0.01, nu_en = 2.0)
+        @test rel(f3g.Ex, f3c.Ex) <= 1.0e-10
+        @test rel(f3g.Ez, f3c.Ez) <= 1.0e-10
+
+        # 3. :implicit_midpoint Maxwell field solver
+        sim_imc = Simulation(backend_cpu; dim = 2, Nx = 2, Ny = 2, Nv = 2, x_bounds = (0.0, 2π), y_bounds = (0.0, 2π), v_bounds = vb, field_solver = :implicit_midpoint)
+        sim_img = Simulation(backend_gpu; dim = 2, Nx = 2, Ny = 2, Nv = 2, x_bounds = (0.0, 2π), y_bounds = (0.0, 2π), v_bounds = vb, field_solver = :implicit_midpoint)
+        sim_imc.pool.f .= 0.2 .+ 0.05 .* sin.(reshape(1:length(sim_imc.pool.f), size(sim_imc.pool.f)))
+        sim_imc.fields.By .= 0.3
+        copyto!(sim_img.pool.f, sim_imc.pool.f)
+        copyto!(sim_img.fields.By, sim_imc.fields.By)
+        for _ in 1:2
+            step!(sim_imc; dt = 1.0e-3, Te = 0.3)
+            step!(sim_img; dt = 1.0e-3, Te = 0.3)
+        end
+        sync_backend(backend_gpu)
+        @test rel(sim_img.pool.f, sim_imc.pool.f) <= 1.0e-12
+        @test rel(sim_img.fields.By, sim_imc.fields.By) <= 1.0e-12
+
+        # 4. NeutralBGK (relax + ETD2RK via :quasineutral step) & IonSources (ExosphereProfile + closure)
+        bgk_op = BGKCollisionOperator(; nu = 5.0, Tn = 0.4, un = (0.1, -0.1, 0.0))
+        sim_bgkc = Simulation(backend_cpu; dim = 2, Nx = 2, Ny = 2, Nv = 2, x_bounds = (0.0, 2π), y_bounds = (0.0, 2π), v_bounds = vb, stepper = :quasineutral, Te = 0.25, electron_mass = 0.01, nu_en = 2.0, collisions = bgk_op)
+        sim_bgkg = Simulation(backend_gpu; dim = 2, Nx = 2, Ny = 2, Nv = 2, x_bounds = (0.0, 2π), y_bounds = (0.0, 2π), v_bounds = vb, stepper = :quasineutral, Te = 0.25, electron_mass = 0.01, nu_en = 2.0, collisions = bgk_op)
+        sim_bgkc.pool.f .= 0.25 .* (1 .+ 0.15 .* cos.(reshape(1:length(sim_bgkc.pool.f), size(sim_bgkc.pool.f))))
+        copyto!(sim_bgkg.pool.f, sim_bgkc.pool.f)
+        bgk_collision_step!(sim_bgkc.pool, sim_bgkc.basis, sim_bgkc.grid, sim_bgkc.mgr, 1.0e-3; op = bgk_op)
+        bgk_collision_step!(sim_bgkg.pool, sim_bgkg.basis, sim_bgkg.grid, sim_bgkg.mgr, 1.0e-3; op = bgk_op)
+        @test rel(sim_bgkg.pool.f, sim_bgkc.pool.f) <= 1.0e-12
+        step!(sim_bgkc; dt = 1.0e-3)
+        step!(sim_bgkg; dt = 1.0e-3)
+        sync_backend(backend_gpu)
+        @test rel(sim_bgkg.pool.f, sim_bgkc.pool.f) <= 1.0e-10
+
+        exo = exosphere_profile(; n0 = 1.5, r0 = 1.0, H = 0.8)
+        for src in (
+            IonNeutralSource(; photoionization_rate = exo, charge_exchange_rate = 0.5, Tn = 0.5, un = (0.1, 0.0, 0.0)),
+            IonNeutralSource(; photoionization_rate = (x, y) -> 0.2 + 0.05 * cos(x) * sin(y), charge_exchange_rate = 0.3, Tn = 0.5, un = (0.0, 0.1, 0.0)),
+        )
+            sc = Simulation(backend_cpu; dim = 2, Nx = 2, Ny = 2, Nv = 2, x_bounds = (0.0, 2π), y_bounds = (0.0, 2π), v_bounds = vb)
+            sg = Simulation(backend_gpu; dim = 2, Nx = 2, Ny = 2, Nv = 2, x_bounds = (0.0, 2π), y_bounds = (0.0, 2π), v_bounds = vb)
+            sc.pool.f .= 0.2 .* (1 .+ 0.1 .* sin.(reshape(1:length(sc.pool.f), size(sc.pool.f))))
+            copyto!(sg.pool.f, sc.pool.f)
+            ion_source_step!(sc.pool, sc.basis, sc.grid, sc.mgr, 1.0e-3; source = src)
+            ion_source_step!(sg.pool, sg.basis, sg.grid, sg.mgr, 1.0e-3; source = src)
+            sync_backend(backend_gpu)
+            @test rel(sg.pool.f, sc.pool.f) <= 1.0e-12
+        end
+
+        # 5. Diagnostics (mass, momentum, energy partition, Casimir) on device
+        sim_dc = Simulation(backend_cpu; dim = 2, Nx = 2, Ny = 2, Nv = 2, x_bounds = (0.0, 2π), y_bounds = (0.0, 2π), v_bounds = vb)
+        sim_dg = Simulation(backend_gpu; dim = 2, Nx = 2, Ny = 2, Nv = 2, x_bounds = (0.0, 2π), y_bounds = (0.0, 2π), v_bounds = vb)
+        sim_dc.pool.f .= 0.2 .* (1 .+ 0.25 .* sin.(reshape(1:length(sim_dc.pool.f), size(sim_dc.pool.f)))) .+ 0.05 .* collect(reshape(1:length(sim_dc.pool.f), size(sim_dc.pool.f))) ./ length(sim_dc.pool.f)
+        copyto!(sim_dg.pool.f, sim_dc.pool.f)
+        compute_moments_2d!(sim_dc.fields, sim_dc.pool, sim_dc.basis, sim_dc.grid, sim_dc.mgr.n_active)
+        compute_moments_2d!(sim_dg.fields, sim_dg.pool, sim_dg.basis, sim_dg.grid, sim_dg.mgr.n_active)
+        @test isapprox(compute_total_mass(sim_dg; from_kinetic = true), compute_total_mass(sim_dc; from_kinetic = true); rtol = 1.0e-12)
+        @test isapprox(collect(compute_total_momentum(sim_dg; from_kinetic = true)), collect(compute_total_momentum(sim_dc; from_kinetic = true)); rtol = 1.0e-12, atol = 1.0e-12)
+        @test isapprox(collect(compute_energy_partition(sim_dg)), collect(compute_energy_partition(sim_dc)); rtol = 1.0e-12)
+        @test isapprox(collect(compute_casimir_invariants(sim_dg)), collect(compute_casimir_invariants(sim_dc)); rtol = 1.0e-12)
+
+        # 6. Reflecting obstacles (:thermal & :specular) in 2D and 3D (continuous VDF so specular interface lookup is single-valued)
+        for pbc in (:thermal, :specular)
+            obs2 = CylindricalObstacle(; center = (0.0, 0.0, 0.0), radius = 0.75, particle_bc = pbc, surface_temp = 1.0)
+            s2c = Simulation(backend_cpu; dim = 2, Nx = 3, Ny = 3, Nv = 3, x_bounds = (-2.0, 2.0), y_bounds = (-2.0, 2.0), v_bounds = vb, P = 3, Pv = 3)
+            s2g = Simulation(backend_gpu; dim = 2, Nx = 3, Ny = 3, Nv = 3, x_bounds = (-2.0, 2.0), y_bounds = (-2.0, 2.0), v_bounds = vb, P = 3, Pv = 3)
+            for blk in 1:s2c.mgr.n_active
+                ivx, ivy, ivz = s2c.pool.block_coords[3, blk], s2c.pool.block_coords[4, blk], s2c.pool.block_coords[5, blk]
+                for δ in 1:3, γ in 1:3, β in 1:3
+                    vx = s2c.grid.vmin[1] + s2c.grid.dv[1] * ((ivx - 1) + 0.5 * (s2c.basis.ξ[β] + 1))
+                    vy = s2c.grid.vmin[2] + s2c.grid.dv[2] * ((ivy - 1) + 0.5 * (s2c.basis.ξ[γ] + 1))
+                    vz = s2c.grid.vmin[3] + s2c.grid.dv[3] * ((ivz - 1) + 0.5 * (s2c.basis.ξ[δ] + 1))
+                    s2c.pool.f[β, γ, δ, :, :, blk] .= exp(-((vx - 0.3)^2 + (vy + 0.2)^2 + vz^2))
+                end
+            end
+            copyto!(s2g.pool.f, s2c.pool.f)
+            apply_obstacle_particles_2d!(s2c.pool, obs2, s2c.grid, s2c.basis, s2c.mgr.n_active)
+            apply_obstacle_particles_2d!(s2g.pool, obs2, s2g.grid, s2g.basis, s2g.mgr.n_active)
+            sync_backend(backend_gpu)
+            @test rel(s2g.pool.f, s2c.pool.f) <= 1.0e-12
+
+            obs3 = SphericalObstacle(; center = (0.0, 0.0, 0.0), radius = 0.75, particle_bc = pbc, surface_temp = 1.0)
+            s3c = Simulation(backend_cpu; dim = 3, Nx = 3, Ny = 3, Nz = 3, Nv = 3, x_bounds = (-2.0, 2.0), y_bounds = (-2.0, 2.0), z_bounds = (-2.0, 2.0), v_bounds = vb, P = 3, Pv = 3)
+            s3g = Simulation(backend_gpu; dim = 3, Nx = 3, Ny = 3, Nz = 3, Nv = 3, x_bounds = (-2.0, 2.0), y_bounds = (-2.0, 2.0), z_bounds = (-2.0, 2.0), v_bounds = vb, P = 3, Pv = 3)
+            s3c.pool.f .= 0.2 .* (1 .+ 0.1 .* sin.(reshape(1:length(s3c.pool.f), size(s3c.pool.f))))
+            copyto!(s3g.pool.f, s3c.pool.f)
+            apply_obstacle_particles_3d!(s3c.pool, obs3, s3c.grid, s3c.basis, s3c.mgr.n_active)
+            apply_obstacle_particles_3d!(s3g.pool, obs3, s3g.grid, s3g.basis, s3g.mgr.n_active)
+            sync_backend(backend_gpu)
+            @test rel(s3g.pool.f, s3c.pool.f) <= 1.0e-12
+        end
+
+        # 7. Dougherty collisions (conservative = true & false) in 2D and 3D
+        for cons in (false, true)
+            dop = DoughertyCollisionOperator(; nu = 0.25, conservative = cons)
+            dc2 = Simulation(backend_cpu; dim = 2, Nx = 2, Ny = 2, Nv = 3, x_bounds = (0.0, 2.0), y_bounds = (0.0, 2.0), v_bounds = vb, P = 3, Pv = 3)
+            dg2 = Simulation(backend_gpu; dim = 2, Nx = 2, Ny = 2, Nv = 3, x_bounds = (0.0, 2.0), y_bounds = (0.0, 2.0), v_bounds = vb, P = 3, Pv = 3)
+            dc2.pool.f .= 0.3 .* (1 .+ 0.2 .* sin.(reshape(1:length(dc2.pool.f), size(dc2.pool.f))))
+            copyto!(dg2.pool.f, dc2.pool.f)
+            dougherty_collision_step!(dc2.pool, dc2.basis, dc2.grid, dc2.mgr, 1.0e-3; op = dop)
+            dougherty_collision_step!(dg2.pool, dg2.basis, dg2.grid, dg2.mgr, 1.0e-3; op = dop)
+            sync_backend(backend_gpu)
+            @test rel(dg2.pool.f, dc2.pool.f) <= 1.0e-12
+        end
+
+        # 8. Float32 end-to-end coupled hybrid step parity (2D & 3D)
+        for dim in (2, 3)
+            kw32 = dim == 2 ? (; Nx = 3, Ny = 2, Nv = 2, x_bounds = (0.0, 2π), y_bounds = (0.0, 2π)) :
+                (; Nx = 2, Ny = 2, Nz = 2, Nv = 2, x_bounds = (0.0, 2π), y_bounds = (0.0, 2π), z_bounds = (0.0, 2π))
+            vb32 = ((-2.0f0, 2.0f0), (-2.0f0, 2.0f0), (-2.0f0, 2.0f0))
+            c32 = Simulation(backend_cpu; dim, kw32..., v_bounds = vb32, FT = Float32, FTF = Float32)
+            g32 = Simulation(backend_gpu; dim, kw32..., v_bounds = vb32, FT = Float32, FTF = Float32)
+            c32.pool.f .= 0.5f0 .* (1.0f0 .+ 0.1f0 .* sin.(Float32.(reshape(1:length(c32.pool.f), size(c32.pool.f)))))
+            c32.fields.By .= 0.1f0
+            copyto!(g32.pool.f, c32.pool.f)
+            copyto!(g32.fields.By, c32.fields.By)
+            for _ in 1:3
+                step!(c32; dt = 1.0f-3, Te = 0.5f0)
+                step!(g32; dt = 1.0f-3, Te = 0.5f0)
+            end
+            sync_backend(backend_gpu)
+            @test rel(g32.pool.f, c32.pool.f) <= 1.0e-5
+            @test rel(g32.fields.By, c32.fields.By) <= 1.0e-5
+        end
+    return nothing
+end
+
+@testset "CUDA Backend Services" begin
+    if _CUDA_MOD === nothing
+        @test_skip "CUDA.jl unavailable or no functional device"
+    else
+        Base.invokelatest(_run_boltz_cuda_tests, _CUDA_MOD)
     end
 end

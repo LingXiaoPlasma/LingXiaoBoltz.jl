@@ -1,7 +1,9 @@
 module DistributedDomain
 
-using LingXiaoBase: global_reduce
+using KernelAbstractions
+using LingXiaoBase: global_reduce, mpi_has_cuda, _validate_gpu_aware_arg
 using ..Grids: ensure_bc_capacity!
+using ..KernelsVlasovCPU: _use_native_cpu
 using ..TimerUtils: @_cpu_batch
 
 export DomainPartition2D,
@@ -142,18 +144,56 @@ function create_domain_partition_3d(
 end
 
 """
-    GhostExchange{A}
+    GhostExchange{A, DA, DB}
 
-Host-staged ghost-element trace exchange buffers for DG Vlasov phase-space pools.
+Host- or device-staged ghost-element trace exchange buffers for DG Vlasov phase-space pools.
 `send[2a-1]`/`send[2a]` hold the low/high interior trace planes of spatial axis `a`
-(`1 = x`, `2 = y`, `3 = z`) and `recv` receives the neighbour planes.
+(`1 = x`, `2 = y`, `3 = z`) and `recv` receives the neighbour planes. On GPU pools,
+`dev_send`/`dev_recv` and `dev_blocks` stage coalesced device pack/unpack transfers.
 """
-struct GhostExchange{A}
+struct GhostExchange{A, DA, DB}
     dim::Int
     nbr::NTuple{6, Int}
     send::Vector{A}
     recv::Vector{A}
     blocks::Vector{Vector{Int}}
+    dev_send::DA
+    dev_recv::DA
+    dev_blocks::DB
+    gpu_aware_mpi::Union{Bool, Symbol}
+end
+
+function GhostExchange(
+        dim::Int,
+        nbr::NTuple{6, Int},
+        send::Vector{A},
+        recv::Vector{A},
+        blocks::Vector{Vector{Int}}
+    ) where {A}
+    return GhostExchange{A, Nothing, Nothing}(
+        dim, nbr, send, recv, blocks, nothing, nothing, nothing, false
+    )
+end
+
+@kernel function _pack_ghost_face_ka!(
+        dest, @Const(f), @Const(dev_blocks),
+        inner::Int, p_ax::Int, outer::Int, n_face::Int, plane::Int
+    )
+    idx, k = @index(Global, NTuple)
+    @inbounds begin
+        b = Int(dev_blocks[k])
+        idx0 = idx - 1
+        i_in = idx0 % inner
+        i_out = idx0 ÷ inner
+        src_lin = 1 + i_in + inner * ((plane - 1) + p_ax * (i_out + outer * (b - 1)))
+        dst_lin = idx + n_face * (k - 1)
+        dest[dst_lin] = f[src_lin]
+    end
+end
+
+@kernel function _unpack_ghost_face_ka!(dst, @Const(src))
+    i = @index(Global, Linear)
+    @inbounds dst[i] = src[i]
 end
 
 function _face_block_lists(pool, dim::Int)
@@ -179,15 +219,19 @@ function _face_block_lists(pool, dim::Int)
 end
 
 """
-    create_ghost_exchange(pool; nbr = (-1, -1, -1, -1, -1, -1)) -> GhostExchange
+    create_ghost_exchange(pool; nbr = (-1, -1, -1, -1, -1, -1), gpu_aware_mpi = false) -> GhostExchange
 
-Allocate host ghost-element trace buffers for a DG phase-space `pool` (1D3V, 2D3V, or 3D3V).
+Allocate ghost-element trace buffers for a DG phase-space `pool` (1D3V, 2D3V, or 3D3V).
 `nbr` follows `(x-, x+, y-, y+, z-, z+)` (or `(x-, x+, y-, y+)` for 2D3V); `-1` marks an
-unexchanged boundary face.
+unexchanged boundary face. On device pools, `gpu_aware_mpi` (`false`, `true`, or `:auto`)
+selects whether MPI receives/sends directly from device staging buffers.
 """
 function create_ghost_exchange(
-        pool; nbr::Union{NTuple{4, Int}, NTuple{6, Int}} = (-1, -1, -1, -1, -1, -1)
+        pool;
+        nbr::Union{NTuple{4, Int}, NTuple{6, Int}} = (-1, -1, -1, -1, -1, -1),
+        gpu_aware_mpi::Union{Bool, Symbol} = false
     )
+    _validate_gpu_aware_arg(gpu_aware_mpi)
     nbr6 = nbr isa NTuple{4, Int} ? (nbr[1], nbr[2], nbr[3], nbr[4], -1, -1) : nbr
     f = pool.f
     dim = ndims(f) - 4
@@ -211,10 +255,25 @@ function create_ghost_exchange(
     face_dims = dim == 1 ? (Pv, Pv, Pv) :
         dim == 2 ? (Pv, Pv, Pv, Px) :
         (Pv, Pv, Pv, Px, Px)
-    mk(nf) = zeros(eltype(f), face_dims..., nf)
-    send = [mk(length(blocks[i])) for i in 1:(2 * dim)]
-    recv = [mk(length(blocks[i])) for i in 1:(2 * dim)]
-    return GhostExchange(dim, nbr6, send, recv, blocks)
+    FT = eltype(f)
+    mk_host(nf) = zeros(FT, face_dims..., nf)
+    host_unused = gpu_aware_mpi === true && !_use_native_cpu(f)
+    send = [mk_host(host_unused ? 0 : length(blocks[i])) for i in 1:(2 * dim)]
+    recv = [mk_host(host_unused ? 0 : length(blocks[i])) for i in 1:(2 * dim)]
+    if _use_native_cpu(f)
+        return GhostExchange(dim, nbr6, send, recv, blocks, nothing, nothing, nothing, false)
+    end
+    be = get_backend(f)
+    dev_send = [KernelAbstractions.zeros(be, FT, face_dims..., length(blocks[i])) for i in 1:(2 * dim)]
+    dev_recv = [KernelAbstractions.zeros(be, FT, face_dims..., length(blocks[i])) for i in 1:(2 * dim)]
+    dev_blocks = map(blocks) do blks
+        d = similar(pool.block_coords, Int32, length(blks))
+        if !isempty(blks)
+            copyto!(d, Int32.(blks))
+        end
+        d
+    end
+    return GhostExchange(dim, nbr6, send, recv, blocks, dev_send, dev_recv, dev_blocks, gpu_aware_mpi)
 end
 
 @inline function _pack_face_1d!(
@@ -335,16 +394,16 @@ end
 Copy the interior trace planes of `pool.f` into the send buffers for every active neighbor
 face (`ex.nbr[i] >= 0`).
 """
-function pack_ghost_elements!(ex::GhostExchange, pool)
+function pack_ghost_elements!(ex::GhostExchange, pool; direct_gpu::Bool = ex.gpu_aware_mpi === true)
     f = pool.f
     nf = ndims(f)
-    for i in 1:(2 * ex.dim)
-        (ex.nbr[i] >= 0 && !isempty(ex.blocks[i])) || continue
-        ax = (i + 1) ÷ 2
-        pos = 3 + ax
-        plane = isodd(i) ? 1 : size(f, pos)
-        dest = ex.send[i]
-        if f isa Array && dest isa Array
+    if _use_native_cpu(f)
+        for i in 1:(2 * ex.dim)
+            (ex.nbr[i] >= 0 && !isempty(ex.blocks[i])) || continue
+            ax = (i + 1) ÷ 2
+            pos = 3 + ax
+            plane = isodd(i) ? 1 : size(f, pos)
+            dest = ex.send[i]
             if ex.dim == 3
                 _pack_face_3d!(dest, f, ex.blocks[i], ax, plane)
             elseif ex.dim == 2
@@ -352,11 +411,40 @@ function pack_ghost_elements!(ex::GhostExchange, pool)
             else
                 _pack_face_1d!(dest, f, ex.blocks[i], plane)
             end
-        else
-            nd = ndims(dest)
-            for (k, b) in enumerate(ex.blocks[i])
-                copyto!(selectdim(dest, nd, k), selectdim(selectdim(f, nf, b), pos, plane))
-            end
+        end
+        return nothing
+    end
+
+    be = get_backend(f)
+    kern = _pack_ghost_face_ka!(be)
+    n_vel = size(f, 1) * size(f, 2) * size(f, 3)
+    for i in 1:(2 * ex.dim)
+        (ex.nbr[i] >= 0 && !isempty(ex.blocks[i])) || continue
+        ax = (i + 1) ÷ 2
+        pos = 3 + ax
+        p_ax = size(f, pos)
+        plane = isodd(i) ? 1 : p_ax
+        inner = n_vel
+        for d in 1:(ax - 1)
+            inner *= size(f, 3 + d)
+        end
+        outer = 1
+        for d in (ax + 1):ex.dim
+            outer *= size(f, 3 + d)
+        end
+        n_face = inner * outer
+        n_blk = length(ex.blocks[i])
+        kern(
+            ex.dev_send[i], f, ex.dev_blocks[i], inner, p_ax, outer, n_face, plane;
+            ndrange = (n_face, n_blk)
+        )
+    end
+    if direct_gpu
+        KernelAbstractions.synchronize(be)
+    else
+        for i in 1:(2 * ex.dim)
+            (ex.nbr[i] >= 0 && !isempty(ex.blocks[i])) || continue
+            copyto!(ex.send[i], ex.dev_send[i])
         end
     end
     return nothing
@@ -377,20 +465,24 @@ end
     return nothing
 end
 
-function _unpack_planes!(planes::Tuple, ex::GhostExchange)
+function _unpack_planes!(planes::Tuple, ex::GhostExchange; direct_gpu::Bool = ex.gpu_aware_mpi === true)
+    native = _use_native_cpu(planes[1])
+    if native
+        for i in 1:length(planes)
+            (ex.nbr[i] >= 0 && !isempty(ex.blocks[i])) || continue
+            _unpack_blocks_host!(planes[i], ex.recv[i], ex.blocks[i])
+        end
+        return nothing
+    end
+    be = get_backend(planes[1])
+    kern = _unpack_ghost_face_ka!(be)
     for i in 1:length(planes)
         (ex.nbr[i] >= 0 && !isempty(ex.blocks[i])) || continue
-        dst = planes[i]
-        src = ex.recv[i]
-        if dst isa Array && src isa Array
-            _unpack_blocks_host!(dst, src, ex.blocks[i])
-        else
-            nd_dst = ndims(dst)
-            nd_src = ndims(src)
-            for k in 1:length(ex.blocks[i])
-                copyto!(selectdim(dst, nd_dst, k), selectdim(src, nd_src, k))
-            end
+        src_dev = ex.dev_recv[i]
+        if !direct_gpu
+            copyto!(src_dev, ex.recv[i])
         end
+        kern(planes[i], src_dev; ndrange = length(src_dev))
     end
     return nothing
 end
@@ -400,7 +492,7 @@ end
 
 Write received neighbour traces into the `f_bc_*` ghost planes of `pool`.
 """
-function unpack_ghost_elements!(pool, ex::GhostExchange)
+function unpack_ghost_elements!(pool, ex::GhostExchange; direct_gpu::Bool = ex.gpu_aware_mpi === true)
     if ex.dim == 3
         _unpack_planes!(
             (
@@ -408,15 +500,17 @@ function unpack_ghost_elements!(pool, ex::GhostExchange)
                 pool.f_bc_y_left, pool.f_bc_y_right,
                 pool.f_bc_z_left, pool.f_bc_z_right,
             ),
-            ex,
+            ex;
+            direct_gpu = direct_gpu,
         )
     elseif ex.dim == 2
         _unpack_planes!(
             (pool.f_bc_x_left, pool.f_bc_x_right, pool.f_bc_y_left, pool.f_bc_y_right),
-            ex,
+            ex;
+            direct_gpu = direct_gpu,
         )
     else
-        _unpack_planes!((pool.f_bc_left, pool.f_bc_right), ex)
+        _unpack_planes!((pool.f_bc_left, pool.f_bc_right), ex; direct_gpu = direct_gpu)
     end
     return nothing
 end
