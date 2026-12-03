@@ -217,7 +217,7 @@ using .DistributedDomain
 export DomainPartition2D, create_domain_partition_2d,
     DomainPartition3D, create_domain_partition_3d,
     GhostExchange, create_ghost_exchange, pack_ghost_elements!, unpack_ghost_elements!,
-    DistributedHaloExchange, halo_exchange!, global_reduce
+    DistributedHaloExchange, halo_exchange!, global_reduce, bind_local_gpu!
 
 include("simulation/Simulation.jl")
 using .SimulationModule

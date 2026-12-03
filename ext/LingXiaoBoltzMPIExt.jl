@@ -12,8 +12,21 @@ import LingXiaoBoltz.DistributedDomain:
     mpi_ghost_exchange_end!
 
 @inline _peer_tag(i::Int) = i + (isodd(i) ? 1 : -1)
-@inline _use_direct_gpu(ex::GhostExchange, comm::MPI.Comm) =
-    ex.dev_send !== nothing && (ex.gpu_aware_mpi === true || (ex.gpu_aware_mpi === :auto && mpi_has_cuda(comm)))
+@inline function _use_direct_gpu(ex::GhostExchange, comm::MPI.Comm)::Bool
+    ex.dev_send === nothing && return false
+    if ex.gpu_aware_mpi === true
+        mpi_has_cuda(comm) || throw(
+            ArgumentError(
+                "gpu_aware_mpi=true requested on a GPU pool, but mpi_has_cuda(comm) is false " *
+                    "(set JULIA_MPI_HAS_CUDA=true if your MPI supports CUDA buffers, or use gpu_aware_mpi=:auto / false).",
+            ),
+        )
+        return true
+    elseif ex.gpu_aware_mpi === :auto
+        return mpi_has_cuda(comm)
+    end
+    return false
+end
 
 const _REQ_CACHE = WeakKeyDict{Any, Vector{MPI.Request}}()
 const _REQ_LOCK = ReentrantLock()
