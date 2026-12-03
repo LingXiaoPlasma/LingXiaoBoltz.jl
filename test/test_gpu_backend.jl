@@ -437,6 +437,28 @@ function _run_boltz_cuda_tests(CUDA)
             @test rel(g32.pool.f, c32.pool.f) <= 1.0e-5
             @test rel(g32.fields.By, c32.fields.By) <= 1.0e-5
         end
+
+        # 9. Mixed-precision (FT = Float32, FTF = Float64) end-to-end coupled hybrid step parity (2D & 3D)
+        for dim in (2, 3)
+            kw32 = dim == 2 ? (; Nx = 3, Ny = 2, Nv = 2, x_bounds = (0.0, 2π), y_bounds = (0.0, 2π)) :
+                (; Nx = 2, Ny = 2, Nz = 2, Nv = 2, x_bounds = (0.0, 2π), y_bounds = (0.0, 2π), z_bounds = (0.0, 2π))
+            vb32 = ((-2.0f0, 2.0f0), (-2.0f0, 2.0f0), (-2.0f0, 2.0f0))
+            cmix = Simulation(backend_cpu; dim, kw32..., v_bounds = vb32, FT = Float32, FTF = Float64)
+            gmix = Simulation(backend_gpu; dim, kw32..., v_bounds = vb32, FT = Float32, FTF = Float64)
+            @test eltype(gmix.pool.f) === Float32
+            @test eltype(gmix.fields.By) === Float64
+            cmix.pool.f .= 0.5f0 .* (1.0f0 .+ 0.1f0 .* sin.(Float32.(reshape(1:length(cmix.pool.f), size(cmix.pool.f)))))
+            cmix.fields.By .= 0.1
+            copyto!(gmix.pool.f, cmix.pool.f)
+            copyto!(gmix.fields.By, cmix.fields.By)
+            for _ in 1:3
+                step!(cmix; dt = 1.0f-3, Te = 0.5f0)
+                step!(gmix; dt = 1.0f-3, Te = 0.5f0)
+            end
+            sync_backend(backend_gpu)
+            @test rel(gmix.pool.f, cmix.pool.f) <= 1.0e-5
+            @test rel(gmix.fields.By, cmix.fields.By) <= 1.0e-5
+        end
     return nothing
 end
 
