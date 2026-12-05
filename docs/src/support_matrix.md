@@ -97,7 +97,7 @@ Consequence: `docs/src/performance.md` publishes CPU numbers from CI and marks d
 | Decoupled velocity GLL degree `(Px, Pv)` | — | ✓ | ✓ | `test_2d3v.jl`, `test_3d3v_memory.jl` |
 | Curvilinear mapping (`LingXiaoBoltz.Curvilinear`; 2D metric + x-advection, 3D metric only) | — | exp | exp | `test_curvilinear.jl` |
 | IMEX ARK steppers (`stepper = :imex_ark2`) | ✓ | ✓ | — | `test_imex.jl`, `test_imex_degree.jl` |
-| CFL alleviation (`stepper = :lts` in 1D/2D; `:boris_strang` in 1D; standalone 3D Boris rotation) | ✓ | ✓ | exp | `test_cfl_alleviation.jl`, `test_cfl_degree.jl` |
+| CFL alleviation (`stepper = :lts` in 1D/2D; `:boris_strang` in 1D/2D; standalone 3D Boris rotation) | ✓ | ✓ | exp | `test_cfl_alleviation.jl`, `test_cfl_degree.jl`, `test_magnetosphere_2d.jl` |
 | Multi-species ions (`species = [...]`) | ✓ | ✓ | ✓ | `test_multispecies_3d.jl`, `test_parity_multispecies.jl`, `test_temporal_convergence.jl` |
 
 ### 3.2 Electron models

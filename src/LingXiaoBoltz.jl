@@ -142,7 +142,7 @@ export AbstractConductanceModel, UniformConductance, SolarEUVConductance,
 
 include("numerics/TimeIntegration.jl")
 using .TimeIntegration
-export ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, compute_vlasov_dt, compute_faraday_nsub,
+export ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, compute_vlasov_dt, compute_boris_dt, compute_faraday_nsub,
     ssp_rk2_lowstorage_vlasov_step!, ssp_rk2_lowstorage_hybrid_step!,
     ssp_rk2_lowstorage_poisson_step!,
     ssp_rk3_hybrid_step_2d!, ssp_rk2_lowstorage_hybrid_step_2d!,
@@ -155,7 +155,7 @@ export VelocityShells, classify_velocity_shells,
     lts_vlasov_step_1d!, lts_hybrid_step_1d!,
     lts_vlasov_step_2d!, lts_hybrid_step_2d!,
     boris_rotation_step_1d!, boris_strang_step_1d!, boris_hybrid_step_1d!,
-    boris_rotation_step_2d!, boris_strang_step_2d!,
+    boris_rotation_step_2d!, boris_strang_step_2d!, boris_hybrid_step_2d!,
     boris_rotation_step_3d!
 
 include("numerics/IMEX.jl")

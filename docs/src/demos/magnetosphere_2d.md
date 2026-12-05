@@ -84,8 +84,9 @@ Simulating a 2D global magnetosphere to quasi-steady state ($t \sim 20\text{--}4
 
 Consequently, `LingXiaoBoltz.jl` provides:
 1. **Interactive Benchmark Script (`examples/magnetosphere_2d.jl`):** A standalone script parameterized by dipole moment $M$, grid resolution $(N_x, N_y)$, and velocity blocks $(N_{vx}, N_{vy}, N_{vz})$.
-2. **Precomputed Publication Figure:** Pre-rendered and embedded in documentation.
-3. **Lightweight Verification Test:** A 3-step regression test in `test/test_magnetosphere_2d.jl` completing in $< 3\text{ seconds}$ during `Pkg.test()`.
+2. **Scaled Cross-Solver Magnetosphere Benchmark (`examples/scaled_magnetosphere_2d.jl`):** Uses a shielded 2D line dipole, cold inner ion reservoir (`particle_bc = :reservoir`, `line_tied_B1 = true`), shielded solar-wind inflow (`shield_B0 = true`, `field_outflow = true` on transverse boundaries), and 2D `:boris_strang` gyro-CFL alleviation matching the cross-comparison schema across LingXiaoPlasma solvers.
+3. **Precomputed Publication Figure:** Pre-rendered and embedded in documentation.
+4. **Lightweight Verification Test:** A 3-step regression test in `test/test_magnetosphere_2d.jl` completing in $< 3\text{ seconds}$ during `Pkg.test()`.
 
 ---
 

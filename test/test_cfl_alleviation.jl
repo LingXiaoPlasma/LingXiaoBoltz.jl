@@ -158,7 +158,8 @@ using LingXiaoBoltz.CFLAlleviation
         @test_throws ArgumentError Simulation(CPU(); dim = 3, Nx = 2, Ny = 2, Nz = 2, Nv = (2, 2, 2), stepper = :lts)
         @test_throws ArgumentError Simulation(CPU(); dim = 1, Nx = 2, Nv = (2, 2, 2), r_core = -1.0, stepper = :lts)
         @test_throws ArgumentError Simulation(CPU(); dim = 1, Nx = 2, Nv = (2, 2, 2), sparse = true, stepper = :lts)
-        @test_throws ArgumentError Simulation(CPU(); dim = 2, Nx = 2, Ny = 2, Nv = (2, 2, 2), stepper = :boris_strang)
+        @test_throws ArgumentError Simulation(CPU(); dim = 3, Nx = 2, Ny = 2, Nz = 2, Nv = (2, 2, 2), stepper = :boris_strang)
+        @test_throws ArgumentError Simulation(CPU(); dim = 2, Nx = 2, Ny = 2, Nv = (2, 2, 2), sparse = true, stepper = :boris_strang)
         @test_throws ArgumentError Simulation(CPU(); dim = 1, Nx = 2, Nv = (2, 2, 2), sparse = true, stepper = :boris_strang)
 
         # 2. 1D3V :lts via Simulation / step!

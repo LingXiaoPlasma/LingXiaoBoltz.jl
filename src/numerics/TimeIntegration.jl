@@ -23,7 +23,7 @@ using ..PoissonSolvers: QuasineutralSolver2D, QuasineutralSolver3D,
 using TimerOutputs: TimerOutputs, TimerOutput
 using ..TimerUtils: @optional_timeit
 
-export ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, compute_vlasov_dt, compute_faraday_nsub,
+export ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, compute_vlasov_dt, compute_boris_dt, compute_faraday_nsub,
     ssp_rk2_lowstorage_vlasov_step!, ssp_rk2_lowstorage_hybrid_step!,
     ssp_rk2_lowstorage_poisson_step!,
     ssp_rk3_hybrid_step_2d!, ssp_rk2_lowstorage_hybrid_step_2d!,
@@ -97,10 +97,15 @@ end
 @inline function _apply_bc_and_obstacles_2d!(
         fields, pool, basis, grid, n_active, bcs, obstacle, timer,
         halo_begin = nothing, halo_wait = nothing;
-        work = nothing
+        work = nothing,
+        B0x = nothing,
+        B0y = nothing,
+        B0z = nothing
     )
     if bcs !== nothing
-        @optional_timeit timer "Boundary Conditions" apply_domain_boundaries_2d!(fields, pool, basis, grid, bcs, n_active)
+        @optional_timeit timer "Boundary Conditions" apply_domain_boundaries_2d!(
+            fields, pool, basis, grid, bcs, n_active; B0x = B0x, B0y = B0y, B0z = B0z
+        )
     end
     if obstacle !== nothing
         @optional_timeit timer "Obstacle Masking" begin
@@ -151,21 +156,25 @@ function (p::PostStage1D)(fields)
     return nothing
 end
 
-struct PostStage2D{O, B, G, Ba, W}
+struct PostStage2D{O, B, G, Ba, W, BX, BY, BZ}
     obstacle::O
     bcs::B
     grid::G
     basis::Ba
     work::W
+    B0x::BX
+    B0y::BY
+    B0z::BZ
 end
-PostStage2D(obstacle, bcs, grid, basis) = PostStage2D(obstacle, bcs, grid, basis, nothing)
+PostStage2D(obstacle, bcs, grid, basis) = PostStage2D(obstacle, bcs, grid, basis, nothing, nothing, nothing, nothing)
+PostStage2D(obstacle, bcs, grid, basis, work) = PostStage2D(obstacle, bcs, grid, basis, work, nothing, nothing, nothing)
 
 function (p::PostStage2D)(fields)
     if p.obstacle !== nothing
         apply_obstacle_fields_2d!(fields, p.obstacle, p.grid, p.basis; work = p.work)
     end
     if p.bcs !== nothing
-        apply_domain_boundaries_2d_fields!(fields, p.bcs)
+        apply_domain_boundaries_2d_fields!(fields, p.bcs; B0x = p.B0x, B0y = p.B0y, B0z = p.B0z)
     end
     return nothing
 end
@@ -234,6 +243,83 @@ end
 Compute the stable explicit time step for the 5D (2D3V) unsplit Vlasov solver:
 Δt_V = [C_cfl / (2p + 1)] * [ v_max (1/Δx + 1/Δy) + ∑ (a_max,d / Δv_d) ]⁻¹
 """
+@inline function _v_abs_max(grid, Nv::NTuple{3, Int})
+    FT = typeof(grid.xmin)
+    v1 = Nv[1] > 0 ? max(abs(grid.vmin[1]), abs(grid.vmin[1] + grid.dv[1] * FT(Nv[1]))) : abs(grid.vmin[1])
+    v2 = Nv[2] > 0 ? max(abs(grid.vmin[2]), abs(grid.vmin[2] + grid.dv[2] * FT(Nv[2]))) : abs(grid.vmin[2])
+    v3 = Nv[3] > 0 ? max(abs(grid.vmin[3]), abs(grid.vmin[3] + grid.dv[3] * FT(Nv[3]))) : abs(grid.vmin[3])
+    return max(v1, v2, v3)
+end
+
+@inline function _exterior_field_bounds_2d(
+        fields::HybridFields2D,
+        grid::PhaseGrid2D3V{FT},
+        basis::GLLBasis,
+        obstacle::AbstractObstacle,
+        B0x, B0y, B0z
+    ) where {FT}
+    P = size(fields.Bx, 1)
+    Nx, Ny = size(fields.Bx, 3), size(fields.Bx, 4)
+    ξ = basis.ξ
+    dx = grid.dx; dy = grid.dy
+    emax = 0.0
+    bx1_m = 0.0; by1_m = 0.0; bz1_m = 0.0
+    bx0_m = 0.0; by0_m = 0.0; bz0_m = 0.0
+    bxt_m = 0.0; byt_m = 0.0; bzt_m = 0.0
+    u_max = 0.0; n_min = Inf; n_max = 0.0
+    any_ext = false
+    @inbounds for iy in 1:Ny
+        y0 = grid.ymin + FT(iy - 1) * dy
+        for ix in 1:Nx
+            x0 = grid.xmin + FT(ix - 1) * dx
+            for ay in 1:P
+                y = y0 + FT(0.5) * (ξ[ay] + one(FT)) * dy
+                for ax in 1:P
+                    x = x0 + FT(0.5) * (ξ[ax] + one(FT)) * dx
+                    is_inside_obstacle(obstacle, x, y, zero(FT)) && continue
+                    any_ext = true
+                    ex = abs(Float64(fields.Ex[ax, ay, ix, iy]))
+                    ey = abs(Float64(fields.Ey[ax, ay, ix, iy]))
+                    ez = abs(Float64(fields.Ez[ax, ay, ix, iy]))
+                    emax = max(emax, ex, ey, ez)
+                    bx1 = abs(Float64(fields.Bx[ax, ay, ix, iy]))
+                    by1 = abs(Float64(fields.By[ax, ay, ix, iy]))
+                    bz1 = abs(Float64(fields.Bz[ax, ay, ix, iy]))
+                    bx0 = B0x === nothing ? 0.0 : abs(Float64(B0x[ax, ay, ix, iy]))
+                    by0 = B0y === nothing ? 0.0 : abs(Float64(B0y[ax, ay, ix, iy]))
+                    bz0 = B0z === nothing ? 0.0 : abs(Float64(B0z[ax, ay, ix, iy]))
+                    bx1_m = max(bx1_m, bx1); by1_m = max(by1_m, by1); bz1_m = max(bz1_m, bz1)
+                    bx0_m = max(bx0_m, bx0); by0_m = max(by0_m, by0); bz0_m = max(bz0_m, bz0)
+                    bxt_m = max(bxt_m, abs(Float64(fields.Bx[ax, ay, ix, iy]) + (B0x === nothing ? 0.0 : Float64(B0x[ax, ay, ix, iy]))))
+                    byt_m = max(byt_m, abs(Float64(fields.By[ax, ay, ix, iy]) + (B0y === nothing ? 0.0 : Float64(B0y[ax, ay, ix, iy]))))
+                    bzt_m = max(bzt_m, abs(Float64(fields.Bz[ax, ay, ix, iy]) + (B0z === nothing ? 0.0 : Float64(B0z[ax, ay, ix, iy]))))
+                    ux = Float64(fields.ux[ax, ay, ix, iy])
+                    uy = Float64(fields.uy[ax, ay, ix, iy])
+                    uz = Float64(fields.uz[ax, ay, ix, iy])
+                    u_max = max(u_max, hypot(ux, uy, uz))
+                    nv = Float64(fields.n[ax, ay, ix, iy])
+                    n_min = min(n_min, nv)
+                    n_max = max(n_max, nv)
+                end
+            end
+        end
+    end
+    bcomp_bound = max(bx1_m, by1_m, bz1_m) + max(bx0_m, by0_m, bz0_m)
+    bmag_tot = hypot(bxt_m, byt_m, bzt_m)
+    if !any_ext
+        emax = Float64(max(maximum(abs, fields.Ex), maximum(abs, fields.Ey), maximum(abs, fields.Ez)))
+        bx_m = Float64(maximum(abs, fields.Bx)) + (B0x === nothing ? 0.0 : Float64(maximum(abs, B0x)))
+        by_m = Float64(maximum(abs, fields.By)) + (B0y === nothing ? 0.0 : Float64(maximum(abs, B0y)))
+        bz_m = Float64(maximum(abs, fields.Bz)) + (B0z === nothing ? 0.0 : Float64(maximum(abs, B0z)))
+        bcomp_bound = max(bx_m, by_m, bz_m)
+        bmag_tot = hypot(bx_m, by_m, bz_m)
+        u_max = hypot(Float64(maximum(abs, fields.ux)), Float64(maximum(abs, fields.uy)), Float64(maximum(abs, fields.uz)))
+        n_min = Float64(minimum(fields.n))
+        n_max = Float64(maximum(fields.n))
+    end
+    return (emax, bcomp_bound, bmag_tot, u_max, n_min, n_max)
+end
+
 function compute_vlasov_dt(
         grid::PhaseGrid2D3V{FT},
         fields::HybridFields2D,
@@ -243,25 +329,33 @@ function compute_vlasov_dt(
         B0x::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
         B0y::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
         B0z::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
-        E0::NTuple{3, Real} = (0.0, 0.0, 0.0)
+        E0::NTuple{3, Real} = (0.0, 0.0, 0.0),
+        obstacle::Union{Nothing, AbstractObstacle} = nothing,
+        Nv::NTuple{3, Int} = (0, 0, 0)
     ) where {FT}
-    v_abs_max = max(abs(grid.vmin[1]), abs(grid.vmin[2]), abs(grid.vmin[3]))
-    emax = max(
-        maximum(abs, fields.Ex), maximum(abs, fields.Ey), maximum(abs, fields.Ez),
-        FT(abs(E0[1])), FT(abs(E0[2])), FT(abs(E0[3]))
-    )
-    b1max = max(maximum(abs, fields.Bx), maximum(abs, fields.By), maximum(abs, fields.Bz))
-    b0max = zero(FT)
-    if B0x !== nothing
-        b0max = max(b0max, FT(maximum(abs, B0x)))
+    v_abs_max = _v_abs_max(grid, Nv)
+    if obstacle !== nothing && fields.Ex isa Array
+        emax_f, bmax_f, _, _, _, _ = _exterior_field_bounds_2d(fields, grid, basis, obstacle, B0x, B0y, B0z)
+        emax = max(FT(emax_f), FT(abs(E0[1])), FT(abs(E0[2])), FT(abs(E0[3])))
+        bmax = FT(bmax_f)
+    else
+        emax = max(
+            maximum(abs, fields.Ex), maximum(abs, fields.Ey), maximum(abs, fields.Ez),
+            FT(abs(E0[1])), FT(abs(E0[2])), FT(abs(E0[3]))
+        )
+        b1max = max(maximum(abs, fields.Bx), maximum(abs, fields.By), maximum(abs, fields.Bz))
+        b0max = zero(FT)
+        if B0x !== nothing
+            b0max = max(b0max, FT(maximum(abs, B0x)))
+        end
+        if B0y !== nothing
+            b0max = max(b0max, FT(maximum(abs, B0y)))
+        end
+        if B0z !== nothing
+            b0max = max(b0max, FT(maximum(abs, B0z)))
+        end
+        bmax = b1max + b0max
     end
-    if B0y !== nothing
-        b0max = max(b0max, FT(maximum(abs, B0y)))
-    end
-    if B0z !== nothing
-        b0max = max(b0max, FT(maximum(abs, B0z)))
-    end
-    bmax = b1max + b0max
     a_max = grid.qm * (emax + v_abs_max * bmax)
 
     rate_x = v_abs_max * (grid.dx_inv + grid.dy_inv)
@@ -274,6 +368,71 @@ function compute_vlasov_dt(
 
     cfl_factor = FT(c_cfl / (2 * p + 1))
     return cfl_factor / denom
+end
+
+"""
+    compute_boris_dt(grid, fields, basis; c_cfl=0.3, p=length(basis.ξ) - 1, E0=(0,0,0), obstacle=nothing, Nv=(0,0,0))
+
+Compute the stable explicit time step for `:boris_strang`, omitting the `v × B` Lorentz
+rotation term (handled analytically by exact Rodrigues rotation) and optionally excluding
+solid obstacle interiors.
+"""
+function compute_boris_dt(
+        grid::PhaseGrid1D3V{FT},
+        fields::HybridFields1D,
+        basis::GLLBasis;
+        c_cfl::Real = 0.3,
+        p::Int = length(basis.ξ) - 1,
+        E0::NTuple{3, Real} = (0.0, 0.0, 0.0),
+        obstacle::Union{Nothing, AbstractObstacle} = nothing,
+        Nv::NTuple{3, Int} = (0, 0, 0)
+    ) where {FT}
+    v_abs_max = _v_abs_max(grid, Nv)
+    emax = max(
+        maximum(abs, fields.Ex), maximum(abs, fields.Ey), maximum(abs, fields.Ez),
+        FT(abs(E0[1])), FT(abs(E0[2])), FT(abs(E0[3]))
+    )
+    a_max = grid.qm * emax
+    rate_x = v_abs_max * grid.dx_inv
+    rate_v = a_max * (grid.dv_inv[1] + grid.dv_inv[2] + grid.dv_inv[3])
+    denom = rate_x + rate_v
+    if denom <= zero(FT)
+        denom = rate_x + FT(1.0e-4)
+    end
+    return FT(c_cfl / (2 * p + 1)) / denom
+end
+
+function compute_boris_dt(
+        grid::PhaseGrid2D3V{FT},
+        fields::HybridFields2D,
+        basis::GLLBasis;
+        c_cfl::Real = 0.3,
+        p::Int = length(basis.ξ) - 1,
+        B0x::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+        B0y::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+        B0z::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+        E0::NTuple{3, Real} = (0.0, 0.0, 0.0),
+        obstacle::Union{Nothing, AbstractObstacle} = nothing,
+        Nv::NTuple{3, Int} = (0, 0, 0)
+    ) where {FT}
+    v_abs_max = _v_abs_max(grid, Nv)
+    if obstacle !== nothing && fields.Ex isa Array
+        emax_f, _, _, _, _, _ = _exterior_field_bounds_2d(fields, grid, basis, obstacle, B0x, B0y, B0z)
+        emax = max(FT(emax_f), FT(abs(E0[1])), FT(abs(E0[2])), FT(abs(E0[3])))
+    else
+        emax = max(
+            maximum(abs, fields.Ex), maximum(abs, fields.Ey), maximum(abs, fields.Ez),
+            FT(abs(E0[1])), FT(abs(E0[2])), FT(abs(E0[3]))
+        )
+    end
+    a_max = grid.qm * emax
+    rate_x = v_abs_max * (grid.dx_inv + grid.dy_inv)
+    rate_v = a_max * (grid.dv_inv[1] + grid.dv_inv[2] + grid.dv_inv[3])
+    denom = rate_x + rate_v
+    if denom <= zero(FT)
+        denom = rate_x + FT(1.0e-4)
+    end
+    return FT(c_cfl / (2 * p + 1)) / denom
 end
 
 """
@@ -444,19 +603,26 @@ function compute_faraday_nsub(
         B0x::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
         B0y::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
         B0z::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+        obstacle::Union{Nothing, AbstractObstacle} = nothing,
         kwargs...
     )
     P = length(basis.ξ)
     k_fac = 0.78 * P * (P - 1) + 0.85
     kx = k_fac * Float64(grid.dx_inv)
     ky = k_fac * Float64(grid.dy_inv)
-    bx_m = Float64(maximum(abs, fields.Bx)) + (B0x === nothing ? 0.0 : Float64(maximum(abs, B0x)))
-    by_m = Float64(maximum(abs, fields.By)) + (B0y === nothing ? 0.0 : Float64(maximum(abs, B0y)))
-    bz_m = Float64(maximum(abs, fields.Bz)) + (B0z === nothing ? 0.0 : Float64(maximum(abs, B0z)))
-    bmag_max = hypot(bx_m, by_m, bz_m)
-    u_max = hypot(Float64(maximum(abs, fields.ux)), Float64(maximum(abs, fields.uy)), Float64(maximum(abs, fields.uz)))
+    if obstacle !== nothing && fields.Bx isa Array
+        _, _, bmag_max, u_max, n_min, n_max = _exterior_field_bounds_2d(fields, grid, basis, obstacle, B0x, B0y, B0z)
+    else
+        bx_m = Float64(maximum(abs, fields.Bx)) + (B0x === nothing ? 0.0 : Float64(maximum(abs, B0x)))
+        by_m = Float64(maximum(abs, fields.By)) + (B0y === nothing ? 0.0 : Float64(maximum(abs, B0y)))
+        bz_m = Float64(maximum(abs, fields.Bz)) + (B0z === nothing ? 0.0 : Float64(maximum(abs, B0z)))
+        bmag_max = hypot(bx_m, by_m, bz_m)
+        u_max = hypot(Float64(maximum(abs, fields.ux)), Float64(maximum(abs, fields.uy)), Float64(maximum(abs, fields.uz)))
+        n_min = Float64(minimum(fields.n))
+        n_max = Float64(maximum(fields.n))
+    end
     return _faraday_nsub_from_rates(
-        2, dt, bmag_max, u_max, Float64(minimum(fields.n)), Float64(maximum(fields.n)),
+        2, dt, bmag_max, u_max, n_min, n_max,
         kx + ky, kx * kx + ky * ky, abs(Float64(grid.ch)); kwargs...
     )
 end
@@ -1104,7 +1270,7 @@ end
 _hybrid_step(pool::PhaseSpacePool1D3V, fields, basis, grid, n, o) =
     _HybridStep(pool, fields, basis, grid, n, o, PostStage1D(o.bc), nothing)
 _hybrid_step(pool::PhaseSpacePool2D3V, fields, basis, grid, n, o) =
-    _HybridStep(pool, fields, basis, grid, n, o, PostStage2D(o.obstacle, o.bcs, grid, basis, o.work), _B_tot_buffers(fields, o))
+    _HybridStep(pool, fields, basis, grid, n, o, PostStage2D(o.obstacle, o.bcs, grid, basis, o.work, o.B0x, o.B0y, o.B0z), _B_tot_buffers(fields, o))
 _hybrid_step(pool::PhaseSpacePool3D3V, fields, basis, grid, n, o) =
     _HybridStep(pool, fields, basis, grid, n, o, PostStage3D(o.obstacle, o.bcs, grid, basis, o.work, _ionosphere(o)), _B_tot_buffers(fields, o))
 
@@ -1116,7 +1282,10 @@ function _hs_boundaries!(h::_HS1)
     end
     return nothing
 end
-_hs_boundaries!(h::_HS2) = _apply_bc_and_obstacles_2d!(h.fields, h.pool, h.basis, h.grid, h.n_active, h.o.bcs, h.o.obstacle, h.o.timer; work = h.o.work)
+_hs_boundaries!(h::_HS2) = _apply_bc_and_obstacles_2d!(
+    h.fields, h.pool, h.basis, h.grid, h.n_active, h.o.bcs, h.o.obstacle, h.o.timer;
+    work = h.o.work, B0x = h.o.B0x, B0y = h.o.B0y, B0z = h.o.B0z
+)
 _hs_boundaries!(h::_HS3) = _apply_bc_and_obstacles_3d!(h.fields, h.pool, h.basis, h.grid, h.n_active, h.o.bcs, h.o.obstacle, h.o.timer; work = h.o.work, ionosphere = _ionosphere(h.o))
 
 _hs_halo_begin(::_HS1) = nothing

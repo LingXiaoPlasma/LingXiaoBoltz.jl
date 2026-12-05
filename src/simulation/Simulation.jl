@@ -19,11 +19,11 @@ using ..TimeIntegration: ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, ssp_rk2_low
     ssp_rk3_hybrid_step_2d!, ssp_rk2_lowstorage_hybrid_step_2d!,
     ssp_rk3_hybrid_step_3d!, ssp_rk2_lowstorage_hybrid_step_3d!,
     quasineutral_step!, quasineutral_step_2d!, quasineutral_step_3d!
-import ..TimeIntegration: compute_vlasov_dt, compute_faraday_nsub
+import ..TimeIntegration: compute_vlasov_dt, compute_boris_dt, compute_faraday_nsub
 using ..IMEX: IMEXWorkspace, create_imex_workspace,
     imex_ark2_hybrid_step_1d!, imex_ark2_hybrid_step_2d!
 using ..CFLAlleviation: VelocityShells, classify_velocity_shells,
-    lts_hybrid_step_1d!, lts_hybrid_step_2d!, boris_hybrid_step_1d!
+    lts_hybrid_step_1d!, lts_hybrid_step_2d!, boris_hybrid_step_1d!, boris_hybrid_step_2d!
 using ..KernelsMoments: compute_moments!, compute_moments_2d!, compute_moments_3d!
 using ..Boundaries: BoundaryCondition1D
 using ..PoissonSolvers: PoissonSolver2D, PoissonSolver3D,
@@ -44,7 +44,7 @@ using ..ElectronClosure: initialize_electron_pressure!
 using ..DistributedDomain: DomainPartition2D, DomainPartition3D
 import ..IO: save_checkpoint, load_checkpoint, write_vtk_fields, write_vtk_vdf, write_pvtr_fields
 
-export Simulation, SimulationConfig, step!, run_simulation!, adapt_sparse_blocks!, species_state, compute_faraday_nsub,
+export Simulation, SimulationConfig, step!, run_simulation!, adapt_sparse_blocks!, species_state, compute_faraday_nsub, compute_boris_dt,
     AbstractCallback, VTKCallback, SummaryCallback,
     save_checkpoint, write_vtk_fields, write_vtk_vdf,
     reset_timer!, print_timer
@@ -459,10 +459,10 @@ function Simulation(
         (isfinite(Float64(r_core)) && Float64(r_core) > 0.0) ||
             throw(ArgumentError("r_core must be finite and > 0 (got $r_core)"))
     elseif stepper === :boris_strang
-        actual_dim == 1 ||
-            throw(ArgumentError("stepper = :boris_strang is currently supported only in dim = 1 (got dim = $actual_dim)"))
-        Pv == P ||
-            throw(ArgumentError("stepper = :boris_strang requires Pv == P (got Pv = $Pv, P = $P)"))
+        actual_dim in (1, 2) ||
+            throw(ArgumentError("stepper = :boris_strang is supported only in dim = 1 or 2 (got dim = $actual_dim)"))
+        (actual_dim == 1 && Pv != P) &&
+            throw(ArgumentError("stepper = :boris_strang requires Pv == P in 1D (got Pv = $Pv, P = $P)"))
         !sparse ||
             throw(ArgumentError("stepper = :boris_strang requires dense grids (sparse = false)"))
         !low_storage ||
@@ -1127,6 +1127,31 @@ function _step_2d!(
             timer = sim.timer,
             kwargs...
         )
+    elseif stepper === :boris_strang
+        per_2d = (sim.config.periodic[1], sim.config.periodic[2])
+        boris_hybrid_step_2d!(
+            sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
+            dt = actual_dt,
+            n_sub = n_sub,
+            field_solver = field_solver,
+            bcs = boundary_cond,
+            halo_begin = halo_begin,
+            halo_wait = halo_wait,
+            use_limiter = apply_limiter,
+            limiter_mode = limiter_mode,
+            timer = sim.timer,
+            Te = Te,
+            gamma_e = gamma_e,
+            cgl_isotropization_rate = sim.config.cgl_isotropization_rate,
+            electron_model = electron_model,
+            electron_mass = electron_mass,
+            nu_en = nu_en,
+            un = un,
+            collisions = collisions,
+            work = sim.work,
+            periodic = per_2d,
+            kwargs...
+        )
     else
         throw(ArgumentError("stepper = $(repr(stepper)) is not supported in 2D3V"))
     end
@@ -1304,8 +1329,37 @@ function _step_1d!(
     end
 end
 
-function _cfl_dt(sim::Simulation, cfl, E0, kwargs)
-    dt_base = if sim.grid isa PhaseGrid2D3V || sim.grid isa PhaseGrid3D3V
+function _cfl_dt(sim::Simulation, cfl, E0, kwargs; force_boris::Bool = false)
+    obs = get(kwargs, :obstacle, nothing)
+    nv = sim.config.Nv
+    use_boris = force_boris || sim.stepper === :boris_strang
+    dt_base = if use_boris
+        if sim.grid isa PhaseGrid2D3V
+            compute_boris_dt(
+                sim.grid, sim.fields, sim.basis;
+                c_cfl = cfl,
+                B0x = get(kwargs, :B0x, nothing),
+                B0y = get(kwargs, :B0y, nothing),
+                B0z = get(kwargs, :B0z, nothing),
+                E0 = E0,
+                obstacle = obs,
+                Nv = nv
+            )
+        else
+            compute_boris_dt(sim.grid, sim.fields, sim.basis; c_cfl = cfl, E0 = E0, Nv = nv)
+        end
+    elseif sim.grid isa PhaseGrid2D3V
+        compute_vlasov_dt(
+            sim.grid, sim.fields, sim.basis;
+            c_cfl = cfl,
+            B0x = get(kwargs, :B0x, nothing),
+            B0y = get(kwargs, :B0y, nothing),
+            B0z = get(kwargs, :B0z, nothing),
+            E0 = E0,
+            obstacle = obs,
+            Nv = nv
+        )
+    elseif sim.grid isa PhaseGrid3D3V
         compute_vlasov_dt(
             sim.grid, sim.fields, sim.basis;
             c_cfl = cfl,
@@ -1341,6 +1395,20 @@ function compute_vlasov_dt(
         kwargs...
     )
     return _cfl_dt(sim, c_cfl, E0, kwargs)
+end
+
+"""
+    compute_boris_dt(sim::Simulation; c_cfl = sim.cfl, E0 = sim.config.E0, kwargs...)
+
+Compute the Boris-Strang CFL time step for `sim` (omitting the `v × B` constraint).
+"""
+function compute_boris_dt(
+        sim::Simulation;
+        c_cfl::Real = sim.cfl,
+        E0::NTuple{3, Real} = sim.config.E0,
+        kwargs...
+    )
+    return _cfl_dt(sim, c_cfl, E0, kwargs; force_boris = true)
 end
 
 function _refresh_moments_if_empty!(sim::Simulation, nf::Real)
@@ -1645,7 +1713,7 @@ function step!(
         Int(n_sub)
     elseif field_solver === :implicit_midpoint
         1
-    elseif sim.stepper in (:ssprk3, :lowstorage_rk2)
+    elseif sim.stepper in (:ssprk3, :lowstorage_rk2, :boris_strang)
         nf = get(kwargs, :n_floor, 1.0e-4)
         _refresh_moments_if_empty!(sim, nf)
         if sim.grid isa PhaseGrid1D3V
@@ -1656,6 +1724,19 @@ function step!(
                 upwind_alpha_w = get(kwargs, :upwind_alpha_w, 0.0), n_floor = nf,
                 electron_model = electron_model, electron_mass = electron_mass, nu_en = nu_en,
                 c_sub = c_sub, min_nsub = min_nsub, max_nsub = max_nsub
+            )
+        elseif sim.grid isa PhaseGrid2D3V
+            compute_faraday_nsub(
+                sim.grid, sim.fields, sim.basis, actual_dt;
+                eta = get(kwargs, :eta, 0.0), eta_h = get(kwargs, :eta_h, 0.0),
+                upwind_fields = get(kwargs, :upwind_fields, true),
+                upwind_alpha_w = get(kwargs, :upwind_alpha_w, 0.0), n_floor = nf,
+                electron_model = electron_model, electron_mass = electron_mass, nu_en = nu_en,
+                c_sub = c_sub, min_nsub = min_nsub, max_nsub = max_nsub,
+                B0x = get(kwargs, :B0x, nothing),
+                B0y = get(kwargs, :B0y, nothing),
+                B0z = get(kwargs, :B0z, nothing),
+                obstacle = get(kwargs, :obstacle, nothing)
             )
         else
             compute_faraday_nsub(

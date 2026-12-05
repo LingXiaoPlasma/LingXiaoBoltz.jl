@@ -327,20 +327,29 @@ struct InflowBoundary{FT} <: AbstractBoundaryCondition
     u0::SVector{3, FT}
     T0::FT
     B1_ext::SVector{3, FT}
+    shield_B0::Bool
+    field_outflow::Bool
 end
+
+InflowBoundary{FT}(n0, u0, T0, B1_ext) where {FT} =
+    InflowBoundary{FT}(FT(n0), SVector{3, FT}(u0), FT(T0), SVector{3, FT}(B1_ext), false, false)
 
 function InflowBoundary(;
         n0::Real = 1.0,
         u0 = (1.0, 0.0, 0.0),
         T0::Real = 0.5,
         B1_ext = (0.0, 0.0, 0.0),
+        shield_B0::Bool = false,
+        field_outflow::Bool = false,
         FT::Type = Float64
     )
     return InflowBoundary{FT}(
         FT(n0),
         SVector{3, FT}(FT(u0[1]), FT(u0[2]), FT(u0[3])),
         FT(T0),
-        SVector{3, FT}(FT(B1_ext[1]), FT(B1_ext[2]), FT(B1_ext[3]))
+        SVector{3, FT}(FT(B1_ext[1]), FT(B1_ext[2]), FT(B1_ext[3])),
+        shield_B0,
+        field_outflow
     )
 end
 
@@ -401,116 +410,143 @@ Apply directional domain boundary conditions to 2D electromagnetic fields:
 """
 function apply_domain_boundaries_2d_fields!(
         fields::HybridFields2D{FTF},
-        bcs::DomainBoundaries2D
+        bcs::DomainBoundaries2D;
+        B0x::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+        B0y::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+        B0z::Union{Nothing, AbstractArray{<:Real, 4}} = nothing
     ) where {FTF}
     if !_use_native_cpu(fields.Bx)
-        return _bc_2d_fields_device!(fields, bcs)
+        return _bc_2d_fields_device!(fields, bcs; B0x = B0x, B0y = B0y, B0z = B0z)
     end
     Nx, Ny = size(fields.Bx, 3), size(fields.Bx, 4)
     # Node count per direction; the arrays carry it, so no basis argument is needed.
     P = size(fields.Bx, 1)
     hi = size(fields.Bx, 2)
 
-    # 1. X-min boundary
-    if bcs.x_min isa InflowBoundary
-        b_ext = bcs.x_min.B1_ext
-        u0 = bcs.x_min.u0
-        ez_inflow = -FTF(u0[1] * b_ext[2] - u0[2] * b_ext[1])
-        for iy in 1:Ny, ay in 1:P
-            fields.Bx[1, ay, 1, iy] = FTF(b_ext[1])
-            fields.By[1, ay, 1, iy] = FTF(b_ext[2])
-            fields.Bz[1, ay, 1, iy] = FTF(b_ext[3])
-            fields.Ez[1, ay, 1, iy] = ez_inflow
+    # Run non-inflow faces first so active inflow faces win at corner nodes.
+    for inflow_pass in (false, true)
+        # 1. X-min boundary
+        if !inflow_pass && ((bcs.x_min isa InflowBoundary && bcs.x_min.field_outflow) || bcs.x_min isa OutflowBoundary)
+            for iy in 1:Ny, ay in 1:P
+                fields.Bx[1, ay, 1, iy] = fields.Bx[2, ay, 1, iy]
+                fields.By[1, ay, 1, iy] = fields.By[2, ay, 1, iy]
+                fields.Bz[1, ay, 1, iy] = fields.Bz[2, ay, 1, iy]
+                fields.psi[1, ay, 1, iy] = fields.psi[2, ay, 1, iy]
+            end
+        elseif !inflow_pass && bcs.x_min isa ConductingWallBoundary
+            for iy in 1:Ny, ay in 1:P
+                fields.Bx[1, ay, 1, iy] = zero(FTF)
+                fields.By[1, ay, 1, iy] = fields.By[2, ay, 1, iy]
+                fields.Bz[1, ay, 1, iy] = fields.Bz[2, ay, 1, iy]
+                fields.psi[1, ay, 1, iy] = fields.psi[2, ay, 1, iy]
+                fields.Ey[1, ay, 1, iy] = zero(FTF)
+                fields.Ez[1, ay, 1, iy] = zero(FTF)
+            end
+        elseif inflow_pass && bcs.x_min isa InflowBoundary && !bcs.x_min.field_outflow
+            bc = bcs.x_min
+            b_ext = bc.B1_ext
+            u0 = bc.u0
+            ez_inflow = -FTF(u0[1] * b_ext[2] - u0[2] * b_ext[1])
+            sh = bc.shield_B0
+            for iy in 1:Ny, ay in 1:P
+                fields.Bx[1, ay, 1, iy] = FTF(b_ext[1]) - (sh && B0x !== nothing ? FTF(B0x[1, ay, 1, iy]) : zero(FTF))
+                fields.By[1, ay, 1, iy] = FTF(b_ext[2]) - (sh && B0y !== nothing ? FTF(B0y[1, ay, 1, iy]) : zero(FTF))
+                fields.Bz[1, ay, 1, iy] = FTF(b_ext[3]) - (sh && B0z !== nothing ? FTF(B0z[1, ay, 1, iy]) : zero(FTF))
+                fields.Ez[1, ay, 1, iy] = ez_inflow
+            end
         end
-    elseif bcs.x_min isa OutflowBoundary
-        for iy in 1:Ny, ay in 1:P
-            fields.Bx[1, ay, 1, iy] = fields.Bx[2, ay, 1, iy]
-            fields.By[1, ay, 1, iy] = fields.By[2, ay, 1, iy]
-            fields.Bz[1, ay, 1, iy] = fields.Bz[2, ay, 1, iy]
-        end
-    elseif bcs.x_min isa ConductingWallBoundary
-        for iy in 1:Ny, ay in 1:P
-            fields.Bx[1, ay, 1, iy] = zero(FTF)
-            fields.By[1, ay, 1, iy] = fields.By[2, ay, 1, iy]
-            fields.Bz[1, ay, 1, iy] = fields.Bz[2, ay, 1, iy]
-            fields.psi[1, ay, 1, iy] = fields.psi[2, ay, 1, iy]
-            fields.Ey[1, ay, 1, iy] = zero(FTF)
-            fields.Ez[1, ay, 1, iy] = zero(FTF)
-        end
-    end
 
-    # 2. X-max boundary
-    if bcs.x_max isa InflowBoundary
-        b_ext = bcs.x_max.B1_ext
-        for iy in 1:Ny, ay in 1:P
-            fields.Bx[hi, ay, Nx, iy] = FTF(b_ext[1])
-            fields.By[hi, ay, Nx, iy] = FTF(b_ext[2])
-            fields.Bz[hi, ay, Nx, iy] = FTF(b_ext[3])
+        # 2. X-max boundary
+        if !inflow_pass && ((bcs.x_max isa InflowBoundary && bcs.x_max.field_outflow) || bcs.x_max isa OutflowBoundary)
+            for iy in 1:Ny, ay in 1:P
+                fields.Bx[hi, ay, Nx, iy] = fields.Bx[hi - 1, ay, Nx, iy]
+                fields.By[hi, ay, Nx, iy] = fields.By[hi - 1, ay, Nx, iy]
+                fields.Bz[hi, ay, Nx, iy] = fields.Bz[hi - 1, ay, Nx, iy]
+                fields.psi[hi, ay, Nx, iy] = fields.psi[hi - 1, ay, Nx, iy]
+            end
+        elseif !inflow_pass && bcs.x_max isa ConductingWallBoundary
+            for iy in 1:Ny, ay in 1:P
+                fields.Bx[hi, ay, Nx, iy] = zero(FTF)
+                fields.By[hi, ay, Nx, iy] = fields.By[hi - 1, ay, Nx, iy]
+                fields.Bz[hi, ay, Nx, iy] = fields.Bz[hi - 1, ay, Nx, iy]
+                fields.psi[hi, ay, Nx, iy] = fields.psi[hi - 1, ay, Nx, iy]
+                fields.Ey[hi, ay, Nx, iy] = zero(FTF)
+                fields.Ez[hi, ay, Nx, iy] = zero(FTF)
+            end
+        elseif inflow_pass && bcs.x_max isa InflowBoundary && !bcs.x_max.field_outflow
+            bc = bcs.x_max
+            b_ext = bc.B1_ext
+            u0 = bc.u0
+            ez_inflow = -FTF(u0[1] * b_ext[2] - u0[2] * b_ext[1])
+            sh = bc.shield_B0
+            for iy in 1:Ny, ay in 1:P
+                fields.Bx[hi, ay, Nx, iy] = FTF(b_ext[1]) - (sh && B0x !== nothing ? FTF(B0x[hi, ay, Nx, iy]) : zero(FTF))
+                fields.By[hi, ay, Nx, iy] = FTF(b_ext[2]) - (sh && B0y !== nothing ? FTF(B0y[hi, ay, Nx, iy]) : zero(FTF))
+                fields.Bz[hi, ay, Nx, iy] = FTF(b_ext[3]) - (sh && B0z !== nothing ? FTF(B0z[hi, ay, Nx, iy]) : zero(FTF))
+                fields.Ez[hi, ay, Nx, iy] = ez_inflow
+            end
         end
-    elseif bcs.x_max isa OutflowBoundary
-        for iy in 1:Ny, ay in 1:P
-            fields.Bx[hi, ay, Nx, iy] = fields.Bx[hi - 1, ay, Nx, iy]
-            fields.By[hi, ay, Nx, iy] = fields.By[hi - 1, ay, Nx, iy]
-            fields.Bz[hi, ay, Nx, iy] = fields.Bz[hi - 1, ay, Nx, iy]
-        end
-    elseif bcs.x_max isa ConductingWallBoundary
-        for iy in 1:Ny, ay in 1:P
-            fields.Bx[hi, ay, Nx, iy] = zero(FTF)
-            fields.By[hi, ay, Nx, iy] = fields.By[hi - 1, ay, Nx, iy]
-            fields.Bz[hi, ay, Nx, iy] = fields.Bz[hi - 1, ay, Nx, iy]
-            fields.psi[hi, ay, Nx, iy] = fields.psi[hi - 1, ay, Nx, iy]
-            fields.Ey[hi, ay, Nx, iy] = zero(FTF)
-            fields.Ez[hi, ay, Nx, iy] = zero(FTF)
-        end
-    end
 
-    # 3. Y-min boundary
-    if bcs.y_min isa InflowBoundary
-        b_ext = bcs.y_min.B1_ext
-        for ix in 1:Nx, ax in 1:P
-            fields.Bx[ax, 1, ix, 1] = FTF(b_ext[1])
-            fields.By[ax, 1, ix, 1] = FTF(b_ext[2])
-            fields.Bz[ax, 1, ix, 1] = FTF(b_ext[3])
+        # 3. Y-min boundary
+        if !inflow_pass && ((bcs.y_min isa InflowBoundary && bcs.y_min.field_outflow) || bcs.y_min isa OutflowBoundary)
+            for ix in 1:Nx, ax in 1:P
+                fields.Bx[ax, 1, ix, 1] = fields.Bx[ax, 2, ix, 1]
+                fields.By[ax, 1, ix, 1] = fields.By[ax, 2, ix, 1]
+                fields.Bz[ax, 1, ix, 1] = fields.Bz[ax, 2, ix, 1]
+                fields.psi[ax, 1, ix, 1] = fields.psi[ax, 2, ix, 1]
+            end
+        elseif !inflow_pass && bcs.y_min isa ConductingWallBoundary
+            for ix in 1:Nx, ax in 1:P
+                fields.Bx[ax, 1, ix, 1] = fields.Bx[ax, 2, ix, 1]
+                fields.By[ax, 1, ix, 1] = zero(FTF)
+                fields.Bz[ax, 1, ix, 1] = fields.Bz[ax, 2, ix, 1]
+                fields.psi[ax, 1, ix, 1] = fields.psi[ax, 2, ix, 1]
+                fields.Ex[ax, 1, ix, 1] = zero(FTF)
+                fields.Ez[ax, 1, ix, 1] = zero(FTF)
+            end
+        elseif inflow_pass && bcs.y_min isa InflowBoundary && !bcs.y_min.field_outflow
+            bc = bcs.y_min
+            b_ext = bc.B1_ext
+            u0 = bc.u0
+            ez_inflow = -FTF(u0[1] * b_ext[2] - u0[2] * b_ext[1])
+            sh = bc.shield_B0
+            for ix in 1:Nx, ax in 1:P
+                fields.Bx[ax, 1, ix, 1] = FTF(b_ext[1]) - (sh && B0x !== nothing ? FTF(B0x[ax, 1, ix, 1]) : zero(FTF))
+                fields.By[ax, 1, ix, 1] = FTF(b_ext[2]) - (sh && B0y !== nothing ? FTF(B0y[ax, 1, ix, 1]) : zero(FTF))
+                fields.Bz[ax, 1, ix, 1] = FTF(b_ext[3]) - (sh && B0z !== nothing ? FTF(B0z[ax, 1, ix, 1]) : zero(FTF))
+                fields.Ez[ax, 1, ix, 1] = ez_inflow
+            end
         end
-    elseif bcs.y_min isa OutflowBoundary
-        for ix in 1:Nx, ax in 1:P
-            fields.Bx[ax, 1, ix, 1] = fields.Bx[ax, 2, ix, 1]
-            fields.By[ax, 1, ix, 1] = fields.By[ax, 2, ix, 1]
-            fields.Bz[ax, 1, ix, 1] = fields.Bz[ax, 2, ix, 1]
-        end
-    elseif bcs.y_min isa ConductingWallBoundary
-        for ix in 1:Nx, ax in 1:P
-            fields.Bx[ax, 1, ix, 1] = fields.Bx[ax, 2, ix, 1]
-            fields.By[ax, 1, ix, 1] = zero(FTF)
-            fields.Bz[ax, 1, ix, 1] = fields.Bz[ax, 2, ix, 1]
-            fields.psi[ax, 1, ix, 1] = fields.psi[ax, 2, ix, 1]
-            fields.Ex[ax, 1, ix, 1] = zero(FTF)
-            fields.Ez[ax, 1, ix, 1] = zero(FTF)
-        end
-    end
 
-    # 4. Y-max boundary
-    if bcs.y_max isa InflowBoundary
-        b_ext = bcs.y_max.B1_ext
-        for ix in 1:Nx, ax in 1:P
-            fields.Bx[ax, hi, ix, Ny] = FTF(b_ext[1])
-            fields.By[ax, hi, ix, Ny] = FTF(b_ext[2])
-            fields.Bz[ax, hi, ix, Ny] = FTF(b_ext[3])
-        end
-    elseif bcs.y_max isa OutflowBoundary
-        for ix in 1:Nx, ax in 1:P
-            fields.Bx[ax, hi, ix, Ny] = fields.Bx[ax, hi - 1, ix, Ny]
-            fields.By[ax, hi, ix, Ny] = fields.By[ax, hi - 1, ix, Ny]
-            fields.Bz[ax, hi, ix, Ny] = fields.Bz[ax, hi - 1, ix, Ny]
-        end
-    elseif bcs.y_max isa ConductingWallBoundary
-        for ix in 1:Nx, ax in 1:P
-            fields.Bx[ax, hi, ix, Ny] = fields.Bx[ax, hi - 1, ix, Ny]
-            fields.By[ax, hi, ix, Ny] = zero(FTF)
-            fields.Bz[ax, hi, ix, Ny] = fields.Bz[ax, hi - 1, ix, Ny]
-            fields.psi[ax, hi, ix, Ny] = fields.psi[ax, hi - 1, ix, Ny]
-            fields.Ex[ax, hi, ix, Ny] = zero(FTF)
-            fields.Ez[ax, hi, ix, Ny] = zero(FTF)
+        # 4. Y-max boundary
+        if !inflow_pass && ((bcs.y_max isa InflowBoundary && bcs.y_max.field_outflow) || bcs.y_max isa OutflowBoundary)
+            for ix in 1:Nx, ax in 1:P
+                fields.Bx[ax, hi, ix, Ny] = fields.Bx[ax, hi - 1, ix, Ny]
+                fields.By[ax, hi, ix, Ny] = fields.By[ax, hi - 1, ix, Ny]
+                fields.Bz[ax, hi, ix, Ny] = fields.Bz[ax, hi - 1, ix, Ny]
+                fields.psi[ax, hi, ix, Ny] = fields.psi[ax, hi - 1, ix, Ny]
+            end
+        elseif !inflow_pass && bcs.y_max isa ConductingWallBoundary
+            for ix in 1:Nx, ax in 1:P
+                fields.Bx[ax, hi, ix, Ny] = fields.Bx[ax, hi - 1, ix, Ny]
+                fields.By[ax, hi, ix, Ny] = zero(FTF)
+                fields.Bz[ax, hi, ix, Ny] = fields.Bz[ax, hi - 1, ix, Ny]
+                fields.psi[ax, hi, ix, Ny] = fields.psi[ax, hi - 1, ix, Ny]
+                fields.Ex[ax, hi, ix, Ny] = zero(FTF)
+                fields.Ez[ax, hi, ix, Ny] = zero(FTF)
+            end
+        elseif inflow_pass && bcs.y_max isa InflowBoundary && !bcs.y_max.field_outflow
+            bc = bcs.y_max
+            b_ext = bc.B1_ext
+            u0 = bc.u0
+            ez_inflow = -FTF(u0[1] * b_ext[2] - u0[2] * b_ext[1])
+            sh = bc.shield_B0
+            for ix in 1:Nx, ax in 1:P
+                fields.Bx[ax, hi, ix, Ny] = FTF(b_ext[1]) - (sh && B0x !== nothing ? FTF(B0x[ax, hi, ix, Ny]) : zero(FTF))
+                fields.By[ax, hi, ix, Ny] = FTF(b_ext[2]) - (sh && B0y !== nothing ? FTF(B0y[ax, hi, ix, Ny]) : zero(FTF))
+                fields.Bz[ax, hi, ix, Ny] = FTF(b_ext[3]) - (sh && B0z !== nothing ? FTF(B0z[ax, hi, ix, Ny]) : zero(FTF))
+                fields.Ez[ax, hi, ix, Ny] = ez_inflow
+            end
         end
     end
 
@@ -528,24 +564,27 @@ function apply_domain_boundaries_2d!(
         basis::GLLBasis{P, FT},
         grid::PhaseGrid2D3V{FT},
         bcs::DomainBoundaries2D,
-        n_active::Integer
+        n_active::Integer;
+        B0x::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+        B0y::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+        B0z::Union{Nothing, AbstractArray{<:Real, 4}} = nothing
     ) where {P, FTF, FT}
     if !_use_native_cpu(pool.f, fields.Bx)
-        return _bc_2d_device!(fields, pool, basis, grid, bcs, n_active)
+        return _bc_2d_device!(fields, pool, basis, grid, bcs, n_active; B0x = B0x, B0y = B0y, B0z = B0z)
     end
     Pv = size(pool.f, 1)
     if Pv == P
-        return _apply_domain_boundaries_2d_host!(fields, pool, basis, basis, grid, bcs, n_active)
+        return _apply_domain_boundaries_2d_host!(fields, pool, basis, basis, grid, bcs, n_active; B0x = B0x, B0y = B0y, B0z = B0z)
     elseif Pv == 2
-        return _apply_domain_boundaries_2d_host!(fields, pool, basis, gll_basis(Val(2), FT), grid, bcs, n_active)
+        return _apply_domain_boundaries_2d_host!(fields, pool, basis, gll_basis(Val(2), FT), grid, bcs, n_active; B0x = B0x, B0y = B0y, B0z = B0z)
     elseif Pv == 3
-        return _apply_domain_boundaries_2d_host!(fields, pool, basis, gll_basis(Val(3), FT), grid, bcs, n_active)
+        return _apply_domain_boundaries_2d_host!(fields, pool, basis, gll_basis(Val(3), FT), grid, bcs, n_active; B0x = B0x, B0y = B0y, B0z = B0z)
     elseif Pv == 4
-        return _apply_domain_boundaries_2d_host!(fields, pool, basis, gll_basis(Val(4), FT), grid, bcs, n_active)
+        return _apply_domain_boundaries_2d_host!(fields, pool, basis, gll_basis(Val(4), FT), grid, bcs, n_active; B0x = B0x, B0y = B0y, B0z = B0z)
     elseif Pv == 5
-        return _apply_domain_boundaries_2d_host!(fields, pool, basis, gll_basis(Val(5), FT), grid, bcs, n_active)
+        return _apply_domain_boundaries_2d_host!(fields, pool, basis, gll_basis(Val(5), FT), grid, bcs, n_active; B0x = B0x, B0y = B0y, B0z = B0z)
     end
-    return _apply_domain_boundaries_2d_host!(fields, pool, basis, gll_basis(Val(Pv), FT), grid, bcs, n_active)
+    return _apply_domain_boundaries_2d_host!(fields, pool, basis, gll_basis(Val(Pv), FT), grid, bcs, n_active; B0x = B0x, B0y = B0y, B0z = B0z)
 end
 
 function _apply_domain_boundaries_2d_host!(
@@ -555,7 +594,10 @@ function _apply_domain_boundaries_2d_host!(
         basis_v::GLLBasis{Pv, FT},
         grid::PhaseGrid2D3V{FT},
         bcs::DomainBoundaries2D,
-        n_active::Integer
+        n_active::Integer;
+        B0x::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+        B0y::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+        B0z::Union{Nothing, AbstractArray{<:Real, 4}} = nothing
     ) where {P, Pv, FTF, FT}
     Nx, Ny = size(fields.Bx, 3), size(fields.Bx, 4)
     ξ = basis_v.ξ
@@ -563,7 +605,7 @@ function _apply_domain_boundaries_2d_host!(
     coords = pool.block_coords
 
     # 1. Update Electromagnetic Field Boundaries
-    apply_domain_boundaries_2d_fields!(fields, bcs)
+    apply_domain_boundaries_2d_fields!(fields, bcs; B0x = B0x, B0y = B0y, B0z = B0z)
     if bcs.x_min isa PeriodicBoundary && bcs.x_max isa PeriodicBoundary &&
             bcs.y_min isa PeriodicBoundary && bcs.y_max isa PeriodicBoundary
         return nothing
@@ -596,63 +638,10 @@ function _apply_domain_boundaries_2d_host!(
     f_bc_y_right = pool.f_bc_y_right
 
     # 2. Update Kinetic Distribution Function Buffers
-    norm_const_xmin = if bcs.x_min isa InflowBoundary
-        n0 = FT(bcs.x_min.n0)
-        u0 = SVector{3, FT}(bcs.x_min.u0)
-        T0 = FT(bcs.x_min.T0)
-        vth2 = FT(2) * T0
-        qx = zero(FT)
-        for ivx in 1:Nvx, β in 1:Pv
-            vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
-            qx += wv[β] * exp(-(vx - u0[1])^2 / vth2)
-        end
-        qx *= FT(0.5) * grid.dv[1]
-        qy = zero(FT)
-        for ivy in 1:Nvy, γ in 1:Pv
-            vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
-            qy += wv[γ] * exp(-(vy - u0[2])^2 / vth2)
-        end
-        qy *= FT(0.5) * grid.dv[2]
-        qz = zero(FT)
-        for ivz in 1:Nvz, δ in 1:Pv
-            vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
-            qz += wv[δ] * exp(-(vz - u0[3])^2 / vth2)
-        end
-        qz *= FT(0.5) * grid.dv[3]
-        q_prod = qx * qy * qz
-        q_prod > FT(1.0e-12) ? FT(n0 / q_prod) : FT(n0 / ((2 * π * T0)^1.5))
-    else
-        zero(FT)
-    end
-
-    norm_const_xmax = if bcs.x_max isa InflowBoundary
-        n0 = FT(bcs.x_max.n0)
-        u0 = SVector{3, FT}(bcs.x_max.u0)
-        T0 = FT(bcs.x_max.T0)
-        vth2 = FT(2) * T0
-        qx = zero(FT)
-        for ivx in 1:Nvx, β in 1:Pv
-            vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
-            qx += wv[β] * exp(-(vx - u0[1])^2 / vth2)
-        end
-        qx *= FT(0.5) * grid.dv[1]
-        qy = zero(FT)
-        for ivy in 1:Nvy, γ in 1:Pv
-            vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
-            qy += wv[γ] * exp(-(vy - u0[2])^2 / vth2)
-        end
-        qy *= FT(0.5) * grid.dv[2]
-        qz = zero(FT)
-        for ivz in 1:Nvz, δ in 1:Pv
-            vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
-            qz += wv[δ] * exp(-(vz - u0[3])^2 / vth2)
-        end
-        qz *= FT(0.5) * grid.dv[3]
-        q_prod = qx * qy * qz
-        q_prod > FT(1.0e-12) ? FT(n0 / q_prod) : FT(n0 / ((2 * π * T0)^1.5))
-    else
-        zero(FT)
-    end
+    norm_const_xmin = bcs.x_min isa InflowBoundary ? _inflow_norm_2d(bcs.x_min, grid, basis_v, Nvx, Nvy, Nvz) : zero(FT)
+    norm_const_xmax = bcs.x_max isa InflowBoundary ? _inflow_norm_2d(bcs.x_max, grid, basis_v, Nvx, Nvy, Nvz) : zero(FT)
+    norm_const_ymin = bcs.y_min isa InflowBoundary ? _inflow_norm_2d(bcs.y_min, grid, basis_v, Nvx, Nvy, Nvz) : zero(FT)
+    norm_const_ymax = bcs.y_max isa InflowBoundary ? _inflow_norm_2d(bcs.y_max, grid, basis_v, Nvx, Nvy, Nvz) : zero(FT)
 
     for b in 1:n_active
         ix = Int(coords[1, b])
@@ -758,7 +747,22 @@ function _apply_domain_boundaries_2d_host!(
         # Bottom Y boundary face (iy == 1)
         if iy == 1 && !(bcs.y_min isa PeriodicBoundary)
             slot = _ghost_slot_2d(neighbors, 4, b, 2, ix, iy, ivx, ivy, ivz, Nx, Ny, Nvx, Nvy)
-            if bcs.y_min isa OutflowBoundary
+            if bcs.y_min isa InflowBoundary
+                u0 = SVector{3, FT}(bcs.y_min.u0)
+                T0 = FT(bcs.y_min.T0)
+                vth2 = FT(2) * T0
+                for ax in 1:P, δ in 1:Pv, γ in 1:Pv, β in 1:Pv
+                    vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
+                    vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
+                    vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
+                    if vy > zero(FT)
+                        dist2 = (vx - u0[1])^2 + (vy - u0[2])^2 + (vz - u0[3])^2
+                        f_bc_y_left[β, γ, δ, ax, slot] = norm_const_ymin * exp(-dist2 / vth2)
+                    else
+                        f_bc_y_left[β, γ, δ, ax, slot] = pool.f[β, γ, δ, ax, 1, b]
+                    end
+                end
+            elseif bcs.y_min isa OutflowBoundary
                 for ax in 1:P, δ in 1:Pv, γ in 1:Pv, β in 1:Pv
                     f_bc_y_left[β, γ, δ, ax, slot] = pool.f[β, γ, δ, ax, 1, b]
                 end
@@ -790,7 +794,22 @@ function _apply_domain_boundaries_2d_host!(
         # Top Y boundary face (iy == Ny)
         if iy == Ny && !(bcs.y_max isa PeriodicBoundary)
             slot = _ghost_slot_2d(neighbors, 3, b, 2, ix, iy, ivx, ivy, ivz, Nx, Ny, Nvx, Nvy)
-            if bcs.y_max isa OutflowBoundary
+            if bcs.y_max isa InflowBoundary
+                u0 = SVector{3, FT}(bcs.y_max.u0)
+                T0 = FT(bcs.y_max.T0)
+                vth2 = FT(2) * T0
+                for ax in 1:P, δ in 1:Pv, γ in 1:Pv, β in 1:Pv
+                    vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
+                    vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
+                    vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
+                    if vy < zero(FT)
+                        dist2 = (vx - u0[1])^2 + (vy - u0[2])^2 + (vz - u0[3])^2
+                        f_bc_y_right[β, γ, δ, ax, slot] = norm_const_ymax * exp(-dist2 / vth2)
+                    else
+                        f_bc_y_right[β, γ, δ, ax, slot] = pool.f[β, γ, δ, ax, P, b]
+                    end
+                end
+            elseif bcs.y_max isa OutflowBoundary
                 for ax in 1:P, δ in 1:Pv, γ in 1:Pv, β in 1:Pv
                     f_bc_y_right[β, γ, δ, ax, slot] = pool.f[β, γ, δ, ax, P, b]
                 end
@@ -1715,10 +1734,15 @@ end
 
 # ---- 2D -----------------------------------------------------------------------
 
-# One work-item per face node: (ay, iy) on x faces, (ax, ix) on y faces.  The four
-# faces are applied in the host order (x_min, x_max, y_min, y_max) by four launches,
-# because the corner nodes are written by both an x and a y face.
-@kernel function _bc_2d_face_kernel!(Bx, By, Bz, Ex, Ey, Ez, psi, code::Int, b1, ez_inflow, ::Val{FACE}) where {FACE}
+@inline _face_code_fields(bc::InflowBoundary) = bc.field_outflow ? 2 : 1
+@inline _face_code_fields(bc) = _face_code(bc)
+
+# One work-item per face node: (ay, iy) on x faces, (ax, ix) on y faces.  Non-inflow
+# faces run before active inflow faces so corner nodes honor Dirichlet inflow.
+@kernel function _bc_2d_face_kernel!(
+        Bx, By, Bz, Ex, Ey, Ez, psi, @Const(B0x), @Const(B0y), @Const(B0z),
+        code::Int, shield_x::Bool, shield_y::Bool, shield_z::Bool, b1, ez_inflow, ::Val{FACE}
+    ) where {FACE}
     a, e = @index(Global, NTuple)
     @inbounds begin
         FTF = eltype(Bx)
@@ -1726,10 +1750,13 @@ end
         Nx, Ny = size(Bx, 3), size(Bx, 4)
         if FACE == 1        # x_min: node (1, a, 1, e)
             if code == 1
-                Bx[1, a, 1, e] = FTF(b1[1]); By[1, a, 1, e] = FTF(b1[2]); Bz[1, a, 1, e] = FTF(b1[3])
+                Bx[1, a, 1, e] = FTF(b1[1]) - (shield_x ? FTF(B0x[1, a, 1, e]) : zero(FTF))
+                By[1, a, 1, e] = FTF(b1[2]) - (shield_y ? FTF(B0y[1, a, 1, e]) : zero(FTF))
+                Bz[1, a, 1, e] = FTF(b1[3]) - (shield_z ? FTF(B0z[1, a, 1, e]) : zero(FTF))
                 Ez[1, a, 1, e] = ez_inflow
             elseif code == 2
-                Bx[1, a, 1, e] = Bx[2, a, 1, e]; By[1, a, 1, e] = By[2, a, 1, e]; Bz[1, a, 1, e] = Bz[2, a, 1, e]
+                Bx[1, a, 1, e] = Bx[2, a, 1, e]; By[1, a, 1, e] = By[2, a, 1, e]
+                Bz[1, a, 1, e] = Bz[2, a, 1, e]; psi[1, a, 1, e] = psi[2, a, 1, e]
             elseif code == 3
                 Bx[1, a, 1, e] = zero(FTF)
                 By[1, a, 1, e] = By[2, a, 1, e]
@@ -1740,10 +1767,13 @@ end
             end
         elseif FACE == 2    # x_max: node (hi, a, Nx, e)
             if code == 1
-                Bx[hi, a, Nx, e] = FTF(b1[1]); By[hi, a, Nx, e] = FTF(b1[2]); Bz[hi, a, Nx, e] = FTF(b1[3])
+                Bx[hi, a, Nx, e] = FTF(b1[1]) - (shield_x ? FTF(B0x[hi, a, Nx, e]) : zero(FTF))
+                By[hi, a, Nx, e] = FTF(b1[2]) - (shield_y ? FTF(B0y[hi, a, Nx, e]) : zero(FTF))
+                Bz[hi, a, Nx, e] = FTF(b1[3]) - (shield_z ? FTF(B0z[hi, a, Nx, e]) : zero(FTF))
+                Ez[hi, a, Nx, e] = ez_inflow
             elseif code == 2
                 Bx[hi, a, Nx, e] = Bx[hi - 1, a, Nx, e]; By[hi, a, Nx, e] = By[hi - 1, a, Nx, e]
-                Bz[hi, a, Nx, e] = Bz[hi - 1, a, Nx, e]
+                Bz[hi, a, Nx, e] = Bz[hi - 1, a, Nx, e]; psi[hi, a, Nx, e] = psi[hi - 1, a, Nx, e]
             elseif code == 3
                 Bx[hi, a, Nx, e] = zero(FTF)
                 By[hi, a, Nx, e] = By[hi - 1, a, Nx, e]
@@ -1754,9 +1784,13 @@ end
             end
         elseif FACE == 3    # y_min: node (a, 1, e, 1)
             if code == 1
-                Bx[a, 1, e, 1] = FTF(b1[1]); By[a, 1, e, 1] = FTF(b1[2]); Bz[a, 1, e, 1] = FTF(b1[3])
+                Bx[a, 1, e, 1] = FTF(b1[1]) - (shield_x ? FTF(B0x[a, 1, e, 1]) : zero(FTF))
+                By[a, 1, e, 1] = FTF(b1[2]) - (shield_y ? FTF(B0y[a, 1, e, 1]) : zero(FTF))
+                Bz[a, 1, e, 1] = FTF(b1[3]) - (shield_z ? FTF(B0z[a, 1, e, 1]) : zero(FTF))
+                Ez[a, 1, e, 1] = ez_inflow
             elseif code == 2
-                Bx[a, 1, e, 1] = Bx[a, 2, e, 1]; By[a, 1, e, 1] = By[a, 2, e, 1]; Bz[a, 1, e, 1] = Bz[a, 2, e, 1]
+                Bx[a, 1, e, 1] = Bx[a, 2, e, 1]; By[a, 1, e, 1] = By[a, 2, e, 1]
+                Bz[a, 1, e, 1] = Bz[a, 2, e, 1]; psi[a, 1, e, 1] = psi[a, 2, e, 1]
             elseif code == 3
                 Bx[a, 1, e, 1] = Bx[a, 2, e, 1]
                 By[a, 1, e, 1] = zero(FTF)
@@ -1767,10 +1801,13 @@ end
             end
         else                # y_max: node (a, hi, e, Ny)
             if code == 1
-                Bx[a, hi, e, Ny] = FTF(b1[1]); By[a, hi, e, Ny] = FTF(b1[2]); Bz[a, hi, e, Ny] = FTF(b1[3])
+                Bx[a, hi, e, Ny] = FTF(b1[1]) - (shield_x ? FTF(B0x[a, hi, e, Ny]) : zero(FTF))
+                By[a, hi, e, Ny] = FTF(b1[2]) - (shield_y ? FTF(B0y[a, hi, e, Ny]) : zero(FTF))
+                Bz[a, hi, e, Ny] = FTF(b1[3]) - (shield_z ? FTF(B0z[a, hi, e, Ny]) : zero(FTF))
+                Ez[a, hi, e, Ny] = ez_inflow
             elseif code == 2
                 Bx[a, hi, e, Ny] = Bx[a, hi - 1, e, Ny]; By[a, hi, e, Ny] = By[a, hi - 1, e, Ny]
-                Bz[a, hi, e, Ny] = Bz[a, hi - 1, e, Ny]
+                Bz[a, hi, e, Ny] = Bz[a, hi - 1, e, Ny]; psi[a, hi, e, Ny] = psi[a, hi - 1, e, Ny]
             elseif code == 3
                 Bx[a, hi, e, Ny] = Bx[a, hi - 1, e, Ny]
                 By[a, hi, e, Ny] = zero(FTF)
@@ -1783,23 +1820,41 @@ end
     end
 end
 
-function _bc_2d_fields_device!(fields, bcs)
+function _bc_2d_fields_device!(
+        fields, bcs;
+        B0x::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+        B0y::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+        B0z::Union{Nothing, AbstractArray{<:Real, 4}} = nothing
+    )
     be = get_backend(fields.Bx)
     FTF = eltype(fields.Bx)
     P = size(fields.Bx, 1); Nx, Ny = size(fields.Bx, 3), size(fields.Bx, 4)
-    for (face, bc, n) in ((1, bcs.x_min, Ny), (2, bcs.x_max, Ny), (3, bcs.y_min, Nx), (4, bcs.y_max, Nx))
-        code = _face_code(bc)
-        code == 0 && continue
-        b1 = code == 1 ? bc.B1_ext : zero(SVector{3, FTF})
-        ez = (face == 1 && code == 1) ? -FTF(bc.u0[1] * bc.B1_ext[2] - bc.u0[2] * bc.B1_ext[1]) : zero(FTF)
-        _bc_2d_face_kernel!(be)(fields.Bx, fields.By, fields.Bz, fields.Ex, fields.Ey, fields.Ez, fields.psi, code, b1, ez, Val(face); ndrange = (P, n))
+    b0x_arr = B0x === nothing ? fields.Bx : B0x
+    b0y_arr = B0y === nothing ? fields.By : B0y
+    b0z_arr = B0z === nothing ? fields.Bz : B0z
+    has_x = B0x !== nothing; has_y = B0y !== nothing; has_z = B0z !== nothing
+    for inflow_pass in (false, true)
+        for (face, bc, n) in ((1, bcs.x_min, Ny), (2, bcs.x_max, Ny), (3, bcs.y_min, Nx), (4, bcs.y_max, Nx))
+            code = _face_code_fields(bc)
+            code == 0 && continue
+            (code == 1) == inflow_pass || continue
+            b1 = code == 1 ? bc.B1_ext : zero(SVector{3, FTF})
+            ez = code == 1 ? -FTF(bc.u0[1] * bc.B1_ext[2] - bc.u0[2] * bc.B1_ext[1]) : zero(FTF)
+            sh = code == 1 && bc.shield_B0
+            _bc_2d_face_kernel!(be)(
+                fields.Bx, fields.By, fields.Bz, fields.Ex, fields.Ey, fields.Ez, fields.psi,
+                b0x_arr, b0y_arr, b0z_arr, code, sh && has_x, sh && has_y, sh && has_z,
+                b1, ez, Val(face); ndrange = (P, n)
+            )
+        end
     end
     return nothing
 end
 
 @kernel function _bc_2d_ghost_kernel!(
         fxl, fxr, fyl, fyr, @Const(f), @Const(coords), @Const(neighbors), codes, Nx::Int, Ny::Int,
-        Nvx::Int, Nvy::Int, vmin, dv, dv_inv, par_l, par_r, norm_l::FT, norm_r::FT,
+        Nvx::Int, Nvy::Int, vmin, dv, dv_inv, par_l, par_r, par_yl, par_yr,
+        norm_l::FT, norm_r::FT, norm_yl::FT, norm_yr::FT,
         basis_v::GLLBasis{Pv, FT}, ::Val{P}
     ) where {P, Pv, FT}
     vn, a, b = @index(Global, NTuple)
@@ -1883,10 +1938,21 @@ end
                 end
             end
         end
-        # y faces (a = ax): outflow and conducting wall
+        # y faces (a = ax): inflow, outflow, and conducting wall
         if iy == 1 && codes[3] != 0
             slot = _ghost_slot_2d(neighbors, 4, b, 2, ix, iy, ivx, ivy, ivz, Nx, Ny, Nvx, Nvy)
-            if codes[3] == 2
+            if codes[3] == 1
+                u0 = par_yl[2]; vth2 = FT(2) * par_yl[3]
+                vx = vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
+                vy = vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
+                vz = vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
+                if vy > zero(FT)
+                    dist2 = (vx - u0[1])^2 + (vy - u0[2])^2 + (vz - u0[3])^2
+                    fyl[β, γ, δ, a, slot] = norm_yl * exp(-dist2 / vth2)
+                else
+                    fyl[β, γ, δ, a, slot] = f[β, γ, δ, a, 1, b]
+                end
+            elseif codes[3] == 2
                 fyl[β, γ, δ, a, slot] = f[β, γ, δ, a, 1, b]
             elseif codes[3] == 3
                 vy = vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
@@ -1912,7 +1978,18 @@ end
         end
         if iy == Ny && codes[4] != 0
             slot = _ghost_slot_2d(neighbors, 3, b, 2, ix, iy, ivx, ivy, ivz, Nx, Ny, Nvx, Nvy)
-            if codes[4] == 2
+            if codes[4] == 1
+                u0 = par_yr[2]; vth2 = FT(2) * par_yr[3]
+                vx = vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
+                vy = vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
+                vz = vmin[3] + dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
+                if vy < zero(FT)
+                    dist2 = (vx - u0[1])^2 + (vy - u0[2])^2 + (vz - u0[3])^2
+                    fyr[β, γ, δ, a, slot] = norm_yr * exp(-dist2 / vth2)
+                else
+                    fyr[β, γ, δ, a, slot] = f[β, γ, δ, a, P, b]
+                end
+            elseif codes[4] == 2
                 fyr[β, γ, δ, a, slot] = f[β, γ, δ, a, P, b]
             elseif codes[4] == 3
                 vy = vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
@@ -1966,8 +2043,13 @@ function _inflow_norm_2d(bc::InflowBoundary, grid, basis::GLLBasis{Pv, FT}, Nvx,
 end
 _inflow_norm_2d(_, grid, basis::GLLBasis{Pv, FT}, args...) where {Pv, FT} = zero(FT)
 
-function _bc_2d_device!(fields, pool, basis::GLLBasis{P, FT}, grid, bcs, n_active) where {P, FT}
-    _bc_2d_fields_device!(fields, bcs)
+function _bc_2d_device!(
+        fields, pool, basis::GLLBasis{P, FT}, grid, bcs, n_active;
+        B0x::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+        B0y::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
+        B0z::Union{Nothing, AbstractArray{<:Real, 4}} = nothing
+    ) where {P, FT}
+    _bc_2d_fields_device!(fields, bcs; B0x = B0x, B0y = B0y, B0z = B0z)
     codes = (_face_code(bcs.x_min), _face_code(bcs.x_max), _face_code(bcs.y_min), _face_code(bcs.y_max))
     all(==(0), codes) && return nothing
     Pv = size(pool.f, 1)
@@ -1975,6 +2057,8 @@ function _bc_2d_device!(fields, pool, basis::GLLBasis{P, FT}, grid, bcs, n_activ
     _, (Nvx, Nvy, Nvz) = device_block_extents(pool, Int(n_active), Val(2))
     norm_l = _inflow_norm_2d(bcs.x_min, grid, basis_v, Nvx, Nvy, Nvz)
     norm_r = _inflow_norm_2d(bcs.x_max, grid, basis_v, Nvx, Nvy, Nvz)
+    norm_yl = _inflow_norm_2d(bcs.y_min, grid, basis_v, Nvx, Nvy, Nvz)
+    norm_yr = _inflow_norm_2d(bcs.y_max, grid, basis_v, Nvx, Nvy, Nvz)
     Nx, Ny = size(fields.Bx, 3), size(fields.Bx, 4)
     nv_tot = Nvx * Nvy * Nvz
     nx_face = Ny * nv_tot
@@ -1996,8 +2080,10 @@ function _bc_2d_device!(fields, pool, basis::GLLBasis{P, FT}, grid, bcs, n_activ
     _bc_2d_ghost_kernel!(get_backend(pool.f))(
         pool.f_bc_x_left, pool.f_bc_x_right, pool.f_bc_y_left, pool.f_bc_y_right,
         pool.f, pool.block_coords, pool.neighbors,
-        codes, Nx, Ny, Nvx, Nvy, grid.vmin, grid.dv, grid.dv_inv, _inflow_par(bcs.x_min, FT), _inflow_par(bcs.x_max, FT),
-        norm_l, norm_r, basis_v, Val(P); ndrange = (Pv^3, P, n_active)
+        codes, Nx, Ny, Nvx, Nvy, grid.vmin, grid.dv, grid.dv_inv,
+        _inflow_par(bcs.x_min, FT), _inflow_par(bcs.x_max, FT),
+        _inflow_par(bcs.y_min, FT), _inflow_par(bcs.y_max, FT),
+        norm_l, norm_r, norm_yl, norm_yr, basis_v, Val(P); ndrange = (Pv^3, P, n_active)
     )
     return nothing
 end

@@ -41,7 +41,7 @@ Immersed spherical body (e.g. planet, moon, spacecraft) placed within the comput
 abstract type AbstractObstacle{FT} <: LingXiaoBase.AbstractObstacle end
 
 const _VALID_FIELD_BC = (:conducting, :superconducting, :dielectric, :insulating)
-const _VALID_PARTICLE_BC = (:absorbing, :specular, :thermal)
+const _VALID_PARTICLE_BC = (:absorbing, :specular, :thermal, :reservoir)
 
 @inline function _validate_field_bc(field_bc::Symbol)
     field_bc in _VALID_FIELD_BC || throw(
@@ -64,7 +64,25 @@ struct SphericalObstacle{FT} <: AbstractObstacle{FT}
     core_resistivity::FT
     surface_temp::FT
     penalization_rate::FT
+    reservoir_n::FT
+    reservoir_T::FT
+    reservoir_r_max::FT
+    reservoir_taper::FT
+    line_tied_B1::Bool
 end
+
+SphericalObstacle{FT}(
+    shape::SphereShape{FT},
+    particle_bc::Symbol,
+    field_bc::Symbol,
+    core_resistivity,
+    surface_temp,
+    penalization_rate,
+) where {FT} = SphericalObstacle{FT}(
+    shape, particle_bc, field_bc,
+    FT(core_resistivity), FT(surface_temp), FT(penalization_rate),
+    FT(0.35), FT(surface_temp), shape.radius, FT(0.5), false
+)
 
 @inline function Base.getproperty(o::SphericalObstacle, s::Symbol)
     s === :center && return getfield(o, :shape).center
@@ -75,6 +93,7 @@ end
 Base.propertynames(::SphericalObstacle) = (
     :center, :radius, :shape, :particle_bc, :field_bc,
     :core_resistivity, :surface_temp, :penalization_rate,
+    :reservoir_n, :reservoir_T, :reservoir_r_max, :reservoir_taper, :line_tied_B1,
 )
 
 function SphericalObstacle(;
@@ -85,6 +104,11 @@ function SphericalObstacle(;
         core_resistivity::Real = 0.0,
         surface_temp::Real = 0.1,
         penalization_rate::Real = 0.05,
+        reservoir_n::Real = 0.35,
+        reservoir_T::Real = surface_temp,
+        reservoir_r_max::Real = radius,
+        reservoir_taper::Real = 0.5,
+        line_tied_B1::Bool = false,
         FT::Type = Float64
     )
     _validate_particle_bc(particle_bc)
@@ -96,7 +120,12 @@ function SphericalObstacle(;
         field_bc,
         FT(core_resistivity),
         FT(surface_temp),
-        FT(penalization_rate)
+        FT(penalization_rate),
+        FT(reservoir_n),
+        FT(reservoir_T),
+        FT(reservoir_r_max),
+        FT(reservoir_taper),
+        line_tied_B1
     )
 end
 
@@ -119,7 +148,26 @@ struct CylindricalObstacle{FT} <: AbstractObstacle{FT}
     core_resistivity::FT
     surface_temp::FT
     penalization_rate::FT
+    reservoir_n::FT
+    reservoir_T::FT
+    reservoir_r_max::FT
+    reservoir_taper::FT
+    line_tied_B1::Bool
 end
+
+CylindricalObstacle{FT}(
+    shape::CylinderShape{FT},
+    axis::Symbol,
+    particle_bc::Symbol,
+    field_bc::Symbol,
+    core_resistivity,
+    surface_temp,
+    penalization_rate,
+) where {FT} = CylindricalObstacle{FT}(
+    shape, axis, particle_bc, field_bc,
+    FT(core_resistivity), FT(surface_temp), FT(penalization_rate),
+    FT(0.35), FT(surface_temp), shape.radius, FT(0.5), false
+)
 
 @inline function Base.getproperty(o::CylindricalObstacle, s::Symbol)
     s === :center && return getfield(o, :shape).center
@@ -130,6 +178,7 @@ end
 Base.propertynames(::CylindricalObstacle) = (
     :center, :radius, :axis, :shape, :particle_bc, :field_bc,
     :core_resistivity, :surface_temp, :penalization_rate,
+    :reservoir_n, :reservoir_T, :reservoir_r_max, :reservoir_taper, :line_tied_B1,
 )
 
 function CylindricalObstacle(;
@@ -141,6 +190,11 @@ function CylindricalObstacle(;
         core_resistivity::Real = 0.0,
         surface_temp::Real = 0.1,
         penalization_rate::Real = 0.05,
+        reservoir_n::Real = 0.35,
+        reservoir_T::Real = surface_temp,
+        reservoir_r_max::Real = radius,
+        reservoir_taper::Real = 0.5,
+        line_tied_B1::Bool = false,
         FT::Type = Float64
     )
     axis in (:x, :y, :z) ||
@@ -160,7 +214,12 @@ function CylindricalObstacle(;
         field_bc,
         FT(core_resistivity),
         FT(surface_temp),
-        FT(penalization_rate)
+        FT(penalization_rate),
+        FT(reservoir_n),
+        FT(reservoir_T),
+        FT(reservoir_r_max),
+        FT(reservoir_taper),
+        line_tied_B1
     )
 end
 
@@ -694,6 +753,101 @@ end
 Apply obstacle particle boundary conditions (`:absorbing`, `:specular`, `:thermal`)
 to the 2D3V distribution function.
 """
+function _reservoir_norm_2d(n0::FT, T0::FT, grid, basis_v::GLLBasis{Pv, FT}, Nvx::Int, Nvy::Int, Nvz::Int) where {Pv, FT}
+    ξ = basis_v.ξ
+    wv = basis_v.w
+    vth2 = FT(2) * T0
+    qx = zero(FT)
+    for ivx in 1:Nvx, β in 1:Pv
+        vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
+        qx += wv[β] * exp(-(vx * vx) / vth2)
+    end
+    qx *= FT(0.5) * grid.dv[1]
+    qy = zero(FT)
+    for ivy in 1:Nvy, γ in 1:Pv
+        vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
+        qy += wv[γ] * exp(-(vy * vy) / vth2)
+    end
+    qy *= FT(0.5) * grid.dv[2]
+    qz = zero(FT)
+    for ivz in 1:Nvz, δ in 1:Pv
+        vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
+        qz += wv[δ] * exp(-(vz * vz) / vth2)
+    end
+    qz *= FT(0.5) * grid.dv[3]
+    q_prod = qx * qy * qz
+    return q_prod > FT(1.0e-12) ? FT(n0 / q_prod) : FT(n0 / ((2 * FT(π) * T0)^FT(1.5)))
+end
+
+function _apply_obstacle_reservoir_2d!(
+        f::AbstractArray{FT, 6},
+        block_coords::AbstractMatrix{<:Integer},
+        obs::AbstractObstacle,
+        grid::PhaseGrid2D3V{FT},
+        basis::GLLBasis{P, FT},
+        basis_v::GLLBasis{Pv, FT},
+        n_active::Integer
+    ) where {P, Pv, FT}
+    n_act = Int(n_active)
+    n_act == 0 && return nothing
+    nvx = 0; nvy = 0; nvz = 0
+    @inbounds for b in 1:n_act
+        nvx = max(nvx, Int(block_coords[3, b]))
+        nvy = max(nvy, Int(block_coords[4, b]))
+        nvz = max(nvz, Int(block_coords[5, b]))
+    end
+    n0 = FT(obs.reservoir_n)
+    T0 = FT(obs.reservoir_T)
+    norm_c = _reservoir_norm_2d(n0, T0, grid, basis_v, nvx, nvy, nvz)
+    inv_vth2 = one(FT) / (FT(2) * T0)
+    r_collar = max(zero(FT), FT(obs.reservoir_r_max) - FT(characteristic_length(obs)))
+    inv_collar = r_collar > zero(FT) ? one(FT) / r_collar : zero(FT)
+    ξx = basis.ξ
+    ξv = basis_v.ξ
+    dx = grid.dx
+    dy = grid.dy
+
+    @inbounds for b in 1:n_act
+        ix = Int(block_coords[1, b])
+        iy = Int(block_coords[2, b])
+        ivx = Int(block_coords[3, b])
+        ivy = Int(block_coords[4, b])
+        ivz = Int(block_coords[5, b])
+        x_cell = grid.xmin + (ix - 1) * dx
+        y_cell = grid.ymin + (iy - 1) * dy
+
+        for ay in 1:P
+            y = y_cell + FT(0.5) * (ξx[ay] + one(FT)) * dy
+            for ax in 1:P
+                x = x_cell + FT(0.5) * (ξx[ax] + one(FT)) * dx
+                d = FT(obstacle_distance(obs, x, y, zero(FT)))
+                if d <= zero(FT)
+                    w = one(FT)
+                elseif r_collar > zero(FT) && d < r_collar
+                    w = FT(0.5) * (one(FT) + cos(FT(π) * (d * inv_collar)))
+                else
+                    continue
+                end
+                omw = one(FT) - w
+                for δ in 1:Pv
+                    vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξv[δ] + one(FT)) * FT(0.5))
+                    vz2 = vz * vz
+                    for γ in 1:Pv
+                        vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξv[γ] + one(FT)) * FT(0.5))
+                        vyz2 = vy * vy + vz2
+                        for β in 1:Pv
+                            vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξv[β] + one(FT)) * FT(0.5))
+                            f_res = norm_c * exp(-(vx * vx + vyz2) * inv_vth2)
+                            f[β, γ, δ, ax, ay, b] = omw * f[β, γ, δ, ax, ay, b] + w * f_res
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return nothing
+end
+
 function apply_obstacle_particles_2d!(
         pool::PhaseSpacePool2D3V,
         obs::AbstractObstacle{FTO},
@@ -701,7 +855,16 @@ function apply_obstacle_particles_2d!(
         basis::GLLBasis,
         n_active::Integer
     ) where {FTO, FT}
-    if obs.particle_bc !== :absorbing
+    if obs.particle_bc === :reservoir
+        Pv = size(pool.f, 1)
+        basis_v = Pv == length(basis.ξ) ? basis : gll_basis(Val(Pv), FT)
+        if _use_native_cpu(pool.f)
+            return _apply_obstacle_reservoir_2d!(
+                pool.f, pool.block_coords, obs, grid, basis, basis_v, n_active
+            )
+        end
+        return _obstacle_reservoir_device!(pool, obs, grid, basis, basis_v, n_active)
+    elseif obs.particle_bc !== :absorbing
         Pv = size(pool.f, 1)
         basis_v = Pv == length(basis.ξ) ? basis : gll_basis(Val(Pv), FT)
         if _use_native_cpu(pool.f)
@@ -788,11 +951,12 @@ function apply_obstacle_fields_2d!(
     ξ = basis.ξ
     delta = FT(min(characteristic_length(obs), 1.5 * max(dx, dy)))
     is_conducting = (obs.field_bc == :conducting || obs.field_bc == :superconducting)
+    line_tied = hasproperty(obs, :line_tied_B1) && Bool(obs.line_tied_B1)
     decay_rate = FTF(obs.penalization_rate)
     if !_use_native_cpu(fields.Bx)
         return _obstacle_fields_device!(
             (fields.Bx, fields.By, fields.Bz, fields.Ex, fields.Ey, fields.Ez, fields.psi), obs,
-            (grid.xmin, grid.ymin, zero(FT)), (dx, dy, zero(FT)), basis, delta, is_conducting, decay_rate, Val(2)
+            (grid.xmin, grid.ymin, zero(FT)), (dx, dy, zero(FT)), basis, delta, is_conducting, line_tied, decay_rate, Val(2)
         )
     end
 
@@ -822,7 +986,7 @@ function apply_obstacle_fields_2d!(
                         fields.psi[ax, ay, ix, iy] *= w
 
                         if is_conducting
-                            b_decay = exp(-decay_rate * chi)
+                            b_decay = line_tied ? w : exp(-decay_rate * chi)
                             fields.Bx[ax, ay, ix, iy] *= b_decay
                             fields.By[ax, ay, ix, iy] *= b_decay
                             fields.Bz[ax, ay, ix, iy] *= b_decay
@@ -945,11 +1109,12 @@ function apply_obstacle_fields_3d!(
     ξ = basis.ξ
     delta = FT(min(characteristic_length(obs), 1.5 * max(dx, dy, dz)))
     is_conducting = (obs.field_bc == :conducting || obs.field_bc == :superconducting)
+    line_tied = hasproperty(obs, :line_tied_B1) && Bool(obs.line_tied_B1)
     decay_rate = FTF(obs.penalization_rate)
     if !_use_native_cpu(Bx)
         return _obstacle_fields_device!(
             (Bx, By, Bz, Ex, Ey, Ez, psi), obs, (FT(xmin), FT(ymin), FT(zmin)), (FT(dx), FT(dy), FT(dz)),
-            basis, delta, is_conducting, decay_rate, Val(3)
+            basis, delta, is_conducting, line_tied, decay_rate, Val(3)
         )
     end
 
@@ -983,7 +1148,7 @@ function apply_obstacle_fields_3d!(
                                 psi[ax, ay, az, ix, iy, iz] *= w
 
                                 if is_conducting
-                                    b_decay = exp(-decay_rate * chi)
+                                    b_decay = line_tied ? w : exp(-decay_rate * chi)
                                     Bx[ax, ay, az, ix, iy, iz] *= b_decay
                                     By[ax, ay, az, ix, iy, iz] *= b_decay
                                     Bz[ax, ay, az, ix, iy, iz] *= b_decay
@@ -1093,9 +1258,69 @@ function _obstacle_particles_device!(f, block_coords, obs, lo, h, basis::GLLBasi
     return nothing
 end
 
+@kernel function _obstacle_reservoir_kernel!(
+        f, @Const(block_coords), shape, lo, h,
+        vmin, dv, norm_c::FT, inv_vth2::FT, r_collar::FT, inv_collar::FT,
+        basis::GLLBasis{P, FT}, basis_v::GLLBasis{Pv, FT}
+    ) where {P, Pv, FT}
+    s, b = @index(Global, NTuple)
+    @inbounds begin
+        ξx = basis.ξ
+        ξv = basis_v.ξ
+        ax = (s - 1) % P + 1
+        ay = (s - 1) ÷ P + 1
+        x = _node_coord(lo[1], h[1], ξx, Int(block_coords[1, b]), ax)
+        y = _node_coord(lo[2], h[2], ξx, Int(block_coords[2, b]), ay)
+        d = FT(signed_distance(shape, x, y, zero(FT)))
+        if d <= zero(FT) || (r_collar > zero(FT) && d < r_collar)
+            w = d <= zero(FT) ? one(FT) : FT(0.5) * (one(FT) + cos(FT(π) * (d * inv_collar)))
+            omw = one(FT) - w
+            ivx = Int(block_coords[3, b])
+            ivy = Int(block_coords[4, b])
+            ivz = Int(block_coords[5, b])
+            for δ in 1:Pv
+                vz = vmin[3] + dv[3] * (FT(ivz - 1) + (ξv[δ] + one(FT)) * FT(0.5))
+                vz2 = vz * vz
+                for γ in 1:Pv
+                    vy = vmin[2] + dv[2] * (FT(ivy - 1) + (ξv[γ] + one(FT)) * FT(0.5))
+                    vyz2 = vy * vy + vz2
+                    for β in 1:Pv
+                        vx = vmin[1] + dv[1] * (FT(ivx - 1) + (ξv[β] + one(FT)) * FT(0.5))
+                        f_res = norm_c * exp(-(vx * vx + vyz2) * inv_vth2)
+                        f[β, γ, δ, ax, ay, b] = omw * f[β, γ, δ, ax, ay, b] + w * f_res
+                    end
+                end
+            end
+        end
+    end
+end
+
+function _obstacle_reservoir_device!(
+        pool::PhaseSpacePool2D3V, obs, grid::PhaseGrid2D3V{FT},
+        basis::GLLBasis{P, FT}, basis_v::GLLBasis{Pv, FT}, n_active
+    ) where {P, Pv, FT}
+    n_act = Int(n_active)
+    n_act == 0 && return nothing
+    _, (nvx, nvy, nvz) = device_block_extents(pool, n_act, Val(2))
+    n0 = FT(obs.reservoir_n)
+    T0 = FT(obs.reservoir_T)
+    norm_c = _reservoir_norm_2d(n0, T0, grid, basis_v, nvx, nvy, nvz)
+    inv_vth2 = one(FT) / (FT(2) * T0)
+    r_collar = max(zero(FT), FT(obs.reservoir_r_max) - FT(characteristic_length(obs)))
+    inv_collar = r_collar > zero(FT) ? one(FT) / r_collar : zero(FT)
+    lo = (grid.xmin, grid.ymin, zero(FT))
+    h = (grid.dx, grid.dy, one(FT))
+    _obstacle_reservoir_kernel!(get_backend(pool.f))(
+        pool.f, pool.block_coords, _device_shape(obs, FT), lo, h,
+        grid.vmin, grid.dv, norm_c, inv_vth2, r_collar, inv_collar,
+        basis, basis_v; ndrange = (P * P, n_act)
+    )
+    return nothing
+end
+
 @kernel function _obstacle_fields_kernel!(
         Bx, By, Bz, Ex, Ey, Ez, psi, shape, lo, h, basis::GLLBasis{P},
-        delta::FT, is_conducting::Bool, decay_rate::FTF, ::Val{ND}
+        delta::FT, is_conducting::Bool, line_tied::Bool, decay_rate::FTF, ::Val{ND}
     ) where {FT, P, FTF, ND}
     I = @index(Global, Cartesian)
     @inbounds begin
@@ -1115,7 +1340,7 @@ end
             Ez[I] *= w
             psi[I] *= w
             if is_conducting
-                b_decay = exp(-decay_rate * chi)
+                b_decay = line_tied ? w : exp(-decay_rate * chi)
                 Bx[I] *= b_decay
                 By[I] *= b_decay
                 Bz[I] *= b_decay
@@ -1124,10 +1349,10 @@ end
     end
 end
 
-function _obstacle_fields_device!(F, obs, lo, h, basis, delta, is_conducting, decay_rate, nd)
+function _obstacle_fields_device!(F, obs, lo, h, basis, delta, is_conducting, line_tied, decay_rate, nd)
     FT = eltype(lo)
     _obstacle_fields_kernel!(get_backend(F[1]))(
-        F..., _device_shape(obs, FT), lo, h, basis, delta, is_conducting, decay_rate, nd; ndrange = size(F[1])
+        F..., _device_shape(obs, FT), lo, h, basis, delta, is_conducting, line_tied, decay_rate, nd; ndrange = size(F[1])
     )
     return nothing
 end

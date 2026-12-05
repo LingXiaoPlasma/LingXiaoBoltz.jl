@@ -2,16 +2,21 @@ module CFLAlleviation
 
 using KernelAbstractions
 using StaticArrays
-using ..BasisGLL: GLLBasis, GLLBasis4
+using ..BasisGLL: GLLBasis, GLLBasis4, gll_basis
 using ..Grids: PhaseGrid1D3V, HybridFields1D, PhaseSpacePool1D3V, BlockManager
 using ..Grids: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V
 using ..Grids: PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V
 using ..KernelsVlasov: upwind_flux
+using ..KernelsVlasov2D: vlasov_dg_stage_update_2d!
 using ..KernelsVlasovCPU: _FORCE_KA_CPU
-using ..TimerUtils: _host_array, @_cpu_batch, @_fma
+using ..Obstacles: _get_obstacle_spatial_mask
+using ..TimerUtils: _host_array, @_cpu_batch, @_fma, @optional_timeit
 using ..Workspace: StepWorkspace
 using ..BackendServices: _sync_cpu_ka!
-using ..TimeIntegration: ssp_rk2_lowstorage_hybrid_step_2d!, _strang_hybrid_step!, _hs_refresh_E!, _copy_active!
+using ..TimeIntegration: ssp_rk2_lowstorage_hybrid_step_2d!, _strang_hybrid_step!,
+    _hybrid_step_2d_n!, _hs_refresh_E!, _copy_active!,
+    _hs_boundaries!, _hs_ohm!, _hs_post!, _hs_halo_begin, _hs_halo_wait,
+    _hs_sync_B_tot!, _hs_limit!, _hs_limit_all!, _hs_copy_all!, _HS1, _HS2
 import ..TimeIntegration: _hs_vlasov_flow!
 
 export VelocityShells, classify_velocity_shells,
@@ -20,7 +25,7 @@ export VelocityShells, classify_velocity_shells,
     lts_vlasov_step_1d!, lts_hybrid_step_1d!,
     lts_vlasov_step_2d!, lts_hybrid_step_2d!,
     boris_rotation_step_1d!, boris_strang_step_1d!, boris_hybrid_step_1d!,
-    boris_rotation_step_2d!, boris_strang_step_2d!,
+    boris_rotation_step_2d!, boris_strang_step_2d!, boris_hybrid_step_2d!,
     boris_rotation_step_3d!
 
 """
@@ -1673,7 +1678,7 @@ function boris_strang_step_1d!(
     return nothing
 end
 
-function _hs_vlasov_flow!(::Val{:boris_strang}, hs, moments!, Δt)
+function _hs_vlasov_flow!(::Val{:boris_strang}, hs::Tuple{Vararg{_HS1}}, moments!, Δt)
     h = only(hs)
     n_act = h.n_active
     FT = typeof(Δt)
@@ -1692,6 +1697,89 @@ function _hs_vlasov_flow!(::Val{:boris_strang}, hs, moments!, Δt)
     )
     return nothing
 end
+
+@inline function _zero_B_buffers_2d(h::_HS2)
+    if h.o.work !== nothing
+        d = h.o.work.d_extra
+        zx, zy, zz = d[10], d[11], d[12]
+        FTF = eltype(zx)
+        fill!(zx, zero(FTF))
+        fill!(zy, zero(FTF))
+        fill!(zz, zero(FTF))
+        return (zx, zy, zz)
+    end
+    return (zero(h.fields.Bx), zero(h.fields.By), zero(h.fields.Bz))
+end
+
+function _hs_es_stage_2d!(
+        hs::Tuple{Vararg{_HS2}}, moments!, ::Val{D}, ::Val{S}, ::Val{B},
+        c_base, c_src, c_dt, zb; reuse_moments::Bool = false
+    ) where {D, S, B}
+    h1 = first(hs)
+    tok = _hs_halo_begin(h1)
+    if !reuse_moments
+        foreach(_hs_boundaries!, hs)
+        @optional_timeit h1.o.timer "Moment Reductions" moments!(hs)
+    end
+    @optional_timeit h1.o.timer "Field Solver (Ohm's Law)" _hs_ohm!(h1)
+    _hs_halo_wait(h1, tok)
+    _hs_post!(h1)
+    obs = haskey(h1.o, :obstacle) ? h1.o.obstacle : nothing
+    ct = obs === nothing ? nothing : _get_obstacle_spatial_mask(h1.fields, obs, h1.grid, h1.basis, h1.o.work).cell_type
+    bx_z, by_z, bz_z = zb
+    @optional_timeit h1.o.timer "Vlasov DG RHS" for h in hs
+        p = h.pool
+        vlasov_dg_stage_update_2d!(
+            getfield(p, D), getfield(p, S), getfield(p, B), c_base, c_src, c_dt,
+            p, h.fields, h.basis, h.grid, h.n_active;
+            Bx = bx_z, By = by_z, Bz = bz_z, cell_type = ct
+        )
+    end
+    return nothing
+end
+
+function _hs_vlasov_flow!(::Val{:boris_strang}, hs::Tuple{Vararg{_HS2}}, moments!, Δt::FT) where {FT}
+    h1 = first(hs)
+    apply_lim = h1.o.use_limiter && h1.o.limiter_mode !== :none
+    zb = _zero_B_buffers_2d(h1)
+
+    _hs_copy_all!(hs, Val(:f0), Val(:f))
+    _hs_es_stage_2d!(hs, moments!, Val(:f), Val(:f0), Val(:f0), one(FT), zero(FT), FT(0.5) * Δt, zb; reuse_moments = true)
+    apply_lim && _hs_limit_all!(hs, Val(:f))
+
+    _hs_sync_B_tot!(h1)
+    _hs_copy_all!(hs, Val(:f0), Val(:f))
+    bx_tot, by_tot, bz_tot = h1.B_tot
+    @optional_timeit h1.o.timer "Boris Rotation" for h in hs
+        boris_rotation_step_2d!(
+            h.pool.f, h.pool.f0, h.pool, h.fields, h.basis, h.grid, Δt;
+            n_active = h.n_active, Bx = bx_tot, By = by_tot, Bz = bz_tot
+        )
+        apply_lim && _hs_limit!(h, h.pool.f)
+    end
+
+    _hs_copy_all!(hs, Val(:f0), Val(:f))
+    _hs_es_stage_2d!(hs, moments!, Val(:f), Val(:f0), Val(:f0), one(FT), zero(FT), FT(0.5) * Δt, zb; reuse_moments = false)
+    apply_lim && _hs_limit_all!(hs, Val(:f))
+    return nothing
+end
+
+"""
+    boris_hybrid_step_2d!(pool, fields, basis, grid, mgr; dt, n_sub=5, Te=0.0, eta=0.0, ...)
+
+Self-consistent 2D3V hybrid step coupling subcycled Faraday/Ohm half-steps around
+the Strang-split Boris velocity-rotation Vlasov flow (`Adv+ES(dt/2) → BorisRot(dt) → Adv+ES(dt/2)`),
+avoiding `v × B` double counting and supporting background fields `B0`, domain BCs, and obstacles.
+"""
+@inline boris_hybrid_step_2d!(
+    pool::PhaseSpacePool2D3V, fields::HybridFields2D, basis::GLLBasis, grid::PhaseGrid2D3V,
+    mgr::BlockManager; kwargs...
+) = _hybrid_step_2d_n!(Val(:boris_strang), pool, fields, basis, grid, mgr.n_active; kwargs...)
+
+@inline boris_hybrid_step_2d!(
+    pool::PhaseSpacePool2D3V, fields::HybridFields2D, basis::GLLBasis, grid::PhaseGrid2D3V,
+    dt::Real; kwargs...
+) = _hybrid_step_2d_n!(Val(:boris_strang), pool, fields, basis, grid, size(pool.f, 6); dt = dt, kwargs...)
 
 """
     boris_hybrid_step_1d!(pool, fields, basis, grid, mgr; dt, n_sub=5, Te=0.0, eta=0.0, ...)
@@ -1738,7 +1826,8 @@ end
         src::AbstractArray{FT, 6},
         Bx, By, Bz,
         block_coords,
-        basis::GLLBasis{P, FT},
+        P::Int,
+        basis_v::GLLBasis{Pv, FT},
         grid::PhaseGrid2D3V{FT},
         dt::FT,
         Nx::Int,
@@ -1746,15 +1835,18 @@ end
         nvx::Int,
         nvy::Int,
         nvz::Int
-    ) where {P, FT}
+    ) where {Pv, FT}
     @inbounds begin
         ix = Int(block_coords[1, b])
         iy = Int(block_coords[2, b])
         ivx = Int(block_coords[3, b])
         ivy = Int(block_coords[4, b])
         ivz = Int(block_coords[5, b])
-        ξ = basis.ξ
+        ξ = basis_v.ξ
         half = FT(0.5)
+        vmax1 = grid.vmin[1] + grid.dv[1] * FT(nvx)
+        vmax2 = grid.vmin[2] + grid.dv[2] * FT(nvy)
+        vmax3 = grid.vmin[3] + grid.dv[3] * FT(nvz)
 
         for α_y in 1:P, α_x in 1:P
             bx = FT(Bx[α_x, α_y, ix, iy])
@@ -1764,17 +1856,21 @@ end
             if B_mag > eps(FT)
                 b_hat = SVector{3, FT}(bx / B_mag, by / B_mag, bz / B_mag)
                 θ = -grid.qm * B_mag * dt
-                for δ in 1:P
+                for δ in 1:Pv
                     vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * half)
-                    for γ in 1:P
+                    for γ in 1:Pv
                         vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * half)
-                        for β in 1:P
+                        for β in 1:Pv
                             vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * half)
                             v_orig = rodrigues_rotate(SVector{3, FT}(vx, vy, vz), b_hat, -θ)
 
-                            vx_orig = clamp(v_orig[1], grid.vmin[1], grid.vmin[1] + grid.dv[1] * nvx)
-                            vy_orig = clamp(v_orig[2], grid.vmin[2], grid.vmin[2] + grid.dv[2] * nvy)
-                            vz_orig = clamp(v_orig[3], grid.vmin[3], grid.vmin[3] + grid.dv[3] * nvz)
+                            vx_orig = v_orig[1]
+                            vy_orig = v_orig[2]
+                            vz_orig = v_orig[3]
+                            if !(grid.vmin[1] <= vx_orig <= vmax1 && grid.vmin[2] <= vy_orig <= vmax2 && grid.vmin[3] <= vz_orig <= vmax3)
+                                dest[β, γ, δ, α_x, α_y, b] = zero(FT)
+                                continue
+                            end
 
                             ivx_p = clamp(floor(Int, (vx_orig - grid.vmin[1]) * grid.dv_inv[1]) + 1, 1, nvx)
                             ivy_p = clamp(floor(Int, (vy_orig - grid.vmin[2]) * grid.dv_inv[2]) + 1, 1, nvy)
@@ -1792,11 +1888,11 @@ end
 
                             f_interp = zero(FT)
                             if b_orig != 0
-                                for d in 1:P
+                                for d in 1:Pv
                                     w_z = Lz[d]
-                                    for g in 1:P
+                                    for g in 1:Pv
                                         w_yz = Ly[g] * w_z
-                                        @_fma for b_idx in 1:P
+                                        @_fma for b_idx in 1:Pv
                                             f_interp += Lx[b_idx] * w_yz * src[b_idx, g, d, α_x, α_y, b_orig]
                                         end
                                     end
@@ -1807,7 +1903,7 @@ end
                     end
                 end
             else
-                for δ in 1:P, γ in 1:P, β in 1:P
+                for δ in 1:Pv, γ in 1:Pv, β in 1:Pv
                     dest[β, γ, δ, α_x, α_y, b] = src[β, γ, δ, α_x, α_y, b]
                 end
             end
@@ -1816,9 +1912,9 @@ end
     return nothing
 end
 
-macro _boris_2d_kernels(P)
-    P isa Integer || error("@_boris_2d_kernels requires an integer literal")
-    kname = Symbol("boris_rotation_kernel_2d_", P)
+macro _boris_2d_kernels(Pv)
+    Pv isa Integer || error("@_boris_2d_kernels requires an integer literal")
+    kname = Symbol("boris_rotation_kernel_2d_", Pv)
     return esc(
         quote
             @kernel unsafe_indices = true function $(kname)(
@@ -1828,16 +1924,17 @@ macro _boris_2d_kernels(P)
                     @Const(By),
                     @Const(Bz),
                     @Const(block_coords),
-                    basis::GLLBasis{$P, FT},
+                    basis_v::GLLBasis{$Pv, FT},
                     grid::PhaseGrid2D3V{FT},
                     dt::FT,
                     Nx::Int,
                     Ny::Int,
                     nvx::Int,
                     nvy::Int,
-                    nvz::Int
-                ) where {FT}
-                β, γ, δ, α_x = @index(Local, NTuple)
+                    nvz::Int,
+                    ::Val{P}
+                ) where {FT, P}
+                β, γ, δ = @index(Local, NTuple)
                 b = @index(Group, Linear)
 
                 @inbounds begin
@@ -1847,14 +1944,17 @@ macro _boris_2d_kernels(P)
                     ivy = block_coords[4, b]
                     ivz = block_coords[5, b]
 
-                    ξ = basis.ξ
+                    ξ = basis_v.ξ
+                    vmax1 = grid.vmin[1] + grid.dv[1] * FT(nvx)
+                    vmax2 = grid.vmin[2] + grid.dv[2] * FT(nvy)
+                    vmax3 = grid.vmin[3] + grid.dv[3] * FT(nvz)
 
                     vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
                     vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
                     vz = grid.vmin[3] + grid.dv[3] * (FT(ivz - 1) + (ξ[δ] + one(FT)) * FT(0.5))
                     v = SVector{3, FT}(vx, vy, vz)
 
-                    for α_y in 1:$P
+                    for α_y in 1:P, α_x in 1:P
                         bx = FT(Bx[α_x, α_y, ix, iy])
                         by = FT(By[α_x, α_y, ix, iy])
                         bz = FT(Bz[α_x, α_y, ix, iy])
@@ -1866,9 +1966,13 @@ macro _boris_2d_kernels(P)
                             # Trace backward to find original velocity
                             v_orig = rodrigues_rotate(v, b_hat, -θ)
 
-                            vx_orig = clamp(v_orig[1], grid.vmin[1], grid.vmin[1] + grid.dv[1] * nvx)
-                            vy_orig = clamp(v_orig[2], grid.vmin[2], grid.vmin[2] + grid.dv[2] * nvy)
-                            vz_orig = clamp(v_orig[3], grid.vmin[3], grid.vmin[3] + grid.dv[3] * nvz)
+                            vx_orig = v_orig[1]
+                            vy_orig = v_orig[2]
+                            vz_orig = v_orig[3]
+                            if !(grid.vmin[1] <= vx_orig <= vmax1 && grid.vmin[2] <= vy_orig <= vmax2 && grid.vmin[3] <= vz_orig <= vmax3)
+                                dest[β, γ, δ, α_x, α_y, b] = zero(FT)
+                                continue
+                            end
 
                             ivx_p = clamp(floor(Int, (vx_orig - grid.vmin[1]) * grid.dv_inv[1]) + 1, 1, nvx)
                             ivy_p = clamp(floor(Int, (vy_orig - grid.vmin[2]) * grid.dv_inv[2]) + 1, 1, nvy)
@@ -1876,13 +1980,9 @@ macro _boris_2d_kernels(P)
 
                             b_orig = _lookup_block_2d(block_coords, Nx, Ny, nvx, nvy, Int(ix), Int(iy), ivx_p, ivy_p, ivz_p)
 
-                            xi_x = FT(2) * (vx_orig - (grid.vmin[1] + grid.dv[1] * FT(ivx_p - 1))) * grid.dv_inv[1] - one(FT)
-                            xi_y = FT(2) * (vy_orig - (grid.vmin[2] + grid.dv[2] * FT(ivy_p - 1))) * grid.dv_inv[2] - one(FT)
-                            xi_z = FT(2) * (vz_orig - (grid.vmin[3] + grid.dv[3] * FT(ivz_p - 1))) * grid.dv_inv[3] - one(FT)
-
-                            xi_x = clamp(xi_x, -one(FT), one(FT))
-                            xi_y = clamp(xi_y, -one(FT), one(FT))
-                            xi_z = clamp(xi_z, -one(FT), one(FT))
+                            xi_x = clamp(FT(2) * (vx_orig - (grid.vmin[1] + grid.dv[1] * FT(ivx_p - 1))) * grid.dv_inv[1] - one(FT), -one(FT), one(FT))
+                            xi_y = clamp(FT(2) * (vy_orig - (grid.vmin[2] + grid.dv[2] * FT(ivy_p - 1))) * grid.dv_inv[2] - one(FT), -one(FT), one(FT))
+                            xi_z = clamp(FT(2) * (vz_orig - (grid.vmin[3] + grid.dv[3] * FT(ivz_p - 1))) * grid.dv_inv[3] - one(FT), -one(FT), one(FT))
 
                             Lx = lagrange4(ξ, xi_x)
                             Ly = lagrange4(ξ, xi_y)
@@ -1890,11 +1990,11 @@ macro _boris_2d_kernels(P)
 
                             f_interp = zero(FT)
                             if b_orig != 0
-                                for d in 1:$P
+                                for d in 1:$Pv
                                     w_z = Lz[d]
-                                    for g in 1:$P
+                                    for g in 1:$Pv
                                         w_yz = Ly[g] * w_z
-                                        for b_idx in 1:$P
+                                        for b_idx in 1:$Pv
                                             f_interp += Lx[b_idx] * w_yz * src[b_idx, g, d, α_x, α_y, b_orig]
                                         end
                                     end
@@ -1908,42 +2008,18 @@ macro _boris_2d_kernels(P)
                 end
             end
 
-            # boris_rotation_step_2d!(dest, src, pool, fields, basis, grid, dt; n_active)
-            #
-            # Exact rigid-body analytical rotation of the 3D velocity coordinates under the
-            # magnetic field B in 2D3V.  Emitted once per degree by the macro around this block;
-            # a docstring cannot live inside a `quote` because `@doc` resolves names at parse time.
-            function boris_rotation_step_2d!(
-                    dest, src, pool::PhaseSpacePool2D3V, fields::HybridFields2D,
-                    basis::GLLBasis{$P, FT}, grid::PhaseGrid2D3V{FT}, dt::Real;
-                    n_active::Integer = size(pool.f, 6)
-                ) where {FT}
-                n_act = Int(n_active)
-                n_act == 0 && return nothing
-                Nx = size(fields.By, 3)
-                Ny = size(fields.By, 4)
-                nvx = round(Int, (abs(grid.vmin[1]) * 2) * grid.dv_inv[1])
-                nvy = round(Int, (abs(grid.vmin[2]) * 2) * grid.dv_inv[2])
-                nvz = round(Int, (abs(grid.vmin[3]) * 2) * grid.dv_inv[3])
-
-                if dest isa Array && !_FORCE_KA_CPU[]
-                    dt_ft = FT(dt)
-                    Bx_a = fields.Bx; By_a = fields.By; Bz_a = fields.Bz
-                    bc_coords = pool.block_coords
-                    @_cpu_batch for b in 1:n_act
-                        @inbounds _cpu_boris_block_2d!(
-                            b, dest, src, Bx_a, By_a, Bz_a, bc_coords, basis, grid, dt_ft, Nx, Ny, nvx, nvy, nvz
-                        )
-                    end
-                    return nothing
-                end
-
+            function _launch_boris_2d!(
+                    dest, src, Bx, By, Bz, block_coords,
+                    basis_v::GLLBasis{$Pv, FT}, grid::PhaseGrid2D3V{FT},
+                    dt::FT, Nx::Int, Ny::Int, nvx::Int, nvy::Int, nvz::Int,
+                    n_act::Int, ::Val{P}
+                ) where {FT, P}
                 backend = get_backend(dest)
-                kernel! = $(kname)(backend, ($P, $P, $P, $P))
+                kernel! = $(kname)(backend, ($Pv, $Pv, $Pv))
                 kernel!(
-                    dest, src, fields.Bx, fields.By, fields.Bz, pool.block_coords,
-                    basis, grid, FT(dt), Nx, Ny, nvx, nvy, nvz;
-                    ndrange = ($P, $P, $P, $P * n_act)
+                    dest, src, Bx, By, Bz, block_coords,
+                    basis_v, grid, dt, Nx, Ny, nvx, nvy, nvz, Val(P);
+                    ndrange = ($Pv, $Pv, $Pv * n_act)
                 )
                 _sync_cpu_ka!(backend)
                 return nothing
@@ -1956,6 +2032,82 @@ end
 @_boris_2d_kernels 3
 @_boris_2d_kernels 4
 @_boris_2d_kernels 5
+
+@inline function _boris_nv_extents_2d(block_coords, n_act::Int)
+    coords_h = _host_array(block_coords)
+    nvx = 0; nvy = 0; nvz = 0
+    @inbounds for b in 1:n_act
+        nvx = max(nvx, Int(coords_h[3, b]))
+        nvy = max(nvy, Int(coords_h[4, b]))
+        nvz = max(nvz, Int(coords_h[5, b]))
+    end
+    return nvx, nvy, nvz
+end
+
+function _boris_rotation_2d_dispatch!(
+        dest::Dest, src::Src, pool::PhaseSpacePool2D3V,
+        Bx::BA, By::BA, Bz::BA,
+        basis::GLLBasis{P, FT}, bv::BV,
+        grid::PhaseGrid2D3V{FT}, dt_ft::FT,
+        Nx::Int, Ny::Int, nvx::Int, nvy::Int, nvz::Int, n_act::Int
+    ) where {Dest, Src, BA, P, FT, BV <: GLLBasis}
+    if dest isa Array && !_FORCE_KA_CPU[]
+        bc_coords = pool.block_coords
+        @_cpu_batch for b in 1:n_act
+            @inbounds _cpu_boris_block_2d!(
+                b, dest, src, Bx, By, Bz, bc_coords, P, bv, grid, dt_ft, Nx, Ny, nvx, nvy, nvz
+            )
+        end
+        return nothing
+    end
+    return _launch_boris_2d!(
+        dest, src, Bx, By, Bz, pool.block_coords,
+        bv, grid, dt_ft, Nx, Ny, nvx, nvy, nvz, n_act, Val(P)
+    )
+end
+
+function boris_rotation_step_2d!(
+        dest, src, pool::PhaseSpacePool2D3V, fields::HybridFields2D,
+        basis::GLLBasis{P, FT}, grid::PhaseGrid2D3V{FT}, dt::Real;
+        n_active::Integer = size(pool.f, 6),
+        Bx = fields.Bx,
+        By = fields.By,
+        Bz = fields.Bz,
+        Nv::Union{Nothing, NTuple{3, Int}} = nothing,
+        basis_v::Union{Nothing, GLLBasis} = nothing
+    ) where {P, FT}
+    n_act = Int(n_active)
+    n_act == 0 && return nothing
+    Nx = size(fields.By, 3)
+    Ny = size(fields.By, 4)
+    nvx, nvy, nvz = Nv === nothing ? _boris_nv_extents_2d(pool.block_coords, n_act) : Nv
+    Pv = size(src, 1)
+    dt_ft = FT(dt)
+    if basis_v !== nothing
+        return _boris_rotation_2d_dispatch!(
+            dest, src, pool, Bx, By, Bz, basis, basis_v, grid, dt_ft, Nx, Ny, nvx, nvy, nvz, n_act
+        )
+    elseif Pv == P
+        return _boris_rotation_2d_dispatch!(
+            dest, src, pool, Bx, By, Bz, basis, basis, grid, dt_ft, Nx, Ny, nvx, nvy, nvz, n_act
+        )
+    elseif Pv == 2
+        return _boris_rotation_2d_dispatch!(
+            dest, src, pool, Bx, By, Bz, basis, gll_basis(Val(2), FT), grid, dt_ft, Nx, Ny, nvx, nvy, nvz, n_act
+        )
+    elseif Pv == 3
+        return _boris_rotation_2d_dispatch!(
+            dest, src, pool, Bx, By, Bz, basis, gll_basis(Val(3), FT), grid, dt_ft, Nx, Ny, nvx, nvy, nvz, n_act
+        )
+    elseif Pv == 4
+        return _boris_rotation_2d_dispatch!(
+            dest, src, pool, Bx, By, Bz, basis, gll_basis(Val(4), FT), grid, dt_ft, Nx, Ny, nvx, nvy, nvz, n_act
+        )
+    end
+    return _boris_rotation_2d_dispatch!(
+        dest, src, pool, Bx, By, Bz, basis, gll_basis(Val(Pv), FT), grid, dt_ft, Nx, Ny, nvx, nvy, nvz, n_act
+    )
+end
 
 const boris_rotation_kernel_2d! = boris_rotation_kernel_2d_4
 
