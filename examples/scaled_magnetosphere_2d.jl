@@ -78,19 +78,36 @@ function _compute_subsolar_metrics(
         ni_norm::Matrix{Float64}, ux_norm::Matrix{Float64}, by_norm::Matrix{Float64},
         R_body::Float64, imf_sign::Float64, u_sw::Float64
     )
-    j0 = argmin(abs.(yr))
-    x_bs = -R_body
-    x_mp = -R_body
-    idx_sun = findall(x -> x < -R_body, xr)
-    if !isempty(idx_sun)
-        ni_sun = ni_norm[idx_sun, j0]
-        ux_sun = ux_norm[idx_sun, j0]
-        by_sun = by_norm[idx_sun, j0]
-        n_thr = max(1.3, 0.5 * (1.0 + maximum(ni_sun)))
-        ibs = findfirst(i -> ni_sun[i] >= n_thr || ux_sun[i] <= 0.7 * u_sw, eachindex(idx_sun))
-        ibs !== nothing && (x_bs = xr[idx_sun[ibs]])
-        imp = findlast(i -> by_sun[i] * (-imf_sign) > 0.0, eachindex(idx_sun))
-        imp !== nothing && (x_mp = xr[idx_sun[imp]])
+    abs_y = abs.(yr)
+    min_ay = minimum(abs_y)
+    j_rows = findall(v -> abs(v - min_ay) <= 1.0e-9 + 1.0e-6, abs_y)
+    nx = length(xr)
+
+    x_bs = NaN
+    x_mp = NaN
+    prev_by = NaN
+    prev_x = NaN
+
+    for i in 1:nx
+        x = xr[i]
+        x >= -R_body && break
+        ni_c = sum(@view ni_norm[i, j_rows]) / length(j_rows)
+        ux_c = sum(@view ux_norm[i, j_rows]) / length(j_rows)
+        by_c = sum(@view by_norm[i, j_rows]) / length(j_rows)
+
+        if isnan(x_bs) && ni_c >= 1.5
+            x_bs = x
+        end
+        if imf_sign < 0.0
+            if !isnan(prev_by) && prev_by <= 0.0 && by_c > 0.0
+                alpha = abs(prev_by) / max(1.0e-30, abs(prev_by) + abs(by_c))
+                x_mp = prev_x + alpha * (x - prev_x)
+            end
+        elseif isnan(x_mp) && !isnan(x_bs) && ux_c <= 0.25 * u_sw
+            x_mp = x
+        end
+        prev_by = by_c
+        prev_x = x
     end
     return x_bs, x_mp
 end

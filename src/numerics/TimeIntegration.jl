@@ -243,6 +243,78 @@ end
 Compute the stable explicit time step for the 5D (2D3V) unsplit Vlasov solver:
 Δt_V = [C_cfl / (2p + 1)] * [ v_max (1/Δx + 1/Δy) + ∑ (a_max,d / Δv_d) ]⁻¹
 """
+@inline function _exb_drift_3(
+        ex::Float64, ey::Float64, ez::Float64,
+        bx::Float64, by::Float64, bz::Float64,
+        vE_cap::Float64,
+    )
+    b2 = bx * bx + by * by + bz * bz
+    if b2 > 1.0e-12
+        vx = (ey * bz - ez * by) / b2
+        vy = (ez * bx - ex * bz) / b2
+        vz = (ex * by - ey * bx) / b2
+        vn = sqrt(vx * vx + vy * vy + vz * vz)
+        if vn > vE_cap
+            s = vE_cap / vn
+            vx *= s
+            vy *= s
+            vz *= s
+        end
+    else
+        vx = 0.0
+        vy = 0.0
+        vz = 0.0
+    end
+    erx = ex + (vy * bz - vz * by)
+    ery = ey + (vz * bx - vx * bz)
+    erz = ez + (vx * by - vy * bx)
+    return (vx, vy, vz, erx, ery, erz)
+end
+
+@inline function _exterior_erem_bound_2d(
+        fields::HybridFields2D,
+        grid::PhaseGrid2D3V{FT},
+        basis::GLLBasis,
+        obstacle,
+        B0x, B0y, B0z,
+        vE_cap::Float64,
+    ) where {FT}
+    P = size(fields.Bx, 1)
+    Nx, Ny = size(fields.Bx, 3), size(fields.Bx, 4)
+    ξ = basis.ξ
+    dx = grid.dx; dy = grid.dy
+    emax = 0.0
+    any_ext = false
+    @inbounds for iy in 1:Ny
+        y0 = grid.ymin + FT(iy - 1) * dy
+        for ix in 1:Nx
+            x0 = grid.xmin + FT(ix - 1) * dx
+            for ay in 1:P
+                y = y0 + FT(0.5) * (ξ[ay] + one(FT)) * dy
+                for ax in 1:P
+                    if obstacle !== nothing
+                        x = x0 + FT(0.5) * (ξ[ax] + one(FT)) * dx
+                        is_inside_obstacle(obstacle, x, y, zero(FT)) && continue
+                    end
+                    any_ext = true
+                    ex = Float64(fields.Ex[ax, ay, ix, iy])
+                    ey = Float64(fields.Ey[ax, ay, ix, iy])
+                    ez = Float64(fields.Ez[ax, ay, ix, iy])
+                    bx = Float64(fields.Bx[ax, ay, ix, iy]) + (B0x === nothing ? 0.0 : Float64(B0x[ax, ay, ix, iy]))
+                    by = Float64(fields.By[ax, ay, ix, iy]) + (B0y === nothing ? 0.0 : Float64(B0y[ax, ay, ix, iy]))
+                    bz = Float64(fields.Bz[ax, ay, ix, iy]) + (B0z === nothing ? 0.0 : Float64(B0z[ax, ay, ix, iy]))
+                    _, _, _, erx, ery, erz = _exb_drift_3(ex, ey, ez, bx, by, bz, vE_cap)
+                    emax = max(emax, abs(erx), abs(ery), abs(erz))
+                end
+            end
+        end
+    end
+    if !any_ext
+        emax = Float64(max(maximum(abs, fields.Ex), maximum(abs, fields.Ey), maximum(abs, fields.Ez)))
+    end
+    return emax
+end
+
 @inline function _v_abs_max(grid, Nv::NTuple{3, Int})
     FT = typeof(grid.xmin)
     v1 = Nv[1] > 0 ? max(abs(grid.vmin[1]), abs(grid.vmin[1] + grid.dv[1] * FT(Nv[1]))) : abs(grid.vmin[1])
@@ -416,8 +488,9 @@ function compute_boris_dt(
         Nv::NTuple{3, Int} = (0, 0, 0)
     ) where {FT}
     v_abs_max = _v_abs_max(grid, Nv)
-    if obstacle !== nothing && fields.Ex isa Array
-        emax_f, _, _, _, _, _ = _exterior_field_bounds_2d(fields, grid, basis, obstacle, B0x, B0y, B0z)
+    if fields.Ex isa Array
+        vE_cap = 0.75 * Float64(v_abs_max)
+        emax_f = _exterior_erem_bound_2d(fields, grid, basis, obstacle, B0x, B0y, B0z, vE_cap)
         emax = max(FT(emax_f), FT(abs(E0[1])), FT(abs(E0[2])), FT(abs(E0[3])))
     else
         emax = max(
