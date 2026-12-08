@@ -1651,7 +1651,7 @@ end
 @noinline function _solve_fields_implicit_nd!(
         fields::HybridFields{ND, FTF}, basis::GLLBasis, grid::PhaseGrid{ND}, dt_macro::Real,
         n_sub::Int, dBx, dBy, dBz, dpsi, per;
-        Te, eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, n_floor,
+        Te, eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, upwind_iso_alpha, n_floor,
         B0x, B0y, B0z, post_stage_callback!, electron_model, gamma_e, electron_mass, nu_en, un,
         work, u_bulk
     ) where {ND, FTF}
@@ -1683,7 +1683,7 @@ end
                 periodic = per, Te = Te, gamma_e = gamma_e, n_floor = n_floor,
                 electron_model = ohm_model, B0x = B0x, B0y = B0y, B0z = B0z,
                 u_bulk = u_bulk, phi_floor = upwind_floor, alpha_w = upwind_alpha_w,
-                use_host = use_host
+                iso_alpha = upwind_iso_alpha, use_host = use_host
             )
         end
         inertial && _solve_inertial_helmholtz_nd!(
@@ -1753,6 +1753,7 @@ function solve_fields_subcycled!(
         upwind_fields::Bool = true,
         upwind_floor::Real = 0.1,
         upwind_alpha_w::Real = 0.0,
+        upwind_iso_alpha::Real = 0.0,
         n_floor::Real = 1.0e-4,
         periodic::Bool = true,
         B0_arr::Union{Nothing, AbstractArray{<:Real, 3}} = nothing,
@@ -1772,6 +1773,8 @@ function solve_fields_subcycled!(
         throw(ArgumentError("upwind_floor must be finite and in [0, 1] (got $upwind_floor)"))
     (isfinite(upwind_alpha_w) && upwind_alpha_w >= 0.0) ||
         throw(ArgumentError("upwind_alpha_w must be finite and >= 0 (got $upwind_alpha_w)"))
+    (isfinite(upwind_iso_alpha) && upwind_iso_alpha >= 0.0) ||
+        throw(ArgumentError("upwind_iso_alpha must be finite and >= 0 (got $upwind_iso_alpha)"))
     nu_en >= 0 || throw(ArgumentError("nu_en must be non-negative (got $nu_en)"))
     nu_en > 0 && !(electron_mass > 0.0) && throw(
         ArgumentError(
@@ -1910,6 +1913,7 @@ function _solve_fields_subcycled_nd!(
         upwind_fields::Bool = true,
         upwind_floor::Real = 0.1,
         upwind_alpha_w::Real = 0.0,
+        upwind_iso_alpha::Real = 0.0,
         n_floor::Real = 1.0e-4,
         periodic = true,
         B0x = nothing,
@@ -1931,6 +1935,8 @@ function _solve_fields_subcycled_nd!(
         throw(ArgumentError("upwind_floor must be finite and in [0, 1] (got $upwind_floor)"))
     (isfinite(upwind_alpha_w) && upwind_alpha_w >= 0.0) ||
         throw(ArgumentError("upwind_alpha_w must be finite and >= 0 (got $upwind_alpha_w)"))
+    (isfinite(upwind_iso_alpha) && upwind_iso_alpha >= 0.0) ||
+        throw(ArgumentError("upwind_iso_alpha must be finite and >= 0 (got $upwind_iso_alpha)"))
     nu_en >= 0 || throw(ArgumentError("nu_en must be non-negative (got $nu_en)"))
     nu_en > 0 && !(electron_mass > 0.0) && throw(
         ArgumentError(
@@ -1958,6 +1964,7 @@ function _solve_fields_subcycled_nd!(
             fields, basis, grid, dt_macro, n_sub, dBx, dBy, dBz, dpsi, per;
             Te = Te, eta = eta, eta_h = eta_h, upwind_fields = upwind_fields,
             upwind_floor = upwind_floor, upwind_alpha_w = upwind_alpha_w,
+            upwind_iso_alpha = upwind_iso_alpha,
             n_floor = n_floor, B0x = B0x, B0y = B0y, B0z = B0z,
             post_stage_callback! = post_stage_callback!,
             electron_model = electron_model, gamma_e = gamma_e,
@@ -1968,7 +1975,7 @@ function _solve_fields_subcycled_nd!(
     if electron_model in (:isothermal, :pe, :adiabatic) && nu_en == 0.0 && eta_h == 0.0
         opts = (;
             Te, eta, n_floor, periodic = per, electron_model, B0x, B0y, B0z, u_bulk,
-            upwind_fields, upwind_floor, upwind_alpha_w, gamma_e,
+            upwind_fields, upwind_floor, upwind_alpha_w, upwind_iso_alpha, gamma_e,
         )
         snap = (Bx0, By0, Bz0, psi0)
         rhs = (dBx, dBy, dBz, dpsi)
@@ -2007,7 +2014,7 @@ function _solve_fields_subcycled_nd!(
                     periodic = per, Te = Te, gamma_e = gamma_e, n_floor = n_floor,
                     electron_model = ohm_model, B0x = B0x, B0y = B0y, B0z = B0z,
                     u_bulk = u_bulk, phi_floor = upwind_floor, alpha_w = upwind_alpha_w,
-                    use_host = _use_native_cpu(dBx, fields.Bx)
+                    iso_alpha = upwind_iso_alpha, use_host = _use_native_cpu(dBx, fields.Bx)
                 )
             end
             inertial && _solve_inertial_helmholtz_nd!(
@@ -2052,12 +2059,14 @@ end
 
 """
     solve_fields_subcycled_2d!(fields, basis, grid, dt_macro; n_sub=5, Te=0.0, eta=0.0, eta_h=0.0,
-                               upwind_fields=true, upwind_floor=0.1, upwind_alpha_w=0.0,
+                               upwind_fields=true, upwind_floor=0.1, upwind_alpha_w=0.0, upwind_iso_alpha=0.0,
                                n_floor=1e-4, periodic=true)
 
 Subcycle 2D Faraday's law + GLM and Generalized Ohm's law over macro time step `dt_macro` using SSP-RK3.
-When `upwind_fields = true` (default), applies scale-selective DG upwind dissipation acting strictly on dynamic
-transverse magnetic components (preserving static `B0` and longitudinal components).
+When `upwind_fields = true` (default) and `upwind_iso_alpha == 0`, applies scale-selective DG upwind dissipation
+acting strictly on dynamic transverse magnetic components (preserving static `B0` and longitudinal components).
+When `upwind_fields = true` and `upwind_iso_alpha > 0`, applies bounded isotropic Rusanov interface jump
+dissipation on all `B1` components with characteristic speed `upwind_iso_alpha`.
 """
 solve_fields_subcycled_2d!(
     fields::HybridFields2D{FTF}, basis::GLLBasis, grid::PhaseGrid2D3V, dt_macro::Real;
@@ -2069,12 +2078,14 @@ solve_fields_subcycled_2d!(
 
 """
     solve_fields_subcycled_3d!(fields, basis, grid, dt_macro; n_sub=5, Te=0.0, eta=0.0, eta_h=0.0,
-                               upwind_fields=true, upwind_floor=0.1, upwind_alpha_w=0.0,
+                               upwind_fields=true, upwind_floor=0.1, upwind_alpha_w=0.0, upwind_iso_alpha=0.0,
                                n_floor=1e-4, periodic=true, B0x=nothing, B0y=nothing, B0z=nothing)
 
 Subcycle 3D Faraday's law + GLM and Generalized Ohm's law over macro time step `dt_macro` using SSP-RK3.
-When `upwind_fields = true` (default), applies scale-selective DG upwind dissipation acting strictly on dynamic
-transverse magnetic components (preserving static `B0` and longitudinal components).
+When `upwind_fields = true` (default) and `upwind_iso_alpha == 0`, applies scale-selective DG upwind dissipation
+acting strictly on dynamic transverse magnetic components (preserving static `B0` and longitudinal components).
+When `upwind_fields = true` and `upwind_iso_alpha > 0`, applies bounded isotropic Rusanov interface jump
+dissipation on all `B1` components with characteristic speed `upwind_iso_alpha`.
 """
 solve_fields_subcycled_3d!(
     fields::HybridFields3D{FTF}, basis::GLLBasis, grid::PhaseGrid3D3V, dt_macro::Real;

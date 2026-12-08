@@ -1038,12 +1038,20 @@ function _subcycle_stage_nd!(
         fields.Bx, fields.By, fields.Bz, basis, fac, o.periodic, ch2, damping, vnd
     )
     if hasproperty(o, :upwind_fields) && o.upwind_fields
-        _run_upwind_faraday_nd_host!(
-            rhs[1], rhs[2], rhs[3], fields.Bx, fields.By, fields.Bz, fields.n,
-            ub[1], ub[2], ub[3], b0x, b0y, b0z, Pe, basis, fac, invs, o.periodic,
-            floor_val, Te_val, FTF(o.gamma_e), FTF(o.upwind_floor), FTF(o.upwind_alpha_w),
-            hb0, cl, vnd
-        )
+        iso_a = hasproperty(o, :upwind_iso_alpha) ? FTF(o.upwind_iso_alpha) : zero(FTF)
+        if iso_a > zero(FTF)
+            _run_iso_upwind_faraday_nd_host!(
+                rhs[1], rhs[2], rhs[3], fields.Bx, fields.By, fields.Bz,
+                basis, invs, o.periodic, iso_a, vnd
+            )
+        else
+            _run_upwind_faraday_nd_host!(
+                rhs[1], rhs[2], rhs[3], fields.Bx, fields.By, fields.Bz, fields.n,
+                ub[1], ub[2], ub[3], b0x, b0y, b0z, Pe, basis, fac, invs, o.periodic,
+                floor_val, Te_val, FTF(o.gamma_e), FTF(o.upwind_floor), FTF(o.upwind_alpha_w),
+                hb0, cl, vnd
+            )
+        end
     end
     _host_rk_update!(
         fields.Bx, fields.By, fields.Bz, fields.psi,
@@ -1234,10 +1242,13 @@ function _subcycle_device_nd!(
     upd_k! = _rk_update!(be)
     copy_k! = _copy4!(be)
     use_upwind = hasproperty(o, :upwind_fields) && o.upwind_fields
-    up_k! = use_upwind ? _upwind_faraday_nd_kernel!(be) : nothing
-    ge = use_upwind ? FTF(o.gamma_e) : zero(FTF)
-    pf = use_upwind ? FTF(o.upwind_floor) : zero(FTF)
-    aw = use_upwind ? FTF(o.upwind_alpha_w) : zero(FTF)
+    iso_a = (use_upwind && hasproperty(o, :upwind_iso_alpha)) ? FTF(o.upwind_iso_alpha) : zero(FTF)
+    use_iso = use_upwind && iso_a > zero(FTF)
+    up_k! = (use_upwind && !use_iso) ? _upwind_faraday_nd_kernel!(be) : nothing
+    iso_k! = use_iso ? _iso_upwind_faraday_nd_kernel!(be) : nothing
+    ge = (use_upwind && !use_iso) ? FTF(o.gamma_e) : zero(FTF)
+    pf = (use_upwind && !use_iso) ? FTF(o.upwind_floor) : zero(FTF)
+    aw = (use_upwind && !use_iso) ? FTF(o.upwind_alpha_w) : zero(FTF)
     X = (fields.Bx, fields.By, fields.Bz, fields.psi)
     nf = Val(4)
 
@@ -1247,7 +1258,9 @@ function _subcycle_device_nd!(
         ohm_k!(fields.Ex, fields.Ey, fields.Ez, fields.n, ub[1], ub[2], ub[3], fields.Bx, fields.By, fields.Bz, b0x, b0y, b0z, Pe, basis, fac, o.periodic, floor_val, Te_val, eta_val, hb, cl, vnd; ndrange = sz)
         _device_post!(post!, fields)
         rhs_k!(rhs[1], rhs[2], rhs[3], rhs[4], fields.Ex, fields.Ey, fields.Ez, fields.psi, fields.Bx, fields.By, fields.Bz, basis, fac, o.periodic, ch2, damping, vnd; ndrange = sz)
-        if use_upwind
+        if use_iso
+            iso_k!(rhs[1], rhs[2], rhs[3], fields.Bx, fields.By, fields.Bz, basis, invs, o.periodic, iso_a, vnd; ndrange = sz)
+        elseif use_upwind
             up_k!(rhs[1], rhs[2], rhs[3], fields.Bx, fields.By, fields.Bz, fields.n, ub[1], ub[2], ub[3], b0x, b0y, b0z, Pe, basis, fac, invs, o.periodic, floor_val, Te_val, ge, pf, aw, hb, cl, vnd; ndrange = sz)
         end
         upd_k!(X..., snap..., rhs..., dt_sub, Val(1), nf; ndrange = N)
@@ -1256,7 +1269,9 @@ function _subcycle_device_nd!(
         ohm_k!(fields.Ex, fields.Ey, fields.Ez, fields.n, ub[1], ub[2], ub[3], fields.Bx, fields.By, fields.Bz, b0x, b0y, b0z, Pe, basis, fac, o.periodic, floor_val, Te_val, eta_val, hb, cl, vnd; ndrange = sz)
         _device_post!(post!, fields)
         rhs_k!(rhs[1], rhs[2], rhs[3], rhs[4], fields.Ex, fields.Ey, fields.Ez, fields.psi, fields.Bx, fields.By, fields.Bz, basis, fac, o.periodic, ch2, damping, vnd; ndrange = sz)
-        if use_upwind
+        if use_iso
+            iso_k!(rhs[1], rhs[2], rhs[3], fields.Bx, fields.By, fields.Bz, basis, invs, o.periodic, iso_a, vnd; ndrange = sz)
+        elseif use_upwind
             up_k!(rhs[1], rhs[2], rhs[3], fields.Bx, fields.By, fields.Bz, fields.n, ub[1], ub[2], ub[3], b0x, b0y, b0z, Pe, basis, fac, invs, o.periodic, floor_val, Te_val, ge, pf, aw, hb, cl, vnd; ndrange = sz)
         end
         upd_k!(X..., snap..., rhs..., dt_sub, Val(2), nf; ndrange = N)
@@ -1265,7 +1280,9 @@ function _subcycle_device_nd!(
         ohm_k!(fields.Ex, fields.Ey, fields.Ez, fields.n, ub[1], ub[2], ub[3], fields.Bx, fields.By, fields.Bz, b0x, b0y, b0z, Pe, basis, fac, o.periodic, floor_val, Te_val, eta_val, hb, cl, vnd; ndrange = sz)
         _device_post!(post!, fields)
         rhs_k!(rhs[1], rhs[2], rhs[3], rhs[4], fields.Ex, fields.Ey, fields.Ez, fields.psi, fields.Bx, fields.By, fields.Bz, basis, fac, o.periodic, ch2, damping, vnd; ndrange = sz)
-        if use_upwind
+        if use_iso
+            iso_k!(rhs[1], rhs[2], rhs[3], fields.Bx, fields.By, fields.Bz, basis, invs, o.periodic, iso_a, vnd; ndrange = sz)
+        elseif use_upwind
             up_k!(rhs[1], rhs[2], rhs[3], fields.Bx, fields.By, fields.Bz, fields.n, ub[1], ub[2], ub[3], b0x, b0y, b0z, Pe, basis, fac, invs, o.periodic, floor_val, Te_val, ge, pf, aw, hb, cl, vnd; ndrange = sz)
         end
         upd_k!(X..., snap..., rhs..., dt_sub, Val(3), nf; ndrange = N)
@@ -2117,13 +2134,166 @@ end
     end
 end
 
+@inline function _iso_upwind_axis_at(
+        U, t, basis::GLLBasis{P}, inv_h::FTF, alpha::FTF, periodic::Bool, ::Val{ND}, ::Val{A}
+    ) where {P, FTF, ND, A}
+    @inbounds begin
+        a = t[A]
+        e = t[ND + A]
+        Ne = size(U, ND + A)
+        du = zero(FTF)
+        if a == P
+            ep = e < Ne ? e + 1 : (periodic ? 1 : 0)
+            if ep > 0
+                t_ext = Base.setindex(Base.setindex(t, 1, A), ep, ND + A)
+                du += alpha * inv_h * FTF(basis.w_inv[P]) * (U[CartesianIndex(t_ext)] - U[CartesianIndex(t)])
+            end
+        end
+        if a == 1
+            em = e > 1 ? e - 1 : (periodic ? Ne : 0)
+            if em > 0
+                t_ext = Base.setindex(Base.setindex(t, P, A), em, ND + A)
+                du += alpha * inv_h * FTF(basis.w_inv[1]) * (U[CartesianIndex(t_ext)] - U[CartesianIndex(t)])
+            end
+        end
+        return du
+    end
+end
+
+@inline function _iso_upwind_faraday_nd_at!(
+        dBx, dBy, dBz, Bx, By, Bz,
+        basis::GLLBasis{P}, invs, periodic::NTuple{ND, Bool}, alpha::FTF, nd::Val{ND}, I
+    ) where {P, FTF, ND}
+    @inbounds begin
+        t = Tuple(I)
+        vx, vy = Val(1), Val(2)
+        px = _axis_periodic(periodic, vx)
+        py = _axis_periodic(periodic, vy)
+        dbx = _iso_upwind_axis_at(Bx, t, basis, invs[1], alpha, px, nd, vx) +
+            _iso_upwind_axis_at(Bx, t, basis, invs[2], alpha, py, nd, vy)
+        dby = _iso_upwind_axis_at(By, t, basis, invs[1], alpha, px, nd, vx) +
+            _iso_upwind_axis_at(By, t, basis, invs[2], alpha, py, nd, vy)
+        dbz = _iso_upwind_axis_at(Bz, t, basis, invs[1], alpha, px, nd, vx) +
+            _iso_upwind_axis_at(Bz, t, basis, invs[2], alpha, py, nd, vy)
+        if ND == 3
+            vz = Val(3)
+            pz = _axis_periodic(periodic, vz)
+            dbx += _iso_upwind_axis_at(Bx, t, basis, invs[3], alpha, pz, nd, vz)
+            dby += _iso_upwind_axis_at(By, t, basis, invs[3], alpha, pz, nd, vz)
+            dbz += _iso_upwind_axis_at(Bz, t, basis, invs[3], alpha, pz, nd, vz)
+        end
+        dBx[I] += dbx
+        dBy[I] += dby
+        dBz[I] += dbz
+    end
+    return nothing
+end
+
+@kernel function _iso_upwind_faraday_nd_kernel!(
+        dBx, dBy, dBz, @Const(Bx), @Const(By), @Const(Bz),
+        basis::GLLBasis{P}, invs, periodic::NTuple{ND, Bool}, alpha::FTF, nd::Val{ND}
+    ) where {P, FTF, ND}
+    I = @index(Global, Cartesian)
+    _iso_upwind_faraday_nd_at!(dBx, dBy, dBz, Bx, By, Bz, basis, invs, periodic, alpha, nd, I)
+end
+
+@inline function _iso_upwind_faraday_elem!(
+        dBx, dBy, dBz, Bx, By, Bz,
+        basis::GLLBasis{P}, invs, periodic::NTuple{2, Bool}, alpha::FTF, nd::Val{2},
+        e::Int, Nx::Int
+    ) where {P, FTF}
+    ex = (e - 1) % Nx + 1
+    ey = (e - 1) ÷ Nx + 1
+    @inbounds for ay in 1:P, ax in 1:P
+        _iso_upwind_faraday_nd_at!(
+            dBx, dBy, dBz, Bx, By, Bz, basis, invs, periodic, alpha, nd,
+            CartesianIndex(ax, ay, ex, ey)
+        )
+    end
+    return nothing
+end
+
+@inline function _iso_upwind_faraday_elem!(
+        dBx, dBy, dBz, Bx, By, Bz,
+        basis::GLLBasis{P}, invs, periodic::NTuple{3, Bool}, alpha::FTF, nd::Val{3},
+        e::Int, Nx::Int, Nxy::Int
+    ) where {P, FTF}
+    ez = (e - 1) ÷ Nxy + 1
+    rem = (e - 1) % Nxy
+    ex = rem % Nx + 1
+    ey = rem ÷ Nx + 1
+    @inbounds for az in 1:P, ay in 1:P, ax in 1:P
+        _iso_upwind_faraday_nd_at!(
+            dBx, dBy, dBz, Bx, By, Bz, basis, invs, periodic, alpha, nd,
+            CartesianIndex(ax, ay, az, ex, ey, ez)
+        )
+    end
+    return nothing
+end
+
+@noinline function _run_iso_upwind_faraday_nd_host!(
+        dBx, dBy, dBz, Bx, By, Bz,
+        basis::GLLBasis{P}, invs, periodic::NTuple{ND, Bool}, alpha::FTF, nd::Val{ND}
+    ) where {P, FTF, ND}
+    len = length(dBx)
+    if ND == 2
+        Nx = size(dBx, 3)
+        Ne_tot = Nx * size(dBx, 4)
+        if len >= _MIN_FIELD_BATCH
+            @_cpu_batch for e in 1:Ne_tot
+                _iso_upwind_faraday_elem!(dBx, dBy, dBz, Bx, By, Bz, basis, invs, periodic, alpha, nd, e, Nx)
+            end
+        else
+            for e in 1:Ne_tot
+                _iso_upwind_faraday_elem!(dBx, dBy, dBz, Bx, By, Bz, basis, invs, periodic, alpha, nd, e, Nx)
+            end
+        end
+    else
+        Nx = size(dBx, 4)
+        Nxy = Nx * size(dBx, 5)
+        Ne_tot = Nxy * size(dBx, 6)
+        if len >= _MIN_FIELD_BATCH
+            @_cpu_batch for e in 1:Ne_tot
+                _iso_upwind_faraday_elem!(dBx, dBy, dBz, Bx, By, Bz, basis, invs, periodic, alpha, nd, e, Nx, Nxy)
+            end
+        else
+            for e in 1:Ne_tot
+                _iso_upwind_faraday_elem!(dBx, dBy, dBz, Bx, By, Bz, basis, invs, periodic, alpha, nd, e, Nx, Nxy)
+            end
+        end
+    end
+    return nothing
+end
+
+@inline function _run_iso_upwind_faraday_nd!(
+        dBx, dBy, dBz, Bx, By, Bz,
+        basis::GLLBasis{P}, invs, periodic::NTuple{ND, Bool}, alpha::FTF, nd::Val{ND}, use_host::Bool
+    ) where {P, FTF, ND}
+    if use_host
+        return _run_iso_upwind_faraday_nd_host!(dBx, dBy, dBz, Bx, By, Bz, basis, invs, periodic, alpha, nd)
+    else
+        _iso_upwind_faraday_nd_kernel!(get_backend(dBx))(
+            dBx, dBy, dBz, Bx, By, Bz, basis, invs, periodic, alpha, nd; ndrange = size(dBx)
+        )
+        return nothing
+    end
+end
+
 function add_upwind_faraday_nd!(
         dBx, dBy, dBz, fields::HybridFields{ND, FTF}, basis::GLLBasis{P}, grid;
         periodic = true, Te::Real = 0.0, gamma_e::Real = 5 / 3, n_floor::Real = 1.0e-4,
         electron_model::Symbol = :isothermal, B0x = nothing, B0y = nothing, B0z = nothing,
-        u_bulk = nothing, phi_floor::Real = 0.1, alpha_w::Real = 0.0, use_host::Bool = parent(dBx) isa Array
+        u_bulk = nothing, phi_floor::Real = 0.1, alpha_w::Real = 0.0, iso_alpha::Real = 0.0,
+        use_host::Bool = parent(dBx) isa Array
     ) where {ND, FTF, P}
     invs = ND == 3 ? (FTF(grid.dx_inv), FTF(grid.dy_inv), FTF(grid.dz_inv)) : (FTF(grid.dx_inv), FTF(grid.dy_inv))
+    nd = Val(ND)
+    per = _norm_periodic(periodic, nd)
+    if iso_alpha > 0.0
+        return _run_iso_upwind_faraday_nd!(
+            dBx, dBy, dBz, fields.Bx, fields.By, fields.Bz, basis, invs, per, FTF(iso_alpha), nd, use_host
+        )
+    end
     fac = ND == 3 ? (FTF(2 * grid.dx_inv), FTF(2 * grid.dy_inv), FTF(2 * grid.dz_inv)) : (FTF(2 * grid.dx_inv), FTF(2 * grid.dy_inv))
     fl = FTF(n_floor)
     te = FTF(Te)

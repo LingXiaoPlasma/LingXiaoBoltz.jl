@@ -204,6 +204,14 @@ function _compute_boltz_diagnostics(sim, p, b0x_arr, b0y_arr, xr::Vector{Float64
     )
 end
 
+function _enable_ftz_all_threads!()
+    set_zero_subnormals(true)
+    Threads.@threads :static for _ in 1:Threads.nthreads()
+        set_zero_subnormals(true)
+    end
+    return nothing
+end
+
 function run_scaled_magnetosphere_2d()
     imf_sign = parse(Float64, get(ENV, "IMF_SIGN", "-1.0"))
     beta_i = parse(Float64, get(ENV, "BETA_I", "0.25"))
@@ -224,7 +232,7 @@ function run_scaled_magnetosphere_2d()
     r_shield_2 = 17.5 * scale
     tanh_width = 1.5 * scale
 
-    dx = parse(Float64, get(ENV, "DX", smoke_mode() ? "3.2" : "1.6"))
+    dx = parse(Float64, get(ENV, "DX", smoke_mode() ? "3.2" : string(2.0 * scale)))
     x_lo = parse(Float64, get(ENV, "X_LO", string(-36.0 * scale)))
     x_hi = parse(Float64, get(ENV, "X_HI", string(44.0 * scale)))
     y_half = parse(Float64, get(ENV, "Y_HALF", string(32.0 * scale)))
@@ -241,20 +249,31 @@ function run_scaled_magnetosphere_2d()
 
     P = parse(Int, get(ENV, "P", "2"))
     Pv = parse(Int, get(ENV, "PV", "2"))
-    nv_n = parse(Int, get(ENV, "NV", smoke_mode() ? "4" : "10"))
-    Nv = (nv_n, nv_n, nv_n)
-    v_bounds = ((-4.0, 8.0), (-6.0, 6.0), (-6.0, 6.0))
+    default_nv = smoke_mode() ? (4, 4, 4) : (14, 14, 14)
+    Nv = if haskey(ENV, "NV")
+        n = parse(Int, ENV["NV"])
+        (n, n, n)
+    else
+        (
+            parse(Int, get(ENV, "NVX", string(default_nv[1]))),
+            parse(Int, get(ENV, "NVY", string(default_nv[2]))),
+            parse(Int, get(ENV, "NVZ", string(default_nv[3]))),
+        )
+    end
+    v_bounds = ((-5.25, 7.00), (-5.25, 5.25), (-5.25, 5.25))
     ft_str = uppercase(strip(get(ENV, "FT", "Float32")))
     FT = ft_str == "FLOAT64" ? Float64 : Float32
+    FT === Float32 && _enable_ftz_all_threads!()
     stepper = Symbol(strip(get(ENV, "STEPPER", "boris_strang")))
     field_solver = Symbol(strip(get(ENV, "FIELD_SOLVER", "explicit_rk3")))
     electron_model = Symbol(strip(get(ENV, "ELECTRON_MODEL", "adiabatic")))
-    cfl = parse(Float64, get(ENV, "CFL", "0.35"))
+    cfl = parse(Float64, get(ENV, "CFL", "0.45"))
     n_sub_env = parse(Int, get(ENV, "N_SUB", "0"))
     n_sub = n_sub_env > 0 ? n_sub_env : :auto
     eta = parse(Float64, get(ENV, "ETA", "0.005"))
     # LingXiaoBoltz 2D Tikhonov Hall denominator uses n / (n^2 + n_floor).
-    n_floor = parse(Float64, get(ENV, "N_FLOOR", "0.01"))
+    n_floor = parse(Float64, get(ENV, "N_FLOOR", "0.05"))
+    upwind_iso_alpha = parse(Float64, get(ENV, "UPWIND_ISO_ALPHA", "0.5"))
     use_limiter = _parse_bool_env("USE_LIMITER", true)
 
     t_end = parse(Float64, get(ENV, "T_END", "11.52"))
@@ -385,28 +404,53 @@ function run_scaled_magnetosphere_2d()
         return one(FT) / max(FT(1.0e-12), qx * qyz_0)
     end
 
-    @inbounds for b in 1:n_act
-        ix = Int(coords[1, b]); iy = Int(coords[2, b])
-        ivx = Int(coords[3, b]); ivy = Int(coords[4, b]); ivz = Int(coords[5, b])
-        x_c = sim.grid.xmin + FT(ix - 1) * sim.grid.dx
+    vx_tab = Matrix{FT}(undef, Pv, Nv[1])
+    @inbounds for ivx in 1:Nv[1], β in 1:Pv
+        vx_tab[β, ivx] = vx_min + dvx * (FT(ivx - 1) + (ξv[β] + one(FT)) * FT(0.5))
+    end
+    ey_tab = Matrix{FT}(undef, Pv, Nv[2])
+    @inbounds for ivy in 1:Nv[2], γ in 1:Pv
+        vy = vy_min + dvy * (FT(ivy - 1) + (ξv[γ] + one(FT)) * FT(0.5))
+        ey_tab[γ, ivy] = exp(-vy^2 * inv_vth2_i)
+    end
+    ez_tab = Matrix{FT}(undef, Pv, Nv[3])
+    @inbounds for ivz in 1:Nv[3], δ in 1:Pv
+        vz = vz_min + dvz * (FT(ivz - 1) + (ξv[δ] + one(FT)) * FT(0.5))
+        ez_tab[δ, ivz] = exp(-vz^2 * inv_vth2_i)
+    end
+    ux_sp = Array{FT, 4}(undef, P, P, nx, ny)
+    amp_sp = Array{FT, 4}(undef, P, P, nx, ny)
+    @inbounds for iy in 1:ny
         y_c = sim.grid.ymin + FT(iy - 1) * sim.grid.dy
         for ay in 1:P
             y = Float64(y_c) + 0.5 * (Float64(ξ[ay]) + 1.0) * Float64(sim.grid.dy)
-            for ax in 1:P
-                x = Float64(x_c) + 0.5 * (Float64(ξ[ax]) + 1.0) * Float64(sim.grid.dx)
-                f_tap = _sw_taper(x, y, R_mp_init, tanh_width)
-                n_loc = FT(rho_body_frac + (1.0 - rho_body_frac) * f_tap)
-                ux_loc = FT(u_sw * f_tap)
-                amp = n_loc * _norm_for_ux(ux_loc)
-                for δ in 1:Pv
-                    vz = vz_min + dvz * (FT(ivz - 1) + (ξv[δ] + one(FT)) * FT(0.5))
-                    vz2 = vz * vz
-                    for γ in 1:Pv
-                        vy = vy_min + dvy * (FT(ivy - 1) + (ξv[γ] + one(FT)) * FT(0.5))
-                        vyz2 = vy * vy + vz2
-                        for β in 1:Pv
-                            vx = vx_min + dvx * (FT(ivx - 1) + (ξv[β] + one(FT)) * FT(0.5))
-                            pool.f[β, γ, δ, ax, ay, b] = amp * exp(-((vx - ux_loc)^2 + vyz2) * inv_vth2_i)
+            for ix in 1:nx
+                x_c = sim.grid.xmin + FT(ix - 1) * sim.grid.dx
+                for ax in 1:P
+                    x = Float64(x_c) + 0.5 * (Float64(ξ[ax]) + 1.0) * Float64(sim.grid.dx)
+                    f_tap = _sw_taper(x, y, R_mp_init, tanh_width)
+                    n_loc = FT(rho_body_frac + (1.0 - rho_body_frac) * f_tap)
+                    ux_loc = FT(u_sw * f_tap)
+                    ux_sp[ax, ay, ix, iy] = ux_loc
+                    amp_sp[ax, ay, ix, iy] = n_loc * _norm_for_ux(ux_loc)
+                end
+            end
+        end
+    end
+
+    Threads.@threads for b in 1:n_act
+        @inbounds begin
+            ix = Int(coords[1, b]); iy = Int(coords[2, b])
+            ivx = Int(coords[3, b]); ivy = Int(coords[4, b]); ivz = Int(coords[5, b])
+            for ay in 1:P, ax in 1:P
+                ux_loc = ux_sp[ax, ay, ix, iy]
+                amp = amp_sp[ax, ay, ix, iy]
+                for β in 1:Pv
+                    ex_val = amp * exp(-(vx_tab[β, ivx] - ux_loc)^2 * inv_vth2_i)
+                    for δ in 1:Pv
+                        exz = ex_val * ez_tab[δ, ivz]
+                        for γ in 1:Pv
+                            pool.f[β, γ, δ, ax, ay, b] = exz * ey_tab[γ, ivy]
                         end
                     end
                 end
@@ -508,6 +552,7 @@ function run_scaled_magnetosphere_2d()
             eta = eta,
             n_floor = n_floor,
             upwind_fields = true,
+            upwind_iso_alpha = upwind_iso_alpha,
             apply_limiter = use_limiter,
             limiter_mode = :zhang_shu,
         )

@@ -1730,7 +1730,8 @@ function step!(
                 sim.grid, sim.fields, sim.basis, actual_dt;
                 eta = get(kwargs, :eta, 0.0), eta_h = get(kwargs, :eta_h, 0.0),
                 upwind_fields = get(kwargs, :upwind_fields, true),
-                upwind_alpha_w = get(kwargs, :upwind_alpha_w, 0.0), n_floor = nf,
+                upwind_alpha_w = get(kwargs, :upwind_alpha_w, 0.0),
+                upwind_iso_alpha = get(kwargs, :upwind_iso_alpha, 0.0), n_floor = nf,
                 electron_model = electron_model, electron_mass = electron_mass, nu_en = nu_en,
                 c_sub = c_sub, min_nsub = min_nsub, max_nsub = max_nsub,
                 B0x = get(kwargs, :B0x, nothing),
@@ -1743,7 +1744,8 @@ function step!(
                 sim.grid, sim.fields, sim.basis, actual_dt;
                 eta = get(kwargs, :eta, 0.0), eta_h = get(kwargs, :eta_h, 0.0),
                 upwind_fields = get(kwargs, :upwind_fields, true),
-                upwind_alpha_w = get(kwargs, :upwind_alpha_w, 0.0), n_floor = nf,
+                upwind_alpha_w = get(kwargs, :upwind_alpha_w, 0.0),
+                upwind_iso_alpha = get(kwargs, :upwind_iso_alpha, 0.0), n_floor = nf,
                 electron_model = electron_model, electron_mass = electron_mass, nu_en = nu_en,
                 c_sub = c_sub, min_nsub = min_nsub, max_nsub = max_nsub,
                 B0x = get(kwargs, :B0x, nothing),
@@ -1779,6 +1781,7 @@ function step!(
         eta_h_val = get(kwargs, :eta_h, 0.0)
         upw_val = get(kwargs, :upwind_fields, true)
         upw_aw = get(kwargs, :upwind_alpha_w, 0.0)
+        upw_iso = get(kwargs, :upwind_iso_alpha, 0.0)
         nf_val = get(kwargs, :n_floor, 1.0e-4)
         coulomb_op = collisions isa CoulombCollisionOperator ? collisions : get(kwargs, :coulomb, nothing)
         coulomb_ws = get(kwargs, :coulomb_ws, sim.config.coulomb_ws)
@@ -1796,7 +1799,7 @@ function step!(
                 ws = ms_ws, bcs = boundary_cond, obstacle = get(kwargs, :obstacle, nothing),
                 B0x = get(kwargs, :B0x, nothing), B0y = get(kwargs, :B0y, nothing), B0z = get(kwargs, :B0z, nothing),
                 periodic = per_3d, use_limiter = apply_limiter, limiter_mode = limiter_mode,
-                upwind_fields = upw_val, upwind_alpha_w = upw_aw,
+                upwind_fields = upw_val, upwind_alpha_w = upw_aw, upwind_iso_alpha = upw_iso,
                 halo_begin = halo_begin, halo_wait = halo_wait, timer = sim.timer
             )
         elseif sim.grid isa PhaseGrid2D3V
@@ -1813,7 +1816,7 @@ function step!(
                 ws = ms_ws, bcs = boundary_cond, obstacle = get(kwargs, :obstacle, nothing),
                 B0x = get(kwargs, :B0x, nothing), B0y = get(kwargs, :B0y, nothing), B0z = get(kwargs, :B0z, nothing),
                 periodic = per_2d, use_limiter = apply_limiter, limiter_mode = limiter_mode,
-                upwind_fields = upw_val, upwind_alpha_w = upw_aw,
+                upwind_fields = upw_val, upwind_alpha_w = upw_aw, upwind_iso_alpha = upw_iso,
                 halo_begin = halo_begin, halo_wait = halo_wait, timer = sim.timer
             )
         else

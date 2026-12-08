@@ -560,7 +560,7 @@ function _faraday_nsub_from_rates(
         nd::Int, dt::Real, bmag_max::Float64, u_max::Float64, n_min_raw::Float64, n_max_raw::Float64,
         k1::Float64, k2::Float64, ch_eff::Float64;
         eta::Real = 0.0, eta_h::Real = 0.0, upwind_fields::Bool = true,
-        upwind_alpha_w::Real = 0.0, n_floor::Real = 1.0e-4,
+        upwind_alpha_w::Real = 0.0, upwind_iso_alpha::Real = 0.0, n_floor::Real = 1.0e-4,
         electron_model::Symbol = :isothermal, electron_mass::Real = 0.0, nu_en::Real = 0.0,
         c_sub::Real = 0.6, min_nsub::Integer = 2, max_nsub::Integer = 100_000
     )
@@ -569,6 +569,8 @@ function _faraday_nsub_from_rates(
     (isfinite(eta_h) && eta_h >= 0.0) || throw(ArgumentError("eta_h must be finite and >= 0 (got $eta_h)"))
     (isfinite(upwind_alpha_w) && upwind_alpha_w >= 0.0) ||
         throw(ArgumentError("upwind_alpha_w must be finite and >= 0 (got $upwind_alpha_w)"))
+    (isfinite(upwind_iso_alpha) && upwind_iso_alpha >= 0.0) ||
+        throw(ArgumentError("upwind_iso_alpha must be finite and >= 0 (got $upwind_iso_alpha)"))
     (isfinite(n_floor) && n_floor > 0.0) || throw(ArgumentError("n_floor must be finite and > 0 (got $n_floor)"))
     (isfinite(electron_mass) && electron_mass >= 0.0) ||
         throw(ArgumentError("electron_mass must be finite and >= 0 (got $electron_mass)"))
@@ -602,7 +604,9 @@ function _faraday_nsub_from_rates(
 
     eta_eff = Float64(eta) + Float64(electron_mass) * Float64(nu_en) * inv_n_hall
     # Hyperbolic O(1/Δx) upwind dissipation bound (FLEKS Eq. 13): a_max * k1
-    omega_upwind = if upwind_fields
+    omega_upwind = if upwind_fields && upwind_iso_alpha > 0.0 && nd >= 2
+        Float64(upwind_iso_alpha) * k1
+    elseif upwind_fields
         v_a_max = sqrt(bmag_max * bmag_max * inv_n_hall)
         (u_max + v_a_max) * k1 + 0.25 * Float64(upwind_alpha_w) * (bmag_max * inv_n_hall) * k2
     else
@@ -867,6 +871,7 @@ function ssp_rk3_hybrid_step!(
         upwind_fields::Bool = true,
         upwind_floor::Real = 0.1,
         upwind_alpha_w::Real = 0.0,
+        upwind_iso_alpha::Real = 0.0,
         n_floor::Real = 1.0e-4,
         use_limiter::Bool = true,
         limiter_mode::Symbol = :zhang_shu,
@@ -973,6 +978,7 @@ function ssp_rk2_lowstorage_hybrid_step!(
         upwind_fields::Bool = true,
         upwind_floor::Real = 0.1,
         upwind_alpha_w::Real = 0.0,
+        upwind_iso_alpha::Real = 0.0,
         n_floor::Real = 1.0e-4,
         use_limiter::Bool = true,
         limiter_mode::Symbol = :zhang_shu,
@@ -1082,6 +1088,7 @@ function _hybrid_step_2d_n!(
         upwind_fields::Bool = true,
         upwind_floor::Real = 0.1,
         upwind_alpha_w::Real = 0.0,
+        upwind_iso_alpha::Real = 0.0,
         n_floor::Real = 1.0e-4,
         periodic = true,
         B0x::Union{Nothing, AbstractArray{<:Real, 4}} = nothing,
@@ -1101,7 +1108,7 @@ function _hybrid_step_2d_n!(
     if collisions === nothing
         o = (;
             n_sub, field_solver, Te, electron_model, gamma_e, cgl_isotropization_rate, electron_mass, nu_en = nu_en_f, un = un_f, collisions = nothing,
-            eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, n_floor, use_limiter, limiter_mode, periodic = per,
+            eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, upwind_iso_alpha, n_floor, use_limiter, limiter_mode, periodic = per,
             B0x, B0y, B0z, obstacle, bcs, halo_begin, halo_wait, timer, work,
         )
         return _strang_hybrid_step!(scheme, pool, fields, basis, grid, n_active, dt, o)
@@ -1109,7 +1116,7 @@ function _hybrid_step_2d_n!(
         op = collisions::BGKCollisionOperator
         o = (;
             n_sub, field_solver, Te, electron_model, gamma_e, cgl_isotropization_rate, electron_mass, nu_en = nu_en_f, un = un_f, collisions = op,
-            eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, n_floor, use_limiter, limiter_mode, periodic = per,
+            eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, upwind_iso_alpha, n_floor, use_limiter, limiter_mode, periodic = per,
             B0x, B0y, B0z, obstacle, bcs, halo_begin, halo_wait, timer, work,
         )
         return _strang_hybrid_step!(scheme, pool, fields, basis, grid, n_active, dt, o)
@@ -1182,6 +1189,7 @@ function _hybrid_step_3d_n!(
         upwind_fields::Bool = true,
         upwind_floor::Real = 0.1,
         upwind_alpha_w::Real = 0.0,
+        upwind_iso_alpha::Real = 0.0,
         n_floor::Real = 1.0e-4,
         periodic = true,
         B0x::Union{Nothing, AbstractArray{<:Real, 6}} = nothing,
@@ -1215,7 +1223,7 @@ function _hybrid_step_3d_n!(
     if collisions === nothing
         o = (;
             n_sub, field_solver, Te, electron_model, gamma_e, cgl_isotropization_rate, electron_mass, nu_en = nu_en_f, un = un_f, collisions = nothing,
-            eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, n_floor, use_limiter, limiter_mode, periodic = per,
+            eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, upwind_iso_alpha, n_floor, use_limiter, limiter_mode, periodic = per,
             B0x, B0y, B0z, obstacle, ionosphere, t = Float64(t), bcs, halo_begin, halo_wait, timer, work,
         )
         return _strang_hybrid_step!(scheme, pool, fields, basis, grid, n_active, dt, o)
@@ -1330,6 +1338,7 @@ const _HS23 = Union{_HS2, _HS3}
 @inline _upwind_fields(o) = haskey(o, :upwind_fields) ? o.upwind_fields : true
 @inline _upwind_floor(o) = haskey(o, :upwind_floor) ? o.upwind_floor : 0.1
 @inline _upwind_alpha_w(o) = haskey(o, :upwind_alpha_w) ? o.upwind_alpha_w : 0.0
+@inline _upwind_iso_alpha(o) = haskey(o, :upwind_iso_alpha) ? o.upwind_iso_alpha : 0.0
 @inline _field_solver(o) = haskey(o, :field_solver) ? o.field_solver : :explicit_rk3
 
 # Field used by the Vlasov force term: the evolved field itself, or B0 + B1 in a
@@ -1477,7 +1486,8 @@ function _hs_faraday!(h::_HS2, τ, m)
         h.fields, h.basis, h.grid, τ;
         n_sub = m, field_solver = _field_solver(o), Te = o.Te, eta = o.eta, eta_h = _eta_h(o),
         upwind_fields = _upwind_fields(o), upwind_floor = _upwind_floor(o),
-        upwind_alpha_w = _upwind_alpha_w(o), n_floor = o.n_floor, periodic = o.periodic,
+        upwind_alpha_w = _upwind_alpha_w(o), upwind_iso_alpha = _upwind_iso_alpha(o),
+        n_floor = o.n_floor, periodic = o.periodic,
         B0x = o.B0x, B0y = o.B0y, B0z = o.B0z, post_stage_callback! = h.post, work = o.work,
         electron_model = o.electron_model, gamma_e = _gamma_e(o),
         electron_mass = o.electron_mass, nu_en = _nu_en(o), un = _un(o), u_bulk = _u_bulk(o)
@@ -1489,7 +1499,8 @@ function _hs_faraday!(h::_HS3, τ, m)
         h.fields, h.basis, h.grid, τ;
         n_sub = m, field_solver = _field_solver(o), Te = o.Te, eta = o.eta, eta_h = _eta_h(o),
         upwind_fields = _upwind_fields(o), upwind_floor = _upwind_floor(o),
-        upwind_alpha_w = _upwind_alpha_w(o), n_floor = o.n_floor, periodic = o.periodic,
+        upwind_alpha_w = _upwind_alpha_w(o), upwind_iso_alpha = _upwind_iso_alpha(o),
+        n_floor = o.n_floor, periodic = o.periodic,
         B0x = o.B0x, B0y = o.B0y, B0z = o.B0z, post_stage_callback! = h.post, work = o.work,
         electron_model = o.electron_model, gamma_e = _gamma_e(o),
         electron_mass = o.electron_mass, nu_en = _nu_en(o), un = _un(o), u_bulk = _u_bulk(o)

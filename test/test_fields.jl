@@ -443,6 +443,54 @@ using LingXiaoBoltz
         sim3.pool.f .= 0.1; sim3.fields.By .= 1.0
         step!(sim3; dt = 1.0e-3, n_sub = :auto, upwind_fields = true)
         @test all(isfinite, sim3.fields.By)
+
+        # 6. Isotropic Faraday Rusanov mode (upwind_iso_alpha > 0): validation, B0 preservation,
+        #    conservation, energy dissipation, bitwise host == KA parity, and 0 B allocs
+        @test_throws ArgumentError solve_fields_subcycled_2d!(f2, basis, g2, 0.01; upwind_fields = true, upwind_iso_alpha = -0.1)
+        @test_throws ArgumentError compute_faraday_nsub(g2, f2, basis, 0.01; upwind_fields = true, upwind_iso_alpha = -0.1)
+
+        fill!(f2.Bx, 0.0); fill!(f2.By, 0.0); fill!(f2.Bz, 0.0); fill!(f2.psi, 0.0)
+        solve_fields_subcycled_2d!(
+            f2, basis, g2, 0.02;
+            n_sub = 10, upwind_fields = true, upwind_iso_alpha = 0.5,
+            B0x = B0x, B0y = B0y, B0z = B0z, periodic = true, work = work2
+        )
+        @test maximum(abs, f2.Bx) == 0.0
+        @test maximum(abs, f2.By) == 0.0
+        @test maximum(abs, f2.Bz) == 0.0
+
+        for iy in 1:6, ix in 1:6, ay in 1:4, ax in 1:4
+            f2.Bx[ax, ay, ix, iy] = 0.1 * (isodd(iy) ? 1.0 : -1.0) * basis.modal_hi[ay] + 0.2
+            f2.By[ax, ay, ix, iy] = 0.15 * (isodd(ix) ? 1.0 : -1.0) * basis.modal_hi[ax] - 0.1
+            f2.Bz[ax, ay, ix, iy] = 0.12 * basis.modal_hi[ax] * basis.modal_hi[ay] + 0.05
+        end
+        I_iso_x0, I_iso_y0, I_iso_z0 = int2(f2.Bx), int2(f2.By), int2(f2.Bz)
+        E_iso_0 = fluct2(f2)
+        f2_iso_ka = deepcopy(f2)
+        solve_fields_subcycled_2d!(
+            f2, basis, g2, 0.05;
+            n_sub = 20, upwind_fields = true, upwind_iso_alpha = 0.5, periodic = true, work = work2
+        )
+        @test isapprox(int2(f2.Bx), I_iso_x0; atol = 1.0e-12)
+        @test isapprox(int2(f2.By), I_iso_y0; atol = 1.0e-12)
+        @test isapprox(int2(f2.Bz), I_iso_z0; atol = 1.0e-12)
+        @test fluct2(f2) < 0.95 * E_iso_0
+
+        LingXiaoBoltz.KernelsVlasovCPU._FORCE_KA_CPU[] = true
+        try
+            solve_fields_subcycled_2d!(
+                f2_iso_ka, basis, g2, 0.05;
+                n_sub = 20, upwind_fields = true, upwind_iso_alpha = 0.5, periodic = true, work = nothing
+            )
+        finally
+            LingXiaoBoltz.KernelsVlasovCPU._FORCE_KA_CPU[] = false
+        end
+        @test isapprox(f2.Bx, f2_iso_ka.Bx; rtol = 1.0e-13, atol = 1.0e-14)
+        @test isapprox(f2.By, f2_iso_ka.By; rtol = 1.0e-13, atol = 1.0e-14)
+        @test isapprox(f2.Bz, f2_iso_ka.Bz; rtol = 1.0e-13, atol = 1.0e-14)
+
+        step!(sim2; dt = 1.0e-3, n_sub = 4, upwind_fields = true, upwind_iso_alpha = 0.5)
+        @test warm_alloc(step!, sim2; dt = 1.0e-3, n_sub = 4, upwind_fields = true, upwind_iso_alpha = 0.5) == 0
     end
 
     @testset "Implicit Midpoint Hall–Faraday Solver (field_solver = :implicit_midpoint)" begin

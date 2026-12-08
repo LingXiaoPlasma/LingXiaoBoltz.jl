@@ -1679,7 +1679,7 @@ function boris_strang_step_1d!(
     return nothing
 end
 
-function _hs_vlasov_flow!(::Val{:boris_strang}, hs::Tuple{Vararg{_HS1}}, moments!, Δt)
+function _hs_vlasov_flow!(::Val{:boris_strang}, hs::Tuple{_HS1, Vararg{_HS1}}, moments!, Δt)
     h = only(hs)
     n_act = h.n_active
     FT = typeof(Δt)
@@ -1773,15 +1773,27 @@ function _hs_es_stage_2d!(
     return nothing
 end
 
-function _hs_vlasov_flow!(::Val{:boris_strang}, hs::Tuple{Vararg{_HS2}}, moments!, Δt::FT) where {FT}
+function _hs_es_ssprk2_2d!(
+        hs::Tuple{_HS2, Vararg{_HS2}}, moments!, dt_sub::FT, zb, vE_cap::Float64, apply_lim::Bool;
+        reuse_first_moments::Bool = false,
+    ) where {FT}
+    _hs_copy_all!(hs, Val(:f0), Val(:f))
+    _hs_es_stage_2d!(hs, moments!, Val(:f), Val(:f0), Val(:f0), one(FT), zero(FT), dt_sub, zb, vE_cap; reuse_moments = reuse_first_moments)
+    apply_lim && _hs_limit_all!(hs, Val(:f))
+    _hs_es_stage_2d!(hs, moments!, Val(:rhs), Val(:f), Val(:f0), FT(0.5), FT(0.5), FT(0.5) * dt_sub, zb, vE_cap; reuse_moments = false)
+    _hs_copy_all!(hs, Val(:f), Val(:rhs))
+    apply_lim && _hs_limit_all!(hs, Val(:f))
+    return nothing
+end
+
+function _hs_vlasov_flow!(::Val{:boris_strang}, hs::Tuple{_HS2, Vararg{_HS2}}, moments!, Δt)
+    FT = typeof(Δt)
     h1 = first(hs)
     apply_lim = h1.o.use_limiter && h1.o.limiter_mode !== :none
     zb = _zero_B_buffers_2d(h1)
     vE_cap = _hs_vE_cap_2d(h1)
 
-    _hs_copy_all!(hs, Val(:f0), Val(:f))
-    _hs_es_stage_2d!(hs, moments!, Val(:f), Val(:f0), Val(:f0), one(FT), zero(FT), FT(0.5) * Δt, zb, vE_cap; reuse_moments = true)
-    apply_lim && _hs_limit_all!(hs, Val(:f))
+    _hs_es_ssprk2_2d!(hs, moments!, FT(0.5) * Δt, zb, vE_cap, apply_lim; reuse_first_moments = true)
 
     _hs_sync_B_tot!(h1)
     _hs_copy_all!(hs, Val(:f0), Val(:f))
@@ -1796,9 +1808,7 @@ function _hs_vlasov_flow!(::Val{:boris_strang}, hs::Tuple{Vararg{_HS2}}, moments
         apply_lim && _hs_limit!(h, h.pool.f)
     end
 
-    _hs_copy_all!(hs, Val(:f0), Val(:f))
-    _hs_es_stage_2d!(hs, moments!, Val(:f), Val(:f0), Val(:f0), one(FT), zero(FT), FT(0.5) * Δt, zb, vE_cap; reuse_moments = false)
-    apply_lim && _hs_limit_all!(hs, Val(:f))
+    _hs_es_ssprk2_2d!(hs, moments!, FT(0.5) * Δt, zb, vE_cap, apply_lim; reuse_first_moments = false)
     return nothing
 end
 
@@ -2131,7 +2141,7 @@ function _conserve_mass_2d!(
         ns = n_src[α_x, α_y, ix, iy]
         nd = n_dst[α_x, α_y, ix, iy]
         if nd > 1.0e-12 && ns > 1.0e-12
-            scale[α_x, α_y, ix, iy] = FT(clamp(ns / nd, 0.2, 5.0))
+            scale[α_x, α_y, ix, iy] = FT(clamp(ns / nd, 0.85, 1.15))
         end
     end
     @_cpu_batch for b in 1:n_act
@@ -2150,15 +2160,313 @@ function _conserve_mass_2d!(
     return nothing
 end
 
+@inline function _bspline3_weights(t::FT) where {FT}
+    om = one(FT) - t
+    t2 = t * t
+    t3 = t2 * t
+    inv6 = FT(1 / 6)
+    return (
+        om * om * om * inv6,
+        (FT(3) * t3 - FT(6) * t2 + FT(4)) * inv6,
+        (-FT(3) * t3 + FT(3) * t2 + FT(3) * t + one(FT)) * inv6,
+        t3 * inv6,
+    )
+end
+
+@inline function _bspline_prefilter_1d!(v::Vector{FT}, wc::Vector{FT}, n::Int) where {FT}
+    @inbounds begin
+        wc[1] = zero(FT)
+        four = FT(4)
+        six = FT(6)
+        one_ft = one(FT)
+        for i in 2:(n - 1)
+            denom = four - wc[i - 1]
+            wc[i] = one_ft / denom
+            v[i] = (six * v[i] - v[i - 1]) / denom
+        end
+        for i in (n - 1):-1:2
+            v[i] -= wc[i] * v[i + 1]
+        end
+    end
+    return nothing
+end
+
+function _bspline_prefilter_3d!(c::Array{FT, 3}, line::Vector{FT}, wc::Vector{FT}) where {FT}
+    nx, ny, nz = size(c)
+    @inbounds for k in 1:nz, j in 1:ny
+        for i in 1:nx
+            line[i] = c[i, j, k]
+        end
+        _bspline_prefilter_1d!(line, wc, nx)
+        for i in 1:nx
+            c[i, j, k] = line[i]
+        end
+    end
+    @inbounds for k in 1:nz, i in 1:nx
+        for j in 1:ny
+            line[j] = c[i, j, k]
+        end
+        _bspline_prefilter_1d!(line, wc, ny)
+        for j in 1:ny
+            c[i, j, k] = line[j]
+        end
+    end
+    @inbounds for j in 1:ny, i in 1:nx
+        for k in 1:nz
+            line[k] = c[i, j, k]
+        end
+        _bspline_prefilter_1d!(line, wc, nz)
+        for k in 1:nz
+            c[i, j, k] = line[k]
+        end
+    end
+    return nothing
+end
+
+@inline function _is_canonical_dense_2d(coords, Nx::Int, Ny::Int, nvx::Int, nvy::Int, nvz::Int, n_act::Int)::Bool
+    n_act == Nx * Ny * nvx * nvy * nvz || return false
+    size(coords, 2) >= n_act || return false
+    @inbounds begin
+        coords[1, 1] == 1 && coords[2, 1] == 1 && coords[3, 1] == 1 &&
+            coords[4, 1] == 1 && coords[5, 1] == 1 || return false
+        coords[1, n_act] == Nx && coords[2, n_act] == Ny && coords[3, n_act] == nvx &&
+            coords[4, n_act] == nvy && coords[5, n_act] == nvz || return false
+        if n_act >= 2
+            ex_ix = Nx > 1 ? 2 : 1
+            ex_iy = Nx > 1 ? 1 : (Ny > 1 ? 2 : 1)
+            coords[1, 2] == ex_ix && coords[2, 2] == ex_iy || return false
+        end
+    end
+    return true
+end
+
+function _boris_qmsl_pv2_2d!(
+        dest::Array{FT, 6}, src::Array{FT, 6},
+        Bx, By, Bz, Ex, Ey, Ez, vE_cap::Float64, conserve_mass::Bool,
+        P::Int, grid::PhaseGrid2D3V{FT}, dt_ft::FT,
+        Nx::Int, Ny::Int, nvx::Int, nvy::Int, nvz::Int
+    ) where {FT}
+    nxy = Nx * Ny
+    nn = P * P
+    use_exb = Ex !== nothing && Ey !== nothing && Ez !== nothing
+    vmin1 = Float64(grid.vmin[1])
+    vmin2 = Float64(grid.vmin[2])
+    vmin3 = Float64(grid.vmin[3])
+    dv1 = Float64(grid.dv[1])
+    dv2 = Float64(grid.dv[2])
+    dv3 = Float64(grid.dv[3])
+    dvi1 = Float64(grid.dv_inv[1])
+    dvi2 = Float64(grid.dv_inv[2])
+    dvi3 = Float64(grid.dv_inv[3])
+    qm_dt = Float64(grid.qm) * Float64(dt_ft)
+    nmax = max(nvx, nvy, nvz) + 1
+    nt = Threads.maxthreadid()
+    orig_t = [zeros(FT, nvx + 1, nvy + 1, nvz + 1, nn) for _ in 1:nt]
+    nod_t = [zeros(FT, nvx + 1, nvy + 1, nvz + 1) for _ in 1:nt]
+    out_t = [zeros(FT, nvx + 1, nvy + 1, nvz + 1, nn) for _ in 1:nt]
+    line_t = [zeros(FT, nmax) for _ in 1:nt]
+    wc_t = [zeros(FT, nmax) for _ in 1:nt]
+    nsrc_t = [zeros(Float64, nn) for _ in 1:nt]
+    ndst_t = [zeros(Float64, nn) for _ in 1:nt]
+    skip_t = [falses(nn) for _ in 1:nt]
+    half_ft = FT(0.5)
+    nvx_f = Float64(nvx)
+    nvy_f = Float64(nvy)
+    nvz_f = Float64(nvz)
+
+    @_cpu_batch for cell_idx in 1:nxy
+        tid = Threads.threadid()
+        orig = orig_t[tid]
+        nod = nod_t[tid]
+        out = out_t[tid]
+        line = line_t[tid]
+        wc = wc_t[tid]
+        nsrc = nsrc_t[tid]
+        ndst = ndst_t[tid]
+        sk = skip_t[tid]
+        ix = ((cell_idx - 1) % Nx) + 1
+        iy = ((cell_idx - 1) ÷ Nx) + 1
+        @inbounds begin
+            fill!(orig, zero(FT))
+            fill!(nsrc, 0.0)
+            fill!(ndst, 0.0)
+
+            for ivz in 1:nvz, ivy in 1:nvy, ivx in 1:nvx
+                b = cell_idx + nxy * ((ivx - 1) + nvx * ((ivy - 1) + nvy * (ivz - 1)))
+                sp = 0
+                for α_y in 1:P, α_x in 1:P
+                    sp += 1
+                    s_loc = 0.0
+                    for d in 1:2, c in 1:2, a in 1:2
+                        fv = src[a, c, d, α_x, α_y, b]
+                        s_loc += Float64(fv)
+                        orig[ivx + a - 1, ivy + c - 1, ivz + d - 1, sp] += fv
+                    end
+                    nsrc[sp] += s_loc
+                end
+            end
+
+            sp = 0
+            for α_y in 1:P, α_x in 1:P
+                sp += 1
+                bx = Float64(Bx[α_x, α_y, ix, iy])
+                by = Float64(By[α_x, α_y, ix, iy])
+                bz = Float64(Bz[α_x, α_y, ix, iy])
+                B_mag = sqrt(bx * bx + by * by + bz * bz)
+                if B_mag <= 1.0e-15
+                    sk[sp] = true
+                    continue
+                end
+                sk[sp] = false
+                b_hat1 = bx / B_mag
+                b_hat2 = by / B_mag
+                b_hat3 = bz / B_mag
+                α = qm_dt * B_mag
+                ct = cos(α)
+                st = sin(α)
+                omc = 1.0 - ct
+                vEx = 0.0
+                vEy = 0.0
+                vEz = 0.0
+                if use_exb
+                    vEx, vEy, vEz, _, _, _ = _exb_drift_3(
+                        Float64(Ex[α_x, α_y, ix, iy]),
+                        Float64(Ey[α_x, α_y, ix, iy]),
+                        Float64(Ez[α_x, α_y, ix, iy]),
+                        bx, by, bz, vE_cap,
+                    )
+                end
+
+                for K in 1:(nvz + 1)
+                    mk = (K == 1 || K == nvz + 1) ? one(FT) : half_ft
+                    for J in 1:(nvy + 1)
+                        mjk = ((J == 1 || J == nvy + 1) ? one(FT) : half_ft) * mk
+                        for I in 1:(nvx + 1)
+                            m = ((I == 1 || I == nvx + 1) ? one(FT) : half_ft) * mjk
+                            v = orig[I, J, K, sp] * m
+                            orig[I, J, K, sp] = v
+                            nod[I, J, K] = v
+                        end
+                    end
+                end
+                _bspline_prefilter_3d!(nod, line, wc)
+
+                for K in 1:(nvz + 1)
+                    vz_r = vmin3 + dv3 * (K - 1) - vEz
+                    for J in 1:(nvy + 1)
+                        vy_r = vmin2 + dv2 * (J - 1) - vEy
+                        for I in 1:(nvx + 1)
+                            vx_r = vmin1 + dv1 * (I - 1) - vEx
+                            dotbv = b_hat1 * vx_r + b_hat2 * vy_r + b_hat3 * vz_r
+                            cx = b_hat2 * vz_r - b_hat3 * vy_r
+                            cy = b_hat3 * vx_r - b_hat1 * vz_r
+                            cz = b_hat1 * vy_r - b_hat2 * vx_r
+                            vx_s = vEx + vx_r * ct + cx * st + b_hat1 * dotbv * omc
+                            vy_s = vEy + vy_r * ct + cy * st + b_hat2 * dotbv * omc
+                            vz_s = vEz + vz_r * ct + cz * st + b_hat3 * dotbv * omc
+                            fx = (vx_s - vmin1) * dvi1
+                            fy = (vy_s - vmin2) * dvi2
+                            fz = (vz_s - vmin3) * dvi3
+                            if !(0.0 <= fx <= nvx_f && 0.0 <= fy <= nvy_f && 0.0 <= fz <= nvz_f)
+                                out[I, J, K, sp] = zero(FT)
+                                continue
+                            end
+                            ix_s = clamp(floor(Int, fx) + 1, 1, nvx)
+                            iy_s = clamp(floor(Int, fy) + 1, 1, nvy)
+                            iz_s = clamp(floor(Int, fz) + 1, 1, nvz)
+                            tx = FT(fx - (ix_s - 1))
+                            ty = FT(fy - (iy_s - 1))
+                            tz = FT(fz - (iz_s - 1))
+                            wx = _bspline3_weights(tx)
+                            wy = _bspline3_weights(ty)
+                            wz = _bspline3_weights(tz)
+                            val = zero(FT)
+                            for m3 in 1:4
+                                kk = clamp(iz_s + m3 - 2, 1, nvz + 1)
+                                s2 = zero(FT)
+                                for m2 in 1:4
+                                    jj = clamp(iy_s + m2 - 2, 1, nvy + 1)
+                                    s1 = zero(FT)
+                                    for m1 in 1:4
+                                        ii = clamp(ix_s + m1 - 2, 1, nvx + 1)
+                                        s1 += wx[m1] * nod[ii, jj, kk]
+                                    end
+                                    s2 += wy[m2] * s1
+                                end
+                                val += wz[m3] * s2
+                            end
+                            v00 = orig[ix_s, iy_s, iz_s, sp]
+                            lo = v00
+                            hi = v00
+                            for dk in 0:1, dj in 0:1, di in 0:1
+                                v0 = orig[ix_s + di, iy_s + dj, iz_s + dk, sp]
+                                lo = min(lo, v0)
+                                hi = max(hi, v0)
+                            end
+                            out[I, J, K, sp] = clamp(val, lo, hi)
+                        end
+                    end
+                end
+            end
+
+            if conserve_mass
+                for sp in 1:nn
+                    sk[sp] && continue
+                    s_d = 0.0
+                    for K in 1:(nvz + 1)
+                        wk = (K == 1 || K == nvz + 1) ? 1.0 : 2.0
+                        for J in 1:(nvy + 1)
+                            wjk = ((J == 1 || J == nvy + 1) ? 1.0 : 2.0) * wk
+                            for I in 1:(nvx + 1)
+                                w = ((I == 1 || I == nvx + 1) ? 1.0 : 2.0) * wjk
+                                s_d += w * Float64(out[I, J, K, sp])
+                            end
+                        end
+                    end
+                    ndst[sp] = s_d
+                end
+            end
+
+            for ivz in 1:nvz, ivy in 1:nvy, ivx in 1:nvx
+                b = cell_idx + nxy * ((ivx - 1) + nvx * ((ivy - 1) + nvy * (ivz - 1)))
+                sp = 0
+                for α_y in 1:P, α_x in 1:P
+                    sp += 1
+                    if sk[sp]
+                        for d in 1:2, c in 1:2, a in 1:2
+                            dest[a, c, d, α_x, α_y, b] = src[a, c, d, α_x, α_y, b]
+                        end
+                    else
+                        fac = (conserve_mass && ndst[sp] > 1.0e-12 && nsrc[sp] > 1.0e-12) ?
+                            FT(clamp(nsrc[sp] / ndst[sp], 0.85, 1.15)) : one(FT)
+                        for d in 1:2, c in 1:2, a in 1:2
+                            dest[a, c, d, α_x, α_y, b] = out[ivx + a - 1, ivy + c - 1, ivz + d - 1, sp] * fac
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return nothing
+end
+
 function _boris_rotation_2d_dispatch!(
         dest::Dest, src::Src, pool::PhaseSpacePool2D3V,
         Bx::BA, By::BA, Bz::BA,
         Ex, Ey, Ez, vE_cap::Float64, conserve_mass::Bool,
-        basis::GLLBasis{P, FT}, bv::BV,
+        basis::GLLBasis{P, FT}, bv::GLLBasis{Pv, FT},
         grid::PhaseGrid2D3V{FT}, dt_ft::FT,
-        Nx::Int, Ny::Int, nvx::Int, nvy::Int, nvz::Int, n_act::Int
-    ) where {Dest, Src, BA, P, FT, BV <: GLLBasis}
-    if dest isa Array && !_FORCE_KA_CPU[]
+        Nx::Int, Ny::Int, nvx::Int, nvy::Int, nvz::Int, n_act::Int,
+        interp::Symbol
+    ) where {Dest, Src, BA, P, Pv, FT}
+    if dest isa Array && src isa Array && !_FORCE_KA_CPU[]
+        if Pv == 2 && interp !== :gll && nvx >= 2 && nvy >= 2 && nvz >= 2 &&
+                _is_canonical_dense_2d(pool.block_coords, Nx, Ny, nvx, nvy, nvz, n_act)
+            return _boris_qmsl_pv2_2d!(
+                dest, src, Bx, By, Bz, Ex, Ey, Ez, vE_cap, conserve_mass,
+                P, grid, dt_ft, Nx, Ny, nvx, nvy, nvz,
+            )
+        end
         bc_coords = pool.block_coords
         @_cpu_batch for b in 1:n_act
             @inbounds _cpu_boris_block_2d!(
@@ -2187,8 +2495,11 @@ function boris_rotation_step_2d!(
         vE_cap::Real = Inf,
         conserve_mass::Bool = false,
         Nv::Union{Nothing, NTuple{3, Int}} = nothing,
-        basis_v::Union{Nothing, GLLBasis} = nothing
+        basis_v::Union{Nothing, GLLBasis} = nothing,
+        interp::Symbol = :auto
     ) where {P, FT}
+    interp in (:auto, :qmsl_bspline, :gll) ||
+        throw(ArgumentError("unknown interp = $(repr(interp)); expected :auto, :qmsl_bspline, or :gll"))
     n_act = Int(n_active)
     n_act == 0 && return nothing
     Nx = size(fields.By, 3)
@@ -2199,27 +2510,27 @@ function boris_rotation_step_2d!(
     vE_c = Float64(vE_cap)
     if basis_v !== nothing
         return _boris_rotation_2d_dispatch!(
-            dest, src, pool, Bx, By, Bz, Ex, Ey, Ez, vE_c, conserve_mass, basis, basis_v, grid, dt_ft, Nx, Ny, nvx, nvy, nvz, n_act
+            dest, src, pool, Bx, By, Bz, Ex, Ey, Ez, vE_c, conserve_mass, basis, basis_v, grid, dt_ft, Nx, Ny, nvx, nvy, nvz, n_act, interp
         )
     elseif Pv == P
         return _boris_rotation_2d_dispatch!(
-            dest, src, pool, Bx, By, Bz, Ex, Ey, Ez, vE_c, conserve_mass, basis, basis, grid, dt_ft, Nx, Ny, nvx, nvy, nvz, n_act
+            dest, src, pool, Bx, By, Bz, Ex, Ey, Ez, vE_c, conserve_mass, basis, basis, grid, dt_ft, Nx, Ny, nvx, nvy, nvz, n_act, interp
         )
     elseif Pv == 2
         return _boris_rotation_2d_dispatch!(
-            dest, src, pool, Bx, By, Bz, Ex, Ey, Ez, vE_c, conserve_mass, basis, gll_basis(Val(2), FT), grid, dt_ft, Nx, Ny, nvx, nvy, nvz, n_act
+            dest, src, pool, Bx, By, Bz, Ex, Ey, Ez, vE_c, conserve_mass, basis, gll_basis(Val(2), FT), grid, dt_ft, Nx, Ny, nvx, nvy, nvz, n_act, interp
         )
     elseif Pv == 3
         return _boris_rotation_2d_dispatch!(
-            dest, src, pool, Bx, By, Bz, Ex, Ey, Ez, vE_c, conserve_mass, basis, gll_basis(Val(3), FT), grid, dt_ft, Nx, Ny, nvx, nvy, nvz, n_act
+            dest, src, pool, Bx, By, Bz, Ex, Ey, Ez, vE_c, conserve_mass, basis, gll_basis(Val(3), FT), grid, dt_ft, Nx, Ny, nvx, nvy, nvz, n_act, interp
         )
     elseif Pv == 4
         return _boris_rotation_2d_dispatch!(
-            dest, src, pool, Bx, By, Bz, Ex, Ey, Ez, vE_c, conserve_mass, basis, gll_basis(Val(4), FT), grid, dt_ft, Nx, Ny, nvx, nvy, nvz, n_act
+            dest, src, pool, Bx, By, Bz, Ex, Ey, Ez, vE_c, conserve_mass, basis, gll_basis(Val(4), FT), grid, dt_ft, Nx, Ny, nvx, nvy, nvz, n_act, interp
         )
     end
     return _boris_rotation_2d_dispatch!(
-        dest, src, pool, Bx, By, Bz, Ex, Ey, Ez, vE_c, conserve_mass, basis, gll_basis(Val(Pv), FT), grid, dt_ft, Nx, Ny, nvx, nvy, nvz, n_act
+        dest, src, pool, Bx, By, Bz, Ex, Ey, Ez, vE_c, conserve_mass, basis, gll_basis(Val(Pv), FT), grid, dt_ft, Nx, Ny, nvx, nvy, nvz, n_act, interp
     )
 end
 
