@@ -2,8 +2,8 @@
 
 *High-order Discontinuous Galerkin (DG) Eulerian kinetic Vlasov/Boltzmann plasma solver in pure Julia — 灵鸮 (Língxiāo, silent owl: noise-free) / 凌霄 (soaring into the upper skies).*
 
-[![CI](https://github.com/henry2004y/LingXiaoBoltz.jl/actions/workflows/CI.yml/badge.svg)](https://github.com/henry2004y/LingXiaoBoltz.jl/actions/workflows/CI.yml)
-[![Documentation](https://img.shields.io/badge/docs-vitepress-blue.svg)](https://henry2004y.github.io/LingXiaoBoltz.jl/)
+[![CI](https://github.com/LingXiaoPlasma/LingXiaoBoltz.jl/actions/workflows/CI.yml/badge.svg)](https://github.com/LingXiaoPlasma/LingXiaoBoltz.jl/actions/workflows/CI.yml)
+[![Documentation](https://img.shields.io/badge/docs-vitepress-blue.svg)](https://lingxiaoplasma.github.io/LingXiaoBoltz.jl/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Aqua QA](https://raw.githubusercontent.com/JuliaTesting/Aqua.jl/master/badge.svg)](https://github.com/JuliaTesting/Aqua.jl)
 
@@ -15,7 +15,7 @@
 
 The name **LingXiao** (*Língxiāo*) carries a dual Chinese meaning: **灵鸮** (nimble owl, renowned for silent flight — reflecting the noise-free Eulerian phase-space representation) and **凌霄** (soaring into the upper skies — a nod to our interest in space plasma simulations, among broader kinetic plasma applications).
 
-Full documentation, tutorials, and verification benchmarks are available in the **[online documentation](https://henry2004y.github.io/LingXiaoBoltz.jl/dev/)**.
+Full documentation, tutorials, and verification benchmarks are available in the **[online documentation](https://lingxiaoplasma.github.io/LingXiaoBoltz.jl/dev/)**.
 
 ---
 
@@ -27,7 +27,7 @@ Full documentation, tutorials, and verification benchmarks are available in the 
 - **Boundaries, Obstacles & MI Coupling:** Periodic, inflow, outflow, and conducting-wall domain boundaries across 1D–3D, background field splitting, immersed spherical/cylindrical/ellipsoidal obstacles, and 3D magnetosphere–ionosphere coupling (`IonosphereCoupler`).
 - **Parallel & GPU Execution:** Multi-threaded CPU execution, GPU acceleration via `KernelAbstractions.jl` and `CUDA.jl`, and 2D/3D distributed-memory domain decomposition via `MPI.jl`.
 - **Checkpointing & Visualization:** Portable JLD2 checkpoint/restart, conservation and phase-space slice diagnostics, and ParaView `.vtr` / parallel `.pvtr` export for macroscopic fields and 3D velocity distributions.
-- **Experimental Extensions:** Standalone 2D/3D curvilinear metric/GCL and 2D spatial advection prototype in `LingXiaoBoltz.Curvilinear` (see the [Support Matrix](https://henry2004y.github.io/LingXiaoBoltz.jl/dev/support_matrix/) for validated vs. experimental status).
+- **Experimental Extensions:** Standalone 2D/3D curvilinear metric/GCL and 2D spatial advection prototype in `LingXiaoBoltz.Curvilinear` (see the [Support Matrix](https://lingxiaoplasma.github.io/LingXiaoBoltz.jl/dev/support_matrix/) for validated vs. experimental status).
 
 ---
 
@@ -37,10 +37,10 @@ Install `LingXiaoBoltz.jl` from GitHub with the Julia package manager:
 
 ```julia
 using Pkg
-Pkg.add(url="https://github.com/henry2004y/LingXiaoBoltz.jl.git")
+Pkg.add(url="https://github.com/LingXiaoPlasma/LingXiaoBoltz.jl.git")
 ```
 
-Simulations run on multi-threaded CPUs (`CPU()`) out of the box. Load `CUDA` or `MPI` to enable the optional GPU and distributed-memory package extensions; see the [Support Matrix](https://henry2004y.github.io/LingXiaoBoltz.jl/dev/support_matrix/) for backend details.
+Simulations run on multi-threaded CPUs (`CPU()`) out of the box. Load `CUDA` or `MPI` to enable the optional GPU and distributed-memory package extensions; see the [Support Matrix](https://lingxiaoplasma.github.io/LingXiaoBoltz.jl/dev/support_matrix/) for backend details.
 
 ---
 
@@ -89,7 +89,7 @@ end
 write_vtk_fields("alfven_wave", sim)
 ```
 
-See [`examples/`](examples/) and the [Getting Started guide](https://henry2004y.github.io/LingXiaoBoltz.jl/dev/getting_started/) for full 1D3V, 2D3V, and 3D3V simulation setups.
+See [`examples/`](examples/) and the [Getting Started guide](https://lingxiaoplasma.github.io/LingXiaoBoltz.jl/dev/getting_started/) for full 1D3V, 2D3V, and 3D3V simulation setups.
 
 ---
 

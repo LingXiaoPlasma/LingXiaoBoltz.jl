@@ -26,10 +26,10 @@ end
 makedocs(;
     modules = [LingXiaoBoltz],
     authors = "Hongyang Zhou <hyzhou@umich.edu> and contributors",
-    repo = "https://github.com/henry2004y/LingXiaoBoltz.jl",
+    repo = "https://github.com/LingXiaoPlasma/LingXiaoBoltz.jl",
     sitename = "LingXiaoBoltz.jl",
     format = DocumenterVitepress.MarkdownVitepress(
-        repo = "https://github.com/henry2004y/LingXiaoBoltz.jl",
+        repo = "https://github.com/LingXiaoPlasma/LingXiaoBoltz.jl",
         devbranch = "main",
         devurl = "dev",
     ),
@@ -70,7 +70,7 @@ makedocs(;
 )
 
 deploydocs(;
-    repo = "github.com/henry2004y/LingXiaoBoltz.jl.git",
+    repo = "github.com/LingXiaoPlasma/LingXiaoBoltz.jl.git",
     target = "build",
     branch = "gh-pages",
     devbranch = "main",

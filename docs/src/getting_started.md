@@ -9,14 +9,14 @@ This guide walks you through installing `LingXiaoBoltz.jl`, selecting compute ba
 `LingXiaoBoltz.jl` is implemented in pure Julia. To install the development version from GitHub, open the Julia REPL and enter Pkg mode by pressing `]`:
 
 ```julia
-pkg> add https://github.com/henry2004y/LingXiaoBoltz.jl.git
+pkg> add https://github.com/LingXiaoPlasma/LingXiaoBoltz.jl.git
 ```
 
 Or programmatically:
 
 ```julia
 using Pkg
-Pkg.add(url="https://github.com/henry2004y/LingXiaoBoltz.jl.git")
+Pkg.add(url="https://github.com/LingXiaoPlasma/LingXiaoBoltz.jl.git")
 ```
 
 ---
