@@ -1,3 +1,5 @@
+<img align="right" src="docs/src/assets/logo.svg" alt="LingXiaoPlasma logo" width="110">
+
 # LingXiaoBoltz.jl
 
 *High-order Discontinuous Galerkin (DG) Eulerian kinetic Vlasov/Boltzmann plasma solver in pure Julia — 灵鸮 (Língxiāo, silent owl: noise-free) / 凌霄 (soaring into the upper skies).*
