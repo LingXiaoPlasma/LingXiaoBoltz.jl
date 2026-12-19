@@ -38,7 +38,22 @@ function __init__()
     _FORCE_KA_CPU[] = get(ENV, "LINGXIAODG_KA_CPU", "0") == "1"
     return nothing
 end
-@inline _use_native_cpu(arrays...) = !_FORCE_KA_CPU[] && all(a -> a isa Array, arrays)
+@inline _is_host_arrays() = true
+@inline _is_host_arrays(a) = a isa Array
+@inline _is_host_arrays(a, b) = (a isa Array) & (b isa Array)
+@inline _is_host_arrays(a, b, c) = (a isa Array) & (b isa Array) & (c isa Array)
+@inline _is_host_arrays(a, b, c, d...) = (a isa Array) & (b isa Array) & (c isa Array) & _is_host_arrays(d...)
+@inline _use_native_cpu(arrays...) = _is_host_arrays(arrays...) && !_FORCE_KA_CPU[]
+
+# Dispatch a device/KA helper: statically on real device arrays (zero overhead),
+# and via `Base.invokelatest` when `_FORCE_KA_CPU[] = true` on host `Array`s so
+# CPU precompilation and JET analysis do not pull KA GPU kernels into the host pkgimage.
+@inline function _dispatch_device_or_ka_cpu(f::F, arrays::Tuple, args...) where {F}
+    if _is_host_arrays(arrays...)
+        return Base.invokelatest(f, args...)
+    end
+    return f(args...)
+end
 
 
 @inline upwind_flux(a::FT, fm::FT, fp::FT) where {FT} = ifelse(a > zero(FT), a * fm, a * fp)
@@ -215,7 +230,15 @@ end
                 end
 
                 val = .-(cx .* Lx .+ cy .* Ly .+ cvx .* Lvx .+ cvy .* Lvy .+ cvz .* Lvz)
-                res = c_base .* _row(f_base, γ, δ, ax, ay, b, vp) .+ c_src .* own .+ c_dt .* val
+                res = if c_base == zero(FT)
+                    if c_src == zero(FT)
+                        c_dt == one(FT) ? val : c_dt .* val
+                    else
+                        c_src .* own .+ c_dt .* val
+                    end
+                else
+                    c_base .* _row(f_base, γ, δ, ax, ay, b, vp) .+ c_src .* own .+ c_dt .* val
+                end
                 for β in 1:Pv
                     dest[β, γ, δ, ax, ay, b] = res[β]
                 end
@@ -381,7 +404,7 @@ cpu_moments_2d!(
 ) where {FTF, FT, P, Pv} =
     _cpu_moments!(n, nux, nuy, nuz, f, block_coords, basis, grid, vol_factor, n_active, Val(2), basis_v)
 
-function cpu_moments_2d!(
+@noinline function cpu_moments_2d!(
         n::AbstractArray{FTF, 4}, nux::AbstractArray{FTF, 4}, nuy::AbstractArray{FTF, 4}, nuz::AbstractArray{FTF, 4},
         f::Array{FT, 6}, block_coords, basis::GLLBasis{P, FT}, grid::PhaseGrid2D3V{FT},
         vol_factor::FT, n_active::Int
@@ -813,7 +836,15 @@ end
                 end
 
                 val = .-(cx .* Lx .+ cy .* Ly .+ cz .* Lz .+ cvx .* Lvx .+ cvy .* Lvy .+ cvz .* Lvz)
-                res = c_base .* _row(f_base, γ, δ, ax, ay, az, b, vp) .+ c_src .* own .+ c_dt .* val
+                res = if c_base == zero(FT)
+                    if c_src == zero(FT)
+                        c_dt == one(FT) ? val : c_dt .* val
+                    else
+                        c_src .* own .+ c_dt .* val
+                    end
+                else
+                    c_base .* _row(f_base, γ, δ, ax, ay, az, b, vp) .+ c_src .* own .+ c_dt .* val
+                end
                 for β in 1:Pv
                     dest[β, γ, δ, ax, ay, az, b] = res[β]
                 end
@@ -837,7 +868,7 @@ cpu_moments_3d!(
 ) where {FTF, FT, P, Pv} =
     _cpu_moments!(n, nux, nuy, nuz, f, block_coords, basis, grid, vol_factor, n_active, Val(3), basis_v)
 
-function cpu_moments_3d!(
+@noinline function cpu_moments_3d!(
         n::AbstractArray{FTF, 6}, nux::AbstractArray{FTF, 6}, nuy::AbstractArray{FTF, 6}, nuz::AbstractArray{FTF, 6},
         f::Array{FT, 7}, block_coords, basis::GLLBasis{P, FT}, grid::PhaseGrid3D3V{FT},
         vol_factor::FT, n_active::Int
@@ -1158,7 +1189,15 @@ end
                 end
 
                 val = .-(cx .* Lx .+ cvx .* Lvx .+ cvy .* Lvy .+ cvz .* Lvz)
-                res = c_base .* _row(f_base, γ, δ, α, b, vp) .+ c_src .* own .+ c_dt .* val
+                res = if c_base == zero(FT)
+                    if c_src == zero(FT)
+                        c_dt == one(FT) ? val : c_dt .* val
+                    else
+                        c_src .* own .+ c_dt .* val
+                    end
+                else
+                    c_base .* _row(f_base, γ, δ, α, b, vp) .+ c_src .* own .+ c_dt .* val
+                end
                 for β in 1:P
                     dest[β, γ, δ, α, b] = res[β]
                 end
@@ -1178,9 +1217,10 @@ end
 cpu_moments_1d!(
     n::AbstractArray{FTF, 2}, nux::AbstractArray{FTF, 2}, nuy::AbstractArray{FTF, 2}, nuz::AbstractArray{FTF, 2},
     f::Array{FT, 5}, block_coords, basis::GLLBasis{P, FT}, grid::PhaseGrid1D3V{FT},
-    vol_factor::FT, n_active::Int
+    vol_factor::FT, n_active::Int,
+    basis_v::GLLBasis{P, FT} = basis
 ) where {FTF, FT, P} =
-    _cpu_moments!(n, nux, nuy, nuz, f, block_coords, basis, grid, vol_factor, n_active, Val(1), basis)
+    _cpu_moments!(n, nux, nuy, nuz, f, block_coords, basis, grid, vol_factor, n_active, Val(1), basis_v)
 
 """
     cpu_limiter_1d!(f, basis, n_active, eps_tiny)

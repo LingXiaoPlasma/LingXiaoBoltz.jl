@@ -2,7 +2,7 @@ module CFLAlleviation
 
 using KernelAbstractions
 using StaticArrays
-using ..BasisGLL: GLLBasis, GLLBasis4, gll_basis
+using ..BasisGLL: GLLBasis, gll_basis
 using ..Grids: PhaseGrid1D3V, HybridFields1D, PhaseSpacePool1D3V, BlockManager
 using ..Grids: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V
 using ..Grids: PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V
@@ -11,7 +11,7 @@ using ..KernelsVlasov2D: vlasov_dg_stage_update_2d!
 using ..KernelsVlasovCPU: _FORCE_KA_CPU
 using ..Obstacles: _get_obstacle_spatial_mask
 using ..TimerUtils: _host_array, @_cpu_batch, @_fma, @optional_timeit
-using ..Workspace: StepWorkspace
+using ..Workspace: StepWorkspace, _unwrap_val
 using ..BackendServices: _sync_cpu_ka!
 using ..TimeIntegration: ssp_rk2_lowstorage_hybrid_step_2d!, _strang_hybrid_step!,
     _hybrid_step_2d_n!, _hs_refresh_E!, _copy_active!,
@@ -44,12 +44,8 @@ struct VelocityShells{AI <: AbstractVector{Int32}}
     r_core::Float64
 end
 
-"""
-    classify_velocity_shells(grid::PhaseGrid1D3V, pool::PhaseSpacePool1D3V, mgr::BlockManager; r_core=1.5)
-
-Classify active velocity blocks in 1D3V phase space into core (|v| <= r_core) and tail (|v| > r_core).
-"""
-function classify_velocity_shells(grid::PhaseGrid1D3V{FT}, pool::PhaseSpacePool1D3V, mgr::BlockManager; r_core::Real = 1.5) where {FT}
+function _classify_velocity_shells(grid, pool, mgr::BlockManager, v_off::Int, r_core::Real)
+    FT = typeof(grid.vmin[1])
     coords_h = _host_array(pool.block_coords)
     n_active = mgr.n_active
     core = Int32[]
@@ -57,16 +53,15 @@ function classify_velocity_shells(grid::PhaseGrid1D3V{FT}, pool::PhaseSpacePool1
     r_core_sq = FT(r_core)^2
 
     for b in 1:n_active
-        ivx = coords_h[2, b]
-        ivy = coords_h[3, b]
-        ivz = coords_h[4, b]
+        ivx = coords_h[v_off, b]
+        ivy = coords_h[v_off + 1, b]
+        ivz = coords_h[v_off + 2, b]
 
         vx = grid.vmin[1] + grid.dv[1] * (FT(ivx) - FT(0.5))
         vy = grid.vmin[2] + grid.dv[2] * (FT(ivy) - FT(0.5))
         vz = grid.vmin[3] + grid.dv[3] * (FT(ivz) - FT(0.5))
 
-        r_sq = vx^2 + vy^2 + vz^2
-        if r_sq <= r_core_sq
+        if vx^2 + vy^2 + vz^2 <= r_core_sq
             push!(core, Int32(b))
         else
             push!(tail, Int32(b))
@@ -84,47 +79,22 @@ function classify_velocity_shells(grid::PhaseGrid1D3V{FT}, pool::PhaseSpacePool1
 
     return VelocityShells(core_dev, tail_dev, length(core), length(tail), Float64(r_core))
 end
+
+"""
+    classify_velocity_shells(grid::PhaseGrid1D3V, pool::PhaseSpacePool1D3V, mgr::BlockManager; r_core=1.5)
+
+Classify active velocity blocks in 1D3V phase space into core (|v| <= r_core) and tail (|v| > r_core).
+"""
+classify_velocity_shells(grid::PhaseGrid1D3V, pool::PhaseSpacePool1D3V, mgr::BlockManager; r_core::Real = 1.5) =
+    _classify_velocity_shells(grid, pool, mgr, 2, r_core)
 
 """
     classify_velocity_shells(grid::PhaseGrid2D3V, pool::PhaseSpacePool2D3V, mgr::BlockManager; r_core=1.5)
 
 Classify active velocity blocks in 2D3V phase space into core (|v| <= r_core) and tail (|v| > r_core).
 """
-function classify_velocity_shells(grid::PhaseGrid2D3V{FT}, pool::PhaseSpacePool2D3V, mgr::BlockManager; r_core::Real = 1.5) where {FT}
-    coords_h = _host_array(pool.block_coords)
-    n_active = mgr.n_active
-    core = Int32[]
-    tail = Int32[]
-    r_core_sq = FT(r_core)^2
-
-    for b in 1:n_active
-        ivx = coords_h[3, b]
-        ivy = coords_h[4, b]
-        ivz = coords_h[5, b]
-
-        vx = grid.vmin[1] + grid.dv[1] * (FT(ivx) - FT(0.5))
-        vy = grid.vmin[2] + grid.dv[2] * (FT(ivy) - FT(0.5))
-        vz = grid.vmin[3] + grid.dv[3] * (FT(ivz) - FT(0.5))
-
-        r_sq = vx^2 + vy^2 + vz^2
-        if r_sq <= r_core_sq
-            push!(core, Int32(b))
-        else
-            push!(tail, Int32(b))
-        end
-    end
-
-    backend = get_backend(pool.f)
-    if backend isa CPU
-        return VelocityShells(core, tail, length(core), length(tail), Float64(r_core))
-    end
-    core_dev = KernelAbstractions.allocate(backend, Int32, length(core))
-    tail_dev = KernelAbstractions.allocate(backend, Int32, length(tail))
-    copyto!(core_dev, core)
-    copyto!(tail_dev, tail)
-
-    return VelocityShells(core_dev, tail_dev, length(core), length(tail), Float64(r_core))
-end
+classify_velocity_shells(grid::PhaseGrid2D3V, pool::PhaseSpacePool2D3V, mgr::BlockManager; r_core::Real = 1.5) =
+    _classify_velocity_shells(grid, pool, mgr, 3, r_core)
 
 # --- Subsection: 1D3V Multi-Rate Subset Stage Update Kernels ---
 
@@ -415,48 +385,16 @@ const vlasov_dg_stage_subset_kernel! = vlasov_dg_stage_subset_kernel_4
 
 @noinline _throw_lts_rhs_missing() = throw(ArgumentError("LTS needs `pool.rhs` as a staging register; build the pool with `low_storage = false`"))
 
-function _copy_blocks!(dst::Array{FT, 5}, src::Array{FT, 5}, blocks::AbstractVector{<:Integer}) where {FT}
+function _copy_blocks!(dst::Array{FT, N}, src::Array{FT, N}, blocks::AbstractVector{<:Integer}) where {FT, N}
     nb = length(blocks)
     nb == 0 && return nothing
     length(src) == 0 && _throw_lts_rhs_missing()
-    n1, n2, n3, n4, _ = size(dst)
+    blk_len = length(dst) ÷ size(dst, N)
     @_cpu_batch for idx in 1:nb
         @inbounds begin
-            blk = Int(blocks[idx])
-            for i4 in 1:n4, i3 in 1:n3, i2 in 1:n2, i1 in 1:n1
-                dst[i1, i2, i3, i4, blk] = src[i1, i2, i3, i4, blk]
-            end
-        end
-    end
-    return nothing
-end
-
-function _copy_blocks!(dst::Array{FT, 6}, src::Array{FT, 6}, blocks::AbstractVector{<:Integer}) where {FT}
-    nb = length(blocks)
-    nb == 0 && return nothing
-    length(src) == 0 && _throw_lts_rhs_missing()
-    n1, n2, n3, n4, n5, _ = size(dst)
-    @_cpu_batch for idx in 1:nb
-        @inbounds begin
-            blk = Int(blocks[idx])
-            for i5 in 1:n5, i4 in 1:n4, i3 in 1:n3, i2 in 1:n2, i1 in 1:n1
-                dst[i1, i2, i3, i4, i5, blk] = src[i1, i2, i3, i4, i5, blk]
-            end
-        end
-    end
-    return nothing
-end
-
-function _copy_blocks!(dst::Array{FT, 7}, src::Array{FT, 7}, blocks::AbstractVector{<:Integer}) where {FT}
-    nb = length(blocks)
-    nb == 0 && return nothing
-    length(src) == 0 && _throw_lts_rhs_missing()
-    n1, n2, n3, n4, n5, n6, _ = size(dst)
-    @_cpu_batch for idx in 1:nb
-        @inbounds begin
-            blk = Int(blocks[idx])
-            for i6 in 1:n6, i5 in 1:n5, i4 in 1:n4, i3 in 1:n3, i2 in 1:n2, i1 in 1:n1
-                dst[i1, i2, i3, i4, i5, i6, blk] = src[i1, i2, i3, i4, i5, i6, blk]
+            base = (Int(blocks[idx]) - 1) * blk_len
+            @simd for k in 1:blk_len
+                dst[base + k] = src[base + k]
             end
         end
     end
@@ -520,48 +458,16 @@ function _lts_step!(update!::U, pool, fields, basis, grid, shells, Δt::FT, refr
     return nothing
 end
 
-function _mid_blocks!(dst::Array{FT, 5}, a::Array{FT, 5}, b_arr::Array{FT, 5}, blocks::AbstractVector{<:Integer}) where {FT}
+function _mid_blocks!(dst::Array{FT, N}, a::Array{FT, N}, b_arr::Array{FT, N}, blocks::AbstractVector{<:Integer}) where {FT, N}
     nb = length(blocks)
     nb == 0 && return nothing
-    n1, n2, n3, n4, _ = size(dst)
+    blk_len = length(dst) ÷ size(dst, N)
     half = FT(0.5)
     @_cpu_batch for idx in 1:nb
         @inbounds begin
-            blk = Int(blocks[idx])
-            for i4 in 1:n4, i3 in 1:n3, i2 in 1:n2, i1 in 1:n1
-                dst[i1, i2, i3, i4, blk] = half * (a[i1, i2, i3, i4, blk] + b_arr[i1, i2, i3, i4, blk])
-            end
-        end
-    end
-    return nothing
-end
-
-function _mid_blocks!(dst::Array{FT, 6}, a::Array{FT, 6}, b_arr::Array{FT, 6}, blocks::AbstractVector{<:Integer}) where {FT}
-    nb = length(blocks)
-    nb == 0 && return nothing
-    n1, n2, n3, n4, n5, _ = size(dst)
-    half = FT(0.5)
-    @_cpu_batch for idx in 1:nb
-        @inbounds begin
-            blk = Int(blocks[idx])
-            for i5 in 1:n5, i4 in 1:n4, i3 in 1:n3, i2 in 1:n2, i1 in 1:n1
-                dst[i1, i2, i3, i4, i5, blk] = half * (a[i1, i2, i3, i4, i5, blk] + b_arr[i1, i2, i3, i4, i5, blk])
-            end
-        end
-    end
-    return nothing
-end
-
-function _mid_blocks!(dst::Array{FT, 7}, a::Array{FT, 7}, b_arr::Array{FT, 7}, blocks::AbstractVector{<:Integer}) where {FT}
-    nb = length(blocks)
-    nb == 0 && return nothing
-    n1, n2, n3, n4, n5, n6, _ = size(dst)
-    half = FT(0.5)
-    @_cpu_batch for idx in 1:nb
-        @inbounds begin
-            blk = Int(blocks[idx])
-            for i6 in 1:n6, i5 in 1:n5, i4 in 1:n4, i3 in 1:n3, i2 in 1:n2, i1 in 1:n1
-                dst[i1, i2, i3, i4, i5, i6, blk] = half * (a[i1, i2, i3, i4, i5, i6, blk] + b_arr[i1, i2, i3, i4, i5, i6, blk])
+            base = (Int(blocks[idx]) - 1) * blk_len
+            @simd for k in 1:blk_len
+                dst[base + k] = half * (a[base + k] + b_arr[base + k])
             end
         end
     end
@@ -1789,7 +1695,7 @@ end
 function _hs_vlasov_flow!(::Val{:boris_strang}, hs::Tuple{_HS2, Vararg{_HS2}}, moments!, Δt)
     FT = typeof(Δt)
     h1 = first(hs)
-    apply_lim = h1.o.use_limiter && h1.o.limiter_mode !== :none
+    apply_lim = h1.o.use_limiter && _unwrap_val(h1.o.limiter_mode) !== :none
     zb = _zero_B_buffers_2d(h1)
     vE_cap = _hs_vE_cap_2d(h1)
 
@@ -1803,7 +1709,7 @@ function _hs_vlasov_flow!(::Val{:boris_strang}, hs::Tuple{_HS2, Vararg{_HS2}}, m
             h.pool.f, h.pool.f0, h.pool, h.fields, h.basis, h.grid, Δt;
             n_active = h.n_active, Bx = bx_tot, By = by_tot, Bz = bz_tot,
             Ex = h.fields.Ex, Ey = h.fields.Ey, Ez = h.fields.Ez,
-            vE_cap = vE_cap, conserve_mass = true,
+            vE_cap = vE_cap, conserve_mass = true, basis_v = h.basis_v,
         )
         apply_lim && _hs_limit!(h, h.pool.f)
     end
@@ -1844,10 +1750,10 @@ function boris_hybrid_step_1d!(
         mgr::BlockManager;
         dt::Real,
         n_sub::Int = 5,
-        field_solver::Symbol = :explicit_rk3,
+        field_solver::Union{Symbol, Val} = :explicit_rk3,
         Te::Real = 0.0,
         gamma_e::Real = 5 / 3,
-        electron_model::Symbol = :isothermal,
+        electron_model::Union{Symbol, Val} = :isothermal,
         electron_mass::Real = 0.0,
         nu_en::Real = 0.0,
         un::NTuple{3, Real} = (0.0, 0.0, 0.0),
@@ -1855,15 +1761,16 @@ function boris_hybrid_step_1d!(
         eta_h::Real = 0.0,
         n_floor::Real = 1.0e-4,
         use_limiter::Bool = false,
-        limiter_mode::Symbol = :zhang_shu,
+        limiter_mode::Union{Symbol, Val} = :zhang_shu,
         periodic::Bool = true,
         timer = nothing,
-        work::Union{Nothing, StepWorkspace} = nothing
+        work::Union{Nothing, StepWorkspace} = nothing,
+        basis_v::Union{Nothing, GLLBasis} = nothing
     ) where {FT}
     o = (;
         n_sub, field_solver, Te, gamma_e, electron_model, electron_mass,
         nu_en = Float64(nu_en), un = (Float64(un[1]), Float64(un[2]), Float64(un[3])),
-        eta, eta_h, n_floor, use_limiter, limiter_mode, periodic, bc = nothing, timer, work = work, mgr,
+        eta, eta_h, n_floor, use_limiter, limiter_mode, periodic, bc = nothing, timer, work = work, mgr, basis_v,
     )
     return _strang_hybrid_step!(Val(:boris_strang), pool, fields, basis, grid, mgr.n_active, dt, o)
 end
@@ -2528,10 +2435,12 @@ function boris_rotation_step_2d!(
         return _boris_rotation_2d_dispatch!(
             dest, src, pool, Bx, By, Bz, Ex, Ey, Ez, vE_c, conserve_mass, basis, gll_basis(Val(4), FT), grid, dt_ft, Nx, Ny, nvx, nvy, nvz, n_act, interp
         )
+    elseif Pv == 5
+        return _boris_rotation_2d_dispatch!(
+            dest, src, pool, Bx, By, Bz, Ex, Ey, Ez, vE_c, conserve_mass, basis, gll_basis(Val(5), FT), grid, dt_ft, Nx, Ny, nvx, nvy, nvz, n_act, interp
+        )
     end
-    return _boris_rotation_2d_dispatch!(
-        dest, src, pool, Bx, By, Bz, Ex, Ey, Ez, vE_c, conserve_mass, basis, gll_basis(Val(Pv), FT), grid, dt_ft, Nx, Ny, nvx, nvy, nvz, n_act, interp
-    )
+    throw(ArgumentError("Unsupported velocity polynomial node count Pv = $Pv (expected 2..5)"))
 end
 
 const boris_rotation_kernel_2d! = boris_rotation_kernel_2d_4

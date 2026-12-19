@@ -4,9 +4,8 @@ using StaticArrays
 using LinearAlgebra
 using KernelAbstractions
 
-using ..BasisGLL: GLLBasis, GLLBasis4
+using ..BasisGLL: GLLBasis
 using ..Grids: PhaseGrid2D3V, PhaseSpacePool2D3V
-using ..Grids: PhaseGrid3D3V, PhaseSpacePool3D3V
 using ..Grids: BlockManager
 using ..TimerUtils: @_cpu_batch, @_fma
 

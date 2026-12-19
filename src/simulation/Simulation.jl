@@ -7,11 +7,10 @@ using StaticArrays
 using TimerOutputs: TimerOutputs, TimerOutput, reset_timer!, print_timer
 using ..TimerUtils: @optional_timeit
 
-using ..BasisGLL: GLLBasis, GLLBasis4, gll_basis, gll_basis4
-using ..Grids: PhaseGrid1D3V, HybridFields1D, PhaseSpacePool1D3V, BlockManager,
-    create_dense_grid_1d3v,
-    PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V, create_dense_grid_2d3v,
-    PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V, create_dense_grid_3d3v
+using ..BasisGLL: GLLBasis, gll_basis
+using ..Grids: PhaseGrid1D3V, create_dense_grid_1d3v,
+    PhaseGrid2D3V, HybridFields2D, create_dense_grid_2d3v,
+    PhaseGrid3D3V, create_dense_grid_3d3v
 using ..BlockSparse: create_sparse_grid_1d3v, create_sparse_grid_2d3v, create_sparse_grid_3d3v,
     activate_halo_blocks!, prune_empty_blocks!
 using ..TimeIntegration: ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, ssp_rk2_lowstorage_hybrid_step!,
@@ -20,9 +19,9 @@ using ..TimeIntegration: ssp_rk3_vlasov_step!, ssp_rk3_hybrid_step!, ssp_rk2_low
     ssp_rk3_hybrid_step_3d!, ssp_rk2_lowstorage_hybrid_step_3d!,
     quasineutral_step!, quasineutral_step_2d!, quasineutral_step_3d!
 import ..TimeIntegration: compute_vlasov_dt, compute_boris_dt, compute_faraday_nsub
-using ..IMEX: IMEXWorkspace, create_imex_workspace,
+using ..IMEX: create_imex_workspace,
     imex_ark2_hybrid_step_1d!, imex_ark2_hybrid_step_2d!
-using ..CFLAlleviation: VelocityShells, classify_velocity_shells,
+using ..CFLAlleviation: classify_velocity_shells,
     lts_hybrid_step_1d!, lts_hybrid_step_2d!, boris_hybrid_step_1d!, boris_hybrid_step_2d!
 using ..KernelsMoments: compute_moments!, compute_moments_2d!, compute_moments_3d!
 using ..Boundaries: BoundaryCondition1D
@@ -32,32 +31,42 @@ using ..PoissonSolvers: PoissonSolver2D, PoissonSolver3D,
 using ..NeutralBGK: BGKCollisionOperator
 using ..IonSources: IonNeutralSource, ion_source_step!
 using ..Collisions: DoughertyCollisionOperator, CoulombCollisionOperator,
-    CoulombWorkspace, create_coulomb_workspace, dougherty_collision_step!
+    create_coulomb_workspace, dougherty_collision_step!
 using ..IonosphereCoupling: IonosphereConfig, IonosphereCoupler
-using ..MultiSpecies: IonSpecies, MultiSpeciesState, MultiSpeciesWorkspace,
+using ..MultiSpecies: IonSpecies, MultiSpeciesState,
     create_multispecies_workspace,
     compute_multispecies_moments_1d!, compute_multispecies_moments_2d!,
     compute_multispecies_moments_3d!,
     step_multispecies_1d!, step_multispecies_2d!, step_multispecies_3d!
-using ..Workspace: StepWorkspace, create_step_workspace, validate_electron_model
+using ..Workspace: create_step_workspace, validate_electron_model,
+    validate_field_solver, validate_limiter_mode, _unwrap_val
 using ..ElectronClosure: initialize_electron_pressure!
 using ..DistributedDomain: DomainPartition2D, DomainPartition3D
-import ..IO: save_checkpoint, load_checkpoint, write_vtk_fields, write_vtk_vdf, write_pvtr_fields
+import ..IO: save_checkpoint, write_vtk_fields, write_vtk_vdf, write_pvtr_fields
 
 export Simulation, SimulationConfig, step!, run_simulation!, adapt_sparse_blocks!, species_state, compute_faraday_nsub, compute_boris_dt,
     AbstractCallback, VTKCallback, SummaryCallback,
     save_checkpoint, write_vtk_fields, write_vtk_vdf,
     reset_timer!, print_timer
 
+struct _SimMode{ST, FS, EM, LM, SPARSE, EN} end
+@inline _mode_st(::_SimMode{ST}) where {ST} = Val(ST)
+@inline _mode_st_sym(::_SimMode{ST}) where {ST} = ST
+@inline _mode_fs(::_SimMode{ST, FS}) where {ST, FS} = Val(FS)
+@inline _mode_em(::_SimMode{ST, FS, EM}) where {ST, FS, EM} = Val(EM)
+@inline _mode_lm(::_SimMode{ST, FS, EM, LM}) where {ST, FS, EM, LM} = Val(LM)
+@inline _mode_sparse(::_SimMode{ST, FS, EM, LM, SPARSE}) where {ST, FS, EM, LM, SPARSE} = SPARSE
+@inline _mode_en(::_SimMode{ST, FS, EM, LM, SPARSE, EN}) where {ST, FS, EM, LM, SPARSE, EN} = EN
+
 """
-    SimulationConfig{Coll, Iono, MS, MSWS, Part}
+    SimulationConfig
 
 Typed, immutable configuration bundled inside [`Simulation`](@ref), replacing untyped dictionary
 lookups on the `step!` hot path. Stores electron closure parameters, background fields,
 collision/ionosphere/multi-species operators, field solver & limiter modes, periodicity,
-block-sparse adaptation thresholds, and distributed partition metadata.
+block-sparse adaptation thresholds, velocity basis, and distributed partition metadata.
 """
-Base.@kwdef struct SimulationConfig{Coll, Src, Iono, MS, MSWS, CWS, IMEXWS, SH, Part}
+Base.@kwdef struct SimulationConfig{Coll, Src, Iono, MS, MSWS, CWS, IMEXWS, SH, Part, Mode, BasisV}
     Te::Float64 = 0.0
     gamma_e::Float64 = 5 / 3
     cgl_isotropization_rate::Float64 = 0.0
@@ -86,16 +95,23 @@ Base.@kwdef struct SimulationConfig{Coll, Src, Iono, MS, MSWS, CWS, IMEXWS, SH, 
     Nv::NTuple{3, Int} = (0, 0, 0)
     partition::Part = nothing
     global_dims::Union{Nothing, NTuple{3, Int}} = nothing
+    mode::Mode = _SimMode{:ssprk3, :explicit_rk3, :isothermal, :zhang_shu, false, false}()
+    basis_v::BasisV = nothing
 end
 
-function _config_from_metadata(d::Dict{String, Any})
+function _config_from_metadata(d::Dict{String, Any}; stepper::Symbol = :ssprk3, basis_v = nothing)
+    fs = Symbol(get(d, "field_solver", :explicit_rk3))
+    em = Symbol(get(d, "electron_model", :isothermal))
+    lm = Symbol(get(d, "limiter_mode", :zhang_shu))
+    sp = Bool(get(d, "sparse", false))
+    nu_en_f = Float64(get(d, "nu_en", 0.0))
     return SimulationConfig(;
         Te = Float64(get(d, "Te", 0.0)),
         gamma_e = Float64(get(d, "gamma_e", 5 / 3)),
         cgl_isotropization_rate = Float64(get(d, "cgl_isotropization_rate", 0.0)),
-        electron_model = Symbol(get(d, "electron_model", :isothermal)),
+        electron_model = em,
         electron_mass = Float64(get(d, "electron_mass", 0.0)),
-        nu_en = Float64(get(d, "nu_en", 0.0)),
+        nu_en = nu_en_f,
         E0 = NTuple{3, Float64}(get(d, "E0", (0.0, 0.0, 0.0))),
         un = NTuple{3, Float64}(get(d, "un", (0.0, 0.0, 0.0))),
         collisions = get(d, "collisions", nothing),
@@ -106,8 +122,8 @@ function _config_from_metadata(d::Dict{String, Any})
         coulomb_ws = get(d, "coulomb_ws", nothing),
         imex_ws = get(d, "imex_ws", nothing),
         shells = get(d, "shells", nothing),
-        field_solver = Symbol(get(d, "field_solver", :explicit_rk3)),
-        limiter_mode = Symbol(get(d, "limiter_mode", :zhang_shu)),
+        field_solver = fs,
+        limiter_mode = lm,
         periodic = (
             Bool(get(d, "periodic_x", true)),
             Bool(get(d, "periodic_y", true)),
@@ -122,6 +138,8 @@ function _config_from_metadata(d::Dict{String, Any})
         Nv = NTuple{3, Int}(get(d, "Nv", (0, 0, 0))),
         partition = get(d, "partition", nothing),
         global_dims = get(d, "global_dims", nothing),
+        mode = _SimMode{stepper, fs, em, lm, sp, nu_en_f > 0.0}(),
+        basis_v = basis_v,
     )
 end
 
@@ -152,6 +170,12 @@ mutable struct Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend, Work
 end
 
 
+@inline function _infer_basis_v(pool, basis::GLLBasis{P, FT}) where {P, FT}
+    pool === nothing && return basis
+    Pv = size(pool.f, 1)
+    return Pv == P ? basis : gll_basis(Val(Pv), FT)
+end
+
 # Backwards-compatible outer constructor with 9 type parameters (derives Config from metadata)
 function Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend, Work}(
         grid, basis, fields, pool, mgr, backend, work::Work,
@@ -159,7 +183,7 @@ function Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend, Work}(
         metadata::Dict{String, Any} = Dict{String, Any}(),
         timer::TimerOutput = TimerOutput()
     ) where {FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend, Work}
-    cfg = _config_from_metadata(metadata)
+    cfg = _config_from_metadata(metadata; stepper = stepper, basis_v = _infer_basis_v(pool, basis))
     return Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend, Work, typeof(cfg)}(
         grid, basis, fields, pool, mgr, backend, work,
         t, step, dt, cfl, n_subcycles, stepper, cfg, metadata, timer
@@ -180,7 +204,7 @@ function Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend}(
         metadata::Dict{String, Any} = Dict{String, Any}()
     ) where {FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend}
     work = create_step_workspace(backend, fields, pool)
-    cfg = _config_from_metadata(metadata)
+    cfg = _config_from_metadata(metadata; stepper = stepper, basis_v = _infer_basis_v(pool, basis))
     return Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend, typeof(work), typeof(cfg)}(
         grid, basis, fields, pool, mgr, backend, work,
         t, step, dt, cfl, n_subcycles, stepper, cfg, metadata, TimerOutput()
@@ -193,7 +217,7 @@ function Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend}(
         t, step, dt, cfl, n_subcycles, metadata::Dict{String, Any} = Dict{String, Any}()
     ) where {FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend}
     work = create_step_workspace(backend, fields, pool)
-    cfg = _config_from_metadata(metadata)
+    cfg = _config_from_metadata(metadata; stepper = :ssprk3, basis_v = _infer_basis_v(pool, basis))
     return Simulation{FT, FTF, Grid, Basis, Fields, Pool, Mgr, Backend, typeof(work), typeof(cfg)}(
         grid, basis, fields, pool, mgr, backend, work,
         t, step, dt, cfl, n_subcycles, :ssprk3, cfg, metadata, TimerOutput()
@@ -207,7 +231,7 @@ function Simulation(loaded::NamedTuple, backend = CPU())
     stepper = hasproperty(loaded, :stepper) ? loaded.stepper : :ssprk3
     timer = hasproperty(loaded, :timer) ? loaded.timer : TimerOutput()
     work = create_step_workspace(backend, loaded.fields, loaded.pool)
-    cfg = _config_from_metadata(loaded.metadata)
+    cfg = _config_from_metadata(loaded.metadata; stepper = stepper, basis_v = _infer_basis_v(loaded.pool, loaded.basis))
     return Simulation{FT, FTF, typeof(loaded.grid), typeof(loaded.basis), typeof(loaded.fields), typeof(loaded.pool), typeof(loaded.mgr), typeof(backend), typeof(work), typeof(cfg)}(
         loaded.grid, loaded.basis, loaded.fields, loaded.pool, loaded.mgr, backend, work,
         loaded.t, loaded.step, loaded.dt, loaded.cfl, loaded.n_subcycles, stepper, cfg, loaded.metadata, timer
@@ -308,6 +332,59 @@ function Simulation(
         r_core::Real = 1.5,
         partition = nothing
     )
+    actual_dim = dim === nothing ? ((Nz !== nothing || z_bounds !== nothing) ? 3 : ((Ny !== nothing || y_bounds !== nothing) ? 2 : 1)) : Int(dim)
+    nx = Int(Nx)
+    ny = Ny === nothing ? nx : Int(Ny)
+    nz = Nz === nothing ? nx : Int(Nz)
+    nv = Nv isa Integer ? (Int(Nv), Int(Nv), Int(Nv)) : (Int(Nv[1]), Int(Nv[2]), Int(Nv[3]))
+    xb = (Float64(x_bounds[1]), Float64(x_bounds[2]))
+    yb = y_bounds === nothing ? xb : (Float64(y_bounds[1]), Float64(y_bounds[2]))
+    zb = z_bounds === nothing ? xb : (Float64(z_bounds[1]), Float64(z_bounds[2]))
+    vb = if v_bounds isa Tuple{Real, Real}
+        vb1 = (Float64(v_bounds[1]), Float64(v_bounds[2]))
+        (vb1, vb1, vb1)
+    else
+        (
+            (Float64(v_bounds[1][1]), Float64(v_bounds[1][2])),
+            (Float64(v_bounds[2][1]), Float64(v_bounds[2][2])),
+            (Float64(v_bounds[3][1]), Float64(v_bounds[3][2])),
+        )
+    end
+    bx_has = Bx !== nothing
+    bx_val = Bx === nothing ? 0.0 : Float64(Bx)
+    max_blocks_i = max_blocks === nothing ? -1 : Int(max_blocks)
+    e0_f = (Float64(E0[1]), Float64(E0[2]), Float64(E0[3]))
+    un_f = un === nothing ? (collisions isa BGKCollisionOperator ? collisions.un : (0.0, 0.0, 0.0)) :
+        (Float64(un[1]), Float64(un[2]), Float64(un[3]))
+    return _build_simulation(
+        backend, actual_dim, nx, ny, nz, nv, xb, yb, zb, vb,
+        FT, FTF, sparse, stepper, low_storage, max_blocks_i, Int(max_blocks_factor), initial_blocks,
+        bx_has, bx_val, Float64(qm), Float64(ch), Float64(cp), Float64(cfl),
+        (Bool(periodic_x), Bool(periodic_y), Bool(periodic_z)), Bool(periodic_v),
+        P, Pv, Float64(Te), Float64(gamma_e), Float64(cgl_isotropization_rate),
+        electron_model, Float64(electron_mass), Float64(nu_en), e0_f, un_f,
+        collisions, ion_source, ionosphere, species,
+        field_solver, limiter_mode, adapt_sparse, adapt_interval,
+        Float64(f_spawn), Float64(f_prune), Float64(r_core), partition
+    )
+end
+
+@noinline function _build_simulation(
+        backend, actual_dim::Int, Nx::Int, Ny::Int, Nz::Int, nv_tuple::NTuple{3, Int},
+        x_bounds::Tuple{Float64, Float64}, y_bounds::Tuple{Float64, Float64}, z_bounds::Tuple{Float64, Float64},
+        v_bounds::NTuple{3, Tuple{Float64, Float64}},
+        ::Type{FT}, ::Type{FTF}, sparse::Bool, stepper::Symbol, low_storage::Bool,
+        max_blocks_i::Int, max_blocks_factor::Int, initial_blocks,
+        bx_has::Bool, bx_val::Float64, qm::Float64, ch::Float64, cp::Float64, cfl::Float64,
+        periodic::NTuple{3, Bool}, periodic_v::Bool,
+        P::Int, Pv::Int, Te::Float64, gamma_e::Float64, cgl_iso_f::Float64,
+        electron_model::Symbol, electron_mass::Float64, nu_en_f::Float64,
+        e0_f::NTuple{3, Float64}, actual_un::NTuple{3, Float64},
+        collisions, ion_source, ionosphere, species,
+        field_solver::Symbol, limiter_mode::Symbol, adapt_sparse::Bool, adapt_interval::Int,
+        f_spawn_f::Float64, f_prune_f::Float64, r_core::Float64, partition
+    ) where {FT, FTF}
+    periodic_x, periodic_y, periodic_z = periodic
     validate_electron_model(electron_model)
     stepper in (:ssprk3, :lowstorage_rk2, :poisson_rk2, :vlasov_rk3, :quasineutral, :imex_ark2, :lts, :boris_strang) ||
         throw(ArgumentError("unknown stepper = $(repr(stepper)); expected :ssprk3, :lowstorage_rk2, :poisson_rk2, :vlasov_rk3, :quasineutral, :imex_ark2, :lts, or :boris_strang"))
@@ -354,35 +431,27 @@ function Simulation(
             throw(ArgumentError("multi-species Simulation does not support ion_source"))
         [IonSpecies{FT}(s.name, FT(s.qm), FT(s.charge), FT(s.mass)) for s in sp_raw]
     end
-    effective_qm = species_vec === nothing ? qm : species_vec[1].qm
+    effective_qm = species_vec === nothing ? qm : Float64(species_vec[1].qm)
     adapt_sparse && !sparse &&
         throw(ArgumentError("adapt_sparse = true requires sparse = true"))
     adapt_sparse && partition !== nothing &&
         throw(ArgumentError("adapt_sparse = true is not supported with distributed partition"))
     adapt_interval >= 1 ||
         throw(ArgumentError("adapt_interval must be >= 1 (got $adapt_interval)"))
-    f_spawn_f = Float64(f_spawn)
-    f_prune_f = Float64(f_prune)
     (isfinite(f_spawn_f) && f_spawn_f > 0.0) ||
-        throw(ArgumentError("f_spawn must be finite and > 0 (got $f_spawn)"))
+        throw(ArgumentError("f_spawn must be finite and > 0 (got $f_spawn_f)"))
     (isfinite(f_prune_f) && f_prune_f >= 0.0) ||
-        throw(ArgumentError("f_prune must be finite and >= 0 (got $f_prune)"))
+        throw(ArgumentError("f_prune must be finite and >= 0 (got $f_prune_f)"))
     f_prune_f <= f_spawn_f ||
-        throw(ArgumentError("f_prune ($f_prune) must be <= f_spawn ($f_spawn)"))
+        throw(ArgumentError("f_prune ($f_prune_f) must be <= f_spawn ($f_spawn_f)"))
     gamma_e >= 1 || throw(ArgumentError("gamma_e must be >= 1 (got $gamma_e)"))
-    cgl_iso_f = Float64(cgl_isotropization_rate)
     (!isnan(cgl_iso_f) && cgl_iso_f >= 0.0) ||
-        throw(ArgumentError("cgl_isotropization_rate must be >= 0 (got $cgl_isotropization_rate)"))
+        throw(ArgumentError("cgl_isotropization_rate must be >= 0 (got $cgl_iso_f)"))
     electron_mass >= 0 || throw(ArgumentError("electron_mass must be non-negative (got $electron_mass)"))
     electron_model === :inertial && electron_mass <= 0 &&
         throw(ArgumentError("electron_model = :inertial requires electron_mass > 0"))
-
-    nu_en_f = Float64(nu_en)
-    e0_f = (Float64(E0[1]), Float64(E0[2]), Float64(E0[3]))
-    actual_un = un === nothing ? (collisions isa BGKCollisionOperator ? collisions.un : (0.0, 0.0, 0.0)) :
-        (Float64(un[1]), Float64(un[2]), Float64(un[3]))
-    (isfinite(nu_en_f) && nu_en_f >= 0.0) || throw(ArgumentError("nu_en must be non-negative (got $nu_en)"))
-    all(isfinite, e0_f) || throw(ArgumentError("E0 must be finite (got $E0)"))
+    (isfinite(nu_en_f) && nu_en_f >= 0.0) || throw(ArgumentError("nu_en must be non-negative (got $nu_en_f)"))
+    all(isfinite, e0_f) || throw(ArgumentError("E0 must be finite (got $e0_f)"))
     all(isfinite, actual_un) || throw(ArgumentError("un must be finite (got $actual_un)"))
     nu_en_f > 0.0 && !(electron_mass > 0.0) &&
         throw(ArgumentError("nu_en > 0 requires electron_mass > 0 (m_e / m_i)"))
@@ -397,8 +466,6 @@ function Simulation(
     nu_en_f > 0.0 && stepper === :vlasov_rk3 &&
         throw(ArgumentError("stepper = :vlasov_rk3 has frozen fields and does not support electron-neutral collisions (nu_en > 0)"))
 
-    basis = gll_basis(Val(P), FT)
-    actual_dim = dim === nothing ? ((Nz !== nothing || z_bounds !== nothing) ? 3 : ((Ny !== nothing || y_bounds !== nothing) ? 2 : 1)) : dim
     if Pv != P
         actual_dim in (2, 3) || throw(
             ArgumentError("decoupled velocity degree Pv = $Pv != P = $P is only supported in dim = 2 or 3 (got dim = $actual_dim)")
@@ -456,7 +523,7 @@ function Simulation(
             throw(ArgumentError("stepper = :lts does not support BGKCollisionOperator"))
         partition === nothing ||
             throw(ArgumentError("stepper = :lts does not support distributed partition"))
-        (isfinite(Float64(r_core)) && Float64(r_core) > 0.0) ||
+        (isfinite(r_core) && r_core > 0.0) ||
             throw(ArgumentError("r_core must be finite and > 0 (got $r_core)"))
     elseif stepper === :boris_strang
         actual_dim in (1, 2) ||
@@ -489,201 +556,192 @@ function Simulation(
     any(!iszero, e0_f) && !(stepper in (:quasineutral, :vlasov_rk3)) &&
         throw(ArgumentError("nonzero background E0 is only supported with stepper = :quasineutral or :vlasov_rk3 (got :$stepper)"))
 
-    if actual_dim == 3
-        actual_Ny = Ny === nothing ? Nx : Ny
-        actual_Nz = Nz === nothing ? Nx : Nz
-        global_dims_3d = (Int(Nx), Int(actual_Ny), Int(actual_Nz))
-        actual_yb = y_bounds === nothing ? x_bounds : y_bounds
-        actual_zb = z_bounds === nothing ? x_bounds : z_bounds
-        actual_xb = x_bounds
-        if partition !== nothing
-            # Distributed run: keep the global element size and allocate only the local
-            # subdomain.  A partition covering the whole domain therefore reproduces the
-            # undecomposed grid exactly.
-            dx_g = (x_bounds[2] - x_bounds[1]) / Nx
-            dy_g = (actual_yb[2] - actual_yb[1]) / actual_Ny
-            dz_g = (actual_zb[2] - actual_zb[1]) / actual_Nz
-            x0 = x_bounds[1] + (first(partition.ix_range) - 1) * dx_g
-            y0 = actual_yb[1] + (first(partition.iy_range) - 1) * dy_g
-            z0 = actual_zb[1] + (first(partition.iz_range) - 1) * dz_g
-            Nx = length(partition.ix_range)
-            actual_Ny = length(partition.iy_range)
-            actual_Nz = length(partition.iz_range)
-            actual_xb = (x0, x0 + Nx * dx_g)
-            actual_yb = (y0, y0 + actual_Ny * dy_g)
-            actual_zb = (z0, z0 + actual_Nz * dz_g)
+    if FT === Float64 && FTF === Float64 && P == 4 && Pv == 4 &&
+            stepper === :ssprk3 && field_solver === :explicit_rk3 &&
+            electron_model === :isothermal && limiter_mode === :zhang_shu &&
+            !sparse && nu_en_f == 0.0
+        b4 = gll_basis(Val(4), Float64)
+        mode0 = _SimMode{:ssprk3, :explicit_rk3, :isothermal, :zhang_shu, false, false}()
+        if actual_dim == 3
+            return _build_simulation_typed(
+                backend, Val(3), b4, b4, Float64, mode0,
+                Nx, Ny, Nz, nv_tuple, x_bounds, y_bounds, z_bounds, v_bounds,
+                low_storage, max_blocks_i, max_blocks_factor, initial_blocks,
+                bx_has, bx_val, effective_qm, ch, cp, cfl, periodic, periodic_v,
+                Te, gamma_e, cgl_iso_f, electron_mass, nu_en_f, e0_f, actual_un,
+                collisions, ion_source, ionosphere_eff, species_vec,
+                adapt_sparse, adapt_interval, f_spawn_f, f_prune_f, r_core, partition
+            )
+        elseif actual_dim == 2
+            return _build_simulation_typed(
+                backend, Val(2), b4, b4, Float64, mode0,
+                Nx, Ny, Nz, nv_tuple, x_bounds, y_bounds, z_bounds, v_bounds,
+                low_storage, max_blocks_i, max_blocks_factor, initial_blocks,
+                bx_has, bx_val, effective_qm, ch, cp, cfl, periodic, periodic_v,
+                Te, gamma_e, cgl_iso_f, electron_mass, nu_en_f, e0_f, actual_un,
+                collisions, ion_source, ionosphere_eff, species_vec,
+                adapt_sparse, adapt_interval, f_spawn_f, f_prune_f, r_core, partition
+            )
+        else
+            return _build_simulation_typed(
+                backend, Val(1), b4, b4, Float64, mode0,
+                Nx, Ny, Nz, nv_tuple, x_bounds, y_bounds, z_bounds, v_bounds,
+                low_storage, max_blocks_i, max_blocks_factor, initial_blocks,
+                bx_has, bx_val, effective_qm, ch, cp, cfl, periodic, periodic_v,
+                Te, gamma_e, cgl_iso_f, electron_mass, nu_en_f, e0_f, actual_un,
+                collisions, ion_source, ionosphere_eff, species_vec,
+                adapt_sparse, adapt_interval, f_spawn_f, f_prune_f, r_core, partition
+            )
         end
-        if sparse
-            nvx, nvy, nvz = Nv isa Integer ? (Int(Nv), Int(Nv), Int(Nv)) : (Int(Nv[1]), Int(Nv[2]), Int(Nv[3]))
-            total_dense = Nx * actual_Ny * actual_Nz * nvx * nvy * nvz
-            m_blocks = max_blocks === nothing ?
-                min(total_dense, max(Nx * actual_Ny * actual_Nz * max_blocks_factor, 32)) : Int(max_blocks)
+    end
+
+    basis = gll_basis(Val(P), FT)
+    basis_v = (actual_dim == 1 || Pv == P) ? basis : gll_basis(Val(Pv), FT)
+    mode = _SimMode{stepper, field_solver, electron_model, limiter_mode, sparse, nu_en_f > 0.0}()
+    vnd = actual_dim == 3 ? Val(3) : (actual_dim == 2 ? Val(2) : Val(1))
+    return Base.invokelatest(
+        _build_simulation_typed,
+        backend, vnd, basis, basis_v, FTF, mode,
+        Nx, Ny, Nz, nv_tuple, x_bounds, y_bounds, z_bounds, v_bounds,
+        low_storage, max_blocks_i, max_blocks_factor, initial_blocks,
+        bx_has, bx_val, effective_qm, ch, cp, cfl, periodic, periodic_v,
+        Te, gamma_e, cgl_iso_f, electron_mass, nu_en_f, e0_f, actual_un,
+        collisions, ion_source, ionosphere_eff, species_vec,
+        adapt_sparse, adapt_interval, f_spawn_f, f_prune_f, r_core, partition
+    )
+end
+
+@noinline function _build_simulation_typed(
+        backend, ::Val{ND}, basis::GLLBasis{P, FT}, basis_v::GLLBasis{Pv, FT}, ::Type{FTF},
+        mode::_SimMode{ST, FS, EM, LM, SPARSE, EN},
+        Nx::Int, Ny::Int, Nz::Int, nv_tuple::NTuple{3, Int},
+        x_bounds::Tuple{Float64, Float64}, y_bounds::Tuple{Float64, Float64}, z_bounds::Tuple{Float64, Float64},
+        v_bounds::NTuple{3, Tuple{Float64, Float64}},
+        low_storage::Bool, max_blocks_i::Int, max_blocks_factor::Int, initial_blocks,
+        bx_has::Bool, bx_val::Float64, effective_qm::Float64, ch::Float64, cp::Float64, cfl::Float64,
+        periodic::NTuple{3, Bool}, periodic_v::Bool,
+        Te::Float64, gamma_e::Float64, cgl_iso_f::Float64,
+        electron_mass::Float64, nu_en_f::Float64,
+        e0_f::NTuple{3, Float64}, actual_un::NTuple{3, Float64},
+        collisions, ion_source, ionosphere_eff, species_vec,
+        adapt_sparse::Bool, adapt_interval::Int,
+        f_spawn_f::Float64, f_prune_f::Float64, r_core::Float64, partition
+    ) where {ND, P, Pv, FT, FTF, ST, FS, EM, LM, SPARSE, EN}
+    periodic_x, periodic_y, periodic_z = periodic
+    local_Nx = Nx
+    local_Ny = Ny
+    local_Nz = Nz
+    actual_xb = x_bounds
+    actual_yb = y_bounds
+    actual_zb = z_bounds
+    global_dims = ND == 3 ? (Nx, Ny, Nz) : (ND == 2 ? (Nx, Ny, 1) : nothing)
+
+    if ND == 3
+        if partition !== nothing
+            dx_g = (x_bounds[2] - x_bounds[1]) / Nx
+            dy_g = (y_bounds[2] - y_bounds[1]) / Ny
+            dz_g = (z_bounds[2] - z_bounds[1]) / Nz
+            x0 = x_bounds[1] + (first(partition.ix_range) - 1) * dx_g
+            y0 = y_bounds[1] + (first(partition.iy_range) - 1) * dy_g
+            z0 = z_bounds[1] + (first(partition.iz_range) - 1) * dz_g
+            local_Nx = length(partition.ix_range)
+            local_Ny = length(partition.iy_range)
+            local_Nz = length(partition.iz_range)
+            actual_xb = (x0, x0 + local_Nx * dx_g)
+            actual_yb = (y0, y0 + local_Ny * dy_g)
+            actual_zb = (z0, z0 + local_Nz * dz_g)
+        end
+        if SPARSE
+            nvx, nvy, nvz = nv_tuple
+            total_dense = local_Nx * local_Ny * local_Nz * nvx * nvy * nvz
+            m_blocks = max_blocks_i < 0 ?
+                min(total_dense, max(local_Nx * local_Ny * local_Nz * max_blocks_factor, 32)) : max_blocks_i
             init_blocks = initial_blocks === nothing ? NTuple{6, Int}[] : initial_blocks
             res = create_sparse_grid_3d3v(
                 backend;
-                Nx = Nx,
-                Ny = actual_Ny,
-                Nz = actual_Nz,
-                Nv = Nv,
-                x_bounds = actual_xb,
-                y_bounds = actual_yb,
-                z_bounds = actual_zb,
-                v_bounds = v_bounds,
-                max_blocks = m_blocks,
-                initial_blocks = init_blocks,
-                FT = FT,
-                FTF = FTF,
-                qm = effective_qm,
-                ch = ch,
-                cp = cp,
-                periodic_x = periodic_x,
-                periodic_y = periodic_y,
-                periodic_z = periodic_z,
-                periodic_v = periodic_v,
-                low_storage = low_storage,
-                P = P,
-                Pv = Pv,
-                electron_model = electron_model
+                Nx = local_Nx, Ny = local_Ny, Nz = local_Nz, Nv = nv_tuple,
+                x_bounds = actual_xb, y_bounds = actual_yb, z_bounds = actual_zb, v_bounds = v_bounds,
+                max_blocks = m_blocks, initial_blocks = init_blocks,
+                FT = FT, FTF = FTF, qm = effective_qm, ch = ch, cp = cp,
+                periodic_x = periodic_x, periodic_y = periodic_y, periodic_z = periodic_z,
+                periodic_v = periodic_v, low_storage = low_storage, P = P, Pv = Pv,
+                electron_model = EM
             )
         else
             res = create_dense_grid_3d3v(
                 backend;
-                Nx = Nx,
-                Ny = actual_Ny,
-                Nz = actual_Nz,
-                Nv = Nv,
-                x_bounds = actual_xb,
-                y_bounds = actual_yb,
-                z_bounds = actual_zb,
-                v_bounds = v_bounds,
-                FT = FT,
-                FTF = FTF,
-                qm = effective_qm,
-                ch = ch,
-                cp = cp,
-                periodic_x = periodic_x,
-                periodic_y = periodic_y,
-                periodic_z = periodic_z,
-                periodic_v = periodic_v,
-                low_storage = low_storage,
-                P = P,
-                Pv = Pv,
-                electron_model = electron_model
+                Nx = local_Nx, Ny = local_Ny, Nz = local_Nz, Nv = nv_tuple,
+                x_bounds = actual_xb, y_bounds = actual_yb, z_bounds = actual_zb, v_bounds = v_bounds,
+                FT = FT, FTF = FTF, qm = effective_qm, ch = ch, cp = cp,
+                periodic_x = periodic_x, periodic_y = periodic_y, periodic_z = periodic_z,
+                periodic_v = periodic_v, low_storage = low_storage, P = P, Pv = Pv,
+                electron_model = EM
             )
         end
         grid, pool, fields, mgr = res.grid, res.pool, res.fields, res.mgr
-        Bx !== nothing && fill!(fields.Bx, FTF(Bx))
-    elseif actual_dim == 2
-        actual_Ny = Ny === nothing ? Nx : Ny
-        global_dims_2d = (Int(Nx), Int(actual_Ny), 1)
-        actual_yb = y_bounds === nothing ? x_bounds : y_bounds
-        actual_xb = x_bounds
+        bx_has && fill!(fields.Bx, FTF(bx_val))
+    elseif ND == 2
         if partition !== nothing
             dx_g = (x_bounds[2] - x_bounds[1]) / Nx
-            dy_g = (actual_yb[2] - actual_yb[1]) / actual_Ny
+            dy_g = (y_bounds[2] - y_bounds[1]) / Ny
             x0 = x_bounds[1] + (first(partition.ix_range) - 1) * dx_g
-            y0 = actual_yb[1] + (first(partition.iy_range) - 1) * dy_g
-            Nx = length(partition.ix_range)
-            actual_Ny = length(partition.iy_range)
-            actual_xb = (x0, x0 + Nx * dx_g)
-            actual_yb = (y0, y0 + actual_Ny * dy_g)
+            y0 = y_bounds[1] + (first(partition.iy_range) - 1) * dy_g
+            local_Nx = length(partition.ix_range)
+            local_Ny = length(partition.iy_range)
+            actual_xb = (x0, x0 + local_Nx * dx_g)
+            actual_yb = (y0, y0 + local_Ny * dy_g)
         end
-        if sparse
-            nvx, nvy, nvz = Nv isa Integer ? (Int(Nv), Int(Nv), Int(Nv)) : (Int(Nv[1]), Int(Nv[2]), Int(Nv[3]))
-            total_dense = Nx * actual_Ny * nvx * nvy * nvz
-            m_blocks = max_blocks === nothing ?
-                min(total_dense, max(Nx * actual_Ny * max_blocks_factor, 32)) : Int(max_blocks)
+        if SPARSE
+            nvx, nvy, nvz = nv_tuple
+            total_dense = local_Nx * local_Ny * nvx * nvy * nvz
+            m_blocks = max_blocks_i < 0 ?
+                min(total_dense, max(local_Nx * local_Ny * max_blocks_factor, 32)) : max_blocks_i
             init_blocks = initial_blocks === nothing ? NTuple{5, Int}[] : initial_blocks
             res = create_sparse_grid_2d3v(
                 backend;
-                Nx = Nx,
-                Ny = actual_Ny,
-                Nv = Nv,
-                x_bounds = actual_xb,
-                y_bounds = actual_yb,
-                v_bounds = v_bounds,
-                max_blocks = m_blocks,
-                initial_blocks = init_blocks,
-                FT = FT,
-                FTF = FTF,
-                qm = effective_qm,
-                ch = ch,
-                cp = cp,
-                periodic_x = periodic_x,
-                periodic_y = periodic_y,
-                periodic_v = periodic_v,
-                low_storage = low_storage,
-                P = P,
-                Pv = Pv,
-                electron_model = electron_model
+                Nx = local_Nx, Ny = local_Ny, Nv = nv_tuple,
+                x_bounds = actual_xb, y_bounds = actual_yb, v_bounds = v_bounds,
+                max_blocks = m_blocks, initial_blocks = init_blocks,
+                FT = FT, FTF = FTF, qm = effective_qm, ch = ch, cp = cp,
+                periodic_x = periodic_x, periodic_y = periodic_y,
+                periodic_v = periodic_v, low_storage = low_storage, P = P, Pv = Pv,
+                electron_model = EM
             )
         else
             res = create_dense_grid_2d3v(
                 backend;
-                Nx = Nx,
-                Ny = actual_Ny,
-                Nv = Nv,
-                x_bounds = actual_xb,
-                y_bounds = actual_yb,
-                v_bounds = v_bounds,
-                FT = FT,
-                FTF = FTF,
-                qm = effective_qm,
-                ch = ch,
-                cp = cp,
-                periodic_x = periodic_x,
-                periodic_y = periodic_y,
-                periodic_v = periodic_v,
-                low_storage = low_storage,
-                P = P,
-                Pv = Pv,
-                electron_model = electron_model
+                Nx = local_Nx, Ny = local_Ny, Nv = nv_tuple,
+                x_bounds = actual_xb, y_bounds = actual_yb, v_bounds = v_bounds,
+                FT = FT, FTF = FTF, qm = effective_qm, ch = ch, cp = cp,
+                periodic_x = periodic_x, periodic_y = periodic_y,
+                periodic_v = periodic_v, low_storage = low_storage, P = P, Pv = Pv,
+                electron_model = EM
             )
         end
         grid, pool, fields, mgr = res.grid, res.pool, res.fields, res.mgr
-        Bx !== nothing && fill!(fields.Bx, FTF(Bx))
-    elseif sparse
-        nvx, nvy, nvz = Nv isa Integer ? (Int(Nv), Int(Nv), Int(Nv)) : (Int(Nv[1]), Int(Nv[2]), Int(Nv[3]))
-        total_dense = Nx * nvx * nvy * nvz
-        m_blocks = max_blocks === nothing ? min(total_dense, max(Nx * max_blocks_factor, 32)) : Int(max_blocks)
+        bx_has && fill!(fields.Bx, FTF(bx_val))
+    elseif SPARSE
+        nvx, nvy, nvz = nv_tuple
+        total_dense = local_Nx * nvx * nvy * nvz
+        m_blocks = max_blocks_i < 0 ? min(total_dense, max(local_Nx * max_blocks_factor, 32)) : max_blocks_i
         init_blocks = initial_blocks === nothing ?
-            [(ix, max(1, nvx ÷ 2), max(1, nvy ÷ 2), max(1, nvz ÷ 2)) for ix in 1:Nx] : initial_blocks
+            [(ix, max(1, nvx ÷ 2), max(1, nvy ÷ 2), max(1, nvz ÷ 2)) for ix in 1:local_Nx] : initial_blocks
 
         grid, pool, fields, mgr = create_sparse_grid_1d3v(
             backend;
-            Nx = Nx,
-            Nv = Nv,
-            x_bounds = x_bounds,
-            v_bounds = v_bounds,
-            max_blocks = m_blocks,
-            initial_blocks = init_blocks,
-            FT = FT,
-            FTF = FTF,
-            Bx = Bx === nothing ? 1.0 : Bx,
-            qm = effective_qm,
-            periodic_x = periodic_x,
-            periodic_v = periodic_v,
-            low_storage = low_storage,
-            P = P,
-            electron_model = electron_model
+            Nx = local_Nx, Nv = nv_tuple, x_bounds = x_bounds, v_bounds = v_bounds,
+            max_blocks = m_blocks, initial_blocks = init_blocks,
+            FT = FT, FTF = FTF, Bx = bx_has ? bx_val : 1.0, qm = effective_qm,
+            periodic_x = periodic_x, periodic_v = periodic_v,
+            low_storage = low_storage, P = P, electron_model = EM
         )
     else
         grid, pool, fields, mgr = create_dense_grid_1d3v(
             backend;
-            Nx = Nx,
-            Nv = Nv,
-            x_bounds = x_bounds,
-            v_bounds = v_bounds,
-            FT = FT,
-            FTF = FTF,
-            Bx = Bx === nothing ? 1.0 : Bx,
-            qm = effective_qm,
-            periodic_x = periodic_x,
-            periodic_v = periodic_v,
-            low_storage = low_storage,
-            P = P,
-            Pv = Pv,
-            electron_model = electron_model
+            Nx = local_Nx, Nv = nv_tuple, x_bounds = x_bounds, v_bounds = v_bounds,
+            FT = FT, FTF = FTF, Bx = bx_has ? bx_val : 1.0, qm = effective_qm,
+            periodic_x = periodic_x, periodic_v = periodic_v,
+            low_storage = low_storage, P = P, Pv = Pv, electron_model = EM
         )
     end
 
@@ -695,41 +753,41 @@ function Simulation(
         nsp = length(species_vec)
         pools = Vector{typeof(pool)}(undef, nsp)
         pools[1] = pool
-        mgrs_vec = actual_dim == 2 ? nothing : Vector{typeof(mgr)}(undef, nsp)
+        mgrs_vec = ND == 2 ? nothing : Vector{typeof(mgr)}(undef, nsp)
         if mgrs_vec !== nothing
             mgrs_vec[1] = mgr
         end
         for s in 2:nsp
             sp_qm = species_vec[s].qm
-            if actual_dim == 3
+            if ND == 3
                 res_s = create_dense_grid_3d3v(
                     backend;
-                    Nx = Nx, Ny = actual_Ny, Nz = actual_Nz, Nv = Nv,
+                    Nx = local_Nx, Ny = local_Ny, Nz = local_Nz, Nv = nv_tuple,
                     x_bounds = actual_xb, y_bounds = actual_yb, z_bounds = actual_zb,
                     v_bounds = v_bounds, FT = FT, FTF = FTF, qm = sp_qm, ch = ch, cp = cp,
                     periodic_x = periodic_x, periodic_y = periodic_y, periodic_z = periodic_z,
                     periodic_v = periodic_v, low_storage = low_storage, P = P, Pv = Pv,
-                    electron_model = electron_model
+                    electron_model = EM
                 )
                 pools[s] = res_s.pool
                 mgrs_vec[s] = res_s.mgr
-            elseif actual_dim == 2
+            elseif ND == 2
                 res_s = create_dense_grid_2d3v(
                     backend;
-                    Nx = Nx, Ny = actual_Ny, Nv = Nv,
+                    Nx = local_Nx, Ny = local_Ny, Nv = nv_tuple,
                     x_bounds = actual_xb, y_bounds = actual_yb, v_bounds = v_bounds,
                     FT = FT, FTF = FTF, qm = sp_qm, ch = ch, cp = cp,
                     periodic_x = periodic_x, periodic_y = periodic_y, periodic_v = periodic_v,
-                    low_storage = low_storage, P = P, Pv = Pv, electron_model = electron_model
+                    low_storage = low_storage, P = P, Pv = Pv, electron_model = EM
                 )
                 pools[s] = res_s.pool
             else
                 _, pool_s, _, mgr_s = create_dense_grid_1d3v(
                     backend;
-                    Nx = Nx, Nv = Nv, x_bounds = x_bounds, v_bounds = v_bounds,
-                    FT = FT, FTF = FTF, Bx = Bx === nothing ? 1.0 : Bx, qm = sp_qm,
+                    Nx = local_Nx, Nv = nv_tuple, x_bounds = x_bounds, v_bounds = v_bounds,
+                    FT = FT, FTF = FTF, Bx = bx_has ? bx_val : 1.0, qm = sp_qm,
                     periodic_x = periodic_x, periodic_v = periodic_v,
-                    low_storage = low_storage, P = P, Pv = Pv, electron_model = electron_model
+                    low_storage = low_storage, P = P, Pv = Pv, electron_model = EM
                 )
                 pools[s] = pool_s
                 mgrs_vec[s] = mgr_s
@@ -739,29 +797,28 @@ function Simulation(
         ux_s = [zero(fields.ux) for _ in 1:nsp]
         uy_s = [zero(fields.uy) for _ in 1:nsp]
         uz_s = [zero(fields.uz) for _ in 1:nsp]
-        ms_state = actual_dim == 2 ?
+        ms_state = ND == 2 ?
             MultiSpeciesState{2}(species_vec, pools, n_s, ux_s, uy_s, uz_s) :
-            MultiSpeciesState{actual_dim}(species_vec, pools, mgrs_vec, n_s, ux_s, uy_s, uz_s)
+            MultiSpeciesState{ND}(species_vec, pools, mgrs_vec, n_s, ux_s, uy_s, uz_s)
         ms_ws = create_multispecies_workspace(fields; step_work = work)
     end
     coulomb_ws = (ms_state !== nothing && collisions isa CoulombCollisionOperator) ?
         create_coulomb_workspace(ms_state) : nothing
-    imex_ws = stepper === :imex_ark2 ? create_imex_workspace(pool, fields, basis; step_work = work) : nothing
-    shells = stepper === :lts ? classify_velocity_shells(grid, pool, mgr; r_core = r_core) : nothing
+    imex_ws = ST === :imex_ark2 ? create_imex_workspace(pool, fields, basis; step_work = work) : nothing
+    shells = ST === :lts ? classify_velocity_shells(grid, pool, mgr; r_core = r_core) : nothing
 
-    initialize_electron_pressure!(fields, Te; gamma_e = gamma_e, electron_model = electron_model)
+    initialize_electron_pressure!(fields, Te; gamma_e = gamma_e, electron_model = EM)
     if any(!iszero, e0_f)
         fill!(fields.Ex, FTF(e0_f[1]))
         fill!(fields.Ey, FTF(e0_f[2]))
         fill!(fields.Ez, FTF(e0_f[3]))
     end
-    nv_tuple = Nv isa Integer ? (Int(Nv), Int(Nv), Int(Nv)) : (Int(Nv[1]), Int(Nv[2]), Int(Nv[3]))
     cfg = SimulationConfig(;
-        Te = Float64(Te),
-        gamma_e = Float64(gamma_e),
+        Te = Te,
+        gamma_e = gamma_e,
         cgl_isotropization_rate = cgl_iso_f,
-        electron_model = electron_model,
-        electron_mass = Float64(electron_mass),
+        electron_model = EM,
+        electron_mass = electron_mass,
         nu_en = nu_en_f,
         E0 = e0_f,
         un = actual_un,
@@ -773,24 +830,26 @@ function Simulation(
         coulomb_ws = coulomb_ws,
         imex_ws = imex_ws,
         shells = shells,
-        field_solver = field_solver,
-        limiter_mode = limiter_mode,
-        periodic = (Bool(periodic_x), Bool(periodic_y), Bool(periodic_z)),
-        periodic_v = Bool(periodic_v),
-        sparse = Bool(sparse),
-        adapt_sparse = Bool(adapt_sparse),
-        adapt_interval = Int(adapt_interval),
+        field_solver = FS,
+        limiter_mode = LM,
+        periodic = periodic,
+        periodic_v = periodic_v,
+        sparse = SPARSE,
+        adapt_sparse = adapt_sparse,
+        adapt_interval = adapt_interval,
         f_spawn = f_spawn_f,
         f_prune = f_prune_f,
         Nv = nv_tuple,
         partition = partition,
-        global_dims = actual_dim == 3 ? global_dims_3d : (actual_dim == 2 ? global_dims_2d : nothing),
+        global_dims = global_dims,
+        mode = mode,
+        basis_v = basis_v,
     )
     meta = Dict{String, Any}(
-        "Te" => Float64(Te), "gamma_e" => Float64(gamma_e),
+        "Te" => Te, "gamma_e" => gamma_e,
         "cgl_isotropization_rate" => cgl_iso_f,
-        "electron_model" => electron_model,
-        "electron_mass" => Float64(electron_mass),
+        "electron_model" => EM,
+        "electron_mass" => electron_mass,
         "nu_en" => nu_en_f,
         "E0" => e0_f,
         "un" => actual_un,
@@ -801,43 +860,43 @@ function Simulation(
         "multispecies_ws" => ms_ws,
         "imex_ws" => imex_ws,
         "shells" => shells,
-        "field_solver" => field_solver,
-        "limiter_mode" => limiter_mode,
-        "periodic_x" => Bool(periodic_x),
-        "periodic_y" => Bool(periodic_y),
-        "periodic_z" => Bool(periodic_z),
-        "periodic_v" => Bool(periodic_v),
-        "sparse" => Bool(sparse),
-        "adapt_sparse" => Bool(adapt_sparse),
-        "adapt_interval" => Int(adapt_interval),
+        "field_solver" => FS,
+        "limiter_mode" => LM,
+        "periodic_x" => periodic_x,
+        "periodic_y" => periodic_y,
+        "periodic_z" => periodic_z,
+        "periodic_v" => periodic_v,
+        "sparse" => SPARSE,
+        "adapt_sparse" => adapt_sparse,
+        "adapt_interval" => adapt_interval,
         "f_spawn" => f_spawn_f,
         "f_prune" => f_prune_f,
         "Nv" => nv_tuple,
-        "Nx" => Int(Nx),
-        "Ny" => actual_dim >= 2 ? Int(Ny === nothing ? Nx : (partition === nothing ? Ny : length(partition.iy_range))) : 1,
-        "Nz" => actual_dim == 3 ? Int(Nz === nothing ? Nx : (partition === nothing ? Nz : length(partition.iz_range))) : 1,
+        "Nx" => local_Nx,
+        "Ny" => ND >= 2 ? local_Ny : 1,
+        "Nz" => ND == 3 ? local_Nz : 1,
         "pruned_mass" => 0.0,
         "last_n_spawned" => 0,
         "last_n_pruned" => 0,
         "partition" => partition,
-        "global_dims" => actual_dim == 3 ? global_dims_3d : (actual_dim == 2 ? global_dims_2d : nothing)
+        "global_dims" => global_dims
     )
 
     sim = Simulation{FT, FTF, typeof(grid), typeof(basis), typeof(fields), typeof(pool), typeof(mgr), typeof(backend), typeof(work), typeof(cfg)}(
         grid, basis, fields, pool, mgr, backend, work,
-        zero(FT), 0, zero(FT), FT(cfl), 1, stepper, cfg, meta, TimerOutput()
+        zero(FT), 0, zero(FT), FT(cfl), 1, ST, cfg, meta, TimerOutput()
     )
-    if stepper === :poisson_rk2
-        if actual_dim == 2
+    if ST === :poisson_rk2
+        if ND == 2
             sim.work.poisson_solver = PoissonSolver2D(fields, grid, basis; periodic = (periodic_x, periodic_y))
-        elseif actual_dim == 3
-            sim.work.poisson_solver = PoissonSolver3D(fields, grid, basis; periodic = (periodic_x, periodic_y, periodic_z))
+        elseif ND == 3
+            sim.work.poisson_solver = PoissonSolver3D(fields, grid, basis; periodic = periodic)
         end
-    elseif stepper === :quasineutral
-        if actual_dim == 2
+    elseif ST === :quasineutral
+        if ND == 2
             sim.work.quasineutral_solver = QuasineutralSolver2D(fields, grid, basis; periodic = (periodic_x, periodic_y))
-        elseif actual_dim == 3
-            sim.work.quasineutral_solver = QuasineutralSolver3D(fields, grid, basis; periodic = (periodic_x, periodic_y, periodic_z))
+        elseif ND == 3
+            sim.work.quasineutral_solver = QuasineutralSolver3D(fields, grid, basis; periodic = periodic)
         end
     end
     return sim
@@ -889,110 +948,507 @@ end
     return s::QuasineutralSolver3D
 end
 
+@noinline _throw_missing_imex_ws() = throw(ArgumentError("stepper = :imex_ark2 requires a Simulation created with stepper = :imex_ark2 (missing IMEX workspace)"))
+@noinline _throw_missing_shells() = throw(ArgumentError("stepper = :lts requires a Simulation created with stepper = :lts (missing VelocityShells)"))
+
+@noinline function _step_3d_poisson!(sim, actual_dt, apply_limiter, limiter_mode, collisions, ionosphere; kwargs...)
+    collisions === nothing ||
+        throw(ArgumentError("stepper = :poisson_rk2 does not support BGK collisions"))
+    ionosphere === nothing ||
+        throw(ArgumentError("stepper = :poisson_rk2 does not support ionosphere coupling"))
+    solver = _get_poisson_solver_3d!(sim)
+    return ssp_rk2_lowstorage_poisson_step_3d!(
+        sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr, solver;
+        dt = actual_dt,
+        use_limiter = apply_limiter,
+        limiter_mode = limiter_mode,
+        basis_v = sim.config.basis_v,
+        timer = sim.timer,
+        kwargs...
+    )
+end
+
+@noinline function _step_3d_quasineutral!(
+        sim, actual_dt, apply_limiter, limiter_mode, boundary_cond, halo_begin, halo_wait,
+        Te, gamma_e, electron_model, electron_mass, nu_en, E0, un, collisions, ionosphere;
+        kwargs...
+    )
+    ionosphere === nothing ||
+        throw(ArgumentError("stepper = :quasineutral does not support ionosphere coupling"))
+    solver = _get_quasineutral_solver_3d!(sim)
+    per = all(sim.config.periodic)
+    return quasineutral_step_3d!(
+        sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr, solver;
+        dt = actual_dt,
+        use_limiter = apply_limiter,
+        limiter_mode = limiter_mode,
+        periodic = per,
+        bcs = boundary_cond,
+        halo_begin = halo_begin,
+        halo_wait = halo_wait,
+        timer = sim.timer,
+        Te = Te,
+        gamma_e = gamma_e,
+        electron_model = electron_model,
+        electron_mass = electron_mass,
+        nu_en = nu_en === nothing ? 0.0 : nu_en,
+        E0 = E0,
+        un = un,
+        collisions = collisions,
+        work = sim.work,
+        basis_v = sim.config.basis_v,
+        kwargs...
+    )
+end
+
+function _step_3d_typed!(
+        ::Val{:poisson_rk2}, sim::Simulation, actual_dt, n_sub, field_solver, apply_limiter, limiter_mode,
+        boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass,
+        nu_en, E0, un, collisions, ionosphere;
+        kwargs...
+    )
+    _step_3d_poisson!(sim, actual_dt, apply_limiter, limiter_mode, collisions, ionosphere; kwargs...)
+    return nothing
+end
+
+function _step_3d_typed!(
+        ::Val{:quasineutral}, sim::Simulation, actual_dt, n_sub, field_solver, apply_limiter, limiter_mode,
+        boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass,
+        nu_en, E0, un, collisions, ionosphere;
+        kwargs...
+    )
+    _step_3d_quasineutral!(
+        sim, actual_dt, apply_limiter, limiter_mode, boundary_cond, halo_begin, halo_wait,
+        Te, gamma_e, electron_model, electron_mass, nu_en, E0, un, collisions, ionosphere;
+        kwargs...
+    )
+    return nothing
+end
+
+function _step_3d_typed!(
+        ::Val{:lowstorage_rk2}, sim::Simulation, actual_dt, n_sub, field_solver, apply_limiter, limiter_mode,
+        boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass,
+        nu_en, E0, un, collisions, ionosphere;
+        kwargs...
+    )
+    per_3d = sim.config.periodic
+    ssp_rk2_lowstorage_hybrid_step_3d!(
+        sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
+        dt = actual_dt,
+        n_sub = n_sub,
+        field_solver = field_solver,
+        use_limiter = apply_limiter,
+        limiter_mode = limiter_mode,
+        bcs = boundary_cond,
+        halo_begin = halo_begin,
+        halo_wait = halo_wait,
+        timer = sim.timer,
+        Te = Te,
+        gamma_e = gamma_e,
+        cgl_isotropization_rate = sim.config.cgl_isotropization_rate,
+        electron_model = electron_model,
+        electron_mass = electron_mass,
+        nu_en = nu_en,
+        un = un,
+        collisions = collisions,
+        ionosphere = ionosphere,
+        t = sim.t,
+        work = sim.work,
+        basis_v = sim.config.basis_v,
+        periodic = per_3d,
+        kwargs...
+    )
+    return nothing
+end
+
+function _step_3d_typed!(
+        ::Val{:ssprk3}, sim::Simulation, actual_dt, n_sub, field_solver, apply_limiter, limiter_mode,
+        boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass,
+        nu_en, E0, un, collisions, ionosphere;
+        kwargs...
+    )
+    per_3d = sim.config.periodic
+    ssp_rk3_hybrid_step_3d!(
+        sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
+        dt = actual_dt,
+        n_sub = n_sub,
+        field_solver = field_solver,
+        use_limiter = apply_limiter,
+        limiter_mode = limiter_mode,
+        bcs = boundary_cond,
+        halo_begin = halo_begin,
+        halo_wait = halo_wait,
+        timer = sim.timer,
+        Te = Te,
+        gamma_e = gamma_e,
+        cgl_isotropization_rate = sim.config.cgl_isotropization_rate,
+        electron_model = electron_model,
+        electron_mass = electron_mass,
+        nu_en = nu_en,
+        un = un,
+        collisions = collisions,
+        ionosphere = ionosphere,
+        t = sim.t,
+        work = sim.work,
+        basis_v = sim.config.basis_v,
+        periodic = per_3d,
+        kwargs...
+    )
+    return nothing
+end
+
+@noinline function _step_3d_typed!(::Val{ST}, args...; kwargs...) where {ST}
+    throw(ArgumentError("stepper = $(repr(ST)) is not supported in 3D3V"))
+end
+
+function _step_3d_mutated_default!(sim::Simulation, field_solver, apply_limiter::Bool, limiter_mode, electron_model)
+    st = sim.stepper
+    cfg = sim.config
+    dt = sim.dt
+    n_sub = sim.n_subcycles
+    nu_en_cfg = _mode_en(cfg.mode) ? cfg.nu_en : nothing
+    if st === :ssprk3
+        _step_3d_typed!(Val(:ssprk3), sim, dt, n_sub, field_solver, apply_limiter, limiter_mode, nothing, nothing, nothing, cfg.Te, cfg.gamma_e, electron_model, cfg.electron_mass, nu_en_cfg, cfg.E0, cfg.un, cfg.collisions, cfg.ionosphere)
+    elseif st === :lowstorage_rk2
+        _step_3d_typed!(Val(:lowstorage_rk2), sim, dt, n_sub, field_solver, apply_limiter, limiter_mode, nothing, nothing, nothing, cfg.Te, cfg.gamma_e, electron_model, cfg.electron_mass, nu_en_cfg, cfg.E0, cfg.un, cfg.collisions, cfg.ionosphere)
+    elseif st === :poisson_rk2
+        _step_3d_typed!(Val(:poisson_rk2), sim, dt, n_sub, field_solver, apply_limiter, limiter_mode, nothing, nothing, nothing, cfg.Te, cfg.gamma_e, electron_model, cfg.electron_mass, nu_en_cfg, cfg.E0, cfg.un, cfg.collisions, cfg.ionosphere)
+    elseif st === :quasineutral
+        _step_3d_typed!(Val(:quasineutral), sim, dt, n_sub, field_solver, apply_limiter, limiter_mode, nothing, nothing, nothing, cfg.Te, cfg.gamma_e, electron_model, cfg.electron_mass, nu_en_cfg, cfg.E0, cfg.un, cfg.collisions, cfg.ionosphere)
+    else
+        throw(ArgumentError("stepper = $(repr(st)) is not supported in 3D3V"))
+    end
+    return nothing
+end
+
+function _step_3d_mutated_full!(
+        sim::Simulation, actual_dt, n_sub, field_solver, apply_limiter, limiter_mode,
+        boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass,
+        nu_en, E0, un, collisions, ionosphere, kwargs
+    )
+    return _step_3d_typed!(
+        Val(sim.stepper), sim, actual_dt, n_sub, field_solver, apply_limiter, limiter_mode,
+        boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass,
+        nu_en, E0, un, collisions, ionosphere;
+        kwargs...
+    )
+end
+
 function _step_3d!(
         sim::Simulation, actual_dt, n_sub, field_solver, apply_limiter, limiter_mode,
         boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass,
         nu_en, E0, un, collisions, ionosphere;
         kwargs...
     )
-    stepper = sim.stepper
-    return if stepper === :poisson_rk2
-        collisions === nothing ||
-            throw(ArgumentError("stepper = :poisson_rk2 does not support BGK collisions"))
-        ionosphere === nothing ||
-            throw(ArgumentError("stepper = :poisson_rk2 does not support ionosphere coupling"))
-        solver = _get_poisson_solver_3d!(sim)
-        ssp_rk2_lowstorage_poisson_step_3d!(
-            sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr, solver;
-            dt = actual_dt,
-            use_limiter = apply_limiter,
-            limiter_mode = limiter_mode,
-            timer = sim.timer,
+    if sim.stepper === _mode_st_sym(sim.config.mode)
+        return _step_3d_typed!(
+            _mode_st(sim.config.mode), sim, actual_dt, n_sub, field_solver, apply_limiter, limiter_mode,
+            boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass,
+            nu_en, E0, un, collisions, ionosphere;
             kwargs...
         )
-    elseif stepper === :quasineutral
-        ionosphere === nothing ||
-            throw(ArgumentError("stepper = :quasineutral does not support ionosphere coupling"))
-        solver = _get_quasineutral_solver_3d!(sim)
-        per = all(sim.config.periodic)
-        quasineutral_step_3d!(
-            sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr, solver;
-            dt = actual_dt,
-            use_limiter = apply_limiter,
-            limiter_mode = limiter_mode,
-            periodic = per,
-            bcs = boundary_cond,
-            halo_begin = halo_begin,
-            halo_wait = halo_wait,
-            timer = sim.timer,
-            Te = Te,
-            gamma_e = gamma_e,
-            electron_model = electron_model,
-            electron_mass = electron_mass,
-            nu_en = nu_en,
-            E0 = E0,
-            un = un,
-            collisions = collisions,
-            work = sim.work,
-            kwargs...
-        )
-    elseif stepper === :lowstorage_rk2
-        per_3d = sim.config.periodic
-        ssp_rk2_lowstorage_hybrid_step_3d!(
-            sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
-            dt = actual_dt,
-            n_sub = n_sub,
-            field_solver = field_solver,
-            use_limiter = apply_limiter,
-            limiter_mode = limiter_mode,
-            bcs = boundary_cond,
-            halo_begin = halo_begin,
-            halo_wait = halo_wait,
-            timer = sim.timer,
-            Te = Te,
-            gamma_e = gamma_e,
-            cgl_isotropization_rate = sim.config.cgl_isotropization_rate,
-            electron_model = electron_model,
-            electron_mass = electron_mass,
-            nu_en = nu_en,
-            un = un,
-            collisions = collisions,
-            ionosphere = ionosphere,
-            t = sim.t,
-            work = sim.work,
-            periodic = per_3d,
-            kwargs...
-        )
-    elseif stepper === :ssprk3
-        per_3d = sim.config.periodic
-        ssp_rk3_hybrid_step_3d!(
-            sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
-            dt = actual_dt,
-            n_sub = n_sub,
-            field_solver = field_solver,
-            use_limiter = apply_limiter,
-            limiter_mode = limiter_mode,
-            bcs = boundary_cond,
-            halo_begin = halo_begin,
-            halo_wait = halo_wait,
-            timer = sim.timer,
-            Te = Te,
-            gamma_e = gamma_e,
-            cgl_isotropization_rate = sim.config.cgl_isotropization_rate,
-            electron_model = electron_model,
-            electron_mass = electron_mass,
-            nu_en = nu_en,
-            un = un,
-            collisions = collisions,
-            ionosphere = ionosphere,
-            t = sim.t,
-            work = sim.work,
-            periodic = per_3d,
-            kwargs...
-        )
+    elseif boundary_cond === nothing && halo_begin === nothing && halo_wait === nothing && isempty(kwargs) &&
+            Te == sim.config.Te && gamma_e == sim.config.gamma_e &&
+            electron_mass == sim.config.electron_mass &&
+            (nu_en === nothing ? !_mode_en(sim.config.mode) : nu_en == sim.config.nu_en) &&
+            E0 == sim.config.E0 && un == sim.config.un &&
+            collisions === sim.config.collisions && ionosphere === sim.config.ionosphere
+        return Base.invokelatest(_step_3d_mutated_default!, sim, field_solver, apply_limiter, limiter_mode, electron_model)
     else
-        throw(ArgumentError("stepper = $(repr(stepper)) is not supported in 3D3V"))
+        return Base.invokelatest(
+            _step_3d_mutated_full!, sim, actual_dt, n_sub, field_solver, apply_limiter, limiter_mode,
+            boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass,
+            nu_en, E0, un, collisions, ionosphere, kwargs
+        )
     end
+end
+
+@noinline function _step_2d_poisson!(sim, actual_dt, apply_limiter, limiter_mode, collisions; kwargs...)
+    collisions === nothing ||
+        throw(ArgumentError("stepper = :poisson_rk2 does not support BGK collisions"))
+    solver = _get_poisson_solver_2d!(sim)
+    return ssp_rk2_lowstorage_poisson_step_2d!(
+        sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr, solver;
+        dt = actual_dt,
+        use_limiter = apply_limiter,
+        limiter_mode = limiter_mode,
+        basis_v = sim.config.basis_v,
+        timer = sim.timer,
+        kwargs...
+    )
+end
+
+@noinline function _step_2d_quasineutral!(
+        sim, actual_dt, apply_limiter, limiter_mode, boundary_cond, halo_begin, halo_wait,
+        Te, gamma_e, electron_model, electron_mass, nu_en, E0, un, collisions;
+        kwargs...
+    )
+    solver = _get_quasineutral_solver_2d!(sim)
+    per = sim.config.periodic[1] && sim.config.periodic[2]
+    return quasineutral_step_2d!(
+        sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr, solver;
+        dt = actual_dt,
+        use_limiter = apply_limiter,
+        limiter_mode = limiter_mode,
+        periodic = per,
+        bcs = boundary_cond,
+        halo_begin = halo_begin,
+        halo_wait = halo_wait,
+        timer = sim.timer,
+        Te = Te,
+        gamma_e = gamma_e,
+        electron_model = electron_model,
+        electron_mass = electron_mass,
+        nu_en = nu_en === nothing ? 0.0 : nu_en,
+        E0 = E0,
+        un = un,
+        collisions = collisions,
+        work = sim.work,
+        basis_v = sim.config.basis_v,
+        kwargs...
+    )
+end
+
+@noinline function _step_2d_boris!(
+        sim, actual_dt, n_sub, field_solver, apply_limiter, limiter_mode,
+        boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass,
+        nu_en, un, collisions;
+        kwargs...
+    )
+    per_2d = (sim.config.periodic[1], sim.config.periodic[2])
+    return boris_hybrid_step_2d!(
+        sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
+        dt = actual_dt,
+        n_sub = n_sub,
+        field_solver = field_solver,
+        bcs = boundary_cond,
+        halo_begin = halo_begin,
+        halo_wait = halo_wait,
+        use_limiter = apply_limiter,
+        limiter_mode = limiter_mode,
+        timer = sim.timer,
+        Te = Te,
+        gamma_e = gamma_e,
+        cgl_isotropization_rate = sim.config.cgl_isotropization_rate,
+        electron_model = electron_model,
+        electron_mass = electron_mass,
+        nu_en = nu_en,
+        un = un,
+        collisions = collisions,
+        work = sim.work,
+        basis_v = sim.config.basis_v,
+        periodic = per_2d,
+        kwargs...
+    )
+end
+
+function _step_2d_typed!(
+        ::Val{:poisson_rk2}, sim::Simulation, actual_dt, n_sub, field_solver, apply_limiter, limiter_mode,
+        boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass,
+        nu_en, E0, un, collisions;
+        kwargs...
+    )
+    _step_2d_poisson!(sim, actual_dt, apply_limiter, limiter_mode, collisions; kwargs...)
+    return nothing
+end
+
+function _step_2d_typed!(
+        ::Val{:quasineutral}, sim::Simulation, actual_dt, n_sub, field_solver, apply_limiter, limiter_mode,
+        boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass,
+        nu_en, E0, un, collisions;
+        kwargs...
+    )
+    _step_2d_quasineutral!(
+        sim, actual_dt, apply_limiter, limiter_mode, boundary_cond, halo_begin, halo_wait,
+        Te, gamma_e, electron_model, electron_mass, nu_en, E0, un, collisions;
+        kwargs...
+    )
+    return nothing
+end
+
+function _step_2d_typed!(
+        ::Val{:lowstorage_rk2}, sim::Simulation, actual_dt, n_sub, field_solver, apply_limiter, limiter_mode,
+        boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass,
+        nu_en, E0, un, collisions;
+        kwargs...
+    )
+    per_2d = (sim.config.periodic[1], sim.config.periodic[2])
+    ssp_rk2_lowstorage_hybrid_step_2d!(
+        sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
+        dt = actual_dt,
+        n_sub = n_sub,
+        field_solver = field_solver,
+        bcs = boundary_cond,
+        halo_begin = halo_begin,
+        halo_wait = halo_wait,
+        use_limiter = apply_limiter,
+        limiter_mode = limiter_mode,
+        timer = sim.timer,
+        Te = Te,
+        gamma_e = gamma_e,
+        cgl_isotropization_rate = sim.config.cgl_isotropization_rate,
+        electron_model = electron_model,
+        electron_mass = electron_mass,
+        nu_en = nu_en,
+        un = un,
+        collisions = collisions,
+        work = sim.work,
+        basis_v = sim.config.basis_v,
+        periodic = per_2d,
+        kwargs...
+    )
+    return nothing
+end
+
+function _step_2d_typed!(
+        ::Val{:ssprk3}, sim::Simulation, actual_dt, n_sub, field_solver, apply_limiter, limiter_mode,
+        boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass,
+        nu_en, E0, un, collisions;
+        kwargs...
+    )
+    per_2d = (sim.config.periodic[1], sim.config.periodic[2])
+    ssp_rk3_hybrid_step_2d!(
+        sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
+        dt = actual_dt,
+        n_sub = n_sub,
+        field_solver = field_solver,
+        bcs = boundary_cond,
+        halo_begin = halo_begin,
+        halo_wait = halo_wait,
+        use_limiter = apply_limiter,
+        limiter_mode = limiter_mode,
+        timer = sim.timer,
+        Te = Te,
+        gamma_e = gamma_e,
+        cgl_isotropization_rate = sim.config.cgl_isotropization_rate,
+        electron_model = electron_model,
+        electron_mass = electron_mass,
+        nu_en = nu_en,
+        un = un,
+        collisions = collisions,
+        work = sim.work,
+        basis_v = sim.config.basis_v,
+        periodic = per_2d,
+        kwargs...
+    )
+    return nothing
+end
+
+function _step_2d_typed!(
+        ::Val{:imex_ark2}, sim::Simulation, actual_dt, n_sub, field_solver, apply_limiter, limiter_mode,
+        boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass,
+        nu_en, E0, un, collisions;
+        kwargs...
+    )
+    imex_ws = sim.config.imex_ws
+    imex_ws === nothing && _throw_missing_imex_ws()
+    per_2d = (sim.config.periodic[1], sim.config.periodic[2])
+    imex_ark2_hybrid_step_2d!(
+        sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
+        dt = actual_dt,
+        n_sub = n_sub,
+        field_solver = _unwrap_val(field_solver),
+        use_limiter = apply_limiter,
+        limiter_mode = _unwrap_val(limiter_mode),
+        Te = Te,
+        gamma_e = gamma_e,
+        electron_model = _unwrap_val(electron_model),
+        electron_mass = electron_mass,
+        nu_en = nu_en === nothing ? 0.0 : nu_en,
+        un = un,
+        periodic = per_2d,
+        ws = imex_ws,
+        timer = sim.timer,
+        kwargs...
+    )
+    return nothing
+end
+
+function _step_2d_typed!(
+        ::Val{:lts}, sim::Simulation, actual_dt, n_sub, field_solver, apply_limiter, limiter_mode,
+        boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass,
+        nu_en, E0, un, collisions;
+        kwargs...
+    )
+    shells = sim.config.shells
+    shells === nothing && _throw_missing_shells()
+    per_2d = (sim.config.periodic[1], sim.config.periodic[2])
+    lts_hybrid_step_2d!(
+        sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr, shells;
+        dt = actual_dt,
+        n_sub = n_sub,
+        field_solver = _unwrap_val(field_solver),
+        use_limiter = apply_limiter,
+        limiter_mode = _unwrap_val(limiter_mode),
+        Te = Te,
+        gamma_e = gamma_e,
+        electron_model = _unwrap_val(electron_model),
+        electron_mass = electron_mass,
+        nu_en = nu_en === nothing ? 0.0 : nu_en,
+        un = un,
+        periodic = per_2d,
+        timer = sim.timer,
+        kwargs...
+    )
+    return nothing
+end
+
+function _step_2d_typed!(
+        ::Val{:boris_strang}, sim::Simulation, actual_dt, n_sub, field_solver, apply_limiter, limiter_mode,
+        boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass,
+        nu_en, E0, un, collisions;
+        kwargs...
+    )
+    _step_2d_boris!(
+        sim, actual_dt, n_sub, field_solver, apply_limiter, limiter_mode,
+        boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass,
+        nu_en, un, collisions;
+        kwargs...
+    )
+    return nothing
+end
+
+@noinline function _step_2d_typed!(::Val{ST}, args...; kwargs...) where {ST}
+    throw(ArgumentError("stepper = $(repr(ST)) is not supported in 2D3V"))
+end
+
+function _step_2d_mutated_default!(sim::Simulation, field_solver, apply_limiter::Bool, limiter_mode, electron_model)
+    st = sim.stepper
+    cfg = sim.config
+    dt = sim.dt
+    n_sub = sim.n_subcycles
+    nu_en_cfg = _mode_en(cfg.mode) ? cfg.nu_en : nothing
+    if st === :ssprk3
+        _step_2d_typed!(Val(:ssprk3), sim, dt, n_sub, field_solver, apply_limiter, limiter_mode, nothing, nothing, nothing, cfg.Te, cfg.gamma_e, electron_model, cfg.electron_mass, nu_en_cfg, cfg.E0, cfg.un, cfg.collisions)
+    elseif st === :lowstorage_rk2
+        _step_2d_typed!(Val(:lowstorage_rk2), sim, dt, n_sub, field_solver, apply_limiter, limiter_mode, nothing, nothing, nothing, cfg.Te, cfg.gamma_e, electron_model, cfg.electron_mass, nu_en_cfg, cfg.E0, cfg.un, cfg.collisions)
+    elseif st === :poisson_rk2
+        _step_2d_typed!(Val(:poisson_rk2), sim, dt, n_sub, field_solver, apply_limiter, limiter_mode, nothing, nothing, nothing, cfg.Te, cfg.gamma_e, electron_model, cfg.electron_mass, nu_en_cfg, cfg.E0, cfg.un, cfg.collisions)
+    elseif st === :quasineutral
+        _step_2d_typed!(Val(:quasineutral), sim, dt, n_sub, field_solver, apply_limiter, limiter_mode, nothing, nothing, nothing, cfg.Te, cfg.gamma_e, electron_model, cfg.electron_mass, nu_en_cfg, cfg.E0, cfg.un, cfg.collisions)
+    elseif st === :imex_ark2
+        _step_2d_typed!(Val(:imex_ark2), sim, dt, n_sub, field_solver, apply_limiter, limiter_mode, nothing, nothing, nothing, cfg.Te, cfg.gamma_e, electron_model, cfg.electron_mass, nu_en_cfg, cfg.E0, cfg.un, cfg.collisions)
+    elseif st === :lts
+        _step_2d_typed!(Val(:lts), sim, dt, n_sub, field_solver, apply_limiter, limiter_mode, nothing, nothing, nothing, cfg.Te, cfg.gamma_e, electron_model, cfg.electron_mass, nu_en_cfg, cfg.E0, cfg.un, cfg.collisions)
+    elseif st === :boris_strang
+        _step_2d_typed!(Val(:boris_strang), sim, dt, n_sub, field_solver, apply_limiter, limiter_mode, nothing, nothing, nothing, cfg.Te, cfg.gamma_e, electron_model, cfg.electron_mass, nu_en_cfg, cfg.E0, cfg.un, cfg.collisions)
+    else
+        throw(ArgumentError("stepper = $(repr(st)) is not supported in 2D3V"))
+    end
+    return nothing
+end
+
+function _step_2d_mutated_full!(
+        sim::Simulation, actual_dt, n_sub, field_solver, apply_limiter, limiter_mode,
+        boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass,
+        nu_en, E0, un, collisions, kwargs
+    )
+    return _step_2d_typed!(
+        Val(sim.stepper), sim, actual_dt, n_sub, field_solver, apply_limiter, limiter_mode,
+        boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass,
+        nu_en, E0, un, collisions;
+        kwargs...
+    )
 end
 
 function _step_2d!(
@@ -1001,160 +1457,352 @@ function _step_2d!(
         nu_en, E0, un, collisions;
         kwargs...
     )
-    stepper = sim.stepper
-    return if stepper === :poisson_rk2
-        collisions === nothing ||
-            throw(ArgumentError("stepper = :poisson_rk2 does not support BGK collisions"))
-        solver = _get_poisson_solver_2d!(sim)
-        ssp_rk2_lowstorage_poisson_step_2d!(
-            sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr, solver;
-            dt = actual_dt,
-            use_limiter = apply_limiter,
-            limiter_mode = limiter_mode,
-            timer = sim.timer,
+    if sim.stepper === _mode_st_sym(sim.config.mode)
+        return _step_2d_typed!(
+            _mode_st(sim.config.mode), sim, actual_dt, n_sub, field_solver, apply_limiter, limiter_mode,
+            boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass,
+            nu_en, E0, un, collisions;
             kwargs...
         )
-    elseif stepper === :quasineutral
-        solver = _get_quasineutral_solver_2d!(sim)
-        per = sim.config.periodic[1] && sim.config.periodic[2]
-        quasineutral_step_2d!(
-            sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr, solver;
-            dt = actual_dt,
-            use_limiter = apply_limiter,
-            limiter_mode = limiter_mode,
-            periodic = per,
-            bcs = boundary_cond,
-            halo_begin = halo_begin,
-            halo_wait = halo_wait,
-            timer = sim.timer,
-            Te = Te,
-            gamma_e = gamma_e,
-            electron_model = electron_model,
-            electron_mass = electron_mass,
-            nu_en = nu_en,
-            E0 = E0,
-            un = un,
-            collisions = collisions,
-            work = sim.work,
-            kwargs...
-        )
-    elseif stepper === :lowstorage_rk2
-        per_2d = (sim.config.periodic[1], sim.config.periodic[2])
-        ssp_rk2_lowstorage_hybrid_step_2d!(
-            sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
-            dt = actual_dt,
-            n_sub = n_sub,
-            field_solver = field_solver,
-            bcs = boundary_cond,
-            halo_begin = halo_begin,
-            halo_wait = halo_wait,
-            use_limiter = apply_limiter,
-            limiter_mode = limiter_mode,
-            timer = sim.timer,
-            Te = Te,
-            gamma_e = gamma_e,
-            cgl_isotropization_rate = sim.config.cgl_isotropization_rate,
-            electron_model = electron_model,
-            electron_mass = electron_mass,
-            nu_en = nu_en,
-            un = un,
-            collisions = collisions,
-            work = sim.work,
-            periodic = per_2d,
-            kwargs...
-        )
-    elseif stepper === :ssprk3
-        per_2d = (sim.config.periodic[1], sim.config.periodic[2])
-        ssp_rk3_hybrid_step_2d!(
-            sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
-            dt = actual_dt,
-            n_sub = n_sub,
-            field_solver = field_solver,
-            bcs = boundary_cond,
-            halo_begin = halo_begin,
-            halo_wait = halo_wait,
-            use_limiter = apply_limiter,
-            limiter_mode = limiter_mode,
-            timer = sim.timer,
-            Te = Te,
-            gamma_e = gamma_e,
-            cgl_isotropization_rate = sim.config.cgl_isotropization_rate,
-            electron_model = electron_model,
-            electron_mass = electron_mass,
-            nu_en = nu_en,
-            un = un,
-            collisions = collisions,
-            work = sim.work,
-            periodic = per_2d,
-            kwargs...
-        )
-    elseif stepper === :imex_ark2
-        per_2d = (sim.config.periodic[1], sim.config.periodic[2])
-        imex_ark2_hybrid_step_2d!(
-            sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
-            dt = actual_dt,
-            n_sub = n_sub,
-            field_solver = field_solver,
-            use_limiter = apply_limiter,
-            limiter_mode = limiter_mode,
-            Te = Te,
-            gamma_e = gamma_e,
-            electron_model = electron_model,
-            electron_mass = electron_mass,
-            nu_en = nu_en,
-            un = un,
-            periodic = per_2d,
-            ws = sim.config.imex_ws,
-            timer = sim.timer,
-            kwargs...
-        )
-    elseif stepper === :lts
-        per_2d = (sim.config.periodic[1], sim.config.periodic[2])
-        lts_hybrid_step_2d!(
-            sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr, sim.config.shells;
-            dt = actual_dt,
-            n_sub = n_sub,
-            field_solver = field_solver,
-            use_limiter = apply_limiter,
-            limiter_mode = limiter_mode,
-            Te = Te,
-            gamma_e = gamma_e,
-            electron_model = electron_model,
-            electron_mass = electron_mass,
-            nu_en = nu_en,
-            un = un,
-            periodic = per_2d,
-            timer = sim.timer,
-            kwargs...
-        )
-    elseif stepper === :boris_strang
-        per_2d = (sim.config.periodic[1], sim.config.periodic[2])
-        boris_hybrid_step_2d!(
-            sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
-            dt = actual_dt,
-            n_sub = n_sub,
-            field_solver = field_solver,
-            bcs = boundary_cond,
-            halo_begin = halo_begin,
-            halo_wait = halo_wait,
-            use_limiter = apply_limiter,
-            limiter_mode = limiter_mode,
-            timer = sim.timer,
-            Te = Te,
-            gamma_e = gamma_e,
-            cgl_isotropization_rate = sim.config.cgl_isotropization_rate,
-            electron_model = electron_model,
-            electron_mass = electron_mass,
-            nu_en = nu_en,
-            un = un,
-            collisions = collisions,
-            work = sim.work,
-            periodic = per_2d,
-            kwargs...
-        )
+    elseif boundary_cond === nothing && halo_begin === nothing && halo_wait === nothing && isempty(kwargs) &&
+            Te == sim.config.Te && gamma_e == sim.config.gamma_e &&
+            electron_mass == sim.config.electron_mass &&
+            (nu_en === nothing ? !_mode_en(sim.config.mode) : nu_en == sim.config.nu_en) &&
+            E0 == sim.config.E0 && un == sim.config.un && collisions === sim.config.collisions
+        return Base.invokelatest(_step_2d_mutated_default!, sim, field_solver, apply_limiter, limiter_mode, electron_model)
     else
-        throw(ArgumentError("stepper = $(repr(stepper)) is not supported in 2D3V"))
+        return Base.invokelatest(
+            _step_2d_mutated_full!, sim, actual_dt, n_sub, field_solver, apply_limiter, limiter_mode,
+            boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass,
+            nu_en, E0, un, collisions, kwargs
+        )
     end
+end
+
+@noinline function _step_1d_poisson!(
+        sim, actual_dt, apply_limiter, limiter_mode, Te, electron_model, electron_mass, collisions;
+        kwargs...
+    )
+    return ssp_rk2_lowstorage_poisson_step!(
+        sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
+        dt = actual_dt,
+        use_limiter = apply_limiter,
+        limiter_mode = limiter_mode,
+        timer = sim.timer,
+        Te = Te,
+        electron_model = electron_model,
+        electron_mass = electron_mass,
+        collisions = collisions,
+        work = sim.work,
+        basis_v = sim.config.basis_v,
+        kwargs...
+    )
+end
+
+@noinline function _step_1d_quasineutral!(
+        sim, actual_dt, apply_limiter, limiter_mode, boundary_cond, Te, gamma_e,
+        electron_model, electron_mass, nu_en, E0, un, collisions;
+        kwargs...
+    )
+    per = sim.config.periodic[1]
+    return quasineutral_step!(
+        sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
+        dt = actual_dt,
+        use_limiter = apply_limiter,
+        limiter_mode = limiter_mode,
+        periodic = per,
+        bc = boundary_cond,
+        timer = sim.timer,
+        Te = Te,
+        gamma_e = gamma_e,
+        electron_model = electron_model,
+        electron_mass = electron_mass,
+        nu_en = nu_en === nothing ? 0.0 : nu_en,
+        E0 = E0,
+        un = un,
+        collisions = collisions,
+        work = sim.work,
+        basis_v = sim.config.basis_v,
+        kwargs...
+    )
+end
+
+@noinline function _step_1d_vlasov!(
+        sim, actual_dt, apply_limiter, limiter_mode, boundary_cond, Te, electron_model,
+        electron_mass, E0, e0_explicit::Bool, collisions;
+        kwargs...
+    )
+    if e0_explicit
+        FTF_t = eltype(sim.fields.Ex)
+        fill!(sim.fields.Ex, FTF_t(E0[1]))
+        fill!(sim.fields.Ey, FTF_t(E0[2]))
+        fill!(sim.fields.Ez, FTF_t(E0[3]))
+    end
+    return ssp_rk3_vlasov_step!(
+        sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
+        dt = actual_dt,
+        use_limiter = apply_limiter,
+        limiter_mode = limiter_mode,
+        bc = boundary_cond,
+        timer = sim.timer,
+        Te = Te,
+        electron_model = electron_model,
+        electron_mass = electron_mass,
+        collisions = collisions,
+        work = sim.work,
+        basis_v = sim.config.basis_v,
+        kwargs...
+    )
+end
+
+@noinline function _step_1d_boris!(
+        sim, actual_dt, n_sub, field_solver, apply_limiter, limiter_mode, Te, gamma_e,
+        electron_model, electron_mass, nu_en, un;
+        kwargs...
+    )
+    per = sim.config.periodic[1]
+    return boris_hybrid_step_1d!(
+        sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
+        dt = actual_dt,
+        n_sub = n_sub,
+        field_solver = field_solver,
+        use_limiter = apply_limiter,
+        limiter_mode = limiter_mode,
+        periodic = per,
+        Te = Te,
+        gamma_e = gamma_e,
+        electron_model = electron_model,
+        electron_mass = electron_mass,
+        nu_en = nu_en === nothing ? 0.0 : nu_en,
+        un = un,
+        timer = sim.timer,
+        work = sim.work,
+        basis_v = sim.config.basis_v,
+        kwargs...
+    )
+end
+
+function _step_1d_typed!(
+        ::Val{:poisson_rk2}, sim::Simulation, actual_dt, n_sub, field_solver, apply_limiter, limiter_mode,
+        boundary_cond, Te, gamma_e, electron_model, electron_mass,
+        nu_en, E0, e0_explicit::Bool, un, collisions;
+        kwargs...
+    )
+    _step_1d_poisson!(
+        sim, actual_dt, apply_limiter, limiter_mode, Te, electron_model, electron_mass, collisions;
+        kwargs...
+    )
+    return nothing
+end
+
+function _step_1d_typed!(
+        ::Val{:quasineutral}, sim::Simulation, actual_dt, n_sub, field_solver, apply_limiter, limiter_mode,
+        boundary_cond, Te, gamma_e, electron_model, electron_mass,
+        nu_en, E0, e0_explicit::Bool, un, collisions;
+        kwargs...
+    )
+    _step_1d_quasineutral!(
+        sim, actual_dt, apply_limiter, limiter_mode, boundary_cond, Te, gamma_e,
+        electron_model, electron_mass, nu_en, E0, un, collisions;
+        kwargs...
+    )
+    return nothing
+end
+
+function _step_1d_typed!(
+        ::Val{:vlasov_rk3}, sim::Simulation, actual_dt, n_sub, field_solver, apply_limiter, limiter_mode,
+        boundary_cond, Te, gamma_e, electron_model, electron_mass,
+        nu_en, E0, e0_explicit::Bool, un, collisions;
+        kwargs...
+    )
+    _step_1d_vlasov!(
+        sim, actual_dt, apply_limiter, limiter_mode, boundary_cond, Te, electron_model,
+        electron_mass, E0, e0_explicit, collisions;
+        kwargs...
+    )
+    return nothing
+end
+
+function _step_1d_typed!(
+        ::Val{:lowstorage_rk2}, sim::Simulation, actual_dt, n_sub, field_solver, apply_limiter, limiter_mode,
+        boundary_cond, Te, gamma_e, electron_model, electron_mass,
+        nu_en, E0, e0_explicit::Bool, un, collisions;
+        kwargs...
+    )
+    per = sim.config.periodic[1]
+    ssp_rk2_lowstorage_hybrid_step!(
+        sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
+        dt = actual_dt,
+        n_sub = n_sub,
+        field_solver = field_solver,
+        use_limiter = apply_limiter,
+        limiter_mode = limiter_mode,
+        periodic = per,
+        bc = boundary_cond,
+        timer = sim.timer,
+        Te = Te,
+        gamma_e = gamma_e,
+        cgl_isotropization_rate = sim.config.cgl_isotropization_rate,
+        electron_model = electron_model,
+        electron_mass = electron_mass,
+        nu_en = nu_en,
+        un = un,
+        collisions = collisions,
+        work = sim.work,
+        basis_v = sim.config.basis_v,
+        kwargs...
+    )
+    return nothing
+end
+
+function _step_1d_typed!(
+        ::Val{:ssprk3}, sim::Simulation, actual_dt, n_sub, field_solver, apply_limiter, limiter_mode,
+        boundary_cond, Te, gamma_e, electron_model, electron_mass,
+        nu_en, E0, e0_explicit::Bool, un, collisions;
+        kwargs...
+    )
+    per = sim.config.periodic[1]
+    ssp_rk3_hybrid_step!(
+        sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
+        dt = actual_dt,
+        n_sub = n_sub,
+        field_solver = field_solver,
+        use_limiter = apply_limiter,
+        limiter_mode = limiter_mode,
+        periodic = per,
+        bc = boundary_cond,
+        timer = sim.timer,
+        Te = Te,
+        gamma_e = gamma_e,
+        cgl_isotropization_rate = sim.config.cgl_isotropization_rate,
+        electron_model = electron_model,
+        electron_mass = electron_mass,
+        nu_en = nu_en,
+        un = un,
+        collisions = collisions,
+        work = sim.work,
+        basis_v = sim.config.basis_v,
+        kwargs...
+    )
+    return nothing
+end
+
+function _step_1d_typed!(
+        ::Val{:imex_ark2}, sim::Simulation, actual_dt, n_sub, field_solver, apply_limiter, limiter_mode,
+        boundary_cond, Te, gamma_e, electron_model, electron_mass,
+        nu_en, E0, e0_explicit::Bool, un, collisions;
+        kwargs...
+    )
+    imex_ws = sim.config.imex_ws
+    imex_ws === nothing && _throw_missing_imex_ws()
+    per = sim.config.periodic[1]
+    imex_ark2_hybrid_step_1d!(
+        sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
+        dt = actual_dt,
+        n_sub = n_sub,
+        field_solver = _unwrap_val(field_solver),
+        use_limiter = apply_limiter,
+        limiter_mode = _unwrap_val(limiter_mode),
+        periodic = per,
+        Te = Te,
+        gamma_e = gamma_e,
+        electron_model = _unwrap_val(electron_model),
+        electron_mass = electron_mass,
+        nu_en = nu_en === nothing ? 0.0 : nu_en,
+        un = un,
+        ws = imex_ws,
+        timer = sim.timer,
+        kwargs...
+    )
+    return nothing
+end
+
+function _step_1d_typed!(
+        ::Val{:lts}, sim::Simulation, actual_dt, n_sub, field_solver, apply_limiter, limiter_mode,
+        boundary_cond, Te, gamma_e, electron_model, electron_mass,
+        nu_en, E0, e0_explicit::Bool, un, collisions;
+        kwargs...
+    )
+    shells = sim.config.shells
+    shells === nothing && _throw_missing_shells()
+    per = sim.config.periodic[1]
+    lts_hybrid_step_1d!(
+        sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr, shells;
+        dt = actual_dt,
+        n_sub = n_sub,
+        field_solver = _unwrap_val(field_solver),
+        use_limiter = apply_limiter,
+        limiter_mode = _unwrap_val(limiter_mode),
+        periodic = per,
+        Te = Te,
+        gamma_e = gamma_e,
+        electron_model = _unwrap_val(electron_model),
+        electron_mass = electron_mass,
+        nu_en = nu_en === nothing ? 0.0 : nu_en,
+        un = un,
+        timer = sim.timer,
+        kwargs...
+    )
+    return nothing
+end
+
+function _step_1d_typed!(
+        ::Val{:boris_strang}, sim::Simulation, actual_dt, n_sub, field_solver, apply_limiter, limiter_mode,
+        boundary_cond, Te, gamma_e, electron_model, electron_mass,
+        nu_en, E0, e0_explicit::Bool, un, collisions;
+        kwargs...
+    )
+    _step_1d_boris!(
+        sim, actual_dt, n_sub, field_solver, apply_limiter, limiter_mode, Te, gamma_e,
+        electron_model, electron_mass, nu_en, un;
+        kwargs...
+    )
+    return nothing
+end
+
+@noinline function _step_1d_typed!(::Val{ST}, args...; kwargs...) where {ST}
+    throw(ArgumentError("unknown stepper = $(repr(ST))"))
+end
+
+function _step_1d_mutated_default!(sim::Simulation, field_solver, apply_limiter::Bool, limiter_mode, electron_model)
+    st = sim.stepper
+    cfg = sim.config
+    dt = sim.dt
+    n_sub = sim.n_subcycles
+    nu_en_cfg = _mode_en(cfg.mode) ? cfg.nu_en : nothing
+    if st === :ssprk3
+        _step_1d_typed!(Val(:ssprk3), sim, dt, n_sub, field_solver, apply_limiter, limiter_mode, nothing, cfg.Te, cfg.gamma_e, electron_model, cfg.electron_mass, nu_en_cfg, cfg.E0, false, cfg.un, cfg.collisions)
+    elseif st === :lowstorage_rk2
+        _step_1d_typed!(Val(:lowstorage_rk2), sim, dt, n_sub, field_solver, apply_limiter, limiter_mode, nothing, cfg.Te, cfg.gamma_e, electron_model, cfg.electron_mass, nu_en_cfg, cfg.E0, false, cfg.un, cfg.collisions)
+    elseif st === :poisson_rk2
+        _step_1d_typed!(Val(:poisson_rk2), sim, dt, n_sub, field_solver, apply_limiter, limiter_mode, nothing, cfg.Te, cfg.gamma_e, electron_model, cfg.electron_mass, nu_en_cfg, cfg.E0, false, cfg.un, cfg.collisions)
+    elseif st === :quasineutral
+        _step_1d_typed!(Val(:quasineutral), sim, dt, n_sub, field_solver, apply_limiter, limiter_mode, nothing, cfg.Te, cfg.gamma_e, electron_model, cfg.electron_mass, nu_en_cfg, cfg.E0, false, cfg.un, cfg.collisions)
+    elseif st === :vlasov_rk3
+        _step_1d_typed!(Val(:vlasov_rk3), sim, dt, n_sub, field_solver, apply_limiter, limiter_mode, nothing, cfg.Te, cfg.gamma_e, electron_model, cfg.electron_mass, nu_en_cfg, cfg.E0, false, cfg.un, cfg.collisions)
+    elseif st === :imex_ark2
+        _step_1d_typed!(Val(:imex_ark2), sim, dt, n_sub, field_solver, apply_limiter, limiter_mode, nothing, cfg.Te, cfg.gamma_e, electron_model, cfg.electron_mass, nu_en_cfg, cfg.E0, false, cfg.un, cfg.collisions)
+    elseif st === :lts
+        _step_1d_typed!(Val(:lts), sim, dt, n_sub, field_solver, apply_limiter, limiter_mode, nothing, cfg.Te, cfg.gamma_e, electron_model, cfg.electron_mass, nu_en_cfg, cfg.E0, false, cfg.un, cfg.collisions)
+    elseif st === :boris_strang
+        _step_1d_typed!(Val(:boris_strang), sim, dt, n_sub, field_solver, apply_limiter, limiter_mode, nothing, cfg.Te, cfg.gamma_e, electron_model, cfg.electron_mass, nu_en_cfg, cfg.E0, false, cfg.un, cfg.collisions)
+    else
+        throw(ArgumentError("unknown stepper = $(repr(st))"))
+    end
+    return nothing
+end
+
+function _step_1d_mutated_full!(
+        sim::Simulation, actual_dt, n_sub, field_solver, apply_limiter, limiter_mode,
+        boundary_cond, Te, gamma_e, electron_model, electron_mass,
+        nu_en, E0, e0_explicit::Bool, un, collisions, kwargs
+    )
+    return _step_1d_typed!(
+        Val(sim.stepper), sim, actual_dt, n_sub, field_solver, apply_limiter, limiter_mode,
+        boundary_cond, Te, gamma_e, electron_model, electron_mass,
+        nu_en, E0, e0_explicit, un, collisions;
+        kwargs...
+    )
 end
 
 function _step_1d!(
@@ -1163,169 +1811,25 @@ function _step_1d!(
         nu_en, E0, e0_explicit::Bool, un, collisions;
         kwargs...
     )
-    stepper = sim.stepper
-    return if stepper === :poisson_rk2
-        ssp_rk2_lowstorage_poisson_step!(
-            sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
-            dt = actual_dt,
-            use_limiter = apply_limiter,
-            limiter_mode = limiter_mode,
-            timer = sim.timer,
-            Te = Te,
-            electron_model = electron_model,
-            electron_mass = electron_mass,
-            collisions = collisions,
-            work = sim.work,
+    if sim.stepper === _mode_st_sym(sim.config.mode)
+        return _step_1d_typed!(
+            _mode_st(sim.config.mode), sim, actual_dt, n_sub, field_solver, apply_limiter, limiter_mode,
+            boundary_cond, Te, gamma_e, electron_model, electron_mass,
+            nu_en, E0, e0_explicit, un, collisions;
             kwargs...
         )
-    elseif stepper === :quasineutral
-        per = sim.config.periodic[1]
-        quasineutral_step!(
-            sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
-            dt = actual_dt,
-            use_limiter = apply_limiter,
-            limiter_mode = limiter_mode,
-            periodic = per,
-            bc = boundary_cond,
-            timer = sim.timer,
-            Te = Te,
-            gamma_e = gamma_e,
-            electron_model = electron_model,
-            electron_mass = electron_mass,
-            nu_en = nu_en,
-            E0 = E0,
-            un = un,
-            collisions = collisions,
-            work = sim.work,
-            kwargs...
-        )
-    elseif stepper === :vlasov_rk3
-        if e0_explicit
-            FTF_t = eltype(sim.fields.Ex)
-            fill!(sim.fields.Ex, FTF_t(E0[1]))
-            fill!(sim.fields.Ey, FTF_t(E0[2]))
-            fill!(sim.fields.Ez, FTF_t(E0[3]))
-        end
-        ssp_rk3_vlasov_step!(
-            sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
-            dt = actual_dt,
-            use_limiter = apply_limiter,
-            limiter_mode = limiter_mode,
-            bc = boundary_cond,
-            timer = sim.timer,
-            Te = Te,
-            electron_model = electron_model,
-            electron_mass = electron_mass,
-            collisions = collisions,
-            work = sim.work,
-            kwargs...
-        )
-    elseif stepper === :lowstorage_rk2
-        per = sim.config.periodic[1]
-        ssp_rk2_lowstorage_hybrid_step!(
-            sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
-            dt = actual_dt,
-            n_sub = n_sub,
-            field_solver = field_solver,
-            use_limiter = apply_limiter,
-            limiter_mode = limiter_mode,
-            periodic = per,
-            bc = boundary_cond,
-            timer = sim.timer,
-            Te = Te,
-            gamma_e = gamma_e,
-            cgl_isotropization_rate = sim.config.cgl_isotropization_rate,
-            electron_model = electron_model,
-            electron_mass = electron_mass,
-            nu_en = nu_en,
-            un = un,
-            collisions = collisions,
-            work = sim.work,
-            kwargs...
-        )
-    elseif stepper === :ssprk3
-        per = sim.config.periodic[1]
-        ssp_rk3_hybrid_step!(
-            sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
-            dt = actual_dt,
-            n_sub = n_sub,
-            field_solver = field_solver,
-            use_limiter = apply_limiter,
-            limiter_mode = limiter_mode,
-            periodic = per,
-            bc = boundary_cond,
-            timer = sim.timer,
-            Te = Te,
-            gamma_e = gamma_e,
-            cgl_isotropization_rate = sim.config.cgl_isotropization_rate,
-            electron_model = electron_model,
-            electron_mass = electron_mass,
-            nu_en = nu_en,
-            un = un,
-            collisions = collisions,
-            work = sim.work,
-            kwargs...
-        )
-    elseif stepper === :imex_ark2
-        per = sim.config.periodic[1]
-        imex_ark2_hybrid_step_1d!(
-            sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
-            dt = actual_dt,
-            n_sub = n_sub,
-            field_solver = field_solver,
-            use_limiter = apply_limiter,
-            limiter_mode = limiter_mode,
-            periodic = per,
-            Te = Te,
-            gamma_e = gamma_e,
-            electron_model = electron_model,
-            electron_mass = electron_mass,
-            nu_en = nu_en,
-            un = un,
-            ws = sim.config.imex_ws,
-            timer = sim.timer,
-            kwargs...
-        )
-    elseif stepper === :lts
-        per = sim.config.periodic[1]
-        lts_hybrid_step_1d!(
-            sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr, sim.config.shells;
-            dt = actual_dt,
-            n_sub = n_sub,
-            field_solver = field_solver,
-            use_limiter = apply_limiter,
-            limiter_mode = limiter_mode,
-            periodic = per,
-            Te = Te,
-            gamma_e = gamma_e,
-            electron_model = electron_model,
-            electron_mass = electron_mass,
-            nu_en = nu_en,
-            un = un,
-            timer = sim.timer,
-            kwargs...
-        )
-    elseif stepper === :boris_strang
-        per = sim.config.periodic[1]
-        boris_hybrid_step_1d!(
-            sim.pool, sim.fields, sim.basis, sim.grid, sim.mgr;
-            dt = actual_dt,
-            n_sub = n_sub,
-            field_solver = field_solver,
-            use_limiter = apply_limiter,
-            limiter_mode = limiter_mode,
-            periodic = per,
-            Te = Te,
-            gamma_e = gamma_e,
-            electron_model = electron_model,
-            electron_mass = electron_mass,
-            nu_en = nu_en,
-            un = un,
-            timer = sim.timer,
-            kwargs...
-        )
+    elseif boundary_cond === nothing && !e0_explicit && isempty(kwargs) &&
+            Te == sim.config.Te && gamma_e == sim.config.gamma_e &&
+            electron_mass == sim.config.electron_mass &&
+            (nu_en === nothing ? !_mode_en(sim.config.mode) : nu_en == sim.config.nu_en) &&
+            E0 == sim.config.E0 && un == sim.config.un && collisions === sim.config.collisions
+        return Base.invokelatest(_step_1d_mutated_default!, sim, field_solver, apply_limiter, limiter_mode, electron_model)
     else
-        throw(ArgumentError("unknown stepper = $(repr(stepper))"))
+        return Base.invokelatest(
+            _step_1d_mutated_full!, sim, actual_dt, n_sub, field_solver, apply_limiter, limiter_mode,
+            boundary_cond, Te, gamma_e, electron_model, electron_mass,
+            nu_en, E0, e0_explicit, un, collisions, kwargs
+        )
     end
 end
 
@@ -1425,11 +1929,11 @@ function _refresh_moments_if_empty!(sim::Simulation, nf::Real)
                 compute_multispecies_moments_1d!(sim.fields, ms, sim.basis, sim.grid; ubulk = ub)
             end
         elseif sim.grid isa PhaseGrid3D3V
-            compute_moments_3d!(sim.fields, sim.pool, sim.basis, sim.grid, sim.mgr.n_active; n_floor = nf)
+            compute_moments_3d!(sim.fields, sim.pool, sim.basis, sim.grid, sim.mgr.n_active; n_floor = nf, basis_v = sim.config.basis_v)
         elseif sim.grid isa PhaseGrid2D3V
-            compute_moments_2d!(sim.fields, sim.pool, sim.basis, sim.grid, sim.mgr.n_active; n_floor = nf)
+            compute_moments_2d!(sim.fields, sim.pool, sim.basis, sim.grid, sim.mgr.n_active; n_floor = nf, basis_v = sim.config.basis_v)
         else
-            compute_moments!(sim.fields, sim.pool, sim.basis, sim.grid, sim.mgr.n_active; n_floor = nf)
+            compute_moments!(sim.fields, sim.pool, sim.basis, sim.grid, sim.mgr.n_active; n_floor = nf, basis_v = sim.config.basis_v)
         end
     end
     return nothing
@@ -1602,39 +2106,43 @@ function step!(
         min_nsub::Integer = 2,
         max_nsub::Integer = 100_000,
         apply_limiter::Bool = true,
-        limiter_mode::Symbol = sim.config.limiter_mode,
+        limiter_mode::Union{Nothing, Symbol, Val} = nothing,
         boundary_cond = nothing,
         halo_begin = nothing,
         halo_wait = nothing,
         Te::Real = sim.config.Te,
         gamma_e::Real = sim.config.gamma_e,
-        electron_model::Symbol = sim.config.electron_model,
+        electron_model::Union{Nothing, Symbol, Val} = nothing,
         electron_mass::Real = sim.config.electron_mass,
-        nu_en::Real = sim.config.nu_en,
+        nu_en::Union{Nothing, Real} = nothing,
         E0 = nothing,
         un::Tuple{Real, Real, Real} = sim.config.un,
         collisions = sim.config.collisions,
         ion_source = sim.config.ion_source,
         ionosphere = sim.config.ionosphere,
-        field_solver::Symbol = sim.config.field_solver,
+        field_solver::Union{Nothing, Symbol, Val} = nothing,
         adapt_sparse::Bool = sim.config.adapt_sparse,
         kwargs...
     )
-    validate_electron_model(electron_model)
-    field_solver in (:explicit_rk3, :implicit_midpoint) ||
-        throw(ArgumentError("unknown field_solver = $(repr(field_solver)); expected :explicit_rk3 or :implicit_midpoint"))
-    field_solver === :implicit_midpoint && !(sim.stepper in (:ssprk3, :lowstorage_rk2, :imex_ark2, :lts, :boris_strang)) &&
+    fs_val = field_solver === nothing ? _mode_fs(sim.config.mode) : field_solver
+    em_val = electron_model === nothing ? _mode_em(sim.config.mode) : electron_model
+    lm_val = limiter_mode === nothing ? _mode_lm(sim.config.mode) : limiter_mode
+    nu_en_f = nu_en === nothing ? sim.config.nu_en : Float64(nu_en)
+    nu_en_pass = (nu_en === nothing && !_mode_en(sim.config.mode)) ? nothing : nu_en_f
+    validate_electron_model(em_val)
+    validate_field_solver(fs_val)
+    validate_limiter_mode(lm_val)
+    fs_sym = _unwrap_val(fs_val)
+    em_sym = _unwrap_val(em_val)
+    fs_sym === :implicit_midpoint && !(sim.stepper in (:ssprk3, :lowstorage_rk2, :imex_ark2, :lts, :boris_strang)) &&
         throw(ArgumentError("field_solver = :implicit_midpoint requires stepper in (:ssprk3, :lowstorage_rk2, :imex_ark2, :lts, :boris_strang) (got :$(sim.stepper))"))
-    limiter_mode in (:zhang_shu, :subcell, :moment_preserving, :none) || throw(
-        ArgumentError("unknown limiter_mode = $(repr(limiter_mode)); expected :zhang_shu, :subcell, :moment_preserving, or :none")
-    )
     isfinite(Te) || throw(ArgumentError("Te must be finite (got $Te)"))
     (isfinite(gamma_e) && gamma_e >= 1.0) || throw(ArgumentError("gamma_e must be finite and >= 1 (got $gamma_e)"))
     (isfinite(electron_mass) && electron_mass >= 0.0) ||
         throw(ArgumentError("electron_mass must be finite and >= 0 (got $electron_mass)"))
-    electron_model === :inertial && !(electron_mass > 0.0) &&
+    em_sym === :inertial && !(electron_mass > 0.0) &&
         throw(ArgumentError("electron_model = :inertial requires electron_mass > 0"))
-    (isfinite(nu_en) && nu_en >= 0.0) || throw(ArgumentError("nu_en must be finite and >= 0 (got $nu_en)"))
+    (isfinite(nu_en_f) && nu_en_f >= 0.0) || throw(ArgumentError("nu_en must be finite and >= 0 (got $nu_en_f)"))
     all(isfinite, un) || throw(ArgumentError("un must be finite (got $un)"))
     (
         collisions === nothing ||
@@ -1692,10 +2200,10 @@ function step!(
     any(!iszero, e0_val) && !(sim.stepper in (:quasineutral, :vlasov_rk3)) && throw(
         ArgumentError("nonzero background E0 is only supported with stepper = :quasineutral or :vlasov_rk3 (got :$(sim.stepper))")
     )
-    nu_en > 0.0 && sim.stepper in (:poisson_rk2, :vlasov_rk3) && throw(
+    nu_en_f > 0.0 && sim.stepper in (:poisson_rk2, :vlasov_rk3) && throw(
         ArgumentError("stepper = :$(sim.stepper) does not support electron-neutral collisions (nu_en > 0)")
     )
-    nu_en > 0.0 && !(electron_mass > 0.0) && throw(
+    nu_en_f > 0.0 && !(electron_mass > 0.0) && throw(
         ArgumentError("nu_en > 0 requires electron_mass > 0 (m_e / m_i)")
     )
     if dt === nothing
@@ -1711,7 +2219,7 @@ function step!(
     sim.dt = actual_dt
     n_sub_int = if n_sub isa Integer
         Int(n_sub)
-    elseif field_solver === :implicit_midpoint
+    elseif fs_sym === :implicit_midpoint
         1
     elseif sim.stepper in (:ssprk3, :lowstorage_rk2, :boris_strang)
         nf = get(kwargs, :n_floor, 1.0e-4)
@@ -1722,7 +2230,7 @@ function step!(
                 eta = get(kwargs, :eta, 0.0), eta_h = get(kwargs, :eta_h, 0.0),
                 upwind_fields = get(kwargs, :upwind_fields, true),
                 upwind_alpha_w = get(kwargs, :upwind_alpha_w, 0.0), n_floor = nf,
-                electron_model = electron_model, electron_mass = electron_mass, nu_en = nu_en,
+                electron_model = em_sym, electron_mass = electron_mass, nu_en = nu_en_f,
                 c_sub = c_sub, min_nsub = min_nsub, max_nsub = max_nsub
             )
         elseif sim.grid isa PhaseGrid2D3V
@@ -1732,7 +2240,7 @@ function step!(
                 upwind_fields = get(kwargs, :upwind_fields, true),
                 upwind_alpha_w = get(kwargs, :upwind_alpha_w, 0.0),
                 upwind_iso_alpha = get(kwargs, :upwind_iso_alpha, 0.0), n_floor = nf,
-                electron_model = electron_model, electron_mass = electron_mass, nu_en = nu_en,
+                electron_model = em_sym, electron_mass = electron_mass, nu_en = nu_en_f,
                 c_sub = c_sub, min_nsub = min_nsub, max_nsub = max_nsub,
                 B0x = get(kwargs, :B0x, nothing),
                 B0y = get(kwargs, :B0y, nothing),
@@ -1746,7 +2254,7 @@ function step!(
                 upwind_fields = get(kwargs, :upwind_fields, true),
                 upwind_alpha_w = get(kwargs, :upwind_alpha_w, 0.0),
                 upwind_iso_alpha = get(kwargs, :upwind_iso_alpha, 0.0), n_floor = nf,
-                electron_model = electron_model, electron_mass = electron_mass, nu_en = nu_en,
+                electron_model = em_sym, electron_mass = electron_mass, nu_en = nu_en_f,
                 c_sub = c_sub, min_nsub = min_nsub, max_nsub = max_nsub,
                 B0x = get(kwargs, :B0x, nothing),
                 B0y = get(kwargs, :B0y, nothing),
@@ -1757,14 +2265,18 @@ function step!(
         1
     end
 
+    sim.n_subcycles = n_sub_int
+
     if adapt_sparse
-        sim.config.sparse ||
+        _mode_sparse(sim.config.mode) ||
             throw(ArgumentError("adapt_sparse = true requires a Simulation created with sparse = true"))
-        (halo_begin === nothing && halo_wait === nothing) ||
-            throw(ArgumentError("adapt_sparse = true is not supported with distributed halo exchange"))
-        adapt_int = sim.config.adapt_interval
-        if sim.step % adapt_int == 0
-            adapt_sparse_blocks!(sim; activate = true, prune = false)
+        if _mode_sparse(sim.config.mode)
+            (halo_begin === nothing && halo_wait === nothing) ||
+                throw(ArgumentError("adapt_sparse = true is not supported with distributed halo exchange"))
+            adapt_int = sim.config.adapt_interval
+            if sim.step % adapt_int == 0
+                adapt_sparse_blocks!(sim; activate = true, prune = false)
+            end
         end
     end
 
@@ -1785,20 +2297,21 @@ function step!(
         nf_val = get(kwargs, :n_floor, 1.0e-4)
         coulomb_op = collisions isa CoulombCollisionOperator ? collisions : get(kwargs, :coulomb, nothing)
         coulomb_ws = get(kwargs, :coulomb_ws, sim.config.coulomb_ws)
+        lm_sym = _unwrap_val(lm_val)
         if sim.grid isa PhaseGrid3D3V
             per_3d = sim.config.periodic
             step_multispecies_3d!(
                 ms, sim.fields, sim.basis, sim.grid, actual_dt;
-                N_sub_fields = n_sub_int, field_solver = field_solver, gamma_e = gamma_e, T_e = Te,
+                N_sub_fields = n_sub_int, field_solver = fs_sym, gamma_e = gamma_e, T_e = Te,
                 eta = eta_val, eta_h = eta_h_val,
-                electron_model = electron_model,
+                electron_model = em_sym,
                 cgl_isotropization_rate = sim.config.cgl_isotropization_rate,
                 electron_mass = electron_mass,
-                nu_en = nu_en, un = un, n_floor = nf_val,
+                nu_en = nu_en_f, un = un, n_floor = nf_val,
                 stepper = sim.stepper, coulomb = coulomb_op, coulomb_ws = coulomb_ws,
                 ws = ms_ws, bcs = boundary_cond, obstacle = get(kwargs, :obstacle, nothing),
                 B0x = get(kwargs, :B0x, nothing), B0y = get(kwargs, :B0y, nothing), B0z = get(kwargs, :B0z, nothing),
-                periodic = per_3d, use_limiter = apply_limiter, limiter_mode = limiter_mode,
+                periodic = per_3d, use_limiter = apply_limiter, limiter_mode = lm_sym,
                 upwind_fields = upw_val, upwind_alpha_w = upw_aw, upwind_iso_alpha = upw_iso,
                 halo_begin = halo_begin, halo_wait = halo_wait, timer = sim.timer
             )
@@ -1806,16 +2319,16 @@ function step!(
             per_2d = (sim.config.periodic[1], sim.config.periodic[2])
             step_multispecies_2d!(
                 ms, sim.fields, sim.basis, sim.grid, actual_dt;
-                N_sub_fields = n_sub_int, field_solver = field_solver, gamma_e = gamma_e, T_e = Te,
+                N_sub_fields = n_sub_int, field_solver = fs_sym, gamma_e = gamma_e, T_e = Te,
                 eta = eta_val, eta_h = eta_h_val,
-                electron_model = electron_model,
+                electron_model = em_sym,
                 cgl_isotropization_rate = sim.config.cgl_isotropization_rate,
                 electron_mass = electron_mass,
-                nu_en = nu_en, un = un, n_floor = nf_val,
+                nu_en = nu_en_f, un = un, n_floor = nf_val,
                 stepper = sim.stepper, coulomb = coulomb_op, coulomb_ws = coulomb_ws,
                 ws = ms_ws, bcs = boundary_cond, obstacle = get(kwargs, :obstacle, nothing),
                 B0x = get(kwargs, :B0x, nothing), B0y = get(kwargs, :B0y, nothing), B0z = get(kwargs, :B0z, nothing),
-                periodic = per_2d, use_limiter = apply_limiter, limiter_mode = limiter_mode,
+                periodic = per_2d, use_limiter = apply_limiter, limiter_mode = lm_sym,
                 upwind_fields = upw_val, upwind_alpha_w = upw_aw, upwind_iso_alpha = upw_iso,
                 halo_begin = halo_begin, halo_wait = halo_wait, timer = sim.timer
             )
@@ -1823,15 +2336,15 @@ function step!(
             per_1d = sim.config.periodic[1]
             step_multispecies_1d!(
                 ms, sim.fields, sim.basis, sim.grid, actual_dt;
-                N_sub_fields = n_sub_int, field_solver = field_solver, gamma_e = gamma_e, T_e = Te,
+                N_sub_fields = n_sub_int, field_solver = fs_sym, gamma_e = gamma_e, T_e = Te,
                 eta = eta_val, eta_h = eta_h_val,
-                electron_model = electron_model,
+                electron_model = em_sym,
                 cgl_isotropization_rate = sim.config.cgl_isotropization_rate,
                 electron_mass = electron_mass,
-                nu_en = nu_en, un = un, n_floor = nf_val,
+                nu_en = nu_en_f, un = un, n_floor = nf_val,
                 stepper = sim.stepper, coulomb = coulomb_op, coulomb_ws = coulomb_ws,
                 ws = ms_ws, bc = boundary_cond, periodic = per_1d,
-                use_limiter = apply_limiter, limiter_mode = limiter_mode,
+                use_limiter = apply_limiter, limiter_mode = lm_sym,
                 upwind_fields = upw_val, upwind_alpha_w = upw_aw, timer = sim.timer
             )
         end
@@ -1856,23 +2369,23 @@ function step!(
         end
         if sim.grid isa PhaseGrid3D3V
             _step_3d!(
-                sim, actual_dt, n_sub_int, field_solver, apply_limiter, limiter_mode,
-                boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass,
-                nu_en, e0_val, un, bgk_op, ionosphere_eff;
+                sim, actual_dt, n_sub_int, fs_val, apply_limiter, lm_val,
+                boundary_cond, halo_begin, halo_wait, Te, gamma_e, em_val, electron_mass,
+                nu_en_pass, e0_val, un, bgk_op, ionosphere_eff;
                 kwargs...
             )
         elseif sim.grid isa PhaseGrid2D3V
             _step_2d!(
-                sim, actual_dt, n_sub_int, field_solver, apply_limiter, limiter_mode,
-                boundary_cond, halo_begin, halo_wait, Te, gamma_e, electron_model, electron_mass,
-                nu_en, e0_val, un, bgk_op;
+                sim, actual_dt, n_sub_int, fs_val, apply_limiter, lm_val,
+                boundary_cond, halo_begin, halo_wait, Te, gamma_e, em_val, electron_mass,
+                nu_en_pass, e0_val, un, bgk_op;
                 kwargs...
             )
         else
             _step_1d!(
-                sim, actual_dt, n_sub_int, field_solver, apply_limiter, limiter_mode,
-                boundary_cond, Te, gamma_e, electron_model, electron_mass,
-                nu_en, e0_val, e0_explicit, un, bgk_op;
+                sim, actual_dt, n_sub_int, fs_val, apply_limiter, lm_val,
+                boundary_cond, Te, gamma_e, em_val, electron_mass,
+                nu_en_pass, e0_val, e0_explicit, un, bgk_op;
                 kwargs...
             )
         end
@@ -1893,7 +2406,7 @@ function step!(
     sim.t += actual_dt
     sim.step += 1
     sim.n_subcycles = n_sub_int
-    if adapt_sparse
+    if adapt_sparse && _mode_sparse(sim.config.mode)
         adapt_int = sim.config.adapt_interval
         f_prune_val = sim.config.f_prune
         if f_prune_val > 0.0 && sim.step % adapt_int == 0

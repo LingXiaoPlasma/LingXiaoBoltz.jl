@@ -1,7 +1,7 @@
 module DistributedDomain
 
 using KernelAbstractions
-using LingXiaoBase: global_reduce, mpi_has_cuda, bind_local_gpu!, _validate_gpu_aware_arg
+using LingXiaoBase: global_reduce, bind_local_gpu!, _validate_gpu_aware_arg
 using ..Grids: ensure_bc_capacity!
 using ..KernelsVlasovCPU: _use_native_cpu
 using ..TimerUtils: @_cpu_batch

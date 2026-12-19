@@ -1,17 +1,16 @@
 module Workspace
 
 using KernelAbstractions
-using ..Grids: HybridFields1D, PhaseSpacePool1D3V
-using ..Grids: HybridFields2D, PhaseSpacePool2D3V
-using ..Grids: HybridFields3D, PhaseSpacePool3D3V
+using ..Grids: HybridFields1D, HybridFields2D, HybridFields3D
 
 export StepWorkspace, create_step_workspace, create_field_workspace,
     collision_workspace!, collision_rhs_buffer!, collision_stage_buffer!,
     collision_cell_map!, inertia_workspace!, cgl_workspace!,
-    validate_electron_model, refresh_adiabatic_pressure!
+    validate_electron_model, validate_field_solver, validate_limiter_mode,
+    refresh_adiabatic_pressure!
 
 """
-    validate_electron_model(model::Symbol)
+    validate_electron_model(model::Union{Symbol, Val})
 
 Check that `model` names a supported electron-pressure closure.
 
@@ -23,6 +22,41 @@ and `:inertial` (isothermal pressure plus the `(m_e/n) ∂_t J` electron-inertia
     model in (:isothermal, :adiabatic, :pe, :cgl, :inertial) && return nothing
     throw(ArgumentError("unknown electron_model = :$model (use :isothermal, :adiabatic, :pe, :cgl or :inertial)"))
 end
+@inline function validate_electron_model(::Val{M}) where {M}
+    M in (:isothermal, :adiabatic, :pe, :cgl, :inertial) && return nothing
+    throw(ArgumentError("unknown electron_model = :$M (use :isothermal, :adiabatic, :pe, :cgl or :inertial)"))
+end
+
+"""
+    validate_field_solver(field_solver::Union{Symbol, Val})
+
+Check that `field_solver` is `:explicit_rk3` or `:implicit_midpoint`.
+"""
+@inline function validate_field_solver(field_solver::Symbol)
+    field_solver in (:explicit_rk3, :implicit_midpoint) && return nothing
+    throw(ArgumentError("unknown field_solver = $(repr(field_solver)); expected :explicit_rk3 or :implicit_midpoint"))
+end
+@inline function validate_field_solver(::Val{FS}) where {FS}
+    FS in (:explicit_rk3, :implicit_midpoint) && return nothing
+    throw(ArgumentError("unknown field_solver = $(repr(FS)); expected :explicit_rk3 or :implicit_midpoint"))
+end
+
+"""
+    validate_limiter_mode(limiter_mode::Union{Symbol, Val})
+
+Check that `limiter_mode` is `:zhang_shu`, `:subcell`, `:moment_preserving`, or `:none`.
+"""
+@inline function validate_limiter_mode(limiter_mode::Symbol)
+    limiter_mode in (:zhang_shu, :subcell, :moment_preserving, :none) && return nothing
+    throw(ArgumentError("unknown limiter_mode = $(repr(limiter_mode)); expected :zhang_shu, :subcell, :moment_preserving, or :none"))
+end
+@inline function validate_limiter_mode(::Val{LM}) where {LM}
+    LM in (:zhang_shu, :subcell, :moment_preserving, :none) && return nothing
+    throw(ArgumentError("unknown limiter_mode = $(repr(LM)); expected :zhang_shu, :subcell, :moment_preserving, or :none"))
+end
+
+@inline _unwrap_val(x::Symbol) = x
+@inline _unwrap_val(::Val{X}) where {X} = X
 
 """
     refresh_adiabatic_pressure!(fields, Te::Real, gamma_e::Real = 5/3)

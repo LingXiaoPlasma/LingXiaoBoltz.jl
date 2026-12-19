@@ -4,7 +4,7 @@ using KernelAbstractions
 using LingXiaoBase: AbstractPlasmaSpecies
 using StaticArrays
 using ..BasisGLL: GLLBasis
-using ..Grids: PhaseGrid1D3V, HybridFields1D, PhaseSpacePool1D3V, BlockManager
+using ..Grids: PhaseGrid1D3V, HybridFields1D, PhaseSpacePool1D3V
 using ..Grids: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V
 using ..Grids: PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V
 using ..KernelsMoments: compute_moments!, compute_moments_2d!, compute_moments_3d!
@@ -193,18 +193,18 @@ function create_multispecies_workspace(
 end
 
 function _compute_species_moments!(
-        ::Val{1}, fields::HybridFields1D, state::MultiSpeciesState1D, s_idx::Int,
+        ::Val{1}, fields::HybridFields1D, state::MultiSpeciesState1D, pool::PhaseSpacePool1D3V, s_idx::Int,
         basis::GLLBasis{P, FT}, grid::PhaseGrid1D3V{FT}, ns, uxs, uys, uzs
     ) where {P, FT}
     dummy = HybridFields1D(
         fields.Bx, fields.By, fields.Bz, fields.Ex, fields.Ey, fields.Ez,
         ns, uxs, uys, uzs, fields.Pe
     )
-    return compute_moments!(dummy, state.pools[s_idx], basis, grid, state.mgrs[s_idx])
+    return compute_moments!(dummy, pool, basis, grid, state.mgrs[s_idx])
 end
 
 function _compute_species_moments!(
-        ::Val{2}, fields::HybridFields2D, state::MultiSpeciesState2D, s_idx::Int,
+        ::Val{2}, fields::HybridFields2D, state::MultiSpeciesState2D, pool::PhaseSpacePool2D3V, s_idx::Int,
         basis::GLLBasis{P, FT}, grid::PhaseGrid2D3V{FT}, ns, uxs, uys, uzs
     ) where {P, FT}
     dummy = HybridFields2D(
@@ -212,11 +212,11 @@ function _compute_species_moments!(
         fields.Ex, fields.Ey, fields.Ez,
         ns, uxs, uys, uzs, fields.Pe
     )
-    return compute_moments_2d!(dummy, state.pools[s_idx], basis, grid)
+    return compute_moments_2d!(dummy, pool, basis, grid)
 end
 
 function _compute_species_moments!(
-        ::Val{3}, fields::HybridFields3D, state::MultiSpeciesState3D, s_idx::Int,
+        ::Val{3}, fields::HybridFields3D, state::MultiSpeciesState3D, pool::PhaseSpacePool3D3V, s_idx::Int,
         basis::GLLBasis{P, FT}, grid::PhaseGrid3D3V{FT}, ns, uxs, uys, uzs
     ) where {P, FT}
     dummy = HybridFields3D(
@@ -224,7 +224,7 @@ function _compute_species_moments!(
         fields.Ex, fields.Ey, fields.Ez,
         ns, uxs, uys, uzs, fields.Pe
     )
-    return compute_moments_3d!(dummy, state.pools[s_idx], basis, grid, state.mgrs[s_idx].n_active)
+    return compute_moments_3d!(dummy, pool, basis, grid, state.mgrs[s_idx].n_active)
 end
 
 function _accum_species_moments!(
@@ -342,7 +342,8 @@ function _compute_multispecies_moments!(
         basis::GLLBasis{P, FT},
         grid;
         ubulk = nothing,
-        msum = nothing
+        msum = nothing,
+        hs = nothing
     ) where {ND, P, FT}
     fill!(fields.n, zero(FT))
     fill!(fields.ux, zero(FT))
@@ -361,7 +362,8 @@ function _compute_multispecies_moments!(
         uxs = state.ux_s[s_idx]
         uys = state.uy_s[s_idx]
         uzs = state.uz_s[s_idx]
-        _compute_species_moments!(dim, fields, state, s_idx, basis, grid, ns, uxs, uys, uzs)
+        pool_s = hs === nothing ? state.pools[s_idx] : hs[s_idx].pool
+        _compute_species_moments!(dim, fields, state, pool_s, s_idx, basis, grid, ns, uxs, uys, uzs)
         _accum_species_moments!(
             fields.n, fields.ux, fields.uy, fields.uz,
             ns, uxs, uys, uzs,
@@ -443,7 +445,7 @@ _CompositeMoments(state::MultiSpeciesState{ND}, basis, grid, ubulk, msum) where 
 )
 
 (m::_CompositeMoments{ND})(hs) where {ND} =
-    _compute_multispecies_moments!(Val(ND), first(hs).fields, m.state, m.basis, m.grid; ubulk = m.ubulk, msum = m.msum)
+    _compute_multispecies_moments!(Val(ND), first(hs).fields, m.state, m.basis, m.grid; ubulk = m.ubulk, msum = m.msum, hs = hs)
 
 @inline _species_grid(::Val{1}, g::PhaseGrid1D3V, qm) =
     PhaseGrid1D3V(g.xmin, g.dx, g.dx_inv, g.vmin, g.dv, g.dv_inv, qm, g.Bx)

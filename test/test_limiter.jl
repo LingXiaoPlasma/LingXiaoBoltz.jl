@@ -320,5 +320,52 @@ using LingXiaoBoltz
         @test abs(compute_energy_partition(sim_mp).E_kin - E0_mp.E_kin) / E0_mp.E_kin < 1.0e-3
         # Zero-allocation steady-state step! with :moment_preserving
         @test warm_alloc(step!, sim_mp; dt = 0.005) == 0
+
+        # 5. Small-undershoot cancellation-free dual solver (|f_neg| ~ 1e-10 * f_pos)
+        f_small = fill(1.0, 4, 4, 4, 4, 1)
+        f_small[1, 1, 1, 2, 1] = -1.0e-10
+        f_small[4, 3, 2, 2, 1] = -5.0e-11
+        mom_s0 = _vel_moments_1d(f_small, grid_a, basis)
+        f_small_ka = copy(f_small)
+        moment_preserving_limiter!(f_small, basis, 1; dv = grid_a.dv)
+        LingXiaoBoltz.KernelsVlasovCPU._FORCE_KA_CPU[] = true
+        try
+            moment_preserving_limiter!(f_small_ka, basis, 1; dv = grid_a.dv)
+        finally
+            LingXiaoBoltz.KernelsVlasovCPU._FORCE_KA_CPU[] = false
+        end
+        mom_s1 = _vel_moments_1d(f_small, grid_a, basis)
+        @test minimum(f_small) >= 0.0
+        @test isapprox(mom_s1.m0, mom_s0.m0; rtol = 1.0e-12)
+        @test isapprox(mom_s1.px, mom_s0.px; atol = 1.0e-12, rtol = 1.0e-12)
+        @test isapprox(mom_s1.py, mom_s0.py; atol = 1.0e-12, rtol = 1.0e-12)
+        @test isapprox(mom_s1.pz, mom_s0.pz; atol = 1.0e-12, rtol = 1.0e-12)
+        @test isapprox(mom_s1.ek, mom_s0.ek; rtol = 1.0e-12)
+        @test isapprox(f_small, f_small_ka; atol = 1.0e-14, rtol = 1.0e-14)
+
+        # 6. Val-tagged limiter_mode validation (including direct stepper calls)
+        @test LingXiaoBoltz.Workspace.validate_limiter_mode(Val(:zhang_shu)) === nothing
+        @test LingXiaoBoltz.Workspace.validate_limiter_mode(Val(:moment_preserving)) === nothing
+        @test_throws ArgumentError LingXiaoBoltz.Workspace.validate_limiter_mode(Val(:bogus))
+        @test_throws ArgumentError ssp_rk3_hybrid_step!(
+            sim_mp.pool, sim_mp.fields, sim_mp.basis, sim_mp.grid, sim_mp.mgr;
+            dt = 0.005, limiter_mode = :bogus
+        )
+        @test_throws ArgumentError ssp_rk3_vlasov_step!(
+            sim_mp.pool, sim_mp.fields, sim_mp.basis, sim_mp.grid, sim_mp.mgr;
+            dt = 0.005, limiter_mode = Val(:bogus)
+        )
+        @test_throws ArgumentError ssp_rk2_lowstorage_poisson_step!(
+            sim_mp.pool, sim_mp.fields, sim_mp.basis, sim_mp.grid, sim_mp.mgr;
+            dt = 0.005, limiter_mode = :bogus
+        )
+
+        # 7. Unsupported Pv > P throws ArgumentError in 2D Vlasov stage update
+        g2_p2, p2_p4, f2_p2, m2_p2 = create_dense_grid_2d3v(
+            backend; Nx = 2, Ny = 2, Nv = 1, P = 2, Pv = 4, FT = Float64, FTF = Float64
+        )
+        @test_throws ArgumentError vlasov_dg_stage_update_2d!(
+            p2_p4.f0, p2_p4.f, p2_p4.f, 0.0, 1.0, 1.0e-3, p2_p4, f2_p2, gll_basis(Val(2), Float64), g2_p2, m2_p2.n_active
+        )
     end
 end

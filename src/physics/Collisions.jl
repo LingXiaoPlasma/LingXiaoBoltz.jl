@@ -9,10 +9,10 @@ using ..Grids: PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V
 using ..TimeIntegration: ssp_rk2_lowstorage_hybrid_step!,
     ssp_rk2_lowstorage_hybrid_step_2d!,
     ssp_rk2_lowstorage_hybrid_step_3d!
-using ..Workspace: StepWorkspace, collision_workspace!, collision_rhs_buffer!,
+using ..Workspace: StepWorkspace, collision_rhs_buffer!,
     collision_stage_buffer!, collision_cell_map!
-using ..TimerUtils: @_cpu_batch, @_fast_bcast!, @_fma, _host_array
-using ..KernelsVlasovCPU: _use_native_cpu
+using ..TimerUtils: @_cpu_batch, @_fma, _host_array
+using ..KernelsVlasovCPU: _use_native_cpu, _dispatch_device_or_ka_cpu
 using ..BackendServices: _sync_cpu_ka!, device_block_extents, device_spatial_csr
 
 export DoughertyCollisionOperator,
@@ -1286,7 +1286,10 @@ function compute_dougherty_collisions!(
         return nothing
     end
     if !_use_native_cpu(pool.f, rhs)
-        return _compute_dougherty_device!(rhs, pool, basis, grid, n_act, op, accumulate, Val(1))
+        return _dispatch_device_or_ka_cpu(
+            _compute_dougherty_device!, (pool.f, rhs),
+            rhs, pool, basis, grid, n_act, op, accumulate, Val(1)
+        )
     end
 
     f_arr = _host_array(pool.f)
@@ -1361,7 +1364,10 @@ function compute_dougherty_collisions!(
         return nothing
     end
     if !_use_native_cpu(pool.f, rhs)
-        return _compute_dougherty_device!(rhs, pool, basis, grid, n_act, op, accumulate, Val(2))
+        return _dispatch_device_or_ka_cpu(
+            _compute_dougherty_device!, (pool.f, rhs),
+            rhs, pool, basis, grid, n_act, op, accumulate, Val(2)
+        )
     end
 
     f_arr = _host_array(pool.f)
@@ -1438,7 +1444,10 @@ function compute_dougherty_collisions!(
         return nothing
     end
     if !_use_native_cpu(pool.f, rhs)
-        return _compute_dougherty_device!(rhs, pool, basis, grid, n_act, op, accumulate, Val(3))
+        return _dispatch_device_or_ka_cpu(
+            _compute_dougherty_device!, (pool.f, rhs),
+            rhs, pool, basis, grid, n_act, op, accumulate, Val(3)
+        )
     end
 
     f_arr = _host_array(pool.f)

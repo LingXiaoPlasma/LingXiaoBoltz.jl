@@ -2,15 +2,15 @@ module FieldSolver
 
 using KernelAbstractions
 using Krylov: gmres
-using LinearAlgebra: LinearAlgebra, mul!, norm
+using LinearAlgebra: LinearAlgebra, norm
 using MuladdMacro: @muladd
-using ..BasisGLL: BasisGLL, GLLBasis, _sv_get, _sm_get
+using ..BasisGLL: BasisGLL, GLLBasis, _sv_get
 using ..BackendServices: _sync_cpu_ka!
 using ..Grids
-using ..Workspace: StepWorkspace, validate_electron_model, inertia_workspace!,
-    cgl_workspace!, refresh_adiabatic_pressure!
+using ..Workspace: StepWorkspace, validate_electron_model, validate_field_solver,
+    _unwrap_val, inertia_workspace!, cgl_workspace!, refresh_adiabatic_pressure!
 using ..FieldKernels: _sbp_at, sbp_derivative_device!, ohm_device_1d!, ohm_device_nd!,
-    require_host_arrays, subcycle_device!, subcycle_host!, foreach_node!,
+    subcycle_device!, subcycle_host!, foreach_node!,
     foreach_linear!, _Conv, add_upwind_faraday_1d!, add_upwind_faraday_nd!, _axis_periodic, _norm_periodic
 using ..KernelsVlasovCPU: _use_native_cpu
 using ..NeutralBGK: electron_mobility_tensor
@@ -581,14 +581,14 @@ function compute_ohm_electric_field!(
         dx_inv::Real;
         Te::Real = 0.0,
         eta::Real = 0.0,
-        eta_h::Real = 0.0,
+        eta_h::Union{Nothing, Real} = nothing,
         n_floor::Real = 1.0e-4,
         periodic::Bool = true,
         B0_arr::Union{Nothing, AbstractArray{<:Real, 3}} = nothing,
-        electron_model::Symbol = :isothermal,
+        electron_model::Union{Symbol, Val} = :isothermal,
         gamma_e::Real = 5 / 3,
         electron_mass::Real = 0.0,
-        nu_en::Real = 0.0,
+        nu_en::Union{Nothing, Real} = nothing,
         un::NTuple{3, Real} = (0.0, 0.0, 0.0),
         dt_sub::Real = 0.0,
         J_prev = nothing,
@@ -596,29 +596,35 @@ function compute_ohm_electric_field!(
         u_bulk = nothing
     ) where {FTF}
     validate_electron_model(electron_model)
-    (isfinite(eta_h) && eta_h >= 0) || throw(
-        ArgumentError("eta_h must be finite and non-negative (got $eta_h)")
-    )
+    em = _unwrap_val(electron_model)
+    if eta_h !== nothing
+        (isfinite(eta_h) && eta_h >= 0) || throw(
+            ArgumentError("eta_h must be finite and non-negative (got $eta_h)")
+        )
+    end
     (isfinite(electron_mass) && electron_mass >= 0) || throw(
         ArgumentError("electron_mass must be finite and non-negative (got $electron_mass)")
     )
-    electron_model === :inertial && !(electron_mass > 0.0) && throw(
+    em === :inertial && !(electron_mass > 0.0) && throw(
         ArgumentError(
             "electron_model = :inertial requires electron_mass > 0"
         )
     )
-    (isfinite(nu_en) && nu_en >= 0) || throw(
-        ArgumentError("nu_en must be finite and non-negative (got $nu_en)")
-    )
-    nu_en > 0 && !(electron_mass > 0.0) && throw(
-        ArgumentError(
-            "nu_en > 0 requires electron_mass > 0 (m_e / m_i)"
+    if nu_en !== nothing
+        (isfinite(nu_en) && nu_en >= 0) || throw(
+            ArgumentError("nu_en must be finite and non-negative (got $nu_en)")
         )
-    )
+        nu_en > 0 && !(electron_mass > 0.0) && throw(
+            ArgumentError(
+                "nu_en > 0 requires electron_mass > 0 (m_e / m_i)"
+            )
+        )
+    end
     all(isfinite, un) || throw(ArgumentError("un must be finite (got $un)"))
-    cgl = electron_model === :cgl
-    inertial = electron_model === :inertial && electron_mass > 0.0 && dt_sub > 0.0 && J_prev !== nothing
-    en_coll = nu_en > 0.0
+    cgl = em === :cgl
+    inertial = em === :inertial && electron_mass > 0.0 && dt_sub > 0.0 && J_prev !== nothing
+    en_coll = nu_en !== nothing && nu_en > 0.0
+    has_eta_h = eta_h !== nothing && eta_h > 0.0
 
     # Evaluate CGL divergence into work.cgl_pdiv FIRST while d_dx..d_extra are free.
     pdiv = if cgl
@@ -645,14 +651,14 @@ function compute_ohm_electric_field!(
     # Current density: J = ∇ × B1 = (0, -∂Bz/∂x, ∂By/∂x)
     spatial_derivative_gll!(dBy_dx, fields.By, basis, dx_inv; periodic = periodic)
     spatial_derivative_gll!(dBz_dx, fields.Bz, basis, dx_inv; periodic = periodic)
-    if electron_model === :adiabatic
+    if em === :adiabatic
         refresh_adiabatic_pressure!(fields, Te, gamma_e)
         spatial_derivative_gll!(dn_dx, fields.Pe, basis, dx_inv; periodic = periodic)
-    elseif electron_model === :isothermal || electron_model === :inertial
+    elseif em === :isothermal || em === :inertial
         if Te > 0.0
             spatial_derivative_gll!(dn_dx, fields.n, basis, dx_inv; periodic = periodic)
         end
-    elseif electron_model === :pe
+    elseif em === :pe
         spatial_derivative_gll!(dn_dx, fields.Pe, basis, dx_inv; periodic = periodic)
     end
 
@@ -664,19 +670,18 @@ function compute_ohm_electric_field!(
     uby = u_bulk === nothing ? fields.uy : u_bulk[2]
     ubz = u_bulk === nothing ? fields.uz : u_bulk[3]
 
+    pe_model = em === :pe || em === :adiabatic
     if !_use_native_cpu(fields.Ex, fields.n) && !(cgl || inertial || en_coll)
         ohm_device_1d!(
             fields, (ubx, uby, ubz), dBy_dx, dBz_dx, dn_dx, B0_arr,
-            floor_val, Te_val, eta_val, electron_model === :pe || electron_model === :adiabatic
+            floor_val, Te_val, eta_val, pe_model
         )
-        eta_h > 0.0 && _add_hyperresistivity_1d!(
+        has_eta_h && _add_hyperresistivity_1d!(
             fields.Ey, fields.Ez, dBy_dx, dBz_dx, basis, dx_inv, eta_h;
             periodic = periodic, work = work
         )
         return nothing
     end
-
-    pe_model = electron_model === :pe || electron_model === :adiabatic
     _f_Bx = fields.Bx
     _f_By = fields.By
     _f_Bz = fields.Bz
@@ -755,7 +760,7 @@ function compute_ohm_electric_field!(
             end
         end
     end
-    if eta_h > 0.0
+    if has_eta_h
         _add_hyperresistivity_1d!(
             fields.Ey, fields.Ez, dBy_dx, dBz_dx, basis, dx_inv, eta_h;
             periodic = periodic, work = work
@@ -771,16 +776,16 @@ function _compute_ohm_nd!(
         nd::Val{ND};
         Te::Real = 0.0,
         eta::Real = 0.0,
-        eta_h::Real = 0.0,
+        eta_h::Union{Nothing, Real} = nothing,
         n_floor::Real = 1.0e-4,
         periodic = true,
         B0x = nothing,
         B0y = nothing,
         B0z = nothing,
-        electron_model::Symbol = :isothermal,
+        electron_model::Union{Symbol, Val} = :isothermal,
         gamma_e::Real = 5 / 3,
         electron_mass::Real = 0.0,
-        nu_en::Real = 0.0,
+        nu_en::Union{Nothing, Real} = nothing,
         un::NTuple{3, Real} = (0.0, 0.0, 0.0),
         dt_sub::Real = 0.0,
         J_prev = nothing,
@@ -788,29 +793,35 @@ function _compute_ohm_nd!(
         u_bulk = nothing
     ) where {ND, FTF}
     validate_electron_model(electron_model)
-    (isfinite(eta_h) && eta_h >= 0) || throw(
-        ArgumentError("eta_h must be finite and non-negative (got $eta_h)")
-    )
+    em = _unwrap_val(electron_model)
+    if eta_h !== nothing
+        (isfinite(eta_h) && eta_h >= 0) || throw(
+            ArgumentError("eta_h must be finite and non-negative (got $eta_h)")
+        )
+    end
     (isfinite(electron_mass) && electron_mass >= 0) || throw(
         ArgumentError("electron_mass must be finite and non-negative (got $electron_mass)")
     )
-    electron_model === :inertial && !(electron_mass > 0.0) && throw(
+    em === :inertial && !(electron_mass > 0.0) && throw(
         ArgumentError(
             "electron_model = :inertial requires electron_mass > 0"
         )
     )
-    (isfinite(nu_en) && nu_en >= 0) || throw(
-        ArgumentError("nu_en must be finite and non-negative (got $nu_en)")
-    )
-    nu_en > 0 && !(electron_mass > 0.0) && throw(
-        ArgumentError(
-            "nu_en > 0 requires electron_mass > 0 (m_e / m_i)"
+    if nu_en !== nothing
+        (isfinite(nu_en) && nu_en >= 0) || throw(
+            ArgumentError("nu_en must be finite and non-negative (got $nu_en)")
         )
-    )
+        nu_en > 0 && !(electron_mass > 0.0) && throw(
+            ArgumentError(
+                "nu_en > 0 requires electron_mass > 0 (m_e / m_i)"
+            )
+        )
+    end
     all(isfinite, un) || throw(ArgumentError("un must be finite (got $un)"))
-    cgl = electron_model === :cgl
-    inertial = electron_model === :inertial && electron_mass > 0.0 && dt_sub > 0.0 && J_prev !== nothing
-    en_coll = nu_en > 0.0
+    cgl = em === :cgl
+    inertial = em === :inertial && electron_mass > 0.0 && dt_sub > 0.0 && J_prev !== nothing
+    en_coll = nu_en !== nothing && nu_en > 0.0
+    has_eta_h = eta_h !== nothing && eta_h > 0.0
 
     # Evaluate CGL divergence into work.cgl_pdiv FIRST while d_dx..d_extra[12] are free.
     pdiv = if cgl
@@ -874,18 +885,19 @@ function _compute_ohm_nd!(
     _spatial_derivative_gll_nd!(dBy_dx, fields.By, basis, invs[1], px, nd, Val(1))
     _spatial_derivative_gll_nd!(dBx_dy, fields.Bx, basis, invs[2], py, nd, Val(2))
 
-    need_grad = if electron_model === :adiabatic
+    need_grad = if em === :adiabatic
         refresh_adiabatic_pressure!(fields, Te, gamma_e)
         true
-    elseif electron_model === :pe
+    elseif em === :pe
         true
-    elseif electron_model === :isothermal || electron_model === :inertial
+    elseif em === :isothermal || em === :inertial
         Te > 0.0
     else
         false
     end
+    pe_model = em === :pe || em === :adiabatic
     if need_grad
-        src = (electron_model === :pe || electron_model === :adiabatic) ? fields.Pe : fields.n
+        src = pe_model ? fields.Pe : fields.n
         _spatial_derivative_gll_nd!(dn_dx, src, basis, invs[1], px, nd, Val(1))
         _spatial_derivative_gll_nd!(dn_dy, src, basis, invs[2], py, nd, Val(2))
         ND == 3 && _spatial_derivative_gll_nd!(dn_dz, src, basis, invs[3], pz, nd, Val(3))
@@ -902,16 +914,14 @@ function _compute_ohm_nd!(
         ohm_device_nd!(
             fields, (ubx, uby, ubz), (B0x, B0y, B0z),
             (dBz_dy, dBy_dz, dBx_dz, dBz_dx, dBy_dx, dBx_dy), (dn_dx, dn_dy, dn_dz),
-            floor_val, Te_val, eta_val, electron_model === :pe || electron_model === :adiabatic, nd
+            floor_val, Te_val, eta_val, pe_model, nd
         )
-        eta_h > 0.0 && _add_hyperresistivity_nd!(
+        has_eta_h && _add_hyperresistivity_nd!(
             fields, dBz_dy, dBy_dz, dBx_dz, dBz_dx, dBy_dx, dBx_dy,
             basis, invs, eta_h, periodic, nd, work
         )
         return nothing
     end
-
-    pe_model = electron_model === :pe || electron_model === :adiabatic
     _f_Bx = fields.Bx; _f_By = fields.By; _f_Bz = fields.Bz
     _f_Ex = fields.Ex; _f_Ey = fields.Ey; _f_Ez = fields.Ez
     _f_n = fields.n
@@ -1003,7 +1013,7 @@ function _compute_ohm_nd!(
             end
         end
     end
-    if eta_h > 0.0
+    if has_eta_h
         _add_hyperresistivity_nd!(
             fields, dBz_dy, dBy_dz, dBx_dz, dBz_dx, dBy_dx, dBx_dy,
             basis, invs, eta_h, periodic, nd, work
@@ -1197,17 +1207,15 @@ with the inertial contribution `+(m_e / n) ∂_t J`.
         dx_inv::Real,
         electron_mass::Real,
         n_floor::Real;
-        periodic::Bool = true
+        periodic::Bool = true,
+        work::Union{Nothing, StepWorkspace} = nothing
     ) where {FTF}
     me = FTF(electron_mass)
     nf = FTF(n_floor)
-    coef = similar(dBy)
+    coef, tmp1, tmp2, r, p, Ap = work === nothing ?
+        (similar(dBy), similar(dBy), similar(dBy), similar(dBy), similar(dBy), similar(dBy)) :
+        (work.d_dx, work.d_dy, work.d_dz, work.d_extra[1], work.d_extra[2], work.d_extra[3])
     @. coef = me / max(fields.n, nf)
-    tmp1 = similar(dBy)
-    tmp2 = similar(dBy)
-    r = similar(dBy)
-    p = similar(dBy)
-    Ap = similar(dBy)
     w = basis.w
 
     function apply_A!(out, u)
@@ -1615,7 +1623,7 @@ end
             )
         end
         inertial && _solve_inertial_helmholtz_1d!(
-            dBy, dBz, fields, basis, dx_inv, electron_mass, n_floor; periodic = periodic
+            dBy, dBz, fields, basis, dx_inv, electron_mass, n_floor; periodic = periodic, work = work
         )
         copyto!(r, 1, dBy, 1, n1)
         copyto!(r, n1 + 1, dBz, 1, n1)
@@ -1641,7 +1649,7 @@ end
     if inertial
         faraday_rhs!(dBy, dBz, fields.Ez, fields.Ey, basis, dx_inv; periodic = periodic)
         _solve_inertial_helmholtz_1d!(
-            dBy, dBz, fields, basis, dx_inv, electron_mass, n_floor; periodic = periodic
+            dBy, dBz, fields, basis, dx_inv, electron_mass, n_floor; periodic = periodic, work = work
         )
     end
     post_stage_callback! === nothing || post_stage_callback!(fields)
@@ -1740,99 +1748,24 @@ When `upwind_fields = true` (default), applies scale-selective DG upwind dissipa
 interface jump + element-local Legendre highest-mode damping modulated by a Persson–Peraire
 smoothness sensor with floor `upwind_floor`, whistler-decoupled by default `upwind_alpha_w = 0`).
 """
-function solve_fields_subcycled!(
-        fields::HybridFields1D{FTF},
-        basis::GLLBasis,
-        dx_inv::Real,
-        dt_macro::Real;
-        n_sub::Int = 5,
-        field_solver::Symbol = :explicit_rk3,
-        Te::Real = 0.0,
-        eta::Real = 0.0,
-        eta_h::Real = 0.0,
-        upwind_fields::Bool = true,
-        upwind_floor::Real = 0.1,
-        upwind_alpha_w::Real = 0.0,
-        upwind_iso_alpha::Real = 0.0,
-        n_floor::Real = 1.0e-4,
-        periodic::Bool = true,
-        B0_arr::Union{Nothing, AbstractArray{<:Real, 3}} = nothing,
-        post_stage_callback!::F = nothing,
-        electron_model::Symbol = :isothermal,
-        gamma_e::Real = 5 / 3,
-        electron_mass::Real = 0.0,
-        nu_en::Real = 0.0,
-        un::NTuple{3, Real} = (0.0, 0.0, 0.0),
-        work::Union{Nothing, StepWorkspace} = nothing,
-        u_bulk = nothing
-    ) where {FTF, F}
-    field_solver in (:explicit_rk3, :implicit_midpoint) ||
-        throw(ArgumentError("unknown field_solver = $(repr(field_solver)); expected :explicit_rk3 or :implicit_midpoint"))
-    (isfinite(eta_h) && eta_h >= 0) || throw(ArgumentError("eta_h must be finite and non-negative (got $eta_h)"))
-    (isfinite(upwind_floor) && 0.0 <= upwind_floor <= 1.0) ||
-        throw(ArgumentError("upwind_floor must be finite and in [0, 1] (got $upwind_floor)"))
-    (isfinite(upwind_alpha_w) && upwind_alpha_w >= 0.0) ||
-        throw(ArgumentError("upwind_alpha_w must be finite and >= 0 (got $upwind_alpha_w)"))
-    (isfinite(upwind_iso_alpha) && upwind_iso_alpha >= 0.0) ||
-        throw(ArgumentError("upwind_iso_alpha must be finite and >= 0 (got $upwind_iso_alpha)"))
-    nu_en >= 0 || throw(ArgumentError("nu_en must be non-negative (got $nu_en)"))
-    nu_en > 0 && !(electron_mass > 0.0) && throw(
-        ArgumentError(
-            "nu_en > 0 requires electron_mass > 0 (m_e / m_i)"
-        )
-    )
-    dt_sub = FTF(dt_macro / n_sub)
-
-    if work === nothing
-        By0 = similar(fields.By)
-        Bz0 = similar(fields.Bz)
-        dBy = similar(fields.By)
-        dBz = similar(fields.Bz)
-    else
-        By0 = work.B_sub[2]
-        Bz0 = work.B_sub[3]
-        dBy = work.dRHS[2]
-        dBz = work.dRHS[3]
-    end
-
-    if electron_model === :adiabatic
-        refresh_adiabatic_pressure!(fields, Te, gamma_e)
-    end
-    if field_solver === :implicit_midpoint
-        return _solve_fields_implicit_1d!(
-            fields, basis, dx_inv, dt_macro, n_sub, dBy, dBz;
-            Te = Te, eta = eta, eta_h = eta_h, upwind_fields = upwind_fields,
-            upwind_floor = upwind_floor, upwind_alpha_w = upwind_alpha_w,
-            n_floor = n_floor, periodic = periodic, B0_arr = B0_arr,
-            post_stage_callback! = post_stage_callback!,
-            electron_model = electron_model, gamma_e = gamma_e,
-            electron_mass = electron_mass, nu_en = nu_en, un = un,
-            work = work, u_bulk = u_bulk
-        )
-    end
-    if electron_model in (:isothermal, :pe, :adiabatic) && nu_en == 0.0 && eta_h == 0.0
-        opts = (;
-            Te, eta, n_floor, periodic, electron_model, B0_arr, u_bulk,
-            upwind_fields, upwind_floor, upwind_alpha_w, gamma_e,
-        )
-        snap = (By0, By0, Bz0, By0)
-        rhs = (dBy, dBy, dBz, dBy)
-        if _use_native_cpu(fields.Ex, fields.By)
-            subcycle_host!(fields, basis, dx_inv, dt_macro, n_sub, opts, snap, rhs, post_stage_callback!)
-        else
-            subcycle_device!(fields, basis, dx_inv, dt_macro, n_sub, opts, snap, rhs, post_stage_callback!)
-        end
-        return nothing
-    end
-
-    inertial = electron_model === :inertial && electron_mass > 0.0
+@noinline function _solve_fields_explicit_general_1d!(
+        fields::HybridFields1D{FTF}, basis::GLLBasis, dx_inv::Real, dt_sub::FTF, n_sub::Int,
+        By0, Bz0, dBy, dBz;
+        Te, eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, n_floor, periodic,
+        B0_arr, post_stage_callback!, electron_model, gamma_e, electron_mass, nu_en, un,
+        work, u_bulk
+    ) where {FTF}
+    em = _unwrap_val(electron_model)
+    inertial = em === :inertial
     J_prev = inertial ?
         (
             work === nothing ?
             (similar(fields.By), similar(fields.Bz), similar(fields.By)) :
             inertia_workspace!(work, fields)
         ) : nothing
-    ohm_model = inertial ? :isothermal : electron_model
+    ohm_model = electron_model isa Val ?
+        (inertial ? Val(:isothermal) : electron_model) :
+        (inertial ? :isothermal : electron_model)
 
     for _ in 1:n_sub
         copyto!(By0, fields.By)
@@ -1864,7 +1797,7 @@ function solve_fields_subcycled!(
                 )
             end
             inertial && _solve_inertial_helmholtz_1d!(
-                dBy, dBz, fields, basis, dx_inv, electron_mass, n_floor; periodic = periodic
+                dBy, dBz, fields, basis, dx_inv, electron_mass, n_floor; periodic = periodic, work = work
             )
             if s == 1
                 @. fields.By = By0 + dt_sub * dBy
@@ -1890,108 +1823,139 @@ function solve_fields_subcycled!(
     if inertial
         faraday_rhs!(dBy, dBz, fields.Ez, fields.Ey, basis, dx_inv; periodic = periodic)
         _solve_inertial_helmholtz_1d!(
-            dBy, dBz, fields, basis, dx_inv, electron_mass, n_floor; periodic = periodic
+            dBy, dBz, fields, basis, dx_inv, electron_mass, n_floor; periodic = periodic, work = work
         )
     end
     post_stage_callback! === nothing || post_stage_callback!(fields)
     return nothing
 end
 
-solve_fields_subcycled!(fields::HybridFields1D, basis::GLLBasis, grid::PhaseGrid1D3V, dt_macro::Real; kwargs...) =
-    solve_fields_subcycled!(fields, basis, grid.dx_inv, dt_macro; kwargs...)
-
-function _solve_fields_subcycled_nd!(
-        fields::HybridFields{ND, FTF},
+function solve_fields_subcycled!(
+        fields::HybridFields1D{FTF},
         basis::GLLBasis,
-        grid::PhaseGrid{ND},
+        dx_inv::Real,
         dt_macro::Real;
         n_sub::Int = 5,
-        field_solver::Symbol = :explicit_rk3,
+        field_solver::Union{Symbol, Val} = :explicit_rk3,
         Te::Real = 0.0,
         eta::Real = 0.0,
-        eta_h::Real = 0.0,
+        eta_h::Union{Nothing, Real} = nothing,
         upwind_fields::Bool = true,
         upwind_floor::Real = 0.1,
         upwind_alpha_w::Real = 0.0,
         upwind_iso_alpha::Real = 0.0,
         n_floor::Real = 1.0e-4,
-        periodic = true,
-        B0x = nothing,
-        B0y = nothing,
-        B0z = nothing,
+        periodic::Bool = true,
+        B0_arr::Union{Nothing, AbstractArray{<:Real, 3}} = nothing,
         post_stage_callback!::F = nothing,
-        electron_model::Symbol = :isothermal,
+        electron_model::Union{Symbol, Val} = :isothermal,
         gamma_e::Real = 5 / 3,
         electron_mass::Real = 0.0,
-        nu_en::Real = 0.0,
+        nu_en::Union{Nothing, Real} = nothing,
         un::NTuple{3, Real} = (0.0, 0.0, 0.0),
         work::Union{Nothing, StepWorkspace} = nothing,
         u_bulk = nothing
-    ) where {ND, FTF, F}
-    field_solver in (:explicit_rk3, :implicit_midpoint) ||
-        throw(ArgumentError("unknown field_solver = $(repr(field_solver)); expected :explicit_rk3 or :implicit_midpoint"))
-    (isfinite(eta_h) && eta_h >= 0) || throw(ArgumentError("eta_h must be finite and non-negative (got $eta_h)"))
+    ) where {FTF, F}
+    validate_field_solver(field_solver)
+    validate_electron_model(electron_model)
+    fs = _unwrap_val(field_solver)
+    em = _unwrap_val(electron_model)
+    em === :inertial && !(electron_mass > 0.0) && throw(
+        ArgumentError("electron_model = :inertial requires electron_mass > 0")
+    )
+    if eta_h !== nothing
+        (isfinite(eta_h) && eta_h >= 0) || throw(ArgumentError("eta_h must be finite and non-negative (got $eta_h)"))
+    end
     (isfinite(upwind_floor) && 0.0 <= upwind_floor <= 1.0) ||
         throw(ArgumentError("upwind_floor must be finite and in [0, 1] (got $upwind_floor)"))
     (isfinite(upwind_alpha_w) && upwind_alpha_w >= 0.0) ||
         throw(ArgumentError("upwind_alpha_w must be finite and >= 0 (got $upwind_alpha_w)"))
     (isfinite(upwind_iso_alpha) && upwind_iso_alpha >= 0.0) ||
         throw(ArgumentError("upwind_iso_alpha must be finite and >= 0 (got $upwind_iso_alpha)"))
-    nu_en >= 0 || throw(ArgumentError("nu_en must be non-negative (got $nu_en)"))
-    nu_en > 0 && !(electron_mass > 0.0) && throw(
-        ArgumentError(
-            "nu_en > 0 requires electron_mass > 0 (m_e / m_i)"
+    if nu_en !== nothing
+        nu_en >= 0 || throw(ArgumentError("nu_en must be non-negative (got $nu_en)"))
+        nu_en > 0 && !(electron_mass > 0.0) && throw(
+            ArgumentError(
+                "nu_en > 0 requires electron_mass > 0 (m_e / m_i)"
+            )
         )
-    )
+    end
+    has_eta_h = eta_h !== nothing && eta_h > 0.0
+    has_en = nu_en !== nothing && nu_en > 0.0
     dt_sub = FTF(dt_macro / n_sub)
 
     if work === nothing
-        Bx0 = similar(fields.Bx); By0 = similar(fields.By)
-        Bz0 = similar(fields.Bz); psi0 = similar(fields.psi)
-        dBx = similar(fields.Bx); dBy = similar(fields.By)
-        dBz = similar(fields.Bz); dpsi = similar(fields.psi)
+        By0 = similar(fields.By)
+        Bz0 = similar(fields.Bz)
+        dBy = similar(fields.By)
+        dBz = similar(fields.Bz)
     else
-        Bx0, By0, Bz0, psi0 = work.B_sub
-        dBx, dBy, dBz, dpsi = work.dRHS
+        By0 = work.B_sub[2]
+        Bz0 = work.B_sub[3]
+        dBy = work.dRHS[2]
+        dBz = work.dRHS[3]
     end
 
-    if electron_model === :adiabatic
+    if em === :adiabatic
         refresh_adiabatic_pressure!(fields, Te, gamma_e)
     end
-    per = _norm_periodic(periodic, Val(ND))
-    if field_solver === :implicit_midpoint
-        return _solve_fields_implicit_nd!(
-            fields, basis, grid, dt_macro, n_sub, dBx, dBy, dBz, dpsi, per;
+    if fs === :implicit_midpoint
+        return _solve_fields_implicit_1d!(
+            fields, basis, dx_inv, dt_macro, n_sub, dBy, dBz;
             Te = Te, eta = eta, eta_h = eta_h, upwind_fields = upwind_fields,
             upwind_floor = upwind_floor, upwind_alpha_w = upwind_alpha_w,
-            upwind_iso_alpha = upwind_iso_alpha,
-            n_floor = n_floor, B0x = B0x, B0y = B0y, B0z = B0z,
+            n_floor = n_floor, periodic = periodic, B0_arr = B0_arr,
             post_stage_callback! = post_stage_callback!,
-            electron_model = electron_model, gamma_e = gamma_e,
+            electron_model = em, gamma_e = gamma_e,
             electron_mass = electron_mass, nu_en = nu_en, un = un,
             work = work, u_bulk = u_bulk
         )
     end
-    if electron_model in (:isothermal, :pe, :adiabatic) && nu_en == 0.0 && eta_h == 0.0
+    if (em === :isothermal || em === :pe || em === :adiabatic) && !has_en && !has_eta_h
         opts = (;
-            Te, eta, n_floor, periodic = per, electron_model, B0x, B0y, B0z, u_bulk,
-            upwind_fields, upwind_floor, upwind_alpha_w, upwind_iso_alpha, gamma_e,
+            Te, eta, n_floor, periodic, electron_model, B0_arr, u_bulk,
+            upwind_fields, upwind_floor, upwind_alpha_w, gamma_e,
         )
-        snap = (Bx0, By0, Bz0, psi0)
-        rhs = (dBx, dBy, dBz, dpsi)
-        if _use_native_cpu(fields.Ex, fields.Bx)
-            subcycle_host!(fields, basis, grid, dt_macro, n_sub, opts, snap, rhs, post_stage_callback!)
+        snap = (By0, By0, Bz0, By0)
+        rhs = (dBy, dBy, dBz, dBy)
+        if _use_native_cpu(fields.Ex, fields.By)
+            subcycle_host!(fields, basis, dx_inv, dt_macro, n_sub, opts, snap, rhs, post_stage_callback!)
         else
-            subcycle_device!(fields, basis, grid, dt_macro, n_sub, opts, snap, rhs, post_stage_callback!)
+            subcycle_device!(fields, basis, dx_inv, dt_macro, n_sub, opts, snap, rhs, post_stage_callback!)
         end
         return nothing
     end
 
-    inertial = electron_model === :inertial && electron_mass > 0.0
+    return _solve_fields_explicit_general_1d!(
+        fields, basis, dx_inv, dt_sub, n_sub, By0, Bz0, dBy, dBz;
+        Te = Te, eta = eta, eta_h = eta_h, upwind_fields = upwind_fields,
+        upwind_floor = upwind_floor, upwind_alpha_w = upwind_alpha_w,
+        n_floor = n_floor, periodic = periodic, B0_arr = B0_arr,
+        post_stage_callback! = post_stage_callback!,
+        electron_model = electron_model, gamma_e = gamma_e,
+        electron_mass = electron_mass, nu_en = nu_en, un = un,
+        work = work, u_bulk = u_bulk
+    )
+end
+
+solve_fields_subcycled!(fields::HybridFields1D, basis::GLLBasis, grid::PhaseGrid1D3V, dt_macro::Real; kwargs...) =
+    solve_fields_subcycled!(fields, basis, grid.dx_inv, dt_macro; kwargs...)
+
+@noinline function _solve_fields_explicit_general_nd!(
+        fields::HybridFields{ND, FTF}, basis::GLLBasis, grid::PhaseGrid{ND},
+        dt_sub::FTF, n_sub::Int, Bx0, By0, Bz0, psi0, dBx, dBy, dBz, dpsi, per;
+        Te, eta, eta_h, upwind_fields, upwind_floor, upwind_alpha_w, upwind_iso_alpha,
+        n_floor, B0x, B0y, B0z, post_stage_callback!, electron_model, gamma_e,
+        electron_mass, nu_en, un, work, u_bulk
+    ) where {ND, FTF}
+    em = _unwrap_val(electron_model)
+    inertial = em === :inertial
     if inertial && work !== nothing
         inertia_workspace!(work, fields)
     end
-    ohm_model = inertial ? :isothermal : electron_model
+    ohm_model = electron_model isa Val ?
+        (inertial ? Val(:isothermal) : electron_model) :
+        (inertial ? :isothermal : electron_model)
     invs = ND == 3 ? (grid.dx_inv, grid.dy_inv, grid.dz_inv) : (grid.dx_inv, grid.dy_inv)
 
     for _ in 1:n_sub
@@ -2055,6 +2019,117 @@ function _solve_fields_subcycled_nd!(
     end
     post_stage_callback! === nothing || post_stage_callback!(fields)
     return nothing
+end
+
+function _solve_fields_subcycled_nd!(
+        fields::HybridFields{ND, FTF},
+        basis::GLLBasis,
+        grid::PhaseGrid{ND},
+        dt_macro::Real;
+        n_sub::Int = 5,
+        field_solver::Union{Symbol, Val} = :explicit_rk3,
+        Te::Real = 0.0,
+        eta::Real = 0.0,
+        eta_h::Union{Nothing, Real} = nothing,
+        upwind_fields::Bool = true,
+        upwind_floor::Real = 0.1,
+        upwind_alpha_w::Real = 0.0,
+        upwind_iso_alpha::Real = 0.0,
+        n_floor::Real = 1.0e-4,
+        periodic = true,
+        B0x = nothing,
+        B0y = nothing,
+        B0z = nothing,
+        post_stage_callback!::F = nothing,
+        electron_model::Union{Symbol, Val} = :isothermal,
+        gamma_e::Real = 5 / 3,
+        electron_mass::Real = 0.0,
+        nu_en::Union{Nothing, Real} = nothing,
+        un::NTuple{3, Real} = (0.0, 0.0, 0.0),
+        work::Union{Nothing, StepWorkspace} = nothing,
+        u_bulk = nothing
+    ) where {ND, FTF, F}
+    validate_field_solver(field_solver)
+    validate_electron_model(electron_model)
+    fs = _unwrap_val(field_solver)
+    em = _unwrap_val(electron_model)
+    em === :inertial && !(electron_mass > 0.0) && throw(
+        ArgumentError("electron_model = :inertial requires electron_mass > 0")
+    )
+    if eta_h !== nothing
+        (isfinite(eta_h) && eta_h >= 0) || throw(ArgumentError("eta_h must be finite and non-negative (got $eta_h)"))
+    end
+    (isfinite(upwind_floor) && 0.0 <= upwind_floor <= 1.0) ||
+        throw(ArgumentError("upwind_floor must be finite and in [0, 1] (got $upwind_floor)"))
+    (isfinite(upwind_alpha_w) && upwind_alpha_w >= 0.0) ||
+        throw(ArgumentError("upwind_alpha_w must be finite and >= 0 (got $upwind_alpha_w)"))
+    (isfinite(upwind_iso_alpha) && upwind_iso_alpha >= 0.0) ||
+        throw(ArgumentError("upwind_iso_alpha must be finite and >= 0 (got $upwind_iso_alpha)"))
+    if nu_en !== nothing
+        nu_en >= 0 || throw(ArgumentError("nu_en must be non-negative (got $nu_en)"))
+        nu_en > 0 && !(electron_mass > 0.0) && throw(
+            ArgumentError(
+                "nu_en > 0 requires electron_mass > 0 (m_e / m_i)"
+            )
+        )
+    end
+    has_eta_h = eta_h !== nothing && eta_h > 0.0
+    has_en = nu_en !== nothing && nu_en > 0.0
+    dt_sub = FTF(dt_macro / n_sub)
+
+    if work === nothing
+        Bx0 = similar(fields.Bx); By0 = similar(fields.By)
+        Bz0 = similar(fields.Bz); psi0 = similar(fields.psi)
+        dBx = similar(fields.Bx); dBy = similar(fields.By)
+        dBz = similar(fields.Bz); dpsi = similar(fields.psi)
+    else
+        Bx0, By0, Bz0, psi0 = work.B_sub
+        dBx, dBy, dBz, dpsi = work.dRHS
+    end
+
+    if em === :adiabatic
+        refresh_adiabatic_pressure!(fields, Te, gamma_e)
+    end
+    per = _norm_periodic(periodic, Val(ND))
+    if fs === :implicit_midpoint
+        return _solve_fields_implicit_nd!(
+            fields, basis, grid, dt_macro, n_sub, dBx, dBy, dBz, dpsi, per;
+            Te = Te, eta = eta, eta_h = eta_h, upwind_fields = upwind_fields,
+            upwind_floor = upwind_floor, upwind_alpha_w = upwind_alpha_w,
+            upwind_iso_alpha = upwind_iso_alpha,
+            n_floor = n_floor, B0x = B0x, B0y = B0y, B0z = B0z,
+            post_stage_callback! = post_stage_callback!,
+            electron_model = em, gamma_e = gamma_e,
+            electron_mass = electron_mass, nu_en = nu_en, un = un,
+            work = work, u_bulk = u_bulk
+        )
+    end
+    if (em === :isothermal || em === :pe || em === :adiabatic) && !has_en && !has_eta_h
+        opts = (;
+            Te, eta, n_floor, periodic = per, electron_model, B0x, B0y, B0z, u_bulk,
+            upwind_fields, upwind_floor, upwind_alpha_w, upwind_iso_alpha, gamma_e,
+        )
+        snap = (Bx0, By0, Bz0, psi0)
+        rhs = (dBx, dBy, dBz, dpsi)
+        if _use_native_cpu(fields.Ex, fields.Bx)
+            subcycle_host!(fields, basis, grid, dt_macro, n_sub, opts, snap, rhs, post_stage_callback!)
+        else
+            subcycle_device!(fields, basis, grid, dt_macro, n_sub, opts, snap, rhs, post_stage_callback!)
+        end
+        return nothing
+    end
+
+    return _solve_fields_explicit_general_nd!(
+        fields, basis, grid, dt_sub, n_sub, Bx0, By0, Bz0, psi0, dBx, dBy, dBz, dpsi, per;
+        Te = Te, eta = eta, eta_h = eta_h, upwind_fields = upwind_fields,
+        upwind_floor = upwind_floor, upwind_alpha_w = upwind_alpha_w,
+        upwind_iso_alpha = upwind_iso_alpha, n_floor = n_floor,
+        B0x = B0x, B0y = B0y, B0z = B0z,
+        post_stage_callback! = post_stage_callback!,
+        electron_model = electron_model, gamma_e = gamma_e,
+        electron_mass = electron_mass, nu_en = nu_en, un = un,
+        work = work, u_bulk = u_bulk
+    )
 end
 
 """
@@ -2312,7 +2387,7 @@ function solve_quasineutral_1d!(
         grid::PhaseGrid1D3V;
         Te::Real = 0.0,
         gamma_e::Real = 5 / 3,
-        electron_model::Symbol = :isothermal,
+        electron_model::Union{Symbol, Val} = :isothermal,
         electron_mass::Real = 0.0,
         nu_en::Real = 0.0,
         E0::NTuple{3, Real} = (0.0, 0.0, 0.0),
@@ -2323,9 +2398,10 @@ function solve_quasineutral_1d!(
         work::Union{Nothing, StepWorkspace} = nothing,
         u_bulk = nothing
     ) where {FTF, P}
-    electron_model in (:isothermal, :adiabatic, :pe) || throw(
+    em = _unwrap_val(electron_model)
+    em in (:isothermal, :adiabatic, :pe) || throw(
         ArgumentError(
-            "solve_quasineutral_1d! supports electron_model in (:isothermal, :adiabatic, :pe); got :$electron_model"
+            "solve_quasineutral_1d! supports electron_model in (:isothermal, :adiabatic, :pe); got :$em"
         )
     )
     (isfinite(nu_en) && nu_en > 0.0 && isfinite(electron_mass) && electron_mass > 0.0) || throw(
@@ -2345,12 +2421,12 @@ function solve_quasineutral_1d!(
     ubx = u_bulk === nothing ? fields.ux : u_bulk[1]
 
     dn_dx = work === nothing ? similar(fields.n) : work.d_dz
-    pe_model = electron_model === :pe || electron_model === :adiabatic
-    has_grad = if electron_model === :adiabatic
+    pe_model = em === :pe || em === :adiabatic
+    has_grad = if em === :adiabatic
         refresh_adiabatic_pressure!(fields, Te, gamma_e)
         spatial_derivative_gll!(dn_dx, fields.Pe, basis, grid.dx_inv; periodic = periodic)
         true
-    elseif electron_model === :pe
+    elseif em === :pe
         spatial_derivative_gll!(dn_dx, fields.Pe, basis, grid.dx_inv; periodic = periodic)
         true
     elseif Te > 0.0

@@ -19,7 +19,8 @@ using StaticArrays: MVector, MMatrix
 using ..BasisGLL: GLLBasis, gll_basis, _sv_get
 using ..Grids: HybridFields, PhaseSpacePool
 using ..BackendServices: device_spatial_csr
-using ..TimerUtils: @_cpu_batch, @_fast_bcast!, @_fma
+using ..KernelsVlasovCPU: _dispatch_device_or_ka_cpu
+using ..TimerUtils: @_cpu_batch, @_fma
 
 export sbp_derivative_device!, ohm_device_1d!, ohm_device_nd!,
     require_host_arrays, moments_device!, subcycle_device!, subcycle_host!, foreach_node!,
@@ -79,10 +80,17 @@ end
 Launch the SBP-SAT derivative along axis `A` (1-based among the `ND` spatial axes) on
 the backend of `u`.  `factor` is `2/Δ` for that axis.
 """
-function sbp_derivative_device!(du, u, basis::GLLBasis{P, FT}, factor, periodic::Bool, nd::Val, ax::Val) where {P, FT}
+function _sbp_derivative_device_impl!(du, u, basis::GLLBasis{P, FT}, factor::FT, periodic::Bool, nd::Val, ax::Val) where {P, FT}
     backend = get_backend(u)
-    _sbp_derivative_kernel!(backend)(du, u, basis, FT(factor), periodic, nd, ax; ndrange = size(u))
+    _sbp_derivative_kernel!(backend)(du, u, basis, factor, periodic, nd, ax; ndrange = size(u))
     return nothing
+end
+
+function sbp_derivative_device!(du, u, basis::GLLBasis{P, FT}, factor, periodic::Bool, nd::Val, ax::Val) where {P, FT}
+    return _dispatch_device_or_ka_cpu(
+        _sbp_derivative_device_impl!, (du, u),
+        du, u, basis, FT(factor), periodic, nd, ax
+    )
 end
 
 """
@@ -146,7 +154,7 @@ end
 
 Device evaluation of the 1D generalized Ohm's law (isothermal or `:pe` closure).
 """
-function ohm_device_1d!(fields, ub, dBy_dx, dBz_dx, dn_dx, B0_arr, floor_val::FTF, Te_val::FTF, eta_val::FTF, pe::Bool) where {FTF}
+function _ohm_device_1d_impl!(fields, ub, dBy_dx, dBz_dx, dn_dx, B0_arr, floor_val::FTF, Te_val::FTF, eta_val::FTF, pe::Bool) where {FTF}
     backend = get_backend(fields.Ex)
     B0 = B0_arr === nothing ? fields.n : B0_arr
     hb0 = B0_arr === nothing ? Val(false) : Val(true)
@@ -164,6 +172,13 @@ function ohm_device_1d!(fields, ub, dBy_dx, dBz_dx, dn_dx, B0_arr, floor_val::FT
         )
     end
     return nothing
+end
+
+function ohm_device_1d!(fields, ub, dBy_dx, dBz_dx, dn_dx, B0_arr, floor_val::FTF, Te_val::FTF, eta_val::FTF, pe::Bool) where {FTF}
+    return _dispatch_device_or_ka_cpu(
+        _ohm_device_1d_impl!, (fields.Ex, fields.n),
+        fields, ub, dBy_dx, dBz_dx, dn_dx, B0_arr, floor_val, Te_val, eta_val, pe
+    )
 end
 
 # 2D and 3D share one kernel: the curl components come in as precomputed arrays
@@ -233,7 +248,7 @@ Device evaluation of the 2D/3D generalized Ohm's law (isothermal or `:pe` closur
 `d = (dBz_dy, dBy_dz, dBx_dz, dBz_dx, dBy_dx, dBx_dy)` (2D passes `fields.n` for the
 `z`-derivative slots, which are not read), `dn = (dn_dx, dn_dy, dn_dz)`.
 """
-function ohm_device_nd!(fields, ub, B0, d, dn, floor_val::FTF, Te_val::FTF, eta_val::FTF, pe::Bool, nd::Val{ND}) where {FTF, ND}
+function _ohm_device_nd_impl!(fields, ub, B0, d, dn, floor_val::FTF, Te_val::FTF, eta_val::FTF, pe::Bool, nd::Val{ND}) where {FTF, ND}
     backend = get_backend(fields.Ex)
     z = fields.n
     b0_1 = B0[1] === nothing ? z : B0[1]
@@ -256,6 +271,13 @@ function ohm_device_nd!(fields, ub, B0, d, dn, floor_val::FTF, Te_val::FTF, eta_
         )
     end
     return nothing
+end
+
+function ohm_device_nd!(fields, ub, B0, d, dn, floor_val::FTF, Te_val::FTF, eta_val::FTF, pe::Bool, nd::Val{ND}) where {FTF, ND}
+    return _dispatch_device_or_ka_cpu(
+        _ohm_device_nd_impl!, (fields.Ex, fields.n),
+        fields, ub, B0, d, dn, floor_val, Te_val, eta_val, pe, nd
+    )
 end
 
 # --- Moment reduction ----------------------------------------------------------
@@ -435,11 +457,15 @@ function moments_device!(n, nux, nuy, nuz, f::AbstractArray, block_coords::Abstr
 end
 
 function _launch_moments_csr!(
-        kern_fn, Pv::Int, backend, n, ux, uy, uz, f, block_coords, offsets, blocks,
+        kern_fn::F, ::Val{Pv}, backend, n, ux, uy, uz, f, block_coords, offsets, blocks,
         basis_v, vmin, dv, vf, floor_val, n_sp_nodes::Int, n_cells::Int,
         vp::Val{P}, nd::Val{ND}, vnorm::Val{NORMALIZE}
-    ) where {P, ND, NORMALIZE}
-    kern = kern_fn(backend, (Pv, Pv, Pv))
+    ) where {F, Pv, P, ND, NORMALIZE}
+    kern = kern_fn(
+        backend,
+        KernelAbstractions.NDIteration.StaticSize{(Pv, Pv, Pv)}(),
+        KernelAbstractions.NDIteration.DynamicSize(),
+    )
     kern(
         n, ux, uy, uz, f, block_coords, offsets, blocks,
         basis_v, vmin, dv, vf, floor_val, vp, nd, vnorm;
@@ -448,11 +474,10 @@ function _launch_moments_csr!(
     return nothing
 end
 
-function moments_device!(
-        n, ux, uy, uz, pool::PhaseSpacePool{ND}, basis::GLLBasis{P, FT}, grid,
-        vol_factor, n_active::Int, floor_val::FTF, nd::Val{ND};
-        normalize::Bool = true
-    ) where {P, FT, FTF, ND}
+function _moments_device_core!(
+        n, ux, uy, uz, pool::PhaseSpacePool{ND}, basis::GLLBasis{P, FT}, basis_v::GLLBasis{Pv, FT},
+        grid, vol_factor, n_active::Int, floor_val::FTF, nd::Val{ND}, vnorm::Val{NORMALIZE}
+    ) where {P, Pv, FT, FTF, ND, NORMALIZE}
     if n_active == 0
         z = zero(FTF)
         fill!(n, z); fill!(ux, z); fill!(uy, z); fill!(uz, z)
@@ -461,27 +486,65 @@ function moments_device!(
     ncells = ntuple(d -> size(n, ND + d), Val(ND))
     offsets, blocks, _ = device_spatial_csr(pool, n_active, ncells)
     backend = get_backend(pool.f)
-    Pv = size(pool.f, 1)
     vf = FT(vol_factor)
     n_sp_nodes = P^ND
     n_cells = prod(ncells)
-    vnorm = normalize ? Val(true) : Val(false)
     if Pv == 2
-        bv = P == 2 ? basis : gll_basis(Val(2), FT)
-        _launch_moments_csr!(_moments_csr_kernel_2, 2, backend, n, ux, uy, uz, pool.f, pool.block_coords, offsets, blocks, bv, grid.vmin, grid.dv, vf, floor_val, n_sp_nodes, n_cells, Val(P), nd, vnorm)
+        _launch_moments_csr!(_moments_csr_kernel_2, Val(2), backend, n, ux, uy, uz, pool.f, pool.block_coords, offsets, blocks, basis_v, grid.vmin, grid.dv, vf, floor_val, n_sp_nodes, n_cells, Val(P), nd, vnorm)
     elseif Pv == 3
-        bv = P == 3 ? basis : gll_basis(Val(3), FT)
-        _launch_moments_csr!(_moments_csr_kernel_3, 3, backend, n, ux, uy, uz, pool.f, pool.block_coords, offsets, blocks, bv, grid.vmin, grid.dv, vf, floor_val, n_sp_nodes, n_cells, Val(P), nd, vnorm)
+        _launch_moments_csr!(_moments_csr_kernel_3, Val(3), backend, n, ux, uy, uz, pool.f, pool.block_coords, offsets, blocks, basis_v, grid.vmin, grid.dv, vf, floor_val, n_sp_nodes, n_cells, Val(P), nd, vnorm)
     elseif Pv == 4
-        bv = P == 4 ? basis : gll_basis(Val(4), FT)
-        _launch_moments_csr!(_moments_csr_kernel_4, 4, backend, n, ux, uy, uz, pool.f, pool.block_coords, offsets, blocks, bv, grid.vmin, grid.dv, vf, floor_val, n_sp_nodes, n_cells, Val(P), nd, vnorm)
+        _launch_moments_csr!(_moments_csr_kernel_4, Val(4), backend, n, ux, uy, uz, pool.f, pool.block_coords, offsets, blocks, basis_v, grid.vmin, grid.dv, vf, floor_val, n_sp_nodes, n_cells, Val(P), nd, vnorm)
     elseif Pv == 5
-        bv = P == 5 ? basis : gll_basis(Val(5), FT)
-        _launch_moments_csr!(_moments_csr_kernel_5, 5, backend, n, ux, uy, uz, pool.f, pool.block_coords, offsets, blocks, bv, grid.vmin, grid.dv, vf, floor_val, n_sp_nodes, n_cells, Val(P), nd, vnorm)
+        _launch_moments_csr!(_moments_csr_kernel_5, Val(5), backend, n, ux, uy, uz, pool.f, pool.block_coords, offsets, blocks, basis_v, grid.vmin, grid.dv, vf, floor_val, n_sp_nodes, n_cells, Val(P), nd, vnorm)
     else
         throw(ArgumentError("Unsupported velocity polynomial node count Pv = $Pv (expected 2..5)"))
     end
     return nothing
+end
+
+function moments_device!(
+        n, ux, uy, uz, pool::PhaseSpacePool{ND}, basis::GLLBasis{P, FT}, basis_v::GLLBasis{Pv, FT},
+        grid, vol_factor, n_active::Int, floor_val::FTF, nd::Val{ND};
+        normalize::Bool = true
+    ) where {P, Pv, FT, FTF, ND}
+    if normalize
+        return _moments_device_core!(n, ux, uy, uz, pool, basis, basis_v, grid, vol_factor, n_active, floor_val, nd, Val(true))
+    else
+        return _moments_device_core!(n, ux, uy, uz, pool, basis, basis_v, grid, vol_factor, n_active, floor_val, nd, Val(false))
+    end
+end
+
+@noinline function _moments_device_fallback!(
+        n, ux, uy, uz, pool::PhaseSpacePool{ND}, basis::GLLBasis{P, FT}, grid,
+        vol_factor, n_active::Int, floor_val::FTF, nd::Val{ND}, vnorm::Val{NORMALIZE}
+    ) where {P, FT, FTF, ND, NORMALIZE}
+    Pv = size(pool.f, 1)
+    if Pv == P
+        return _moments_device_core!(n, ux, uy, uz, pool, basis, basis, grid, vol_factor, n_active, floor_val, nd, vnorm)
+    elseif Pv == 2
+        return _moments_device_core!(n, ux, uy, uz, pool, basis, gll_basis(Val(2), FT), grid, vol_factor, n_active, floor_val, nd, vnorm)
+    elseif Pv == 3
+        return _moments_device_core!(n, ux, uy, uz, pool, basis, gll_basis(Val(3), FT), grid, vol_factor, n_active, floor_val, nd, vnorm)
+    elseif Pv == 4
+        return _moments_device_core!(n, ux, uy, uz, pool, basis, gll_basis(Val(4), FT), grid, vol_factor, n_active, floor_val, nd, vnorm)
+    elseif Pv == 5
+        return _moments_device_core!(n, ux, uy, uz, pool, basis, gll_basis(Val(5), FT), grid, vol_factor, n_active, floor_val, nd, vnorm)
+    else
+        throw(ArgumentError("Unsupported velocity polynomial node count Pv = $Pv (expected 2..5)"))
+    end
+end
+
+function moments_device!(
+        n, ux, uy, uz, pool::PhaseSpacePool{ND}, basis::GLLBasis{P, FT}, grid,
+        vol_factor, n_active::Int, floor_val::FTF, nd::Val{ND};
+        normalize::Bool = true
+    ) where {P, FT, FTF, ND}
+    if normalize
+        return _moments_device_fallback!(n, ux, uy, uz, pool, basis, grid, vol_factor, n_active, floor_val, nd, Val(true))
+    else
+        return _moments_device_fallback!(n, ux, uy, uz, pool, basis, grid, vol_factor, n_active, floor_val, nd, Val(false))
+    end
 end
 
 # ==============================================================================
@@ -505,8 +568,8 @@ end
 
 @_fma @inline function _ohm_fused_1d_at!(
         Ex, Ey, Ez, n, ubx, uby, ubz, By, Bz, Pe, B0, basis::GLLBasis{P}, fx::FTF, periodic::Bool,
-        Bx_const::FTF, floor_val::FTF, Te_val::FTF, eta_val::FTF, ::Val{HB0}, ::Val{CL}, α, ix
-    ) where {P, FTF, HB0, CL}
+        Bx_const::FTF, floor_val::FTF, Te_val::FTF, eta_val::FTF, ::Val{HB0}, ::Val{PE}, α, ix
+    ) where {P, FTF, HB0, PE}
     @inbounds begin
         t = (α, ix)
         v1 = Val(1)
@@ -529,12 +592,10 @@ end
         hall_x = (jy * bz - jz * by) * inv_n
         hall_y = (jz * bx) * inv_n
         hall_z = (-jy * bx) * inv_n
-        if CL === :pe
+        if PE
             pe_x = -_sbp_at(Pe, t, basis, fx, periodic, v1, v1) * inv_n
-        elseif CL === :te
-            pe_x = -Te_val * _sbp_at(n, t, basis, fx, periodic, v1, v1) * inv_n
         else
-            pe_x = zero(FTF)
+            pe_x = Te_val > zero(FTF) ? -Te_val * _sbp_at(n, t, basis, fx, periodic, v1, v1) * inv_n : zero(FTF)
         end
         pe_y = zero(FTF); pe_z = zero(FTF)
         res_y = eta_val * jy
@@ -550,20 +611,20 @@ end
 @kernel function _ohm_fused_1d!(
         Ex, Ey, Ez, @Const(n), @Const(ubx), @Const(uby), @Const(ubz), @Const(By), @Const(Bz),
         @Const(Pe), @Const(B0), basis::GLLBasis{P}, fx::FTF, periodic::Bool,
-        Bx_const::FTF, floor_val::FTF, Te_val::FTF, eta_val::FTF, ::Val{HB0}, ::Val{CL}
-    ) where {P, FTF, HB0, CL}
+        Bx_const::FTF, floor_val::FTF, Te_val::FTF, eta_val::FTF, ::Val{HB0}, ::Val{PE}
+    ) where {P, FTF, HB0, PE}
     α, ix = @index(Global, NTuple)
     _ohm_fused_1d_at!(
         Ex, Ey, Ez, n, ubx, uby, ubz, By, Bz, Pe, B0, basis, fx, periodic,
-        Bx_const, floor_val, Te_val, eta_val, Val(HB0), Val(CL), α, ix
+        Bx_const, floor_val, Te_val, eta_val, Val(HB0), Val(PE), α, ix
     )
 end
 
 @_fma @inline function _ohm_fused_nd_at!(
         Ex, Ey, Ez, n, ubx, uby, ubz, Bx, By, Bz, B0x, B0y, B0z, Pe,
         basis::GLLBasis{P}, fac, periodic::NTuple{ND, Bool},
-        floor_val::FTF, Te_val::FTF, eta_val::FTF, ::Val{HB0}, ::Val{CL}, nd::Val{ND}, I
-    ) where {P, FTF, HB0, CL, ND}
+        floor_val::FTF, Te_val::FTF, eta_val::FTF, ::Val{HB0}, ::Val{PE}, nd::Val{ND}, I
+    ) where {P, FTF, HB0, PE, ND}
     @inbounds begin
         t = Tuple(I)
         vx, vy = Val(1), Val(2)
@@ -596,11 +657,11 @@ end
         hall_x = (jy * bz - jz * by) * w_hall
         hall_y = (jz * bx - jx * bz) * w_hall
         hall_z = (jx * by - jy * bx) * w_hall
-        if CL === :pe
+        if PE
             pe_x = -_sbp_at(Pe, t, basis, fac[1], px, nd, vx) * w_hall
             pe_y = -_sbp_at(Pe, t, basis, fac[2], py, nd, vy) * w_hall
             pe_z = ND == 3 ? -_sbp_at(Pe, t, basis, fac[3], _axis_periodic(periodic, Val(3)), nd, Val(3)) * w_hall : zero(FTF)
-        elseif CL === :te
+        elseif Te_val > zero(FTF)
             pe_x = -Te_val * _sbp_at(n, t, basis, fac[1], px, nd, vx) * w_hall
             pe_y = -Te_val * _sbp_at(n, t, basis, fac[2], py, nd, vy) * w_hall
             pe_z = ND == 3 ? -Te_val * _sbp_at(n, t, basis, fac[3], _axis_periodic(periodic, Val(3)), nd, Val(3)) * w_hall : zero(FTF)
@@ -627,12 +688,12 @@ end
         Ex, Ey, Ez, @Const(n), @Const(ubx), @Const(uby), @Const(ubz),
         @Const(Bx), @Const(By), @Const(Bz), @Const(B0x), @Const(B0y), @Const(B0z), @Const(Pe),
         basis::GLLBasis{P}, fac, periodic::NTuple{ND, Bool},
-        floor_val::FTF, Te_val::FTF, eta_val::FTF, ::Val{HB0}, ::Val{CL}, nd::Val{ND}
-    ) where {P, FTF, HB0, CL, ND}
+        floor_val::FTF, Te_val::FTF, eta_val::FTF, ::Val{HB0}, ::Val{PE}, nd::Val{ND}
+    ) where {P, FTF, HB0, PE, ND}
     I = @index(Global, Cartesian)
     _ohm_fused_nd_at!(
         Ex, Ey, Ez, n, ubx, uby, ubz, Bx, By, Bz, B0x, B0y, B0z, Pe,
-        basis, fac, periodic, floor_val, Te_val, eta_val, Val(HB0), Val(CL), nd, I
+        basis, fac, periodic, floor_val, Te_val, eta_val, Val(HB0), Val(PE), nd, I
     )
 end
 
@@ -751,7 +812,8 @@ end
     end
 end
 
-_closure_tag(electron_model, Te) = (electron_model === :pe || electron_model === :adiabatic) ? :pe : (Te > 0.0 ? :te : :none)
+@inline _is_pe_closure(::Val{M}) where {M} = (M === :pe || M === :adiabatic)
+@inline _is_pe_closure(m::Symbol) = (m === :pe || m === :adiabatic)
 
 const _MIN_FIELD_BATCH = 4096
 
@@ -778,14 +840,36 @@ const _MIN_FIELD_BATCH = 4096
     return nothing
 end
 
-@inline function _host_rk_update!(X1, X2, X3, X4, Y1, Y2, Y3, Y4, D1, D2, D3, D4, dt::FTF, s::Val{S}, nf::Val{NF}) where {FTF, S, NF}
-    if length(X1) >= _MIN_FIELD_BATCH
-        @_cpu_batch for i in eachindex(X1)
-            @inbounds _rk_update_at!(X1, X2, X3, X4, Y1, Y2, Y3, Y4, D1, D2, D3, D4, dt, s, nf, i)
+@noinline function _host_rk_update!(X1, X2, X3, X4, Y1, Y2, Y3, Y4, D1, D2, D3, D4, dt::FTF, s::Int, nf::Val{NF}) where {FTF, NF}
+    if s == 1
+        if length(X1) >= _MIN_FIELD_BATCH
+            @_cpu_batch for i in eachindex(X1)
+                @inbounds _rk_update_at!(X1, X2, X3, X4, Y1, Y2, Y3, Y4, D1, D2, D3, D4, dt, Val(1), nf, i)
+            end
+        else
+            @inbounds for i in eachindex(X1)
+                _rk_update_at!(X1, X2, X3, X4, Y1, Y2, Y3, Y4, D1, D2, D3, D4, dt, Val(1), nf, i)
+            end
+        end
+    elseif s == 2
+        if length(X1) >= _MIN_FIELD_BATCH
+            @_cpu_batch for i in eachindex(X1)
+                @inbounds _rk_update_at!(X1, X2, X3, X4, Y1, Y2, Y3, Y4, D1, D2, D3, D4, dt, Val(2), nf, i)
+            end
+        else
+            @inbounds for i in eachindex(X1)
+                _rk_update_at!(X1, X2, X3, X4, Y1, Y2, Y3, Y4, D1, D2, D3, D4, dt, Val(2), nf, i)
+            end
         end
     else
-        @inbounds for i in eachindex(X1)
-            _rk_update_at!(X1, X2, X3, X4, Y1, Y2, Y3, Y4, D1, D2, D3, D4, dt, s, nf, i)
+        if length(X1) >= _MIN_FIELD_BATCH
+            @_cpu_batch for i in eachindex(X1)
+                @inbounds _rk_update_at!(X1, X2, X3, X4, Y1, Y2, Y3, Y4, D1, D2, D3, D4, dt, Val(3), nf, i)
+            end
+        else
+            @inbounds for i in eachindex(X1)
+                _rk_update_at!(X1, X2, X3, X4, Y1, Y2, Y3, Y4, D1, D2, D3, D4, dt, Val(3), nf, i)
+            end
         end
     end
     return nothing
@@ -832,7 +916,7 @@ function _host_faraday_1d!(dBy, dBz, Ez, Ey, basis::GLLBasis{P}, fx::FTF, period
     return nothing
 end
 
-@inline function _host_ohm_elem!(
+@noinline function _host_ohm_elem!(
         Ex, Ey, Ez, n, ubx, uby, ubz, Bx, By, Bz, B0x, B0y, B0z, Pe,
         basis::GLLBasis{P}, fac, periodic::NTuple{2, Bool},
         floor_val::FTF, Te_val::FTF, eta_val::FTF, hb0::Val{HB0}, cl::Val{CL}, nd::Val{2},
@@ -850,7 +934,7 @@ end
     return nothing
 end
 
-@inline function _host_ohm_elem!(
+@noinline function _host_ohm_elem!(
         Ex, Ey, Ez, n, ubx, uby, ubz, Bx, By, Bz, B0x, B0y, B0z, Pe,
         basis::GLLBasis{P}, fac, periodic::NTuple{3, Bool},
         floor_val::FTF, Te_val::FTF, eta_val::FTF, hb0::Val{HB0}, cl::Val{CL}, nd::Val{3},
@@ -905,7 +989,7 @@ end
     return nothing
 end
 
-@inline function _host_faraday_glm_elem!(
+@noinline function _host_faraday_glm_elem!(
         dBx, dBy, dBz, dpsi, Ex, Ey, Ez, psi, Bx, By, Bz, basis::GLLBasis{P}, fac, periodic::NTuple{2, Bool},
         ch2::FTF, damping::FTF, nd::Val{2}, e::Int, Nx::Int
     ) where {P, FTF}
@@ -920,7 +1004,7 @@ end
     return nothing
 end
 
-@inline function _host_faraday_glm_elem!(
+@noinline function _host_faraday_glm_elem!(
         dBx, dBy, dBz, dpsi, Ex, Ey, Ez, psi, Bx, By, Bz, basis::GLLBasis{P}, fac, periodic::NTuple{3, Bool},
         ch2::FTF, damping::FTF, nd::Val{3}, e::Int, Nx::Int, Nxy::Int
     ) where {P, FTF}
@@ -971,14 +1055,14 @@ end
     return nothing
 end
 
-function _subcycle_stage_1d!(
+@noinline function _subcycle_stage_1d!(
         fields, basis, fx::FTF, dxi::FTF, o, floor_val::FTF, Te_val::FTF, eta_val::FTF,
         ub, Pe, B0, Bx_c::FTF, dt_sub::FTF, snap, rhs, post!,
-        hb0::Val{HB0}, cl::Val{CL}, sv::Val{S}
-    ) where {FTF, HB0, CL, S}
+        hb0::Val{HB0}, pe::Val{PE}, s::Int
+    ) where {FTF, HB0, PE}
     _host_ohm_1d!(
         fields.Ex, fields.Ey, fields.Ez, fields.n, ub[1], ub[2], ub[3],
-        fields.By, fields.Bz, Pe, B0, basis, fx, o.periodic, Bx_c, floor_val, Te_val, eta_val, hb0, cl
+        fields.By, fields.Bz, Pe, B0, basis, fx, o.periodic, Bx_c, floor_val, Te_val, eta_val, hb0, pe
     )
     post! === nothing || post!(fields)
     _host_faraday_1d!(rhs[2], rhs[3], fields.Ez, fields.Ey, basis, fx, o.periodic)
@@ -986,13 +1070,13 @@ function _subcycle_stage_1d!(
         _run_upwind_faraday_1d_host!(
             rhs[2], rhs[3], fields.By, fields.Bz, fields.n, ub[1], Pe, B0, basis, fx, dxi,
             o.periodic, Bx_c, floor_val, Te_val, FTF(o.gamma_e), FTF(o.upwind_floor), FTF(o.upwind_alpha_w),
-            hb0, cl
+            hb0, pe
         )
     end
     _host_rk_update!(
         fields.By, fields.Bz, fields.By, fields.By,
         snap[2], snap[3], snap[2], snap[2],
-        rhs[2], rhs[3], rhs[2], rhs[2], dt_sub, sv, Val(2)
+        rhs[2], rhs[3], rhs[2], rhs[2], dt_sub, s, Val(2)
     )
     post! === nothing || post!(fields)
     return nothing
@@ -1000,37 +1084,37 @@ end
 
 @noinline function _subcycle_host_1d_impl!(
         fields, basis::GLLBasis{P}, dx_inv, dt_sub::FTF, n_sub::Int, o, snap, rhs, post!,
-        floor_val::FTF, Te_val::FTF, eta_val::FTF, hb0::Val{HB0}, cl::Val{CL}
-    ) where {P, FTF, HB0, CL}
+        floor_val::FTF, Te_val::FTF, eta_val::FTF, hb0::Val{HB0}, pe::Val{PE}
+    ) where {P, FTF, HB0, PE}
     ub = o.u_bulk === nothing ? (fields.ux, fields.uy, fields.uz) : o.u_bulk
-    Pe = CL === :pe ? fields.Pe : fields.n
+    Pe = PE ? fields.Pe : fields.n
     dxi = FTF(dx_inv)
     fx = FTF(2 * dx_inv)
     B0 = o.B0_arr === nothing ? fields.n : o.B0_arr
     Bx_c = FTF(fields.Bx)
     for _ in 1:n_sub
         _host_copy4!(snap[2], snap[3], snap[2], snap[2], fields.By, fields.Bz, fields.By, fields.By, Val(2))
-        _subcycle_stage_1d!(fields, basis, fx, dxi, o, floor_val, Te_val, eta_val, ub, Pe, B0, Bx_c, dt_sub, snap, rhs, post!, hb0, cl, Val(1))
-        _subcycle_stage_1d!(fields, basis, fx, dxi, o, floor_val, Te_val, eta_val, ub, Pe, B0, Bx_c, dt_sub, snap, rhs, post!, hb0, cl, Val(2))
-        _subcycle_stage_1d!(fields, basis, fx, dxi, o, floor_val, Te_val, eta_val, ub, Pe, B0, Bx_c, dt_sub, snap, rhs, post!, hb0, cl, Val(3))
+        _subcycle_stage_1d!(fields, basis, fx, dxi, o, floor_val, Te_val, eta_val, ub, Pe, B0, Bx_c, dt_sub, snap, rhs, post!, hb0, pe, 1)
+        _subcycle_stage_1d!(fields, basis, fx, dxi, o, floor_val, Te_val, eta_val, ub, Pe, B0, Bx_c, dt_sub, snap, rhs, post!, hb0, pe, 2)
+        _subcycle_stage_1d!(fields, basis, fx, dxi, o, floor_val, Te_val, eta_val, ub, Pe, B0, Bx_c, dt_sub, snap, rhs, post!, hb0, pe, 3)
     end
     _host_ohm_1d!(
         fields.Ex, fields.Ey, fields.Ez, fields.n, ub[1], ub[2], ub[3],
-        fields.By, fields.Bz, Pe, B0, basis, fx, o.periodic, Bx_c, floor_val, Te_val, eta_val, hb0, cl
+        fields.By, fields.Bz, Pe, B0, basis, fx, o.periodic, Bx_c, floor_val, Te_val, eta_val, hb0, pe
     )
     post! === nothing || post!(fields)
     return nothing
 end
 
-function _subcycle_stage_nd!(
+@noinline function _subcycle_stage_nd!(
         fields, basis, fac, invs, o, floor_val::FTF, Te_val::FTF, eta_val::FTF,
         ub, Pe, b0x, b0y, b0z, ch2::FTF, damping::FTF, dt_sub::FTF, snap, rhs, post!,
-        hb0::Val{HB0}, cl::Val{CL}, vnd::Val{ND}, sv::Val{S}
-    ) where {FTF, HB0, CL, ND, S}
+        hb0::Val{HB0}, pe::Val{PE}, vnd::Val{ND}, s::Int
+    ) where {FTF, HB0, PE, ND}
     _host_ohm_nd!(
         fields.Ex, fields.Ey, fields.Ez, fields.n, ub[1], ub[2], ub[3],
         fields.Bx, fields.By, fields.Bz, b0x, b0y, b0z, Pe,
-        basis, fac, o.periodic, floor_val, Te_val, eta_val, hb0, cl, vnd
+        basis, fac, o.periodic, floor_val, Te_val, eta_val, hb0, pe, vnd
     )
     post! === nothing || post!(fields)
     _host_faraday_glm_nd!(
@@ -1049,14 +1133,14 @@ function _subcycle_stage_nd!(
                 rhs[1], rhs[2], rhs[3], fields.Bx, fields.By, fields.Bz, fields.n,
                 ub[1], ub[2], ub[3], b0x, b0y, b0z, Pe, basis, fac, invs, o.periodic,
                 floor_val, Te_val, FTF(o.gamma_e), FTF(o.upwind_floor), FTF(o.upwind_alpha_w),
-                hb0, cl, vnd
+                hb0, pe, vnd
             )
         end
     end
     _host_rk_update!(
         fields.Bx, fields.By, fields.Bz, fields.psi,
         snap[1], snap[2], snap[3], snap[4],
-        rhs[1], rhs[2], rhs[3], rhs[4], dt_sub, sv, Val(4)
+        rhs[1], rhs[2], rhs[3], rhs[4], dt_sub, s, Val(4)
     )
     post! === nothing || post!(fields)
     return nothing
@@ -1064,10 +1148,10 @@ end
 
 @noinline function _subcycle_host_nd_impl!(
         fields, basis::GLLBasis{P}, g, dt_sub::FTF, n_sub::Int, o, snap, rhs, post!,
-        floor_val::FTF, Te_val::FTF, eta_val::FTF, hb0::Val{HB0}, cl::Val{CL}, vnd::Val{ND}
-    ) where {P, FTF, HB0, CL, ND}
+        floor_val::FTF, Te_val::FTF, eta_val::FTF, hb0::Val{HB0}, pe::Val{PE}, vnd::Val{ND}
+    ) where {P, FTF, HB0, PE, ND}
     ub = o.u_bulk === nothing ? (fields.ux, fields.uy, fields.uz) : o.u_bulk
-    Pe = CL === :pe ? fields.Pe : fields.n
+    Pe = PE ? fields.Pe : fields.n
     invs = ND == 3 ? (FTF(g.dx_inv), FTF(g.dy_inv), FTF(g.dz_inv)) : (FTF(g.dx_inv), FTF(g.dy_inv))
     fac = ND == 3 ? (FTF(2 * g.dx_inv), FTF(2 * g.dy_inv), FTF(2 * g.dz_inv)) : (FTF(2 * g.dx_inv), FTF(2 * g.dy_inv))
     b0x = o.B0x === nothing ? fields.n : o.B0x
@@ -1076,33 +1160,33 @@ end
     ch2 = FTF(g.ch^2); damping = FTF(g.ch^2 / (g.cp^2 + 1.0e-12))
     for _ in 1:n_sub
         _host_copy4!(snap[1], snap[2], snap[3], snap[4], fields.Bx, fields.By, fields.Bz, fields.psi, Val(4))
-        _subcycle_stage_nd!(fields, basis, fac, invs, o, floor_val, Te_val, eta_val, ub, Pe, b0x, b0y, b0z, ch2, damping, dt_sub, snap, rhs, post!, hb0, cl, vnd, Val(1))
-        _subcycle_stage_nd!(fields, basis, fac, invs, o, floor_val, Te_val, eta_val, ub, Pe, b0x, b0y, b0z, ch2, damping, dt_sub, snap, rhs, post!, hb0, cl, vnd, Val(2))
-        _subcycle_stage_nd!(fields, basis, fac, invs, o, floor_val, Te_val, eta_val, ub, Pe, b0x, b0y, b0z, ch2, damping, dt_sub, snap, rhs, post!, hb0, cl, vnd, Val(3))
+        _subcycle_stage_nd!(fields, basis, fac, invs, o, floor_val, Te_val, eta_val, ub, Pe, b0x, b0y, b0z, ch2, damping, dt_sub, snap, rhs, post!, hb0, pe, vnd, 1)
+        _subcycle_stage_nd!(fields, basis, fac, invs, o, floor_val, Te_val, eta_val, ub, Pe, b0x, b0y, b0z, ch2, damping, dt_sub, snap, rhs, post!, hb0, pe, vnd, 2)
+        _subcycle_stage_nd!(fields, basis, fac, invs, o, floor_val, Te_val, eta_val, ub, Pe, b0x, b0y, b0z, ch2, damping, dt_sub, snap, rhs, post!, hb0, pe, vnd, 3)
     end
     _host_ohm_nd!(
         fields.Ex, fields.Ey, fields.Ez, fields.n, ub[1], ub[2], ub[3],
         fields.Bx, fields.By, fields.Bz, b0x, b0y, b0z, Pe,
-        basis, fac, o.periodic, floor_val, Te_val, eta_val, hb0, cl, vnd
+        basis, fac, o.periodic, floor_val, Te_val, eta_val, hb0, pe, vnd
     )
     post! === nothing || post!(fields)
     return nothing
 end
 
-@inline function _subcycle_host_1d_dispatch!(fields, basis, geom, dt_sub, n_sub, o, snap, rhs, post!, fl, te, eta, has_b0::Bool, cl::Val{CL}) where {CL}
+@inline function _subcycle_host_1d_dispatch!(fields, basis, geom, dt_sub, n_sub, o, snap, rhs, post!, fl, te, eta, has_b0::Bool, pe::Val{PE}) where {PE}
     if has_b0
-        _subcycle_host_1d_impl!(fields, basis, geom, dt_sub, n_sub, o, snap, rhs, post!, fl, te, eta, Val(true), cl)
+        _subcycle_host_1d_impl!(fields, basis, geom, dt_sub, n_sub, o, snap, rhs, post!, fl, te, eta, Val(true), pe)
     else
-        _subcycle_host_1d_impl!(fields, basis, geom, dt_sub, n_sub, o, snap, rhs, post!, fl, te, eta, Val(false), cl)
+        _subcycle_host_1d_impl!(fields, basis, geom, dt_sub, n_sub, o, snap, rhs, post!, fl, te, eta, Val(false), pe)
     end
     return nothing
 end
 
-@inline function _subcycle_host_nd_dispatch!(fields, basis, geom, dt_sub, n_sub, o, snap, rhs, post!, fl, te, eta, has_b0::Bool, cl::Val{CL}, vnd::Val{ND}) where {CL, ND}
+@inline function _subcycle_host_nd_dispatch!(fields, basis, geom, dt_sub, n_sub, o, snap, rhs, post!, fl, te, eta, has_b0::Bool, pe::Val{PE}, vnd::Val{ND}) where {PE, ND}
     if has_b0
-        _subcycle_host_nd_impl!(fields, basis, geom, dt_sub, n_sub, o, snap, rhs, post!, fl, te, eta, Val(true), cl, vnd)
+        _subcycle_host_nd_impl!(fields, basis, geom, dt_sub, n_sub, o, snap, rhs, post!, fl, te, eta, Val(true), pe, vnd)
     else
-        _subcycle_host_nd_impl!(fields, basis, geom, dt_sub, n_sub, o, snap, rhs, post!, fl, te, eta, Val(false), cl, vnd)
+        _subcycle_host_nd_impl!(fields, basis, geom, dt_sub, n_sub, o, snap, rhs, post!, fl, te, eta, Val(false), pe, vnd)
     end
     return nothing
 end
@@ -1118,25 +1202,21 @@ function subcycle_host!(fields::HybridFields{ND}, basis::GLLBasis{P}, geom, dt_m
     FTF = eltype(fields.Ex)
     dt_sub = FTF(dt_macro / n_sub)
     floor_val = FTF(o.n_floor); Te_val = FTF(o.Te); eta_val = FTF(o.eta)
-    tag = _closure_tag(o.electron_model, o.Te)
+    is_pe = _is_pe_closure(o.electron_model)
 
     if ND == 1
-        has_b0 = o.B0_arr !== nothing
-        if tag === :pe
-            _subcycle_host_1d_dispatch!(fields, basis, geom, dt_sub, n_sub, o, snap, rhs, post!, floor_val, Te_val, eta_val, has_b0, Val(:pe))
-        elseif tag === :te
-            _subcycle_host_1d_dispatch!(fields, basis, geom, dt_sub, n_sub, o, snap, rhs, post!, floor_val, Te_val, eta_val, has_b0, Val(:te))
+        has_b0 = !(o.B0_arr isa Nothing)
+        if is_pe
+            _subcycle_host_1d_dispatch!(fields, basis, geom, dt_sub, n_sub, o, snap, rhs, post!, floor_val, Te_val, eta_val, has_b0, Val(true))
         else
-            _subcycle_host_1d_dispatch!(fields, basis, geom, dt_sub, n_sub, o, snap, rhs, post!, floor_val, Te_val, eta_val, has_b0, Val(:none))
+            _subcycle_host_1d_dispatch!(fields, basis, geom, dt_sub, n_sub, o, snap, rhs, post!, floor_val, Te_val, eta_val, has_b0, Val(false))
         end
     else
-        has_b0 = o.B0x !== nothing || o.B0y !== nothing || o.B0z !== nothing
-        if tag === :pe
-            _subcycle_host_nd_dispatch!(fields, basis, geom, dt_sub, n_sub, o, snap, rhs, post!, floor_val, Te_val, eta_val, has_b0, Val(:pe), Val(ND))
-        elseif tag === :te
-            _subcycle_host_nd_dispatch!(fields, basis, geom, dt_sub, n_sub, o, snap, rhs, post!, floor_val, Te_val, eta_val, has_b0, Val(:te), Val(ND))
+        has_b0 = !(o.B0x isa Nothing && o.B0y isa Nothing && o.B0z isa Nothing)
+        if is_pe
+            _subcycle_host_nd_dispatch!(fields, basis, geom, dt_sub, n_sub, o, snap, rhs, post!, floor_val, Te_val, eta_val, has_b0, Val(true), Val(ND))
         else
-            _subcycle_host_nd_dispatch!(fields, basis, geom, dt_sub, n_sub, o, snap, rhs, post!, floor_val, Te_val, eta_val, has_b0, Val(:none), Val(ND))
+            _subcycle_host_nd_dispatch!(fields, basis, geom, dt_sub, n_sub, o, snap, rhs, post!, floor_val, Te_val, eta_val, has_b0, Val(false), Val(ND))
         end
     end
     return nothing
@@ -1157,10 +1237,26 @@ field callback (or `nothing`).
     return nothing
 end
 
-function _subcycle_device_1d!(
+@inline function _subcycle_device_stage_1d!(
+        ohm_k!, rhs_k!, upd_k!, up_k!, use_upwind::Bool,
+        fields, basis, fx, dxi, o, bx0, floor_val, Te_val, eta_val, ge, pf, aw,
+        ub, Pe, B0, dt_sub, X, Y, D, rhs, post!, hb0::Val{HB0}, pe::Val{PE}, sv::Val{S}, sz, N
+    ) where {HB0, PE, S}
+    ohm_k!(fields.Ex, fields.Ey, fields.Ez, fields.n, ub[1], ub[2], ub[3], fields.By, fields.Bz, Pe, B0, basis, fx, o.periodic, bx0, floor_val, Te_val, eta_val, hb0, pe; ndrange = sz)
+    _device_post!(post!, fields)
+    rhs_k!(rhs[2], rhs[3], fields.Ez, fields.Ey, basis, fx, o.periodic; ndrange = sz)
+    if use_upwind
+        up_k!(rhs[2], rhs[3], fields.By, fields.Bz, fields.n, ub[1], Pe, B0, basis, fx, dxi, o.periodic, bx0, floor_val, Te_val, ge, pf, aw, hb0, pe; ndrange = sz)
+    end
+    upd_k!(X..., Y..., D..., dt_sub, sv, Val(2); ndrange = N)
+    _device_post!(post!, fields)
+    return nothing
+end
+
+@noinline function _subcycle_device_1d!(
         fields, basis::GLLBasis{P}, geom, dt_sub, n_sub::Int, o, snap, rhs, post!,
-        floor_val, Te_val, eta_val, hb0::Val{HB0}, cl::Val{CL}
-    ) where {P, HB0, CL}
+        floor_val, Te_val, eta_val, hb0::Val{HB0}, pe::Val{PE}
+    ) where {P, HB0, PE}
     FTF = eltype(fields.Ex)
     be = get_backend(fields.Ex)
     N = length(fields.Ex)
@@ -1168,7 +1264,7 @@ function _subcycle_device_1d!(
     dxi = FTF(geom)
     fx = FTF(2 * geom)
     B0 = o.B0_arr === nothing ? fields.n : o.B0_arr
-    Pe = (o.electron_model === :pe || o.electron_model === :adiabatic) ? fields.Pe : fields.n
+    Pe = PE ? fields.Pe : fields.n
     ub = o.u_bulk === nothing ? (fields.ux, fields.uy, fields.uz) : o.u_bulk
     bx0 = FTF(fields.Bx)
     ohm_k! = _ohm_fused_1d!(be)
@@ -1183,47 +1279,41 @@ function _subcycle_device_1d!(
     X = (fields.By, fields.Bz, fields.By, fields.By)
     Y = (snap[2], snap[3], snap[2], snap[2])
     D = (rhs[2], rhs[3], rhs[2], rhs[2])
-    nf = Val(2)
 
     for _ in 1:n_sub
-        copy_k!(Y..., X..., nf; ndrange = N)
-        # Stage 1
-        ohm_k!(fields.Ex, fields.Ey, fields.Ez, fields.n, ub[1], ub[2], ub[3], fields.By, fields.Bz, Pe, B0, basis, fx, o.periodic, bx0, floor_val, Te_val, eta_val, hb0, cl; ndrange = sz)
-        _device_post!(post!, fields)
-        rhs_k!(rhs[2], rhs[3], fields.Ez, fields.Ey, basis, fx, o.periodic; ndrange = sz)
-        if use_upwind
-            up_k!(rhs[2], rhs[3], fields.By, fields.Bz, fields.n, ub[1], Pe, B0, basis, fx, dxi, o.periodic, bx0, floor_val, Te_val, ge, pf, aw, hb0, cl; ndrange = sz)
-        end
-        upd_k!(X..., Y..., D..., dt_sub, Val(1), nf; ndrange = N)
-        _device_post!(post!, fields)
-        # Stage 2
-        ohm_k!(fields.Ex, fields.Ey, fields.Ez, fields.n, ub[1], ub[2], ub[3], fields.By, fields.Bz, Pe, B0, basis, fx, o.periodic, bx0, floor_val, Te_val, eta_val, hb0, cl; ndrange = sz)
-        _device_post!(post!, fields)
-        rhs_k!(rhs[2], rhs[3], fields.Ez, fields.Ey, basis, fx, o.periodic; ndrange = sz)
-        if use_upwind
-            up_k!(rhs[2], rhs[3], fields.By, fields.Bz, fields.n, ub[1], Pe, B0, basis, fx, dxi, o.periodic, bx0, floor_val, Te_val, ge, pf, aw, hb0, cl; ndrange = sz)
-        end
-        upd_k!(X..., Y..., D..., dt_sub, Val(2), nf; ndrange = N)
-        _device_post!(post!, fields)
-        # Stage 3
-        ohm_k!(fields.Ex, fields.Ey, fields.Ez, fields.n, ub[1], ub[2], ub[3], fields.By, fields.Bz, Pe, B0, basis, fx, o.periodic, bx0, floor_val, Te_val, eta_val, hb0, cl; ndrange = sz)
-        _device_post!(post!, fields)
-        rhs_k!(rhs[2], rhs[3], fields.Ez, fields.Ey, basis, fx, o.periodic; ndrange = sz)
-        if use_upwind
-            up_k!(rhs[2], rhs[3], fields.By, fields.Bz, fields.n, ub[1], Pe, B0, basis, fx, dxi, o.periodic, bx0, floor_val, Te_val, ge, pf, aw, hb0, cl; ndrange = sz)
-        end
-        upd_k!(X..., Y..., D..., dt_sub, Val(3), nf; ndrange = N)
-        _device_post!(post!, fields)
+        copy_k!(Y..., X..., Val(2); ndrange = N)
+        _subcycle_device_stage_1d!(ohm_k!, rhs_k!, upd_k!, up_k!, use_upwind, fields, basis, fx, dxi, o, bx0, floor_val, Te_val, eta_val, ge, pf, aw, ub, Pe, B0, dt_sub, X, Y, D, rhs, post!, hb0, pe, Val(1), sz, N)
+        _subcycle_device_stage_1d!(ohm_k!, rhs_k!, upd_k!, up_k!, use_upwind, fields, basis, fx, dxi, o, bx0, floor_val, Te_val, eta_val, ge, pf, aw, ub, Pe, B0, dt_sub, X, Y, D, rhs, post!, hb0, pe, Val(2), sz, N)
+        _subcycle_device_stage_1d!(ohm_k!, rhs_k!, upd_k!, up_k!, use_upwind, fields, basis, fx, dxi, o, bx0, floor_val, Te_val, eta_val, ge, pf, aw, ub, Pe, B0, dt_sub, X, Y, D, rhs, post!, hb0, pe, Val(3), sz, N)
     end
-    ohm_k!(fields.Ex, fields.Ey, fields.Ez, fields.n, ub[1], ub[2], ub[3], fields.By, fields.Bz, Pe, B0, basis, fx, o.periodic, bx0, floor_val, Te_val, eta_val, hb0, cl; ndrange = sz)
+    ohm_k!(fields.Ex, fields.Ey, fields.Ez, fields.n, ub[1], ub[2], ub[3], fields.By, fields.Bz, Pe, B0, basis, fx, o.periodic, bx0, floor_val, Te_val, eta_val, hb0, pe; ndrange = sz)
     _device_post!(post!, fields)
     return nothing
 end
 
-function _subcycle_device_nd!(
+@inline function _subcycle_device_stage_nd!(
+        ohm_k!, rhs_k!, upd_k!, up_k!, iso_k!, use_upwind::Bool, use_iso::Bool, iso_a,
+        fields, basis, fac, invs, o, floor_val, Te_val, eta_val, ge, pf, aw,
+        ub, Pe, b0x, b0y, b0z, ch2, damping, dt_sub, X, snap, rhs, post!,
+        hb::Val{HB0}, pe::Val{PE}, vnd::Val{ND}, sv::Val{S}, sz, N
+    ) where {HB0, PE, ND, S}
+    ohm_k!(fields.Ex, fields.Ey, fields.Ez, fields.n, ub[1], ub[2], ub[3], fields.Bx, fields.By, fields.Bz, b0x, b0y, b0z, Pe, basis, fac, o.periodic, floor_val, Te_val, eta_val, hb, pe, vnd; ndrange = sz)
+    _device_post!(post!, fields)
+    rhs_k!(rhs[1], rhs[2], rhs[3], rhs[4], fields.Ex, fields.Ey, fields.Ez, fields.psi, fields.Bx, fields.By, fields.Bz, basis, fac, o.periodic, ch2, damping, vnd; ndrange = sz)
+    if use_iso
+        iso_k!(rhs[1], rhs[2], rhs[3], fields.Bx, fields.By, fields.Bz, basis, invs, o.periodic, iso_a, vnd; ndrange = sz)
+    elseif use_upwind
+        up_k!(rhs[1], rhs[2], rhs[3], fields.Bx, fields.By, fields.Bz, fields.n, ub[1], ub[2], ub[3], b0x, b0y, b0z, Pe, basis, fac, invs, o.periodic, floor_val, Te_val, ge, pf, aw, hb, pe, vnd; ndrange = sz)
+    end
+    upd_k!(X..., snap..., rhs..., dt_sub, sv, Val(4); ndrange = N)
+    _device_post!(post!, fields)
+    return nothing
+end
+
+@noinline function _subcycle_device_nd!(
         fields, basis::GLLBasis{P}, geom, dt_sub, n_sub::Int, o, snap, rhs, post!,
-        floor_val, Te_val, eta_val, hb::Val{HB0}, cl::Val{CL}, vnd::Val{ND}
-    ) where {P, HB0, CL, ND}
+        floor_val, Te_val, eta_val, hb::Val{HB0}, pe::Val{PE}, vnd::Val{ND}
+    ) where {P, HB0, PE, ND}
     FTF = eltype(fields.Ex)
     be = get_backend(fields.Ex)
     N = length(fields.Ex)
@@ -1235,7 +1325,7 @@ function _subcycle_device_nd!(
     b0x = o.B0x === nothing ? fields.n : o.B0x
     b0y = o.B0y === nothing ? fields.n : o.B0y
     b0z = o.B0z === nothing ? fields.n : o.B0z
-    Pe = (o.electron_model === :pe || o.electron_model === :adiabatic) ? fields.Pe : fields.n
+    Pe = PE ? fields.Pe : fields.n
     ub = o.u_bulk === nothing ? (fields.ux, fields.uy, fields.uz) : o.u_bulk
     ohm_k! = _ohm_fused_nd!(be)
     rhs_k! = _faraday_glm_rhs_nd!(be)
@@ -1250,94 +1340,66 @@ function _subcycle_device_nd!(
     pf = (use_upwind && !use_iso) ? FTF(o.upwind_floor) : zero(FTF)
     aw = (use_upwind && !use_iso) ? FTF(o.upwind_alpha_w) : zero(FTF)
     X = (fields.Bx, fields.By, fields.Bz, fields.psi)
-    nf = Val(4)
 
     for _ in 1:n_sub
-        copy_k!(snap..., X..., nf; ndrange = N)
-        # Stage 1
-        ohm_k!(fields.Ex, fields.Ey, fields.Ez, fields.n, ub[1], ub[2], ub[3], fields.Bx, fields.By, fields.Bz, b0x, b0y, b0z, Pe, basis, fac, o.periodic, floor_val, Te_val, eta_val, hb, cl, vnd; ndrange = sz)
-        _device_post!(post!, fields)
-        rhs_k!(rhs[1], rhs[2], rhs[3], rhs[4], fields.Ex, fields.Ey, fields.Ez, fields.psi, fields.Bx, fields.By, fields.Bz, basis, fac, o.periodic, ch2, damping, vnd; ndrange = sz)
-        if use_iso
-            iso_k!(rhs[1], rhs[2], rhs[3], fields.Bx, fields.By, fields.Bz, basis, invs, o.periodic, iso_a, vnd; ndrange = sz)
-        elseif use_upwind
-            up_k!(rhs[1], rhs[2], rhs[3], fields.Bx, fields.By, fields.Bz, fields.n, ub[1], ub[2], ub[3], b0x, b0y, b0z, Pe, basis, fac, invs, o.periodic, floor_val, Te_val, ge, pf, aw, hb, cl, vnd; ndrange = sz)
-        end
-        upd_k!(X..., snap..., rhs..., dt_sub, Val(1), nf; ndrange = N)
-        _device_post!(post!, fields)
-        # Stage 2
-        ohm_k!(fields.Ex, fields.Ey, fields.Ez, fields.n, ub[1], ub[2], ub[3], fields.Bx, fields.By, fields.Bz, b0x, b0y, b0z, Pe, basis, fac, o.periodic, floor_val, Te_val, eta_val, hb, cl, vnd; ndrange = sz)
-        _device_post!(post!, fields)
-        rhs_k!(rhs[1], rhs[2], rhs[3], rhs[4], fields.Ex, fields.Ey, fields.Ez, fields.psi, fields.Bx, fields.By, fields.Bz, basis, fac, o.periodic, ch2, damping, vnd; ndrange = sz)
-        if use_iso
-            iso_k!(rhs[1], rhs[2], rhs[3], fields.Bx, fields.By, fields.Bz, basis, invs, o.periodic, iso_a, vnd; ndrange = sz)
-        elseif use_upwind
-            up_k!(rhs[1], rhs[2], rhs[3], fields.Bx, fields.By, fields.Bz, fields.n, ub[1], ub[2], ub[3], b0x, b0y, b0z, Pe, basis, fac, invs, o.periodic, floor_val, Te_val, ge, pf, aw, hb, cl, vnd; ndrange = sz)
-        end
-        upd_k!(X..., snap..., rhs..., dt_sub, Val(2), nf; ndrange = N)
-        _device_post!(post!, fields)
-        # Stage 3
-        ohm_k!(fields.Ex, fields.Ey, fields.Ez, fields.n, ub[1], ub[2], ub[3], fields.Bx, fields.By, fields.Bz, b0x, b0y, b0z, Pe, basis, fac, o.periodic, floor_val, Te_val, eta_val, hb, cl, vnd; ndrange = sz)
-        _device_post!(post!, fields)
-        rhs_k!(rhs[1], rhs[2], rhs[3], rhs[4], fields.Ex, fields.Ey, fields.Ez, fields.psi, fields.Bx, fields.By, fields.Bz, basis, fac, o.periodic, ch2, damping, vnd; ndrange = sz)
-        if use_iso
-            iso_k!(rhs[1], rhs[2], rhs[3], fields.Bx, fields.By, fields.Bz, basis, invs, o.periodic, iso_a, vnd; ndrange = sz)
-        elseif use_upwind
-            up_k!(rhs[1], rhs[2], rhs[3], fields.Bx, fields.By, fields.Bz, fields.n, ub[1], ub[2], ub[3], b0x, b0y, b0z, Pe, basis, fac, invs, o.periodic, floor_val, Te_val, ge, pf, aw, hb, cl, vnd; ndrange = sz)
-        end
-        upd_k!(X..., snap..., rhs..., dt_sub, Val(3), nf; ndrange = N)
-        _device_post!(post!, fields)
+        copy_k!(snap..., X..., Val(4); ndrange = N)
+        _subcycle_device_stage_nd!(ohm_k!, rhs_k!, upd_k!, up_k!, iso_k!, use_upwind, use_iso, iso_a, fields, basis, fac, invs, o, floor_val, Te_val, eta_val, ge, pf, aw, ub, Pe, b0x, b0y, b0z, ch2, damping, dt_sub, X, snap, rhs, post!, hb, pe, vnd, Val(1), sz, N)
+        _subcycle_device_stage_nd!(ohm_k!, rhs_k!, upd_k!, up_k!, iso_k!, use_upwind, use_iso, iso_a, fields, basis, fac, invs, o, floor_val, Te_val, eta_val, ge, pf, aw, ub, Pe, b0x, b0y, b0z, ch2, damping, dt_sub, X, snap, rhs, post!, hb, pe, vnd, Val(2), sz, N)
+        _subcycle_device_stage_nd!(ohm_k!, rhs_k!, upd_k!, up_k!, iso_k!, use_upwind, use_iso, iso_a, fields, basis, fac, invs, o, floor_val, Te_val, eta_val, ge, pf, aw, ub, Pe, b0x, b0y, b0z, ch2, damping, dt_sub, X, snap, rhs, post!, hb, pe, vnd, Val(3), sz, N)
     end
-    ohm_k!(fields.Ex, fields.Ey, fields.Ez, fields.n, ub[1], ub[2], ub[3], fields.Bx, fields.By, fields.Bz, b0x, b0y, b0z, Pe, basis, fac, o.periodic, floor_val, Te_val, eta_val, hb, cl, vnd; ndrange = sz)
+    ohm_k!(fields.Ex, fields.Ey, fields.Ez, fields.n, ub[1], ub[2], ub[3], fields.Bx, fields.By, fields.Bz, b0x, b0y, b0z, Pe, basis, fac, o.periodic, floor_val, Te_val, eta_val, hb, pe, vnd; ndrange = sz)
     _device_post!(post!, fields)
     return nothing
 end
 
-function _subcycle_device_cl!(
-        fields, basis::GLLBasis{P}, geom, dt_sub, n_sub::Int, o, snap, rhs, post!,
-        floor_val, Te_val, eta_val, cl::Val, nd::Int
-    ) where {P}
-    if nd == 1
-        if o.B0_arr !== nothing
-            _subcycle_device_1d!(fields, basis, geom, dt_sub, n_sub, o, snap, rhs, post!, floor_val, Te_val, eta_val, Val(true), cl)
+@inline function _subcycle_device_1d_dispatch!(fields, basis, geom, dt_sub, n_sub, o, snap, rhs, post!, fl, te, eta, has_b0::Bool, pe::Val{PE}) where {PE}
+    if has_b0
+        _subcycle_device_1d!(fields, basis, geom, dt_sub, n_sub, o, snap, rhs, post!, fl, te, eta, Val(true), pe)
+    else
+        _subcycle_device_1d!(fields, basis, geom, dt_sub, n_sub, o, snap, rhs, post!, fl, te, eta, Val(false), pe)
+    end
+    return nothing
+end
+
+@inline function _subcycle_device_nd_dispatch!(fields, basis, geom, dt_sub, n_sub, o, snap, rhs, post!, fl, te, eta, has_b0::Bool, pe::Val{PE}, vnd::Val{ND}) where {PE, ND}
+    if has_b0
+        _subcycle_device_nd!(fields, basis, geom, dt_sub, n_sub, o, snap, rhs, post!, fl, te, eta, Val(true), pe, vnd)
+    else
+        _subcycle_device_nd!(fields, basis, geom, dt_sub, n_sub, o, snap, rhs, post!, fl, te, eta, Val(false), pe, vnd)
+    end
+    return nothing
+end
+
+@noinline function _subcycle_device_impl!(fields::HybridFields{ND}, basis::GLLBasis{P}, geom, dt_macro, n_sub::Int, o, snap, rhs, post!) where {ND, P}
+    FTF = eltype(fields.Ex)
+    dt_sub = FTF(dt_macro / n_sub)
+    floor_val = FTF(o.n_floor)
+    Te_val = FTF(o.Te)
+    eta_val = FTF(o.eta)
+    is_pe = _is_pe_closure(o.electron_model)
+    if ND == 1
+        has_b0 = !(o.B0_arr isa Nothing)
+        if is_pe
+            _subcycle_device_1d_dispatch!(fields, basis, geom, dt_sub, n_sub, o, snap, rhs, post!, floor_val, Te_val, eta_val, has_b0, Val(true))
         else
-            _subcycle_device_1d!(fields, basis, geom, dt_sub, n_sub, o, snap, rhs, post!, floor_val, Te_val, eta_val, Val(false), cl)
+            _subcycle_device_1d_dispatch!(fields, basis, geom, dt_sub, n_sub, o, snap, rhs, post!, floor_val, Te_val, eta_val, has_b0, Val(false))
         end
     else
-        hb = o.B0x !== nothing || o.B0y !== nothing || o.B0z !== nothing
-        if nd == 2
-            if hb
-                _subcycle_device_nd!(fields, basis, geom, dt_sub, n_sub, o, snap, rhs, post!, floor_val, Te_val, eta_val, Val(true), cl, Val(2))
-            else
-                _subcycle_device_nd!(fields, basis, geom, dt_sub, n_sub, o, snap, rhs, post!, floor_val, Te_val, eta_val, Val(false), cl, Val(2))
-            end
+        has_b0 = !(o.B0x isa Nothing && o.B0y isa Nothing && o.B0z isa Nothing)
+        if is_pe
+            _subcycle_device_nd_dispatch!(fields, basis, geom, dt_sub, n_sub, o, snap, rhs, post!, floor_val, Te_val, eta_val, has_b0, Val(true), Val(ND))
         else
-            if hb
-                _subcycle_device_nd!(fields, basis, geom, dt_sub, n_sub, o, snap, rhs, post!, floor_val, Te_val, eta_val, Val(true), cl, Val(3))
-            else
-                _subcycle_device_nd!(fields, basis, geom, dt_sub, n_sub, o, snap, rhs, post!, floor_val, Te_val, eta_val, Val(false), cl, Val(3))
-            end
+            _subcycle_device_nd_dispatch!(fields, basis, geom, dt_sub, n_sub, o, snap, rhs, post!, floor_val, Te_val, eta_val, has_b0, Val(false), Val(ND))
         end
     end
     return nothing
 end
 
-@noinline function subcycle_device!(fields, basis::GLLBasis{P}, geom, dt_macro, n_sub::Int, o, snap, rhs, post!) where {P}
-    FTF = eltype(fields.Ex)
-    nd = ndims(fields.Ex) ÷ 2
-    dt_sub = FTF(dt_macro / n_sub)
-    floor_val = FTF(o.n_floor)
-    Te_val = FTF(o.Te)
-    eta_val = FTF(o.eta)
-    tag = _closure_tag(o.electron_model, o.Te)
-    if tag === :pe
-        _subcycle_device_cl!(fields, basis, geom, dt_sub, n_sub, o, snap, rhs, post!, floor_val, Te_val, eta_val, Val(:pe), nd)
-    elseif tag === :te
-        _subcycle_device_cl!(fields, basis, geom, dt_sub, n_sub, o, snap, rhs, post!, floor_val, Te_val, eta_val, Val(:te), nd)
-    else
-        _subcycle_device_cl!(fields, basis, geom, dt_sub, n_sub, o, snap, rhs, post!, floor_val, Te_val, eta_val, Val(:none), nd)
-    end
-    return nothing
+@inline function subcycle_device!(fields::HybridFields{ND}, basis::GLLBasis{P}, geom, dt_macro, n_sub::Int, o, snap, rhs, post!) where {ND, P}
+    return _dispatch_device_or_ka_cpu(
+        _subcycle_device_impl!, (fields.Ex, fields.By),
+        fields, basis, geom, dt_macro, n_sub, o, snap, rhs, post!
+    )
 end
 
 # ==============================================================================
@@ -1439,8 +1501,8 @@ end
 
 @inline function _upwind_speed_1d_at(
         n, ubx, By, Bz, Pe, B0, Bx_const::FTF, floor_val::FTF, Te_val::FTF, gamma_e::FTF,
-        dx_inv::FTF, alpha_w::FTF, ::Val{HB0}, ::Val{CL}, α, ix
-    ) where {FTF, HB0, CL}
+        dx_inv::FTF, alpha_w::FTF, ::Val{HB0}, ::Val{PE}, α, ix
+    ) where {FTF, HB0, PE}
     @inbounds begin
         n_safe = max(n[α, ix], floor_val)
         inv_n = inv(n_safe)
@@ -1452,13 +1514,7 @@ end
         bz = Bz[α, ix] + b0z
         b2 = bx * bx + by * by + bz * bz
         va2 = b2 * inv_n
-        cse2 = if CL === :pe
-            max(gamma_e * Pe[α, ix] * inv_n, zero(FTF))
-        elseif CL === :te
-            max(Te_val, zero(FTF))
-        else
-            zero(FTF)
-        end
+        cse2 = PE ? max(gamma_e * Pe[α, ix] * inv_n, zero(FTF)) : max(Te_val, zero(FTF))
         c_fast = sqrt(va2 + cse2)
         w_term = alpha_w > zero(FTF) ? alpha_w * sqrt(b2) * inv_n * FTF(0.25) * dx_inv : zero(FTF)
         return abs(ubx[α, ix]) + c_fast + w_term
@@ -1629,14 +1685,17 @@ end
     if use_host
         return _run_upwind_faraday_1d_host!(dBy, dBz, By, Bz, n, ubx, Pe, B0, basis, fx, dxi, periodic, bx0, fl, te, ge, pf, aw, hb0, cl)
     else
-        return _run_upwind_faraday_1d_device!(dBy, dBz, By, Bz, n, ubx, Pe, B0, basis, fx, dxi, periodic, bx0, fl, te, ge, pf, aw, hb0, cl)
+        return _dispatch_device_or_ka_cpu(
+            _run_upwind_faraday_1d_device!, (dBy, By),
+            dBy, dBz, By, Bz, n, ubx, Pe, B0, basis, fx, dxi, periodic, bx0, fl, te, ge, pf, aw, hb0, cl
+        )
     end
 end
 
 function add_upwind_faraday_1d!(
         dBy, dBz, fields, basis::GLLBasis{P}, dx_inv::Real;
         periodic::Bool = true, Te::Real = 0.0, gamma_e::Real = 5 / 3, n_floor::Real = 1.0e-4,
-        electron_model::Symbol = :isothermal, B0_arr = nothing, u_bulk = nothing,
+        electron_model::Union{Symbol, Val} = :isothermal, B0_arr = nothing, u_bulk = nothing,
         phi_floor::Real = 0.1, alpha_w::Real = 0.0, use_host::Bool = parent(dBy) isa Array
     ) where {P}
     FTF = eltype(dBy)
@@ -1649,26 +1708,22 @@ function add_upwind_faraday_1d!(
     pf = FTF(phi_floor)
     aw = FTF(alpha_w)
     ubx = u_bulk === nothing ? fields.ux : u_bulk[1]
-    tag = _closure_tag(electron_model, Te)
-    Pe = tag === :pe ? fields.Pe : fields.n
+    is_pe = _is_pe_closure(electron_model)
+    Pe = is_pe ? fields.Pe : fields.n
     B0 = B0_arr === nothing ? fields.n : B0_arr
-    has_b0 = B0_arr !== nothing
+    has_b0 = !(B0_arr isa Nothing)
 
     if has_b0
-        if tag === :pe
-            _run_upwind_faraday_1d!(dBy, dBz, fields.By, fields.Bz, fields.n, ubx, Pe, B0, basis, fx, dxi, periodic, bx0, fl, te, ge, pf, aw, Val(true), Val(:pe), use_host)
-        elseif tag === :te
-            _run_upwind_faraday_1d!(dBy, dBz, fields.By, fields.Bz, fields.n, ubx, Pe, B0, basis, fx, dxi, periodic, bx0, fl, te, ge, pf, aw, Val(true), Val(:te), use_host)
+        if is_pe
+            _run_upwind_faraday_1d!(dBy, dBz, fields.By, fields.Bz, fields.n, ubx, Pe, B0, basis, fx, dxi, periodic, bx0, fl, te, ge, pf, aw, Val(true), Val(true), use_host)
         else
-            _run_upwind_faraday_1d!(dBy, dBz, fields.By, fields.Bz, fields.n, ubx, Pe, B0, basis, fx, dxi, periodic, bx0, fl, te, ge, pf, aw, Val(true), Val(:none), use_host)
+            _run_upwind_faraday_1d!(dBy, dBz, fields.By, fields.Bz, fields.n, ubx, Pe, B0, basis, fx, dxi, periodic, bx0, fl, te, ge, pf, aw, Val(true), Val(false), use_host)
         end
     else
-        if tag === :pe
-            _run_upwind_faraday_1d!(dBy, dBz, fields.By, fields.Bz, fields.n, ubx, Pe, B0, basis, fx, dxi, periodic, bx0, fl, te, ge, pf, aw, Val(false), Val(:pe), use_host)
-        elseif tag === :te
-            _run_upwind_faraday_1d!(dBy, dBz, fields.By, fields.Bz, fields.n, ubx, Pe, B0, basis, fx, dxi, periodic, bx0, fl, te, ge, pf, aw, Val(false), Val(:te), use_host)
+        if is_pe
+            _run_upwind_faraday_1d!(dBy, dBz, fields.By, fields.Bz, fields.n, ubx, Pe, B0, basis, fx, dxi, periodic, bx0, fl, te, ge, pf, aw, Val(false), Val(true), use_host)
         else
-            _run_upwind_faraday_1d!(dBy, dBz, fields.By, fields.Bz, fields.n, ubx, Pe, B0, basis, fx, dxi, periodic, bx0, fl, te, ge, pf, aw, Val(false), Val(:none), use_host)
+            _run_upwind_faraday_1d!(dBy, dBz, fields.By, fields.Bz, fields.n, ubx, Pe, B0, basis, fx, dxi, periodic, bx0, fl, te, ge, pf, aw, Val(false), Val(false), use_host)
         end
     end
     return nothing
@@ -1678,8 +1733,8 @@ end
         n, ubx, uby, ubz, Bx, By, Bz, B0x, B0y, B0z, Pe,
         basis::GLLBasis{P}, fac, periodic::NTuple{ND, Bool},
         floor_val::FTF, Te_val::FTF, gamma_e::FTF, inv_hd::FTF, alpha_w::FTF,
-        ::Val{HB0}, ::Val{CL}, nd::Val{ND}, ::Val{A}, t
-    ) where {P, FTF, HB0, CL, ND, A}
+        ::Val{HB0}, ::Val{PE}, nd::Val{ND}, ::Val{A}, t
+    ) where {P, FTF, HB0, PE, ND, A}
     @inbounds begin
         I = CartesianIndex(t)
         n_val = n[I]
@@ -1692,13 +1747,7 @@ end
         bz = Bz[I] + b0z
         b2 = bx * bx + by * by + bz * bz
         va2 = b2 * w_hall
-        cse2 = if CL === :pe
-            max(gamma_e * Pe[I] * w_hall, zero(FTF))
-        elseif CL === :te
-            max(Te_val, zero(FTF))
-        else
-            zero(FTF)
-        end
+        cse2 = PE ? max(gamma_e * Pe[I] * w_hall, zero(FTF)) : max(Te_val, zero(FTF))
         c_fast = sqrt(va2 + cse2)
 
         # Electron bulk speed along axis A: u_{e,A} = u_{i,A} - J_A * w_hall
@@ -1905,7 +1954,7 @@ end
     end
 end
 
-@inline function _upwind_faraday_2d_elem!(
+@noinline function _upwind_faraday_2d_elem!(
         dBx, dBy, dBz, Bx, By, Bz, n, ubx, uby, ubz, b0x, b0y, b0z, Pe,
         basis::GLLBasis{P}, fac, invs, periodic::NTuple{2, Bool},
         fl::FTF, te::FTF, ge::FTF, pf::FTF, aw::FTF,
@@ -1965,7 +2014,7 @@ end
     return nothing
 end
 
-@inline function _upwind_faraday_3d_elem!(
+@noinline function _upwind_faraday_3d_elem!(
         dBx, dBy, dBz, Bx, By, Bz, n, ubx, uby, ubz, b0x, b0y, b0z, Pe,
         basis::GLLBasis{P}, fac, invs, periodic::NTuple{3, Bool},
         fl::FTF, te::FTF, ge::FTF, pf::FTF, aw::FTF,
@@ -2127,7 +2176,8 @@ end
             basis, fac, invs, periodic, fl, te, ge, pf, aw, hb0, cl, nd
         )
     else
-        return _run_upwind_faraday_nd_device!(
+        return _dispatch_device_or_ka_cpu(
+            _run_upwind_faraday_nd_device!, (dBx, Bx),
             dBx, dBy, dBz, Bx, By, Bz, n, ubx, uby, ubz, b0x, b0y, b0z, Pe,
             basis, fac, invs, periodic, fl, te, ge, pf, aw, hb0, cl, nd
         )
@@ -2197,7 +2247,7 @@ end
     _iso_upwind_faraday_nd_at!(dBx, dBy, dBz, Bx, By, Bz, basis, invs, periodic, alpha, nd, I)
 end
 
-@inline function _iso_upwind_faraday_elem!(
+@noinline function _iso_upwind_faraday_elem!(
         dBx, dBy, dBz, Bx, By, Bz,
         basis::GLLBasis{P}, invs, periodic::NTuple{2, Bool}, alpha::FTF, nd::Val{2},
         e::Int, Nx::Int
@@ -2213,7 +2263,7 @@ end
     return nothing
 end
 
-@inline function _iso_upwind_faraday_elem!(
+@noinline function _iso_upwind_faraday_elem!(
         dBx, dBy, dBz, Bx, By, Bz,
         basis::GLLBasis{P}, invs, periodic::NTuple{3, Bool}, alpha::FTF, nd::Val{3},
         e::Int, Nx::Int, Nxy::Int
@@ -2265,6 +2315,16 @@ end
     return nothing
 end
 
+@noinline function _run_iso_upwind_faraday_nd_device!(
+        dBx, dBy, dBz, Bx, By, Bz,
+        basis::GLLBasis{P}, invs, periodic::NTuple{ND, Bool}, alpha::FTF, nd::Val{ND}
+    ) where {P, FTF, ND}
+    _iso_upwind_faraday_nd_kernel!(get_backend(dBx))(
+        dBx, dBy, dBz, Bx, By, Bz, basis, invs, periodic, alpha, nd; ndrange = size(dBx)
+    )
+    return nothing
+end
+
 @inline function _run_iso_upwind_faraday_nd!(
         dBx, dBy, dBz, Bx, By, Bz,
         basis::GLLBasis{P}, invs, periodic::NTuple{ND, Bool}, alpha::FTF, nd::Val{ND}, use_host::Bool
@@ -2272,17 +2332,17 @@ end
     if use_host
         return _run_iso_upwind_faraday_nd_host!(dBx, dBy, dBz, Bx, By, Bz, basis, invs, periodic, alpha, nd)
     else
-        _iso_upwind_faraday_nd_kernel!(get_backend(dBx))(
-            dBx, dBy, dBz, Bx, By, Bz, basis, invs, periodic, alpha, nd; ndrange = size(dBx)
+        return _dispatch_device_or_ka_cpu(
+            _run_iso_upwind_faraday_nd_device!, (dBx, Bx),
+            dBx, dBy, dBz, Bx, By, Bz, basis, invs, periodic, alpha, nd
         )
-        return nothing
     end
 end
 
 function add_upwind_faraday_nd!(
         dBx, dBy, dBz, fields::HybridFields{ND, FTF}, basis::GLLBasis{P}, grid;
         periodic = true, Te::Real = 0.0, gamma_e::Real = 5 / 3, n_floor::Real = 1.0e-4,
-        electron_model::Symbol = :isothermal, B0x = nothing, B0y = nothing, B0z = nothing,
+        electron_model::Union{Symbol, Val} = :isothermal, B0x = nothing, B0y = nothing, B0z = nothing,
         u_bulk = nothing, phi_floor::Real = 0.1, alpha_w::Real = 0.0, iso_alpha::Real = 0.0,
         use_host::Bool = parent(dBx) isa Array
     ) where {ND, FTF, P}
@@ -2303,30 +2363,24 @@ function add_upwind_faraday_nd!(
     ubx = u_bulk === nothing ? fields.ux : u_bulk[1]
     uby = u_bulk === nothing ? fields.uy : u_bulk[2]
     ubz = u_bulk === nothing ? fields.uz : u_bulk[3]
-    has_b0 = B0x !== nothing || B0y !== nothing || B0z !== nothing
+    has_b0 = !(B0x isa Nothing && B0y isa Nothing && B0z isa Nothing)
     b0x = B0x === nothing ? fields.n : B0x
     b0y = B0y === nothing ? fields.n : B0y
     b0z = B0z === nothing ? fields.n : B0z
-    tag = _closure_tag(electron_model, Te)
-    Pe = tag === :pe ? fields.Pe : fields.n
-    nd = Val(ND)
-    per = _norm_periodic(periodic, nd)
+    is_pe = _is_pe_closure(electron_model)
+    Pe = is_pe ? fields.Pe : fields.n
 
     if has_b0
-        if tag === :pe
-            _run_upwind_faraday_nd!(dBx, dBy, dBz, fields.Bx, fields.By, fields.Bz, fields.n, ubx, uby, ubz, b0x, b0y, b0z, Pe, basis, fac, invs, per, fl, te, ge, pf, aw, Val(true), Val(:pe), nd, use_host)
-        elseif tag === :te
-            _run_upwind_faraday_nd!(dBx, dBy, dBz, fields.Bx, fields.By, fields.Bz, fields.n, ubx, uby, ubz, b0x, b0y, b0z, Pe, basis, fac, invs, per, fl, te, ge, pf, aw, Val(true), Val(:te), nd, use_host)
+        if is_pe
+            _run_upwind_faraday_nd!(dBx, dBy, dBz, fields.Bx, fields.By, fields.Bz, fields.n, ubx, uby, ubz, b0x, b0y, b0z, Pe, basis, fac, invs, per, fl, te, ge, pf, aw, Val(true), Val(true), nd, use_host)
         else
-            _run_upwind_faraday_nd!(dBx, dBy, dBz, fields.Bx, fields.By, fields.Bz, fields.n, ubx, uby, ubz, b0x, b0y, b0z, Pe, basis, fac, invs, per, fl, te, ge, pf, aw, Val(true), Val(:none), nd, use_host)
+            _run_upwind_faraday_nd!(dBx, dBy, dBz, fields.Bx, fields.By, fields.Bz, fields.n, ubx, uby, ubz, b0x, b0y, b0z, Pe, basis, fac, invs, per, fl, te, ge, pf, aw, Val(true), Val(false), nd, use_host)
         end
     else
-        if tag === :pe
-            _run_upwind_faraday_nd!(dBx, dBy, dBz, fields.Bx, fields.By, fields.Bz, fields.n, ubx, uby, ubz, b0x, b0y, b0z, Pe, basis, fac, invs, per, fl, te, ge, pf, aw, Val(false), Val(:pe), nd, use_host)
-        elseif tag === :te
-            _run_upwind_faraday_nd!(dBx, dBy, dBz, fields.Bx, fields.By, fields.Bz, fields.n, ubx, uby, ubz, b0x, b0y, b0z, Pe, basis, fac, invs, per, fl, te, ge, pf, aw, Val(false), Val(:te), nd, use_host)
+        if is_pe
+            _run_upwind_faraday_nd!(dBx, dBy, dBz, fields.Bx, fields.By, fields.Bz, fields.n, ubx, uby, ubz, b0x, b0y, b0z, Pe, basis, fac, invs, per, fl, te, ge, pf, aw, Val(false), Val(true), nd, use_host)
         else
-            _run_upwind_faraday_nd!(dBx, dBy, dBz, fields.Bx, fields.By, fields.Bz, fields.n, ubx, uby, ubz, b0x, b0y, b0z, Pe, basis, fac, invs, per, fl, te, ge, pf, aw, Val(false), Val(:none), nd, use_host)
+            _run_upwind_faraday_nd!(dBx, dBy, dBz, fields.Bx, fields.By, fields.Bz, fields.n, ubx, uby, ubz, b0x, b0y, b0z, Pe, basis, fac, invs, per, fl, te, ge, pf, aw, Val(false), Val(false), nd, use_host)
         end
     end
     return nothing

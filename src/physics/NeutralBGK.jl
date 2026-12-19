@@ -3,11 +3,10 @@ module NeutralBGK
 using StaticArrays
 using KernelAbstractions
 using ..BasisGLL: GLLBasis, gll_basis, _sv_get
-using ..Grids: PhaseGrid, PhaseGrid1D3V, PhaseGrid2D3V, PhaseGrid3D3V,
-    PhaseSpacePool, BlockManager
+using ..Grids: PhaseGrid, PhaseSpacePool, BlockManager
 using ..Workspace: StepWorkspace, collision_cell_map!
 using ..TimerUtils: @_cpu_batch, @_fma
-using ..KernelsVlasovCPU: _use_native_cpu
+using ..KernelsVlasovCPU: _use_native_cpu, _dispatch_device_or_ka_cpu
 using ..BackendServices: _sync_cpu_ka!, device_block_extents, device_spatial_csr
 
 export BGKCollisionOperator, bgk_collision_step!, electron_mobility_tensor
@@ -698,23 +697,39 @@ function _bgk_apply!(
         )
     end
     pv = size(f_src, 1)
-    basis_v = if pv == Px
-        basis
+    host_tup = f_aux === nothing ? (f_dst, f_src, pool.block_coords) : (f_dst, f_src, f_aux, pool.block_coords)
+    if pv == Px
+        return _dispatch_device_or_ka_cpu(
+            _bgk_run_device!, host_tup,
+            f_dst, f_src, f_aux, pool, grid, basis, Px, n_act,
+            c1, c2, c3, c4, c5, c6, op, Val(ND), mode
+        )
     elseif pv == 2
-        _cached_basis(Val(2), FT)
+        return _dispatch_device_or_ka_cpu(
+            _bgk_run_device!, host_tup,
+            f_dst, f_src, f_aux, pool, grid, _cached_basis(Val(2), FT), Px, n_act,
+            c1, c2, c3, c4, c5, c6, op, Val(ND), mode
+        )
     elseif pv == 3
-        _cached_basis(Val(3), FT)
+        return _dispatch_device_or_ka_cpu(
+            _bgk_run_device!, host_tup,
+            f_dst, f_src, f_aux, pool, grid, _cached_basis(Val(3), FT), Px, n_act,
+            c1, c2, c3, c4, c5, c6, op, Val(ND), mode
+        )
     elseif pv == 4
-        _cached_basis(Val(4), FT)
+        return _dispatch_device_or_ka_cpu(
+            _bgk_run_device!, host_tup,
+            f_dst, f_src, f_aux, pool, grid, _cached_basis(Val(4), FT), Px, n_act,
+            c1, c2, c3, c4, c5, c6, op, Val(ND), mode
+        )
     elseif pv == 5
-        _cached_basis(Val(5), FT)
-    else
-        return _throw_unsupported_pv(pv)
+        return _dispatch_device_or_ka_cpu(
+            _bgk_run_device!, host_tup,
+            f_dst, f_src, f_aux, pool, grid, _cached_basis(Val(5), FT), Px, n_act,
+            c1, c2, c3, c4, c5, c6, op, Val(ND), mode
+        )
     end
-    return _bgk_run_device!(
-        f_dst, f_src, f_aux, pool, grid, basis_v, Px, n_act,
-        c1, c2, c3, c4, c5, c6, op, Val(ND), mode
-    )
+    return _throw_unsupported_pv(pv)
 end
 
 """

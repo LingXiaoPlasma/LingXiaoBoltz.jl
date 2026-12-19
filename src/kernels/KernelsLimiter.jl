@@ -1,15 +1,15 @@
 module KernelsLimiter
 
 using KernelAbstractions
-using LinearAlgebra: cholesky, Symmetric, issuccess
 using StaticArrays
 using ..BasisGLL
 using ..BasisGLL: _sv_get
 using ..Grids
-using ..KernelsVlasovCPU: cpu_limiter_1d!, cpu_limiter_2d!, cpu_limiter_3d!, _use_native_cpu
+using ..KernelsVlasovCPU: cpu_limiter_1d!, cpu_limiter_2d!, cpu_limiter_3d!, _use_native_cpu, _dispatch_device_or_ka_cpu
 using ..TimerUtils: @_cpu_batch, @_fma
 
-@noinline _throw_unsupported_pv_lim(pv::Int) = throw(ArgumentError("Unsupported velocity polynomial node count Pv = $pv (expected 2..5)"))
+@noinline _throw_unsupported_pv_lim(pv::Int) =
+    throw(ArgumentError("Unsupported velocity polynomial node count Pv = $pv (expected 2..5)"))
 
 export zhang_shu_limiter!, zhang_shu_limiter_kernel!,
     zhang_shu_limiter_2d!, zhang_shu_limiter_2d_kernel!,
@@ -44,7 +44,7 @@ function _zhang_shu_tree_reduce_exprs(Pv::Int, P::Int, has_wt::Bool)
 end
 
 # ------------------------------------------------------------------------------
-# 1D3V limiter
+# 1D3V Zhang-Shu limiter
 # ------------------------------------------------------------------------------
 macro _limiter_1d_kernels(P)
     P isa Integer || error("@_limiter_1d_kernels requires an integer literal")
@@ -59,7 +59,6 @@ macro _limiter_1d_kernels(P)
                     n_active::Int,
                     eps_tiny::FT
                 ) where {FT}
-                # One workgroup per 4D element b
                 β, γ, δ, α_x = @index(Local, NTuple)
                 b = @index(Group, Linear)
 
@@ -82,7 +81,6 @@ macro _limiter_1d_kernels(P)
                     @inbounds begin
                         sum_w = sh_w[1, 1, 1, 1]
                         f_min = sh_min[1, 1, 1, 1]
-                        # The integral of weights over [-1, 1]⁴ is 2⁴
                         f_bar = sum_w * FT($inv_norm)
 
                         theta = one(FT)
@@ -107,296 +105,30 @@ macro _limiter_1d_kernels(P)
                 end
             end
 
-            """
-                zhang_shu_limiter!(f_array, basis, n_active; eps_tiny=1e-10)
-                zhang_shu_limiter!(pool, basis, n_active; eps_tiny=1e-10)
-
-            Apply the branchless Zhang-Shu positivity limiter to all active 4D elements in 1D3V.
-            """
-            function zhang_shu_limiter!(f_array::AbstractArray{FT, 5}, basis::GLLBasis{$P, FT}, n_active::Int; eps_tiny::Real = 1.0e-10) where {FT}
+            function zhang_shu_limiter!(
+                    f_array::AbstractArray{FT, 5}, basis::GLLBasis{$P, FT}, n_active::Int;
+                    eps_tiny::Real = 1.0e-10
+                ) where {FT}
                 if _use_native_cpu(f_array)
                     cpu_limiter_1d!(f_array, basis, n_active, FT(eps_tiny))
                     return nothing
                 end
-                backend = get_backend(f_array)
-                kernel! = $(kname)(backend, ($P, $P, $P, $P))
-                kernel!(f_array, basis, n_active, FT(eps_tiny); ndrange = ($P, $P, $P, $P * n_active))
-                return nothing
+                return _dispatch_device_or_ka_cpu(
+                    _launch_zs_1d_ka!, (f_array,),
+                    $(kname), Val($P), f_array, basis, n_active, FT(eps_tiny)
+                )
             end
         end
     )
 end
 
 # ------------------------------------------------------------------------------
-# 2D3V limiter
+# 2D3V Zhang-Shu limiter (unified equal-degree & decoupled (P, Pv) macro)
 # ------------------------------------------------------------------------------
-macro _limiter_2d_kernels(P)
-    P isa Integer || error("@_limiter_2d_kernels requires an integer literal")
-    kname = Symbol("zhang_shu_limiter_2d_kernel_", P)
-    kname_m = Symbol("zhang_shu_limiter_2d_masked_kernel_", P)
-    inv_norm = 1.0 / (2.0^5)
-    red_exprs = _zhang_shu_tree_reduce_exprs(P, P, false)
-    red_exprs_m = _zhang_shu_tree_reduce_exprs(P, P, true)
-    return esc(
-        quote
-            @kernel unsafe_indices = true function $(kname)(
-                    f,
-                    @Const(basis::GLLBasis{$P, FT}),
-                    n_active::Int,
-                    eps_tiny::FT
-                ) where {FT}
-                # One workgroup per 5D element b
-                β, γ, δ, α_x = @index(Local, NTuple)
-                b = @index(Group, Linear)
-
-                sh_w = @localmem FT ($P, $P, $P, $P)
-                sh_min = @localmem FT ($P, $P, $P, $P)
-
-                @inbounds begin
-                    w = basis.w
-                    w_spatial_x = _sv_get(w, α_x)
-                    w_vel = _sv_get(w, β) * _sv_get(w, γ) * _sv_get(w, δ)
-
-                    # Each thread reduces along α_y
-                    sum_y = zero(FT)
-                    min_y = f[β, γ, δ, α_x, 1, b]
-                    for α_y in 1:$P
-                        val = f[β, γ, δ, α_x, α_y, b]
-                        sum_y += val * (w_vel * w_spatial_x * _sv_get(w, α_y))
-                        min_y = min(min_y, val)
-                    end
-
-                    sh_w[β, γ, δ, α_x] = sum_y
-                    sh_min[β, γ, δ, α_x] = min_y
-                end
-                @synchronize
-
-                $(red_exprs...)
-
-                if β == 1 && γ == 1 && δ == 1 && α_x == 1
-                    @inbounds begin
-                        sum_total = sh_w[1, 1, 1, 1]
-                        f_min = sh_min[1, 1, 1, 1]
-                        # The integral of weights over [-1, 1]⁵ is 2⁵
-                        f_bar = sum_total * FT($inv_norm)
-
-                        theta = one(FT)
-                        if f_min < zero(FT) && f_bar > zero(FT)
-                            theta = min(one(FT), f_bar / (f_bar - f_min + eps_tiny))
-                        elseif f_bar <= zero(FT)
-                            theta = zero(FT)
-                        end
-
-                        sh_w[1, 1, 1, 1] = theta
-                        sh_w[2, 1, 1, 1] = f_bar
-                        sh_min[1, 1, 1, 1] = f_min
-                    end
-                end
-                @synchronize
-
-                @inbounds if sh_min[1, 1, 1, 1] < zero(FT)
-                    theta = sh_w[1, 1, 1, 1]
-                    f_bar = sh_w[2, 1, 1, 1]
-
-                    for α_y in 1:$P
-                        val = f[β, γ, δ, α_x, α_y, b]
-                        @_fma f[β, γ, δ, α_x, α_y, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
-                    end
-                end
-            end
-
-            @kernel unsafe_indices = true function $(kname_m)(
-                    f,
-                    @Const(basis::GLLBasis{$P, FT}),
-                    n_active::Int,
-                    eps_tiny::FT,
-                    @Const(ext_mask),
-                    @Const(cell_type),
-                    @Const(block_coords)
-                ) where {FT}
-                β, γ, δ, α_x = @index(Local, NTuple)
-                b = @index(Group, Linear)
-
-                sh_w = @localmem FT ($P, $P, $P, $P)
-                sh_wt = @localmem FT ($P, $P, $P, $P)
-                sh_min = @localmem FT ($P, $P, $P, $P)
-
-                @inbounds begin
-                    ix = Int(block_coords[1, b])
-                    iy = Int(block_coords[2, b])
-                    ct = cell_type[ix, iy]
-
-                    if ct == Int8(2)
-                        w = basis.w
-                        w_spatial_x = _sv_get(w, α_x)
-                        w_vel = _sv_get(w, β) * _sv_get(w, γ) * _sv_get(w, δ)
-                        sum_y = zero(FT)
-                        min_y = f[β, γ, δ, α_x, 1, b]
-                        for α_y in 1:$P
-                            val = f[β, γ, δ, α_x, α_y, b]
-                            sum_y += val * (w_vel * w_spatial_x * _sv_get(w, α_y))
-                            min_y = min(min_y, val)
-                        end
-                        sh_w[β, γ, δ, α_x] = sum_y
-                        sh_wt[β, γ, δ, α_x] = zero(FT)
-                        sh_min[β, γ, δ, α_x] = min_y
-                    elseif ct == Int8(1)
-                        w = basis.w
-                        w_spatial_x = _sv_get(w, α_x)
-                        w_vel = _sv_get(w, β) * _sv_get(w, γ) * _sv_get(w, δ)
-                        sum_y = zero(FT)
-                        wt_y = zero(FT)
-                        min_y = typemax(FT)
-                        for α_y in 1:$P
-                            if ext_mask[α_x, α_y, ix, iy]
-                                wt = w_vel * w_spatial_x * _sv_get(w, α_y)
-                                val = f[β, γ, δ, α_x, α_y, b]
-                                sum_y += val * wt
-                                wt_y += wt
-                                min_y = min(min_y, val)
-                            end
-                        end
-                        sh_w[β, γ, δ, α_x] = sum_y
-                        sh_wt[β, γ, δ, α_x] = wt_y
-                        sh_min[β, γ, δ, α_x] = min_y
-                    end
-                end
-                @synchronize
-
-                $(red_exprs_m...)
-
-                @inbounds begin
-                    ix = Int(block_coords[1, b])
-                    iy = Int(block_coords[2, b])
-                    ct = cell_type[ix, iy]
-                    if ct != Int8(0) && β == 1 && γ == 1 && δ == 1 && α_x == 1
-                        sum_total = sh_w[1, 1, 1, 1]
-                        sum_w = sh_wt[1, 1, 1, 1]
-                        f_min = sh_min[1, 1, 1, 1]
-                        f_bar = ct == Int8(2) ? (sum_total * FT($inv_norm)) : (sum_w > zero(FT) ? (sum_total / sum_w) : zero(FT))
-
-                        theta = one(FT)
-                        if f_min < zero(FT) && f_bar > zero(FT)
-                            theta = min(one(FT), f_bar / (f_bar - f_min + eps_tiny))
-                        elseif f_bar <= zero(FT)
-                            theta = zero(FT)
-                        end
-
-                        sh_w[1, 1, 1, 1] = theta
-                        sh_w[2, 1, 1, 1] = f_bar
-                        sh_min[1, 1, 1, 1] = f_min
-                    end
-                end
-                @synchronize
-
-                @inbounds begin
-                    ix = Int(block_coords[1, b])
-                    iy = Int(block_coords[2, b])
-                    ct = cell_type[ix, iy]
-                    if ct == Int8(0)
-                        for α_y in 1:$P
-                            f[β, γ, δ, α_x, α_y, b] = zero(FT)
-                        end
-                    elseif ct == Int8(2)
-                        if sh_min[1, 1, 1, 1] < zero(FT)
-                            theta = sh_w[1, 1, 1, 1]
-                            f_bar = sh_w[2, 1, 1, 1]
-                            for α_y in 1:$P
-                                val = f[β, γ, δ, α_x, α_y, b]
-                                @_fma f[β, γ, δ, α_x, α_y, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
-                            end
-                        end
-                    else
-                        if sh_min[1, 1, 1, 1] < zero(FT)
-                            theta = sh_w[1, 1, 1, 1]
-                            f_bar = sh_w[2, 1, 1, 1]
-                            for α_y in 1:$P
-                                if ext_mask[α_x, α_y, ix, iy]
-                                    val = f[β, γ, δ, α_x, α_y, b]
-                                    @_fma f[β, γ, δ, α_x, α_y, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
-                                else
-                                    f[β, γ, δ, α_x, α_y, b] = zero(FT)
-                                end
-                            end
-                        else
-                            for α_y in 1:$P
-                                if !ext_mask[α_x, α_y, ix, iy]
-                                    f[β, γ, δ, α_x, α_y, b] = zero(FT)
-                                end
-                            end
-                        end
-                    end
-                end
-            end
-
-            """
-                zhang_shu_limiter_2d!(f_array, basis, n_active; eps_tiny=1e-10)
-                zhang_shu_limiter_2d!(pool, basis, n_active; eps_tiny=1e-10)
-
-            Apply the branchless Zhang-Shu positivity limiter to all active 5D elements in 2D3V.
-            Conserves cell-integrated ion mass to machine precision while enforcing f >= 0.
-            """
-            function zhang_shu_limiter_2d!(f_array::AbstractArray{FT, 6}, basis::GLLBasis{$P, FT}, n_active::Int; eps_tiny::Real = 1.0e-10) where {FT}
-                if _use_native_cpu(f_array)
-                    cpu_limiter_2d!(f_array, basis, n_active, FT(eps_tiny))
-                    return nothing
-                end
-                Pv = size(f_array, 1)
-                if Pv != $P
-                    if Pv == 2
-                        return zhang_shu_limiter_2d!(f_array, basis, gll_basis(Val(2), FT), n_active; eps_tiny = eps_tiny)
-                    elseif Pv == 3
-                        return zhang_shu_limiter_2d!(f_array, basis, gll_basis(Val(3), FT), n_active; eps_tiny = eps_tiny)
-                    elseif Pv == 4
-                        return zhang_shu_limiter_2d!(f_array, basis, gll_basis(Val(4), FT), n_active; eps_tiny = eps_tiny)
-                    elseif Pv == 5
-                        return zhang_shu_limiter_2d!(f_array, basis, gll_basis(Val(5), FT), n_active; eps_tiny = eps_tiny)
-                    end
-                    return _throw_unsupported_pv_lim(Pv)
-                end
-                backend = get_backend(f_array)
-                kernel! = $(kname)(backend, ($P, $P, $P, $P))
-                kernel!(f_array, basis, n_active, FT(eps_tiny); ndrange = ($P, $P, $P, $P * n_active))
-                return nothing
-            end
-
-            function zhang_shu_limiter_2d!(
-                    f_array::AbstractArray{FT, 6}, basis::GLLBasis{$P, FT}, n_active::Int,
-                    ext_mask, cell_type, block_coords; eps_tiny::Real = 1.0e-10
-                ) where {FT}
-                if ext_mask === nothing
-                    return zhang_shu_limiter_2d!(f_array, basis, n_active; eps_tiny = eps_tiny)
-                end
-                if _use_native_cpu(f_array, ext_mask, cell_type, block_coords)
-                    cpu_limiter_2d!(f_array, basis, n_active, FT(eps_tiny), ext_mask, cell_type, block_coords)
-                    return nothing
-                end
-                Pv = size(f_array, 1)
-                if Pv != $P
-                    if Pv == 2
-                        return zhang_shu_limiter_2d!(f_array, basis, gll_basis(Val(2), FT), n_active, ext_mask, cell_type, block_coords; eps_tiny = eps_tiny)
-                    elseif Pv == 3
-                        return zhang_shu_limiter_2d!(f_array, basis, gll_basis(Val(3), FT), n_active, ext_mask, cell_type, block_coords; eps_tiny = eps_tiny)
-                    elseif Pv == 4
-                        return zhang_shu_limiter_2d!(f_array, basis, gll_basis(Val(4), FT), n_active, ext_mask, cell_type, block_coords; eps_tiny = eps_tiny)
-                    elseif Pv == 5
-                        return zhang_shu_limiter_2d!(f_array, basis, gll_basis(Val(5), FT), n_active, ext_mask, cell_type, block_coords; eps_tiny = eps_tiny)
-                    end
-                    return _throw_unsupported_pv_lim(Pv)
-                end
-                backend = get_backend(f_array)
-                kernel! = $(kname_m)(backend, ($P, $P, $P, $P))
-                kernel!(f_array, basis, n_active, FT(eps_tiny), ext_mask, cell_type, block_coords; ndrange = ($P, $P, $P, $P * n_active))
-                return nothing
-            end
-        end
-    )
-end
-
 macro _limiter_2d_pair_kernels(P, Pv)
     (P isa Integer && Pv isa Integer) || error("@_limiter_2d_pair_kernels requires integer literals")
-    kname = Symbol("zhang_shu_limiter_2d_kernel_", P, "_", Pv)
-    kname_m = Symbol("zhang_shu_limiter_2d_masked_kernel_", P, "_", Pv)
+    kname = P == Pv ? Symbol("zhang_shu_limiter_2d_kernel_", P) : Symbol("zhang_shu_limiter_2d_kernel_", P, "_", Pv)
+    kname_m = P == Pv ? Symbol("zhang_shu_limiter_2d_masked_kernel_", P) : Symbol("zhang_shu_limiter_2d_masked_kernel_", P, "_", Pv)
     inv_norm = 1.0 / (2.0^5)
     red_exprs = _zhang_shu_tree_reduce_exprs(Pv, P, false)
     red_exprs_m = _zhang_shu_tree_reduce_exprs(Pv, P, true)
@@ -602,10 +334,10 @@ macro _limiter_2d_pair_kernels(P, Pv)
                     cpu_limiter_2d!(f_array, basis, n_active, FT(eps_tiny), basis_v)
                     return nothing
                 end
-                backend = get_backend(f_array)
-                kernel! = $(kname)(backend, ($Pv, $Pv, $Pv, $P))
-                kernel!(f_array, basis, basis_v, n_active, FT(eps_tiny); ndrange = ($Pv, $Pv, $Pv, $P * n_active))
-                return nothing
+                return _dispatch_device_or_ka_cpu(
+                    _launch_zs_nd_ka!, (f_array,),
+                    $(kname), Val($P), Val($Pv), f_array, basis, basis_v, n_active, FT(eps_tiny)
+                )
             end
 
             function zhang_shu_limiter_2d!(
@@ -619,298 +351,22 @@ macro _limiter_2d_pair_kernels(P, Pv)
                     cpu_limiter_2d!(f_array, basis, n_active, FT(eps_tiny), basis_v, ext_mask, cell_type, block_coords)
                     return nothing
                 end
-                backend = get_backend(f_array)
-                kernel! = $(kname_m)(backend, ($Pv, $Pv, $Pv, $P))
-                kernel!(f_array, basis, basis_v, n_active, FT(eps_tiny), ext_mask, cell_type, block_coords; ndrange = ($Pv, $Pv, $Pv, $P * n_active))
-                return nothing
+                return _dispatch_device_or_ka_cpu(
+                    _launch_zs_nd_masked_ka!, (f_array, ext_mask, cell_type, block_coords),
+                    $(kname_m), Val($P), Val($Pv), f_array, basis, basis_v, n_active, FT(eps_tiny), ext_mask, cell_type, block_coords
+                )
             end
         end
     )
 end
 
 # ------------------------------------------------------------------------------
-# 3D3V limiter
+# 3D3V Zhang-Shu limiter (unified equal-degree & decoupled (P, Pv) macro)
 # ------------------------------------------------------------------------------
-macro _limiter_3d_kernels(P)
-    P isa Integer || error("@_limiter_3d_kernels requires an integer literal")
-    kname = Symbol("zhang_shu_limiter_3d_kernel_", P)
-    kname_m = Symbol("zhang_shu_limiter_3d_masked_kernel_", P)
-    inv_norm = 1.0 / (2.0^6)
-    red_exprs = _zhang_shu_tree_reduce_exprs(P, P, false)
-    red_exprs_m = _zhang_shu_tree_reduce_exprs(P, P, true)
-    return esc(
-        quote
-            @kernel unsafe_indices = true function $(kname)(
-                    f,
-                    @Const(basis::GLLBasis{$P, FT}),
-                    n_active::Int,
-                    eps_tiny::FT
-                ) where {FT}
-                # One workgroup per 6D element b
-                β, γ, δ, α_x = @index(Local, NTuple)
-                b = @index(Group, Linear)
-
-                sh_w = @localmem FT ($P, $P, $P, $P)
-                sh_min = @localmem FT ($P, $P, $P, $P)
-
-                @inbounds begin
-                    w = basis.w
-                    w_spatial_x = _sv_get(w, α_x)
-                    w_vel = _sv_get(w, β) * _sv_get(w, γ) * _sv_get(w, δ)
-
-                    sum_yz = zero(FT)
-                    min_yz = f[β, γ, δ, α_x, 1, 1, b]
-                    for α_z in 1:$P
-                        wz = _sv_get(w, α_z)
-                        for α_y in 1:$P
-                            val = f[β, γ, δ, α_x, α_y, α_z, b]
-                            sum_yz += val * (w_vel * w_spatial_x * _sv_get(w, α_y) * wz)
-                            min_yz = min(min_yz, val)
-                        end
-                    end
-
-                    sh_w[β, γ, δ, α_x] = sum_yz
-                    sh_min[β, γ, δ, α_x] = min_yz
-                end
-                @synchronize
-
-                $(red_exprs...)
-
-                if β == 1 && γ == 1 && δ == 1 && α_x == 1
-                    @inbounds begin
-                        sum_total = sh_w[1, 1, 1, 1]
-                        f_min = sh_min[1, 1, 1, 1]
-                        # The integral of weights over [-1, 1]⁶ is 2⁶
-                        f_bar = sum_total * FT($inv_norm)
-
-                        theta = one(FT)
-                        if f_min < zero(FT) && f_bar > zero(FT)
-                            theta = min(one(FT), f_bar / (f_bar - f_min + eps_tiny))
-                        elseif f_bar <= zero(FT)
-                            theta = zero(FT)
-                        end
-
-                        sh_w[1, 1, 1, 1] = theta
-                        sh_w[2, 1, 1, 1] = f_bar
-                        sh_min[1, 1, 1, 1] = f_min
-                    end
-                end
-                @synchronize
-
-                @inbounds if sh_min[1, 1, 1, 1] < zero(FT)
-                    theta = sh_w[1, 1, 1, 1]
-                    f_bar = sh_w[2, 1, 1, 1]
-
-                    for α_z in 1:$P, α_y in 1:$P
-                        val = f[β, γ, δ, α_x, α_y, α_z, b]
-                        @_fma f[β, γ, δ, α_x, α_y, α_z, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
-                    end
-                end
-            end
-
-            @kernel unsafe_indices = true function $(kname_m)(
-                    f,
-                    @Const(basis::GLLBasis{$P, FT}),
-                    n_active::Int,
-                    eps_tiny::FT,
-                    @Const(ext_mask),
-                    @Const(cell_type),
-                    @Const(block_coords)
-                ) where {FT}
-                β, γ, δ, α_x = @index(Local, NTuple)
-                b = @index(Group, Linear)
-
-                sh_w = @localmem FT ($P, $P, $P, $P)
-                sh_wt = @localmem FT ($P, $P, $P, $P)
-                sh_min = @localmem FT ($P, $P, $P, $P)
-
-                @inbounds begin
-                    ix = Int(block_coords[1, b])
-                    iy = Int(block_coords[2, b])
-                    iz = Int(block_coords[3, b])
-                    ct = cell_type[ix, iy, iz]
-
-                    if ct == Int8(2)
-                        w = basis.w
-                        w_spatial_x = _sv_get(w, α_x)
-                        w_vel = _sv_get(w, β) * _sv_get(w, γ) * _sv_get(w, δ)
-                        sum_yz = zero(FT)
-                        min_yz = f[β, γ, δ, α_x, 1, 1, b]
-                        for α_z in 1:$P
-                            wz = _sv_get(w, α_z)
-                            for α_y in 1:$P
-                                val = f[β, γ, δ, α_x, α_y, α_z, b]
-                                sum_yz += val * (w_vel * w_spatial_x * _sv_get(w, α_y) * wz)
-                                min_yz = min(min_yz, val)
-                            end
-                        end
-                        sh_w[β, γ, δ, α_x] = sum_yz
-                        sh_wt[β, γ, δ, α_x] = zero(FT)
-                        sh_min[β, γ, δ, α_x] = min_yz
-                    elseif ct == Int8(1)
-                        w = basis.w
-                        w_spatial_x = _sv_get(w, α_x)
-                        w_vel = _sv_get(w, β) * _sv_get(w, γ) * _sv_get(w, δ)
-                        sum_yz = zero(FT)
-                        wt_yz = zero(FT)
-                        min_yz = typemax(FT)
-                        for α_z in 1:$P
-                            wz = _sv_get(w, α_z)
-                            for α_y in 1:$P
-                                if ext_mask[α_x, α_y, α_z, ix, iy, iz]
-                                    wt = w_vel * w_spatial_x * _sv_get(w, α_y) * wz
-                                    val = f[β, γ, δ, α_x, α_y, α_z, b]
-                                    sum_yz += val * wt
-                                    wt_yz += wt
-                                    min_yz = min(min_yz, val)
-                                end
-                            end
-                        end
-                        sh_w[β, γ, δ, α_x] = sum_yz
-                        sh_wt[β, γ, δ, α_x] = wt_yz
-                        sh_min[β, γ, δ, α_x] = min_yz
-                    end
-                end
-                @synchronize
-
-                $(red_exprs_m...)
-
-                @inbounds begin
-                    ix = Int(block_coords[1, b])
-                    iy = Int(block_coords[2, b])
-                    iz = Int(block_coords[3, b])
-                    ct = cell_type[ix, iy, iz]
-                    if ct != Int8(0) && β == 1 && γ == 1 && δ == 1 && α_x == 1
-                        sum_total = sh_w[1, 1, 1, 1]
-                        sum_w = sh_wt[1, 1, 1, 1]
-                        f_min = sh_min[1, 1, 1, 1]
-                        f_bar = ct == Int8(2) ? (sum_total * FT($inv_norm)) : (sum_w > zero(FT) ? (sum_total / sum_w) : zero(FT))
-
-                        theta = one(FT)
-                        if f_min < zero(FT) && f_bar > zero(FT)
-                            theta = min(one(FT), f_bar / (f_bar - f_min + eps_tiny))
-                        elseif f_bar <= zero(FT)
-                            theta = zero(FT)
-                        end
-
-                        sh_w[1, 1, 1, 1] = theta
-                        sh_w[2, 1, 1, 1] = f_bar
-                        sh_min[1, 1, 1, 1] = f_min
-                    end
-                end
-                @synchronize
-
-                @inbounds begin
-                    ix = Int(block_coords[1, b])
-                    iy = Int(block_coords[2, b])
-                    iz = Int(block_coords[3, b])
-                    ct = cell_type[ix, iy, iz]
-                    if ct == Int8(0)
-                        for α_z in 1:$P, α_y in 1:$P
-                            f[β, γ, δ, α_x, α_y, α_z, b] = zero(FT)
-                        end
-                    elseif ct == Int8(2)
-                        if sh_min[1, 1, 1, 1] < zero(FT)
-                            theta = sh_w[1, 1, 1, 1]
-                            f_bar = sh_w[2, 1, 1, 1]
-                            for α_z in 1:$P, α_y in 1:$P
-                                val = f[β, γ, δ, α_x, α_y, α_z, b]
-                                @_fma f[β, γ, δ, α_x, α_y, α_z, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
-                            end
-                        end
-                    else
-                        if sh_min[1, 1, 1, 1] < zero(FT)
-                            theta = sh_w[1, 1, 1, 1]
-                            f_bar = sh_w[2, 1, 1, 1]
-                            for α_z in 1:$P, α_y in 1:$P
-                                if ext_mask[α_x, α_y, α_z, ix, iy, iz]
-                                    val = f[β, γ, δ, α_x, α_y, α_z, b]
-                                    @_fma f[β, γ, δ, α_x, α_y, α_z, b] = max(zero(FT), theta * (val - f_bar) + f_bar)
-                                else
-                                    f[β, γ, δ, α_x, α_y, α_z, b] = zero(FT)
-                                end
-                            end
-                        else
-                            for α_z in 1:$P, α_y in 1:$P
-                                if !ext_mask[α_x, α_y, α_z, ix, iy, iz]
-                                    f[β, γ, δ, α_x, α_y, α_z, b] = zero(FT)
-                                end
-                            end
-                        end
-                    end
-                end
-            end
-
-            """
-                zhang_shu_limiter_3d!(f_array, basis, n_active; eps_tiny=1e-10)
-                zhang_shu_limiter_3d!(pool, basis, n_active; eps_tiny=1e-10)
-
-            Apply the branchless Zhang-Shu positivity limiter to all active 6D elements in 3D3V.
-            Preserves total ion mass while strictly ensuring f >= 0.
-            """
-            function zhang_shu_limiter_3d!(f_array::AbstractArray{FT, 7}, basis::GLLBasis{$P, FT}, n_active::Int; eps_tiny::Real = 1.0e-10) where {FT}
-                if _use_native_cpu(f_array)
-                    cpu_limiter_3d!(f_array, basis, n_active, FT(eps_tiny))
-                    return nothing
-                end
-                Pv = size(f_array, 1)
-                if Pv != $P
-                    if Pv == 2
-                        return zhang_shu_limiter_3d!(f_array, basis, gll_basis(Val(2), FT), n_active; eps_tiny = eps_tiny)
-                    elseif Pv == 3
-                        return zhang_shu_limiter_3d!(f_array, basis, gll_basis(Val(3), FT), n_active; eps_tiny = eps_tiny)
-                    elseif Pv == 4
-                        return zhang_shu_limiter_3d!(f_array, basis, gll_basis(Val(4), FT), n_active; eps_tiny = eps_tiny)
-                    elseif Pv == 5
-                        return zhang_shu_limiter_3d!(f_array, basis, gll_basis(Val(5), FT), n_active; eps_tiny = eps_tiny)
-                    else
-                        return _throw_unsupported_pv_lim(Pv)
-                    end
-                end
-                backend = get_backend(f_array)
-                kernel! = $(kname)(backend, ($P, $P, $P, $P))
-                kernel!(f_array, basis, n_active, FT(eps_tiny); ndrange = ($P, $P, $P, $P * n_active))
-                return nothing
-            end
-
-            function zhang_shu_limiter_3d!(
-                    f_array::AbstractArray{FT, 7}, basis::GLLBasis{$P, FT}, n_active::Int,
-                    ext_mask, cell_type, block_coords; eps_tiny::Real = 1.0e-10
-                ) where {FT}
-                if ext_mask === nothing
-                    return zhang_shu_limiter_3d!(f_array, basis, n_active; eps_tiny = eps_tiny)
-                end
-                if _use_native_cpu(f_array, ext_mask, cell_type, block_coords)
-                    cpu_limiter_3d!(f_array, basis, n_active, FT(eps_tiny), ext_mask, cell_type, block_coords)
-                    return nothing
-                end
-                Pv = size(f_array, 1)
-                if Pv != $P
-                    if Pv == 2
-                        return zhang_shu_limiter_3d!(f_array, basis, gll_basis(Val(2), FT), n_active, ext_mask, cell_type, block_coords; eps_tiny = eps_tiny)
-                    elseif Pv == 3
-                        return zhang_shu_limiter_3d!(f_array, basis, gll_basis(Val(3), FT), n_active, ext_mask, cell_type, block_coords; eps_tiny = eps_tiny)
-                    elseif Pv == 4
-                        return zhang_shu_limiter_3d!(f_array, basis, gll_basis(Val(4), FT), n_active, ext_mask, cell_type, block_coords; eps_tiny = eps_tiny)
-                    elseif Pv == 5
-                        return zhang_shu_limiter_3d!(f_array, basis, gll_basis(Val(5), FT), n_active, ext_mask, cell_type, block_coords; eps_tiny = eps_tiny)
-                    else
-                        return _throw_unsupported_pv_lim(Pv)
-                    end
-                end
-                backend = get_backend(f_array)
-                kernel! = $(kname_m)(backend, ($P, $P, $P, $P))
-                kernel!(f_array, basis, n_active, FT(eps_tiny), ext_mask, cell_type, block_coords; ndrange = ($P, $P, $P, $P * n_active))
-                return nothing
-            end
-        end
-    )
-end
-
 macro _limiter_3d_pair_kernels(P, Pv)
     (P isa Integer && Pv isa Integer) || error("@_limiter_3d_pair_kernels requires integer literals")
-    kname = Symbol("zhang_shu_limiter_3d_kernel_", P, "_", Pv)
-    kname_m = Symbol("zhang_shu_limiter_3d_masked_kernel_", P, "_", Pv)
+    kname = P == Pv ? Symbol("zhang_shu_limiter_3d_kernel_", P) : Symbol("zhang_shu_limiter_3d_kernel_", P, "_", Pv)
+    kname_m = P == Pv ? Symbol("zhang_shu_limiter_3d_masked_kernel_", P) : Symbol("zhang_shu_limiter_3d_masked_kernel_", P, "_", Pv)
     inv_norm = 1.0 / (2.0^6)
     red_exprs = _zhang_shu_tree_reduce_exprs(Pv, P, false)
     red_exprs_m = _zhang_shu_tree_reduce_exprs(Pv, P, true)
@@ -1128,10 +584,10 @@ macro _limiter_3d_pair_kernels(P, Pv)
                     cpu_limiter_3d!(f_array, basis, n_active, FT(eps_tiny), basis_v)
                     return nothing
                 end
-                backend = get_backend(f_array)
-                kernel! = $(kname)(backend, ($Pv, $Pv, $Pv, $P))
-                kernel!(f_array, basis, basis_v, n_active, FT(eps_tiny); ndrange = ($Pv, $Pv, $Pv, $P * n_active))
-                return nothing
+                return _dispatch_device_or_ka_cpu(
+                    _launch_zs_nd_ka!, (f_array,),
+                    $(kname), Val($P), Val($Pv), f_array, basis, basis_v, n_active, FT(eps_tiny)
+                )
             end
 
             function zhang_shu_limiter_3d!(
@@ -1145,13 +601,34 @@ macro _limiter_3d_pair_kernels(P, Pv)
                     cpu_limiter_3d!(f_array, basis, n_active, FT(eps_tiny), basis_v, ext_mask, cell_type, block_coords)
                     return nothing
                 end
-                backend = get_backend(f_array)
-                kernel! = $(kname_m)(backend, ($Pv, $Pv, $Pv, $P))
-                kernel!(f_array, basis, basis_v, n_active, FT(eps_tiny), ext_mask, cell_type, block_coords; ndrange = ($Pv, $Pv, $Pv, $P * n_active))
-                return nothing
+                return _dispatch_device_or_ka_cpu(
+                    _launch_zs_nd_masked_ka!, (f_array, ext_mask, cell_type, block_coords),
+                    $(kname_m), Val($P), Val($Pv), f_array, basis, basis_v, n_active, FT(eps_tiny), ext_mask, cell_type, block_coords
+                )
             end
         end
     )
+end
+
+function _launch_zs_1d_ka!(kfn::F, ::Val{P}, f_array, basis, n_active::Int, eps_tiny) where {F, P}
+    backend = get_backend(f_array)
+    kernel! = kfn(backend, (P, P, P, P))
+    kernel!(f_array, basis, n_active, eps_tiny; ndrange = (P, P, P, P * n_active))
+    return nothing
+end
+
+function _launch_zs_nd_ka!(kfn::F, ::Val{P}, ::Val{Pv}, f_array, basis, basis_v, n_active::Int, eps_tiny) where {F, P, Pv}
+    backend = get_backend(f_array)
+    kernel! = kfn(backend, (Pv, Pv, Pv, P))
+    kernel!(f_array, basis, basis_v, n_active, eps_tiny; ndrange = (Pv, Pv, Pv, P * n_active))
+    return nothing
+end
+
+function _launch_zs_nd_masked_ka!(kfn::F, ::Val{P}, ::Val{Pv}, f_array, basis, basis_v, n_active::Int, eps_tiny, ext_mask, cell_type, block_coords) where {F, P, Pv}
+    backend = get_backend(f_array)
+    kernel! = kfn(backend, (Pv, Pv, Pv, P))
+    kernel!(f_array, basis, basis_v, n_active, eps_tiny, ext_mask, cell_type, block_coords; ndrange = (Pv, Pv, Pv, P * n_active))
+    return nothing
 end
 
 @_limiter_1d_kernels 2
@@ -1159,82 +636,370 @@ end
 @_limiter_1d_kernels 4
 @_limiter_1d_kernels 5
 
-@_limiter_2d_kernels 2
-@_limiter_2d_kernels 3
-@_limiter_2d_kernels 4
-@_limiter_2d_kernels 5
-
+@_limiter_2d_pair_kernels 2 2
 @_limiter_2d_pair_kernels 3 2
+@_limiter_2d_pair_kernels 3 3
 @_limiter_2d_pair_kernels 4 2
 @_limiter_2d_pair_kernels 4 3
+@_limiter_2d_pair_kernels 4 4
 @_limiter_2d_pair_kernels 5 2
 @_limiter_2d_pair_kernels 5 3
 @_limiter_2d_pair_kernels 5 4
+@_limiter_2d_pair_kernels 5 5
 
-zhang_shu_limiter_2d!(
-    f_array::AbstractArray{FT, 6}, basis::GLLBasis{P, FT}, ::GLLBasis{P, FT},
-    n_active::Int; eps_tiny::Real = 1.0e-10
-) where {P, FT} =
-    zhang_shu_limiter_2d!(f_array, basis, n_active; eps_tiny = eps_tiny)
-
-zhang_shu_limiter_2d!(
-    f_array::AbstractArray{FT, 6}, basis::GLLBasis{P, FT}, ::GLLBasis{P, FT},
-    n_active::Int, ext_mask, cell_type, block_coords; eps_tiny::Real = 1.0e-10
-) where {P, FT} =
-    zhang_shu_limiter_2d!(f_array, basis, n_active, ext_mask, cell_type, block_coords; eps_tiny = eps_tiny)
-
-@_limiter_3d_kernels 2
-@_limiter_3d_kernels 3
-@_limiter_3d_kernels 4
-@_limiter_3d_kernels 5
-
+@_limiter_3d_pair_kernels 2 2
 @_limiter_3d_pair_kernels 3 2
+@_limiter_3d_pair_kernels 3 3
 @_limiter_3d_pair_kernels 4 2
 @_limiter_3d_pair_kernels 4 3
+@_limiter_3d_pair_kernels 4 4
 @_limiter_3d_pair_kernels 5 2
 @_limiter_3d_pair_kernels 5 3
 @_limiter_3d_pair_kernels 5 4
-
-zhang_shu_limiter_3d!(
-    f_array::AbstractArray{FT, 7}, basis::GLLBasis{P, FT}, ::GLLBasis{P, FT},
-    n_active::Int; eps_tiny::Real = 1.0e-10
-) where {P, FT} =
-    zhang_shu_limiter_3d!(f_array, basis, n_active; eps_tiny = eps_tiny)
-
-zhang_shu_limiter_3d!(
-    f_array::AbstractArray{FT, 7}, basis::GLLBasis{P, FT}, ::GLLBasis{P, FT},
-    n_active::Int, ext_mask, cell_type, block_coords; eps_tiny::Real = 1.0e-10
-) where {P, FT} =
-    zhang_shu_limiter_3d!(f_array, basis, n_active, ext_mask, cell_type, block_coords; eps_tiny = eps_tiny)
+@_limiter_3d_pair_kernels 5 5
 
 const zhang_shu_limiter_kernel! = zhang_shu_limiter_kernel_4
 const zhang_shu_limiter_2d_kernel! = zhang_shu_limiter_2d_kernel_4
 const zhang_shu_limiter_3d_kernel! = zhang_shu_limiter_3d_kernel_4
 
+"""
+    zhang_shu_limiter!(f_array, basis, n_active; eps_tiny=1e-10)
+    zhang_shu_limiter!(pool, basis, n_active; eps_tiny=1e-10)
+
+Apply the branchless Zhang-Shu positivity limiter to all active 4D elements in 1D3V.
+"""
+zhang_shu_limiter!(
+    f_array::AbstractArray{FT, 5}, basis::GLLBasis{P, FT}, ::GLLBasis{P, FT}, n_active::Int;
+    eps_tiny::Real = 1.0e-10
+) where {P, FT} = zhang_shu_limiter!(f_array, basis, n_active; eps_tiny = eps_tiny)
+
 zhang_shu_limiter!(pool::PhaseSpacePool1D3V, basis::GLLBasis, n_active::Int; kwargs...) =
     zhang_shu_limiter!(pool.f, basis, n_active; kwargs...)
 
+"""
+    zhang_shu_limiter_2d!(f_array, basis[, basis_v], n_active; eps_tiny=1e-10)
+    zhang_shu_limiter_2d!(pool, basis, n_active; eps_tiny=1e-10)
+
+Apply the branchless Zhang-Shu positivity limiter to all active 5D elements in 2D3V.
+Conserves cell-integrated ion mass to machine precision while enforcing f >= 0.
+"""
+@noinline function zhang_shu_limiter_2d!(
+        f_array::AbstractArray{FT, 6}, basis::GLLBasis{P, FT}, n_active::Int;
+        eps_tiny::Real = 1.0e-10
+    ) where {P, FT}
+    Pv = size(f_array, 1)
+    if Pv == P
+        return zhang_shu_limiter_2d!(f_array, basis, basis, n_active; eps_tiny = eps_tiny)
+    elseif Pv == 2 && 2 <= P
+        return zhang_shu_limiter_2d!(f_array, basis, gll_basis(Val(2), FT), n_active; eps_tiny = eps_tiny)
+    elseif Pv == 3 && 3 <= P
+        return zhang_shu_limiter_2d!(f_array, basis, gll_basis(Val(3), FT), n_active; eps_tiny = eps_tiny)
+    elseif Pv == 4 && 4 <= P
+        return zhang_shu_limiter_2d!(f_array, basis, gll_basis(Val(4), FT), n_active; eps_tiny = eps_tiny)
+    elseif Pv == 5 && 5 <= P
+        return zhang_shu_limiter_2d!(f_array, basis, gll_basis(Val(5), FT), n_active; eps_tiny = eps_tiny)
+    end
+    return _throw_unsupported_pv_lim(Pv)
+end
+
+@noinline function zhang_shu_limiter_2d!(
+        f_array::AbstractArray{FT, 6}, basis::GLLBasis{P, FT}, n_active::Int,
+        ext_mask, cell_type, block_coords; eps_tiny::Real = 1.0e-10
+    ) where {P, FT}
+    if ext_mask === nothing
+        return zhang_shu_limiter_2d!(f_array, basis, n_active; eps_tiny = eps_tiny)
+    end
+    Pv = size(f_array, 1)
+    if Pv == P
+        return zhang_shu_limiter_2d!(f_array, basis, basis, n_active, ext_mask, cell_type, block_coords; eps_tiny = eps_tiny)
+    elseif Pv == 2 && 2 <= P
+        return zhang_shu_limiter_2d!(f_array, basis, gll_basis(Val(2), FT), n_active, ext_mask, cell_type, block_coords; eps_tiny = eps_tiny)
+    elseif Pv == 3 && 3 <= P
+        return zhang_shu_limiter_2d!(f_array, basis, gll_basis(Val(3), FT), n_active, ext_mask, cell_type, block_coords; eps_tiny = eps_tiny)
+    elseif Pv == 4 && 4 <= P
+        return zhang_shu_limiter_2d!(f_array, basis, gll_basis(Val(4), FT), n_active, ext_mask, cell_type, block_coords; eps_tiny = eps_tiny)
+    elseif Pv == 5 && 5 <= P
+        return zhang_shu_limiter_2d!(f_array, basis, gll_basis(Val(5), FT), n_active, ext_mask, cell_type, block_coords; eps_tiny = eps_tiny)
+    end
+    return _throw_unsupported_pv_lim(Pv)
+end
+
 zhang_shu_limiter_2d!(pool::PhaseSpacePool2D3V, basis::GLLBasis, n_active::Int; kwargs...) =
     zhang_shu_limiter_2d!(pool.f, basis, n_active; kwargs...)
+
+"""
+    zhang_shu_limiter_3d!(f_array, basis[, basis_v], n_active; eps_tiny=1e-10)
+    zhang_shu_limiter_3d!(pool, basis, n_active; eps_tiny=1e-10)
+
+Apply the branchless Zhang-Shu positivity limiter to all active 6D elements in 3D3V.
+Preserves total ion mass while strictly ensuring f >= 0.
+"""
+@noinline function zhang_shu_limiter_3d!(
+        f_array::AbstractArray{FT, 7}, basis::GLLBasis{P, FT}, n_active::Int;
+        eps_tiny::Real = 1.0e-10
+    ) where {P, FT}
+    Pv = size(f_array, 1)
+    if Pv == P
+        return zhang_shu_limiter_3d!(f_array, basis, basis, n_active; eps_tiny = eps_tiny)
+    elseif Pv == 2 && 2 <= P
+        return zhang_shu_limiter_3d!(f_array, basis, gll_basis(Val(2), FT), n_active; eps_tiny = eps_tiny)
+    elseif Pv == 3 && 3 <= P
+        return zhang_shu_limiter_3d!(f_array, basis, gll_basis(Val(3), FT), n_active; eps_tiny = eps_tiny)
+    elseif Pv == 4 && 4 <= P
+        return zhang_shu_limiter_3d!(f_array, basis, gll_basis(Val(4), FT), n_active; eps_tiny = eps_tiny)
+    elseif Pv == 5 && 5 <= P
+        return zhang_shu_limiter_3d!(f_array, basis, gll_basis(Val(5), FT), n_active; eps_tiny = eps_tiny)
+    end
+    return _throw_unsupported_pv_lim(Pv)
+end
+
+@noinline function zhang_shu_limiter_3d!(
+        f_array::AbstractArray{FT, 7}, basis::GLLBasis{P, FT}, n_active::Int,
+        ext_mask, cell_type, block_coords; eps_tiny::Real = 1.0e-10
+    ) where {P, FT}
+    if ext_mask === nothing
+        return zhang_shu_limiter_3d!(f_array, basis, n_active; eps_tiny = eps_tiny)
+    end
+    Pv = size(f_array, 1)
+    if Pv == P
+        return zhang_shu_limiter_3d!(f_array, basis, basis, n_active, ext_mask, cell_type, block_coords; eps_tiny = eps_tiny)
+    elseif Pv == 2 && 2 <= P
+        return zhang_shu_limiter_3d!(f_array, basis, gll_basis(Val(2), FT), n_active, ext_mask, cell_type, block_coords; eps_tiny = eps_tiny)
+    elseif Pv == 3 && 3 <= P
+        return zhang_shu_limiter_3d!(f_array, basis, gll_basis(Val(3), FT), n_active, ext_mask, cell_type, block_coords; eps_tiny = eps_tiny)
+    elseif Pv == 4 && 4 <= P
+        return zhang_shu_limiter_3d!(f_array, basis, gll_basis(Val(4), FT), n_active, ext_mask, cell_type, block_coords; eps_tiny = eps_tiny)
+    elseif Pv == 5 && 5 <= P
+        return zhang_shu_limiter_3d!(f_array, basis, gll_basis(Val(5), FT), n_active, ext_mask, cell_type, block_coords; eps_tiny = eps_tiny)
+    end
+    return _throw_unsupported_pv_lim(Pv)
+end
 
 zhang_shu_limiter_3d!(pool::PhaseSpacePool3D3V, basis::GLLBasis, n_active::Int; kwargs...) =
     zhang_shu_limiter_3d!(pool.f, basis, n_active; kwargs...)
 
 # ------------------------------------------------------------------------------
+# Shared Stage-1 (spatial-fiber Zhang-Shu) and Stage-3 (block-wide fallback)
+# helpers for Subcell and Moment-Preserving limiters
+# ------------------------------------------------------------------------------
+
+@inline _sp_weight_flat(w, idx::Int, ::Val{P}, ::Val{1}) where {P} = @inbounds w[idx + 1]
+@inline function _sp_weight_flat(w, idx::Int, ::Val{P}, ::Val{2}) where {P}
+    ix = idx % P + 1
+    iy = idx ÷ P + 1
+    return @inbounds w[ix] * w[iy]
+end
+@inline function _sp_weight_flat(w, idx::Int, ::Val{P}, ::Val{3}) where {P}
+    ix = idx % P + 1
+    t = idx ÷ P
+    iy = t % P + 1
+    iz = t ÷ P + 1
+    return @inbounds w[ix] * w[iy] * w[iz]
+end
+
+@inline _ext_mask_at(ext_mask, idx::Int, ix::Int, iy::Int, iz::Int, ::Val{P}, ::Val{1}) where {P} = true
+@inline function _ext_mask_at(ext_mask, idx::Int, ix::Int, iy::Int, iz::Int, ::Val{P}, ::Val{2}) where {P}
+    ax = idx % P + 1
+    ay = idx ÷ P + 1
+    return @inbounds ext_mask[ax, ay, ix, iy]
+end
+@inline function _ext_mask_at(ext_mask, idx::Int, ix::Int, iy::Int, iz::Int, ::Val{P}, ::Val{3}) where {P}
+    ax = idx % P + 1
+    t = idx ÷ P
+    ay = t % P + 1
+    az = t ÷ P + 1
+    return @inbounds ext_mask[ax, ay, az, ix, iy, iz]
+end
+
+@_fma @inline function _spatial_fiber_zhang_shu_block!(
+        f::AbstractArray{FT}, w, base_b::Int, nsp::Int, stride_z::Int, stride_v::Int,
+        vp::Val{P}, vpv::Val{Pv}, vnd::Val{ND}
+    ) where {FT, P, Pv, ND}
+    inv_sp = FT(1 / 2^ND)
+    any_neg_after_sp = false
+    @inbounds for gd in 0:(stride_z - 1)
+        off = base_b + gd * Pv
+        f_min_v = SVector{Pv, FT}(ntuple(β -> @inbounds(f[off + β]), vpv))
+        for s in 1:(nsp - 1)
+            off_s = off + s * stride_v
+            row_s = SVector{Pv, FT}(ntuple(β -> @inbounds(f[off_s + β]), vpv))
+            f_min_v = min.(f_min_v, row_s)
+        end
+        has_neg = false
+        for β in 1:Pv
+            has_neg |= (f_min_v[β] < zero(FT))
+        end
+        !has_neg && continue
+
+        s_w_v = zero(SVector{Pv, FT})
+        for s in 0:(nsp - 1)
+            ws = _sp_weight_flat(w, s, vp, vnd)
+            off_s = off + s * stride_v
+            row_s = SVector{Pv, FT}(ntuple(β -> @inbounds(f[off_s + β]), vpv))
+            s_w_v = s_w_v .+ row_s .* ws
+        end
+        f_bar_v = s_w_v .* inv_sp
+
+        for β in 1:Pv
+            f_min_sp = f_min_v[β]
+            f_min_sp >= zero(FT) && continue
+            f_bar_sp = f_bar_v[β]
+            if f_bar_sp > zero(FT)
+                denom = f_bar_sp - f_min_sp
+                theta = denom > zero(FT) ? min(one(FT), f_bar_sp / denom) : one(FT)
+                for s in 0:(nsp - 1)
+                    i = off + s * stride_v + β
+                    val = f[i]
+                    f[i] = max(zero(FT), theta * (val - f_bar_sp) + f_bar_sp)
+                end
+            else
+                any_neg_after_sp = true
+            end
+        end
+    end
+    return any_neg_after_sp
+end
+
+@_fma @inline function _blockwise_zhang_shu_fallback!(
+        f::AbstractArray{FT}, w, wv, base_b::Int, nsp::Int, n_blk::Int,
+        stride_z::Int, stride_v::Int, eps_tiny::FT, vp::Val{P}, vpv::Val{Pv}, vnd::Val{ND}
+    ) where {FT, P, Pv, ND}
+    @inbounds begin
+        sum_w = zero(FT)
+        f_min = f[base_b + 1]
+        for s in 0:(nsp - 1)
+            ws = _sp_weight_flat(w, s, vp, vnd)
+            off_s = base_b + s * stride_v
+            for δ in 1:Pv
+                wd = wv[δ] * ws
+                off_d = off_s + (δ - 1) * stride_z
+                for γ in 1:Pv
+                    wgd = wv[γ] * wd
+                    off_gd = off_d + (γ - 1) * Pv
+                    for β in 1:Pv
+                        val = f[off_gd + β]
+                        sum_w = sum_w + val * (wv[β] * wgd)
+                        f_min = min(f_min, val)
+                    end
+                end
+            end
+        end
+        f_bar = sum_w * FT(1 / 2^(3 + ND))
+        theta = (f_min < zero(FT) && f_bar > zero(FT)) ?
+            min(one(FT), f_bar / (f_bar - f_min + eps_tiny)) :
+            (f_bar <= zero(FT) ? zero(FT) : one(FT))
+        @simd for k in 1:n_blk
+            val = f[base_b + k]
+            f[base_b + k] = max(zero(FT), theta * (val - f_bar) + f_bar)
+        end
+    end
+    return nothing
+end
+
+@_fma @inline function _spatial_fiber_zhang_shu_block_masked!(
+        f::AbstractArray{FT}, w, ext_mask, ix::Int, iy::Int, iz::Int,
+        base_b::Int, nsp::Int, stride_z::Int, stride_v::Int, w_sp_ext::FT,
+        vp::Val{P}, vpv::Val{Pv}, vnd::Val{ND}
+    ) where {FT, P, Pv, ND}
+    any_neg_after_sp = false
+    @inbounds for gd in 0:(stride_z - 1)
+        off = base_b + gd * Pv
+        f_min_v = fill(typemax(FT), SVector{Pv, FT})
+        for s in 0:(nsp - 1)
+            if _ext_mask_at(ext_mask, s, ix, iy, iz, vp, vnd)
+                off_s = off + s * stride_v
+                row_s = SVector{Pv, FT}(ntuple(β -> @inbounds(f[off_s + β]), vpv))
+                f_min_v = min.(f_min_v, row_s)
+            end
+        end
+        has_neg = false
+        for β in 1:Pv
+            has_neg |= (f_min_v[β] < zero(FT))
+        end
+        !has_neg && continue
+
+        s_w_v = zero(SVector{Pv, FT})
+        for s in 0:(nsp - 1)
+            if _ext_mask_at(ext_mask, s, ix, iy, iz, vp, vnd)
+                ws = _sp_weight_flat(w, s, vp, vnd)
+                off_s = off + s * stride_v
+                row_s = SVector{Pv, FT}(ntuple(β -> @inbounds(f[off_s + β]), vpv))
+                s_w_v = s_w_v .+ row_s .* ws
+            end
+        end
+        f_bar_v = s_w_v ./ w_sp_ext
+
+        for β in 1:Pv
+            f_min_sp = f_min_v[β]
+            f_min_sp >= zero(FT) && continue
+            f_bar_sp = f_bar_v[β]
+            if f_bar_sp > zero(FT)
+                denom = f_bar_sp - f_min_sp
+                theta = denom > zero(FT) ? min(one(FT), f_bar_sp / denom) : one(FT)
+                for s in 0:(nsp - 1)
+                    if _ext_mask_at(ext_mask, s, ix, iy, iz, vp, vnd)
+                        i = off + s * stride_v + β
+                        val = f[i]
+                        f[i] = max(zero(FT), theta * (val - f_bar_sp) + f_bar_sp)
+                    end
+                end
+            else
+                any_neg_after_sp = true
+            end
+        end
+    end
+    return any_neg_after_sp
+end
+
+@_fma @inline function _blockwise_zhang_shu_fallback_masked!(
+        f::AbstractArray{FT}, w, wv, ext_mask, ix::Int, iy::Int, iz::Int,
+        base_b::Int, nsp::Int, stride_z::Int, stride_v::Int, eps_tiny::FT,
+        vp::Val{P}, vpv::Val{Pv}, vnd::Val{ND}
+    ) where {FT, P, Pv, ND}
+    @inbounds begin
+        sum_f = zero(FT)
+        sum_w = zero(FT)
+        f_min = typemax(FT)
+        for s in 0:(nsp - 1)
+            if _ext_mask_at(ext_mask, s, ix, iy, iz, vp, vnd)
+                ws = _sp_weight_flat(w, s, vp, vnd)
+                off_s = base_b + s * stride_v
+                for δ in 1:Pv
+                    wd = wv[δ] * ws
+                    off_d = off_s + (δ - 1) * stride_z
+                    for γ in 1:Pv
+                        wgd = wv[γ] * wd
+                        off_gd = off_d + (γ - 1) * Pv
+                        for β in 1:Pv
+                            wt = wv[β] * wgd
+                            val = f[off_gd + β]
+                            sum_f = sum_f + val * wt
+                            sum_w = sum_w + wt
+                            f_min = min(f_min, val)
+                        end
+                    end
+                end
+            end
+        end
+        f_bar = sum_w > zero(FT) ? (sum_f / sum_w) : zero(FT)
+        theta = (f_min < zero(FT) && f_bar > zero(FT)) ?
+            min(one(FT), f_bar / (f_bar - f_min + eps_tiny)) :
+            (f_bar <= zero(FT) ? zero(FT) : one(FT))
+        for s in 0:(nsp - 1)
+            if _ext_mask_at(ext_mask, s, ix, iy, iz, vp, vnd)
+                off_s = base_b + s * stride_v
+                @simd for k in 1:stride_v
+                    val = f[off_s + k]
+                    f[off_s + k] = max(zero(FT), theta * (val - f_bar) + f_bar)
+                end
+            end
+        end
+    end
+    return nothing
+end
+
+# ------------------------------------------------------------------------------
 # Subcell GLL Positivity-Preserving Limiter
-#
-# Resolves the spurious thermal heating (+31% on β_∥ = 1 Maxwellians at P = 3)
-# caused by cell-wide 4D/5D/6D Zhang–Shu scaling. Operates in two conservative
-# stages per phase-space block:
-#   Stage 1: Spatial-fiber limiting at fixed velocity node (β, γ, δ). Since all
-#            spatial nodes at fixed (β, γ, δ) share the exact same velocity v,
-#            this preserves cell-integrated mass, momentum, AND kinetic energy
-#            to machine precision.
-#   Stage 2: Local 6-neighbor GLL subcell positive-mass redistribution in 3D
-#            velocity space at each spatial node α (conserving the point-wise
-#            spatial density n(x_α) and borrowing only from immediate subcell
-#            neighbors at distance Δv/P), with slice/block fallback only if an
-#            entire velocity neighborhood has negative mean.
 # ------------------------------------------------------------------------------
 
 @_fma @inline function _subcell_velocity_slice!(
@@ -1243,7 +1008,6 @@ zhang_shu_limiter_3d!(pool::PhaseSpacePool3D3V, basis::GLLBasis, n_active::Int; 
     @inbounds begin
         stride_z = Pv * Pv
         stride_v = Pv * stride_z
-        # Fast check on this Pv^3 velocity slice: skip if all >= 0, or fast-fail if all <= 0.
         v0 = f[base + 1]
         s_min = v0
         s_max = v0
@@ -1255,8 +1019,6 @@ zhang_shu_limiter_3d!(pool::PhaseSpacePool3D3V, basis::GLLBasis, n_active::Int; 
         s_min >= zero(FT) && return false
         s_max <= zero(FT) && return true
 
-        # Up to two rounds of isotropic 6-neighbor positive-mass subcell redistribution.
-        # Exit immediately after round 1 if every negative node was fully repaired.
         for round in 1:2
             still_neg_round = false
             for δ in 1:Pv
@@ -1318,7 +1080,6 @@ zhang_shu_limiter_3d!(pool::PhaseSpacePool3D3V, basis::GLLBasis, n_active::Int; 
             round == 2 && break
         end
 
-        # Some node remained negative after 2 rounds: compute slice min & mean.
         s_min2 = f[base + 1]
         @simd for k in 2:stride_v
             s_min2 = min(s_min2, f[base + k])
@@ -1352,20 +1113,6 @@ zhang_shu_limiter_3d!(pool::PhaseSpacePool3D3V, basis::GLLBasis, n_active::Int; 
     end
 end
 
-@inline _sp_weight_flat(w, idx::Int, ::Val{P}, ::Val{1}) where {P} = @inbounds w[idx + 1]
-@inline function _sp_weight_flat(w, idx::Int, ::Val{P}, ::Val{2}) where {P}
-    ix = idx % P + 1
-    iy = idx ÷ P + 1
-    return @inbounds w[ix] * w[iy]
-end
-@inline function _sp_weight_flat(w, idx::Int, ::Val{P}, ::Val{3}) where {P}
-    ix = idx % P + 1
-    t = idx ÷ P
-    iy = t % P + 1
-    iz = t ÷ P + 1
-    return @inbounds w[ix] * w[iy] * w[iz]
-end
-
 @_fma @inline function _subcell_block_nd!(
         f::AbstractArray{FT}, w, wv, b::Int, eps_tiny::FT, vp::Val{P}, vpv::Val{Pv}, vnd::Val{ND}
     ) where {FT, P, Pv, ND}
@@ -1382,49 +1129,7 @@ end
         end
         f_min_blk >= zero(FT) && return nothing
 
-        inv_sp = FT(1 / 2^ND)
-        any_neg_after_sp = false
-        for gd in 0:(stride_z - 1)
-            off = base_b + gd * Pv
-            f_min_v = SVector{Pv, FT}(ntuple(β -> @inbounds(f[off + β]), vpv))
-            for s in 1:(nsp - 1)
-                off_s = off + s * stride_v
-                row_s = SVector{Pv, FT}(ntuple(β -> @inbounds(f[off_s + β]), vpv))
-                f_min_v = min.(f_min_v, row_s)
-            end
-            has_neg = false
-            for β in 1:Pv
-                has_neg |= (f_min_v[β] < zero(FT))
-            end
-            !has_neg && continue
-
-            s_w_v = zero(SVector{Pv, FT})
-            for s in 0:(nsp - 1)
-                ws = _sp_weight_flat(w, s, vp, vnd)
-                off_s = off + s * stride_v
-                row_s = SVector{Pv, FT}(ntuple(β -> @inbounds(f[off_s + β]), vpv))
-                s_w_v = s_w_v .+ row_s .* ws
-            end
-            f_bar_v = s_w_v .* inv_sp
-
-            for β in 1:Pv
-                f_min_sp = f_min_v[β]
-                f_min_sp >= zero(FT) && continue
-                f_bar_sp = f_bar_v[β]
-                if f_bar_sp > zero(FT)
-                    denom = f_bar_sp - f_min_sp
-                    theta = denom > zero(FT) ? min(one(FT), f_bar_sp / denom) : one(FT)
-                    for s in 0:(nsp - 1)
-                        i = off + s * stride_v + β
-                        val = f[i]
-                        f[i] = max(zero(FT), theta * (val - f_bar_sp) + f_bar_sp)
-                    end
-                else
-                    any_neg_after_sp = true
-                end
-            end
-        end
-        !any_neg_after_sp && return nothing
+        _spatial_fiber_zhang_shu_block!(f, w, base_b, nsp, stride_z, stride_v, vp, vpv, vnd) || return nothing
 
         still_neg = false
         for idx in 0:(nsp - 1)
@@ -1432,49 +1137,9 @@ end
         end
         !still_neg && return nothing
 
-        sum_w = zero(FT)
-        f_min = f[base_b + 1]
-        for s in 0:(nsp - 1)
-            ws = _sp_weight_flat(w, s, vp, vnd)
-            off_s = base_b + s * stride_v
-            for δ in 1:Pv
-                wd = wv[δ] * ws
-                off_d = off_s + (δ - 1) * stride_z
-                for γ in 1:Pv
-                    wgd = wv[γ] * wd
-                    off_gd = off_d + (γ - 1) * Pv
-                    for β in 1:Pv
-                        val = f[off_gd + β]
-                        sum_w = sum_w + val * (wv[β] * wgd)
-                        f_min = min(f_min, val)
-                    end
-                end
-            end
-        end
-        f_bar = sum_w * FT(1 / 2^(3 + ND))
-        theta = (f_min < zero(FT) && f_bar > zero(FT)) ?
-            min(one(FT), f_bar / (f_bar - f_min + eps_tiny)) :
-            (f_bar <= zero(FT) ? zero(FT) : one(FT))
-        @simd for k in 1:n_blk
-            val = f[base_b + k]
-            f[base_b + k] = max(zero(FT), theta * (val - f_bar) + f_bar)
-        end
+        _blockwise_zhang_shu_fallback!(f, w, wv, base_b, nsp, n_blk, stride_z, stride_v, eps_tiny, vp, vpv, vnd)
     end
     return nothing
-end
-
-@inline _ext_mask_at(ext_mask, idx::Int, ix::Int, iy::Int, iz::Int, ::Val{P}, ::Val{1}) where {P} = true
-@inline function _ext_mask_at(ext_mask, idx::Int, ix::Int, iy::Int, iz::Int, ::Val{P}, ::Val{2}) where {P}
-    ax = idx % P + 1
-    ay = idx ÷ P + 1
-    return @inbounds ext_mask[ax, ay, ix, iy]
-end
-@inline function _ext_mask_at(ext_mask, idx::Int, ix::Int, iy::Int, iz::Int, ::Val{P}, ::Val{3}) where {P}
-    ax = idx % P + 1
-    t = idx ÷ P
-    ay = t % P + 1
-    az = t ÷ P + 1
-    return @inbounds ext_mask[ax, ay, az, ix, iy, iz]
 end
 
 @_fma @inline function _subcell_block_nd_masked!(
@@ -1503,7 +1168,6 @@ end
             return nothing
         end
 
-        # Cut cell: clamp obstacle-interior nodes to zero and accumulate exterior spatial weights.
         w_sp_ext = zero(FT)
         f_min_ext = typemax(FT)
         for s in 0:(nsp - 1)
@@ -1521,54 +1185,9 @@ end
         end
         (f_min_ext >= zero(FT) || w_sp_ext <= zero(FT)) && return nothing
 
-        any_neg_after_sp = false
-        for gd in 0:(stride_z - 1)
-            off = base_b + gd * Pv
-            f_min_v = fill(typemax(FT), SVector{Pv, FT})
-            for s in 0:(nsp - 1)
-                if _ext_mask_at(ext_mask, s, ix, iy, iz, vp, vnd)
-                    off_s = off + s * stride_v
-                    row_s = SVector{Pv, FT}(ntuple(β -> @inbounds(f[off_s + β]), vpv))
-                    f_min_v = min.(f_min_v, row_s)
-                end
-            end
-            has_neg = false
-            for β in 1:Pv
-                has_neg |= (f_min_v[β] < zero(FT))
-            end
-            !has_neg && continue
-
-            s_w_v = zero(SVector{Pv, FT})
-            for s in 0:(nsp - 1)
-                if _ext_mask_at(ext_mask, s, ix, iy, iz, vp, vnd)
-                    ws = _sp_weight_flat(w, s, vp, vnd)
-                    off_s = off + s * stride_v
-                    row_s = SVector{Pv, FT}(ntuple(β -> @inbounds(f[off_s + β]), vpv))
-                    s_w_v = s_w_v .+ row_s .* ws
-                end
-            end
-            f_bar_v = s_w_v ./ w_sp_ext
-
-            for β in 1:Pv
-                f_min_sp = f_min_v[β]
-                f_min_sp >= zero(FT) && continue
-                f_bar_sp = f_bar_v[β]
-                if f_bar_sp > zero(FT)
-                    denom = f_bar_sp - f_min_sp
-                    theta = denom > zero(FT) ? min(one(FT), f_bar_sp / denom) : one(FT)
-                    for s in 0:(nsp - 1)
-                        if _ext_mask_at(ext_mask, s, ix, iy, iz, vp, vnd)
-                            i = off + s * stride_v + β
-                            val = f[i]
-                            f[i] = max(zero(FT), theta * (val - f_bar_sp) + f_bar_sp)
-                        end
-                    end
-                else
-                    any_neg_after_sp = true
-                end
-            end
-        end
-        !any_neg_after_sp && return nothing
+        _spatial_fiber_zhang_shu_block_masked!(
+            f, w, ext_mask, ix, iy, iz, base_b, nsp, stride_z, stride_v, w_sp_ext, vp, vpv, vnd
+        ) || return nothing
 
         still_neg = false
         for idx in 0:(nsp - 1)
@@ -1578,43 +1197,9 @@ end
         end
         !still_neg && return nothing
 
-        sum_f = zero(FT)
-        sum_w = zero(FT)
-        f_min = typemax(FT)
-        for s in 0:(nsp - 1)
-            if _ext_mask_at(ext_mask, s, ix, iy, iz, vp, vnd)
-                ws = _sp_weight_flat(w, s, vp, vnd)
-                off_s = base_b + s * stride_v
-                for δ in 1:Pv
-                    wd = wv[δ] * ws
-                    off_d = off_s + (δ - 1) * stride_z
-                    for γ in 1:Pv
-                        wgd = wv[γ] * wd
-                        off_gd = off_d + (γ - 1) * Pv
-                        for β in 1:Pv
-                            wt = wv[β] * wgd
-                            val = f[off_gd + β]
-                            sum_f = sum_f + val * wt
-                            sum_w = sum_w + wt
-                            f_min = min(f_min, val)
-                        end
-                    end
-                end
-            end
-        end
-        f_bar = sum_w > zero(FT) ? (sum_f / sum_w) : zero(FT)
-        theta = (f_min < zero(FT) && f_bar > zero(FT)) ?
-            min(one(FT), f_bar / (f_bar - f_min + eps_tiny)) :
-            (f_bar <= zero(FT) ? zero(FT) : one(FT))
-        for s in 0:(nsp - 1)
-            if _ext_mask_at(ext_mask, s, ix, iy, iz, vp, vnd)
-                off_s = base_b + s * stride_v
-                @simd for k in 1:stride_v
-                    val = f[off_s + k]
-                    f[off_s + k] = max(zero(FT), theta * (val - f_bar) + f_bar)
-                end
-            end
-        end
+        _blockwise_zhang_shu_fallback_masked!(
+            f, w, wv, ext_mask, ix, iy, iz, base_b, nsp, stride_z, stride_v, eps_tiny, vp, vpv, vnd
+        )
     end
     return nothing
 end
@@ -1653,9 +1238,23 @@ end
         end
         return nothing
     end
+    return _dispatch_device_or_ka_cpu(
+        _launch_subcell_ka!, (f_array,),
+        f_array, w, wv, n_active, eps_ft, Val(P), Val(Pv), vnd
+    )
+end
+
+function _launch_subcell_ka!(f_array, w, wv, n_active::Int, eps_ft, vp::Val, vpv::Val, vnd::Val)
     backend = get_backend(f_array)
     kernel! = _subcell_limiter_kernel!(backend, 64)
-    kernel!(f_array, w, wv, n_active, eps_ft, Val(P), Val(Pv), vnd; ndrange = n_active)
+    kernel!(f_array, w, wv, n_active, eps_ft, vp, vpv, vnd; ndrange = n_active)
+    return nothing
+end
+
+function _launch_subcell_masked_ka!(f_array, w, wv, block_coords, ext_mask, cell_type, n_active::Int, eps_ft, vp::Val, vpv::Val, vnd::Val)
+    backend = get_backend(f_array)
+    kernel! = _subcell_limiter_masked_kernel!(backend, 64)
+    kernel!(f_array, w, wv, block_coords, ext_mask, cell_type, n_active, eps_ft, vp, vpv, vnd; ndrange = n_active)
     return nothing
 end
 
@@ -1677,10 +1276,10 @@ end
         end
         return nothing
     end
-    backend = get_backend(f_array)
-    kernel! = _subcell_limiter_masked_kernel!(backend, 64)
-    kernel!(f_array, w, wv, block_coords, ext_mask, cell_type, n_active, eps_ft, Val(P), Val(Pv), vnd; ndrange = n_active)
-    return nothing
+    return _dispatch_device_or_ka_cpu(
+        _launch_subcell_masked_ka!, (f_array, ext_mask, cell_type, block_coords),
+        f_array, w, wv, block_coords, ext_mask, cell_type, n_active, eps_ft, Val(P), Val(Pv), vnd
+    )
 end
 
 """
@@ -1691,8 +1290,15 @@ Limits spatial fibers at fixed velocity node `(β, γ, δ)` first (preserving ki
 energy and momentum exactly), followed by 1D velocity-subcell nearest-neighbor
 mass redistribution.
 """
-subcell_limiter!(f_array::AbstractArray{FT, 5}, basis::GLLBasis{P, FT}, n_active::Int; eps_tiny::Real = 1.0e-10) where {P, FT} =
-    _subcell_limiter!(f_array, basis, basis, n_active, eps_tiny, Val(1))
+subcell_limiter!(
+    f_array::AbstractArray{FT, 5}, basis::GLLBasis{P, FT}, n_active::Int;
+    eps_tiny::Real = 1.0e-10
+) where {P, FT} = _subcell_limiter!(f_array, basis, basis, n_active, eps_tiny, Val(1))
+
+subcell_limiter!(
+    f_array::AbstractArray{FT, 5}, basis::GLLBasis{P, FT}, basis_v::GLLBasis{Pv, FT}, n_active::Int;
+    eps_tiny::Real = 1.0e-10
+) where {P, Pv, FT} = _subcell_limiter!(f_array, basis, basis_v, n_active, eps_tiny, Val(1))
 
 """
     subcell_limiter_2d!(f_array_or_pool, basis[, basis_v], n_active; eps_tiny=1e-10)
@@ -1703,16 +1309,14 @@ both equal-degree and decoupled `(Px, Pv)` velocity grids.
 subcell_limiter_2d!(
     f_array::AbstractArray{FT, 6}, basis::GLLBasis{P, FT}, basis_v::GLLBasis{Pv, FT},
     n_active::Int; eps_tiny::Real = 1.0e-10
-) where {P, Pv, FT} =
-    _subcell_limiter!(f_array, basis, basis_v, n_active, eps_tiny, Val(2))
+) where {P, Pv, FT} = _subcell_limiter!(f_array, basis, basis_v, n_active, eps_tiny, Val(2))
 
 subcell_limiter_2d!(
     f_array::AbstractArray{FT, 6}, basis::GLLBasis{P, FT}, basis_v::GLLBasis{Pv, FT},
     n_active::Int, ext_mask, cell_type, block_coords; eps_tiny::Real = 1.0e-10
-) where {P, Pv, FT} =
-    _subcell_limiter!(f_array, basis, basis_v, n_active, eps_tiny, Val(2), ext_mask, cell_type, block_coords)
+) where {P, Pv, FT} = _subcell_limiter!(f_array, basis, basis_v, n_active, eps_tiny, Val(2), ext_mask, cell_type, block_coords)
 
-function subcell_limiter_2d!(
+@noinline function subcell_limiter_2d!(
         f_array::AbstractArray{FT, 6}, basis::GLLBasis{P, FT}, n_active::Int;
         eps_tiny::Real = 1.0e-10
     ) where {P, FT}
@@ -1731,7 +1335,7 @@ function subcell_limiter_2d!(
     return _throw_unsupported_pv_lim(Pv)
 end
 
-function subcell_limiter_2d!(
+@noinline function subcell_limiter_2d!(
         f_array::AbstractArray{FT, 6}, basis::GLLBasis{P, FT}, n_active::Int,
         ext_mask, cell_type, block_coords; eps_tiny::Real = 1.0e-10
     ) where {P, FT}
@@ -1762,16 +1366,14 @@ both equal-degree and decoupled `(Px, Pv)` velocity grids.
 subcell_limiter_3d!(
     f_array::AbstractArray{FT, 7}, basis::GLLBasis{P, FT}, basis_v::GLLBasis{Pv, FT},
     n_active::Int; eps_tiny::Real = 1.0e-10
-) where {P, Pv, FT} =
-    _subcell_limiter!(f_array, basis, basis_v, n_active, eps_tiny, Val(3))
+) where {P, Pv, FT} = _subcell_limiter!(f_array, basis, basis_v, n_active, eps_tiny, Val(3))
 
 subcell_limiter_3d!(
     f_array::AbstractArray{FT, 7}, basis::GLLBasis{P, FT}, basis_v::GLLBasis{Pv, FT},
     n_active::Int, ext_mask, cell_type, block_coords; eps_tiny::Real = 1.0e-10
-) where {P, Pv, FT} =
-    _subcell_limiter!(f_array, basis, basis_v, n_active, eps_tiny, Val(3), ext_mask, cell_type, block_coords)
+) where {P, Pv, FT} = _subcell_limiter!(f_array, basis, basis_v, n_active, eps_tiny, Val(3), ext_mask, cell_type, block_coords)
 
-function subcell_limiter_3d!(
+@noinline function subcell_limiter_3d!(
         f_array::AbstractArray{FT, 7}, basis::GLLBasis{P, FT}, n_active::Int;
         eps_tiny::Real = 1.0e-10
     ) where {P, FT}
@@ -1790,7 +1392,7 @@ function subcell_limiter_3d!(
     return _throw_unsupported_pv_lim(Pv)
 end
 
-function subcell_limiter_3d!(
+@noinline function subcell_limiter_3d!(
         f_array::AbstractArray{FT, 7}, basis::GLLBasis{P, FT}, n_active::Int,
         ext_mask, cell_type, block_coords; eps_tiny::Real = 1.0e-10
     ) where {P, FT}
@@ -1827,20 +1429,15 @@ subcell_limiter_3d!(pool::PhaseSpacePool3D3V, basis::GLLBasis, n_active::Int; kw
 # Preserves nodal non-negativity (`f >= 0`) with provably minimal L²_w diffusion
 # while conserving local mass, 3D momentum, AND kinetic energy:
 #   Stage 1: Exact spatial-fiber Zhang-Shu limiting at fixed velocity node
-#            (β, γ, δ). Since v is constant along a spatial fiber, Stage 1
-#            conserves mass, momentum, and kinetic energy identically.
+#            (β, γ, δ).
 #   Stage 2: On each remaining negative Pv³ velocity slice at spatial node α,
 #            solves the strictly convex L²_w-optimal non-negative projection
 #              min_{g >= 0} 1/2 ∑ w_k (g_k - f_k)²  s.t.  ∑ w_k ϕ_k g_k = m
-#            via semismooth Newton on the 5-variable dual problem
-#              g_k(λ) = max(0, f_k + λ ⋅ ϕ_k),
-#            where ϕ_k = (1, ξ_x, ξ_y, ξ_z, s_x ξ_x² + s_y ξ_y² + s_z ξ_z² - c0)
-#            are centered local reference polynomials (condition number O(1)).
-#            By affine invariance of v = v_c + (Δv/2) ⊙ ξ, preserving these 5
-#            local moments exactly preserves physical mass, 3D momentum, and
-#            kinetic energy. Falls back gracefully to 4-moment (mass+momentum)
-#            projection, then to 6-neighbor subcell redistribution if a slice's
-#            moments lie outside the non-negative realizability hull.
+#            via semismooth Newton on the shifted cancellation-free dual objective
+#              Δψ(λ) = ∑ w_k (1/2 max(0, f_k + Δ_k)² - 1/2 max(0, f_k)² - f_k Δ_k)
+#            using a portable static SPD Cholesky solver (no LinearAlgebra calls
+#            inside GPU kernels). Falls back to 4-moment, subcell, and block-wide
+#            Zhang-Shu when a slice lies outside the realizability hull.
 # ------------------------------------------------------------------------------
 
 @inline function _mp_normalize_dv2(dv, ::Type{FT}) where {FT}
@@ -1856,9 +1453,64 @@ subcell_limiter_3d!(pool::PhaseSpacePool3D3V, basis::GLLBasis, n_active::Int; kw
     return SVector{3, FT}(sx, sy, sz), c0
 end
 
+# Cancellation-free per-node increment of shifted dual objective:
+#   Δψ_k(Δ) = 0.5 * max(0, fk + Δ)^2 - 0.5 * max(0, fk)^2 - fk * Δ
+# Avoids O(f_pos^2) cancellation when |f_neg| << |f_pos|.
+@_fma @inline function _mp_dpsi_node(fk::FT, d::FT, val::FT) where {FT}
+    half = FT(0.5)
+    if fk > zero(FT)
+        return val > zero(FT) ? (half * d * d) : (fk * (half * fk - val))
+    else
+        return val > zero(FT) ? (half * (fk * fk + d * d)) : (-fk * d)
+    end
+end
+
+# Static SPD Cholesky solve (N = 4 or 5), portable across CPU and GPU kernels.
+@_fma @inline function _chol_solve(
+        A::SMatrix{N, N, FT},
+        b::SVector{N, FT}
+    ) where {N, FT}
+    L = zero(MMatrix{N, N, FT})
+    @inbounds for j in 1:N
+        s = A[j, j]
+        for k in 1:(j - 1)
+            v = L[j, k]
+            s -= v * v
+        end
+        s <= zero(FT) && return (false, zero(SVector{N, FT}))
+        d = sqrt(s)
+        L[j, j] = d
+        inv_d = inv(d)
+        for i in (j + 1):N
+            t = A[i, j]
+            for k in 1:(j - 1)
+                t -= L[i, k] * L[j, k]
+            end
+            L[i, j] = t * inv_d
+        end
+    end
+    y = zero(MVector{N, FT})
+    @inbounds for i in 1:N
+        s = b[i]
+        for k in 1:(i - 1)
+            s -= L[i, k] * y[k]
+        end
+        y[i] = s / L[i, i]
+    end
+    x = zero(MVector{N, FT})
+    @inbounds for i in N:-1:1
+        s = y[i]
+        for k in (i + 1):N
+            s -= L[k, i] * x[k]
+        end
+        x[i] = s / L[i, i]
+    end
+    return (true, SVector{N, FT}(x))
+end
+
 @_fma @inline function _mp_eval_dual_5(
         f::AbstractArray{FT}, base::Int, ξv, wv, s_dv::SVector{3, FT}, c0::FT,
-        lam::SVector{5, FT}, m::SVector{5, FT}, ::Val{Pv}
+        lam::SVector{5, FT}, ::Val{Pv}
     ) where {FT, Pv}
     stride_z = Pv * Pv
     sx, sy, sz = s_dv[1], s_dv[2], s_dv[3]
@@ -1868,7 +1520,7 @@ end
     j22 = zero(FT); j23 = zero(FT); j24 = zero(FT); j25 = zero(FT)
     j33 = zero(FT); j34 = zero(FT); j35 = zero(FT)
     j44 = zero(FT); j45 = zero(FT); j55 = zero(FT)
-    psi = zero(FT)
+    dpsi = zero(FT)
     n_pos = 0
     @inbounds for δ in 1:Pv
         wd = wv[δ]
@@ -1884,16 +1536,19 @@ end
                 wt = wv[β] * wgd
                 xx = ξv[β]
                 p5 = sx * xx * xx + qyz
-                val = f[off_gd + β] + (l1 + l2 * xx + l3 * xy + l4 * xz + l5 * p5)
+                fk = f[off_gd + β]
+                d = l1 + l2 * xx + l3 * xy + l4 * xz + l5 * p5
+                val = fk + d
+                dpsi += wt * _mp_dpsi_node(fk, d, val)
+                diff = val > zero(FT) ? d : -fk
+                wdiff = wt * diff
+                r1 += wdiff
+                r2 += wdiff * xx
+                r3 += wdiff * xy
+                r4 += wdiff * xz
+                r5 += wdiff * p5
                 if val > zero(FT)
                     n_pos += 1
-                    wv_val = wt * val
-                    psi += FT(0.5) * wv_val * val
-                    r1 += wv_val
-                    r2 += wv_val * xx
-                    r3 += wv_val * xy
-                    r4 += wv_val * xz
-                    r5 += wv_val * p5
                     j11 += wt
                     j12 += wt * xx
                     j13 += wt * xy
@@ -1913,8 +1568,7 @@ end
             end
         end
     end
-    R = SVector{5, FT}(r1 - m[1], r2 - m[2], r3 - m[3], r4 - m[4], r5 - m[5])
-    psi -= l1 * m[1] + l2 * m[2] + l3 * m[3] + l4 * m[4] + l5 * m[5]
+    R = SVector{5, FT}(r1, r2, r3, r4, r5)
     J = @SMatrix [
         j11 j12 j13 j14 j15;
         j12 j22 j23 j24 j25;
@@ -1922,17 +1576,17 @@ end
         j14 j24 j34 j44 j45;
         j15 j25 j35 j45 j55
     ]
-    return psi, R, J, n_pos
+    return dpsi, R, J, n_pos
 end
 
 @_fma @inline function _mp_eval_psi_5(
         f::AbstractArray{FT}, base::Int, ξv, wv, s_dv::SVector{3, FT}, c0::FT,
-        lam::SVector{5, FT}, m::SVector{5, FT}, ::Val{Pv}
+        lam::SVector{5, FT}, ::Val{Pv}
     ) where {FT, Pv}
     stride_z = Pv * Pv
     sx, sy, sz = s_dv[1], s_dv[2], s_dv[3]
     l1, l2, l3, l4, l5 = lam[1], lam[2], lam[3], lam[4], lam[5]
-    psi = zero(FT)
+    dpsi = zero(FT)
     @inbounds for δ in 1:Pv
         wd = wv[δ]
         xz = ξv[δ]
@@ -1944,26 +1598,26 @@ end
             qyz = sy * xy * xy + qz
             off_gd = off_d + (γ - 1) * Pv
             for β in 1:Pv
-                val = f[off_gd + β] + (l1 + l2 * ξv[β] + l3 * xy + l4 * xz + l5 * (sx * ξv[β] * ξv[β] + qyz))
-                if val > zero(FT)
-                    psi += FT(0.5) * (wv[β] * wgd) * val * val
-                end
+                xx = ξv[β]
+                fk = f[off_gd + β]
+                d = l1 + l2 * xx + l3 * xy + l4 * xz + l5 * (sx * xx * xx + qyz)
+                dpsi += (wv[β] * wgd) * _mp_dpsi_node(fk, d, fk + d)
             end
         end
     end
-    return psi - (l1 * m[1] + l2 * m[2] + l3 * m[3] + l4 * m[4] + l5 * m[5])
+    return dpsi
 end
 
 @_fma @inline function _mp_try_5!(
         f::AbstractArray{FT}, base::Int, ξv, wv, s_dv::SVector{3, FT}, c0::FT,
-        m::SVector{5, FT}, vpv::Val{Pv}
+        m1::FT, vpv::Val{Pv}
     ) where {FT, Pv}
     tol = FT === Float32 ? FT(5.0e-5) : FT(1.0e-13)
-    rtol = tol * m[1]
+    rtol = tol * m1
     lam = zero(SVector{5, FT})
     I5 = SMatrix{5, 5, FT}(1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1)
     for _ in 1:12
-        psi, R, J, n_pos = _mp_eval_dual_5(f, base, ξv, wv, s_dv, c0, lam, m, vpv)
+        psi, R, J, n_pos = _mp_eval_dual_5(f, base, ξv, wv, s_dv, c0, lam, vpv)
         res_inf = max(abs(R[1]), max(abs(R[2]), max(abs(R[3]), max(abs(R[4]), abs(R[5])))))
         if res_inf <= rtol
             stride_z = Pv * Pv
@@ -1988,19 +1642,19 @@ end
         end
         n_pos < 5 && return false
         trJ = J[1, 1] + J[2, 2] + J[3, 3] + J[4, 4] + J[5, 5]
-        F = cholesky(Symmetric(J + (FT(1.0e-13) * trJ) * I5); check = false)
-        if !issuccess(F)
-            F = cholesky(Symmetric(J + (FT(1.0e-9) * trJ) * I5); check = false)
-            issuccess(F) || return false
+        ok, dlam_pos = _chol_solve(J + (FT(1.0e-13) * trJ) * I5, R)
+        if !ok
+            ok, dlam_pos = _chol_solve(J + (FT(1.0e-9) * trJ) * I5, R)
+            ok || return false
         end
-        dlam = -(F \ R)
+        dlam = -dlam_pos
         slope = R[1] * dlam[1] + R[2] * dlam[2] + R[3] * dlam[3] + R[4] * dlam[4] + R[5] * dlam[5]
         slope >= zero(FT) && return false
         alpha = one(FT)
         accepted = false
         for _ in 1:8
             cand = lam + alpha * dlam
-            psi_c = _mp_eval_psi_5(f, base, ξv, wv, s_dv, c0, cand, m, vpv)
+            psi_c = _mp_eval_psi_5(f, base, ξv, wv, s_dv, c0, cand, vpv)
             if isfinite(psi_c) && psi_c <= psi + FT(1.0e-4) * alpha * slope
                 lam = cand
                 accepted = true
@@ -2014,7 +1668,7 @@ end
 end
 
 @_fma @inline function _mp_eval_dual_4(
-        f::AbstractArray{FT}, base::Int, ξv, wv, lam::SVector{4, FT}, m::SVector{4, FT}, ::Val{Pv}
+        f::AbstractArray{FT}, base::Int, ξv, wv, lam::SVector{4, FT}, ::Val{Pv}
     ) where {FT, Pv}
     stride_z = Pv * Pv
     l1, l2, l3, l4 = lam[1], lam[2], lam[3], lam[4]
@@ -2022,7 +1676,7 @@ end
     j11 = zero(FT); j12 = zero(FT); j13 = zero(FT); j14 = zero(FT)
     j22 = zero(FT); j23 = zero(FT); j24 = zero(FT)
     j33 = zero(FT); j34 = zero(FT); j44 = zero(FT)
-    psi = zero(FT)
+    dpsi = zero(FT)
     n_pos = 0
     @inbounds for δ in 1:Pv
         wd = wv[δ]
@@ -2035,15 +1689,18 @@ end
             for β in 1:Pv
                 wt = wv[β] * wgd
                 xx = ξv[β]
-                val = f[off_gd + β] + (l1 + l2 * xx + l3 * xy + l4 * xz)
+                fk = f[off_gd + β]
+                d = l1 + l2 * xx + l3 * xy + l4 * xz
+                val = fk + d
+                dpsi += wt * _mp_dpsi_node(fk, d, val)
+                diff = val > zero(FT) ? d : -fk
+                wdiff = wt * diff
+                r1 += wdiff
+                r2 += wdiff * xx
+                r3 += wdiff * xy
+                r4 += wdiff * xz
                 if val > zero(FT)
                     n_pos += 1
-                    wv_val = wt * val
-                    psi += FT(0.5) * wv_val * val
-                    r1 += wv_val
-                    r2 += wv_val * xx
-                    r3 += wv_val * xy
-                    r4 += wv_val * xz
                     j11 += wt
                     j12 += wt * xx
                     j13 += wt * xy
@@ -2058,26 +1715,49 @@ end
             end
         end
     end
-    R = SVector{4, FT}(r1 - m[1], r2 - m[2], r3 - m[3], r4 - m[4])
-    psi -= l1 * m[1] + l2 * m[2] + l3 * m[3] + l4 * m[4]
+    R = SVector{4, FT}(r1, r2, r3, r4)
     J = @SMatrix [
         j11 j12 j13 j14;
         j12 j22 j23 j24;
         j13 j23 j33 j34;
         j14 j24 j34 j44
     ]
-    return psi, R, J, n_pos
+    return dpsi, R, J, n_pos
+end
+
+@_fma @inline function _mp_eval_psi_4(
+        f::AbstractArray{FT}, base::Int, ξv, wv, lam::SVector{4, FT}, ::Val{Pv}
+    ) where {FT, Pv}
+    stride_z = Pv * Pv
+    l1, l2, l3, l4 = lam[1], lam[2], lam[3], lam[4]
+    dpsi = zero(FT)
+    @inbounds for δ in 1:Pv
+        wd = wv[δ]
+        xz = ξv[δ]
+        off_d = base + (δ - 1) * stride_z
+        for γ in 1:Pv
+            wgd = wv[γ] * wd
+            xy = ξv[γ]
+            off_gd = off_d + (γ - 1) * Pv
+            for β in 1:Pv
+                fk = f[off_gd + β]
+                d = l1 + l2 * ξv[β] + l3 * xy + l4 * xz
+                dpsi += (wv[β] * wgd) * _mp_dpsi_node(fk, d, fk + d)
+            end
+        end
+    end
+    return dpsi
 end
 
 @_fma @inline function _mp_try_4!(
-        f::AbstractArray{FT}, base::Int, ξv, wv, m4::SVector{4, FT}, vpv::Val{Pv}
+        f::AbstractArray{FT}, base::Int, ξv, wv, m1::FT, vpv::Val{Pv}
     ) where {FT, Pv}
     tol = FT === Float32 ? FT(5.0e-5) : FT(1.0e-13)
-    rtol = tol * m4[1]
+    rtol = tol * m1
     lam = zero(SVector{4, FT})
     I4 = SMatrix{4, 4, FT}(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)
     for _ in 1:12
-        psi, R, J, n_pos = _mp_eval_dual_4(f, base, ξv, wv, lam, m4, vpv)
+        psi, R, J, n_pos = _mp_eval_dual_4(f, base, ξv, wv, lam, vpv)
         res_inf = max(abs(R[1]), max(abs(R[2]), max(abs(R[3]), abs(R[4]))))
         if res_inf <= rtol
             stride_z = Pv * Pv
@@ -2098,19 +1778,19 @@ end
         end
         n_pos < 4 && return false
         trJ = J[1, 1] + J[2, 2] + J[3, 3] + J[4, 4]
-        F = cholesky(Symmetric(J + (FT(1.0e-13) * trJ) * I4); check = false)
-        if !issuccess(F)
-            F = cholesky(Symmetric(J + (FT(1.0e-9) * trJ) * I4); check = false)
-            issuccess(F) || return false
+        ok, dlam_pos = _chol_solve(J + (FT(1.0e-13) * trJ) * I4, R)
+        if !ok
+            ok, dlam_pos = _chol_solve(J + (FT(1.0e-9) * trJ) * I4, R)
+            ok || return false
         end
-        dlam = -(F \ R)
+        dlam = -dlam_pos
         slope = R[1] * dlam[1] + R[2] * dlam[2] + R[3] * dlam[3] + R[4] * dlam[4]
         slope >= zero(FT) && return false
         alpha = one(FT)
         accepted = false
         for _ in 1:8
             cand = lam + alpha * dlam
-            psi_c, _, _, _ = _mp_eval_dual_4(f, base, ξv, wv, cand, m4, vpv)
+            psi_c = _mp_eval_psi_4(f, base, ξv, wv, cand, vpv)
             if isfinite(psi_c) && psi_c <= psi + FT(1.0e-4) * alpha * slope
                 lam = cand
                 accepted = true
@@ -2141,37 +1821,24 @@ end
         s_min >= zero(FT) && return false
         s_max <= zero(FT) && return true
 
-        sx, sy, sz = s_dv[1], s_dv[2], s_dv[3]
-        m1 = zero(FT); m2 = zero(FT); m3 = zero(FT); m4 = zero(FT); m5 = zero(FT)
+        m1 = zero(FT)
         for δ in 1:Pv
             wd = wv[δ]
-            xz = ξv[δ]
-            qz = sz * xz * xz - c0
             off_d = base + (δ - 1) * stride_z
             for γ in 1:Pv
                 wgd = wv[γ] * wd
-                xy = ξv[γ]
-                qyz = sy * xy * xy + qz
                 off_gd = off_d + (γ - 1) * Pv
                 for β in 1:Pv
-                    xx = ξv[β]
-                    wf = f[off_gd + β] * (wv[β] * wgd)
-                    m1 += wf
-                    m2 += wf * xx
-                    m3 += wf * xy
-                    m4 += wf * xz
-                    m5 += wf * (sx * xx * xx + qyz)
+                    m1 += f[off_gd + β] * (wv[β] * wgd)
                 end
             end
         end
         m1 <= zero(FT) && return true
 
-        m5v = SVector{5, FT}(m1, m2, m3, m4, m5)
-        if _mp_try_5!(f, base, ξv, wv, s_dv, c0, m5v, vpv)
+        if _mp_try_5!(f, base, ξv, wv, s_dv, c0, m1, vpv)
             return false
         end
-        m4v = SVector{4, FT}(m1, m2, m3, m4)
-        if _mp_try_4!(f, base, ξv, wv, m4v, vpv)
+        if _mp_try_4!(f, base, ξv, wv, m1, vpv)
             return false
         end
         return _subcell_velocity_slice!(f, base, wv, eps_tiny, vpv)
@@ -2195,86 +1862,15 @@ end
         end
         f_min_blk >= zero(FT) && return nothing
 
-        # Stage 1: exact spatial-fiber Zhang-Shu limiting at fixed velocity node (β, γ, δ).
-        inv_sp = FT(1 / 2^ND)
-        any_neg_after_sp = false
-        for gd in 0:(stride_z - 1)
-            off = base_b + gd * Pv
-            f_min_v = SVector{Pv, FT}(ntuple(β -> @inbounds(f[off + β]), vpv))
-            for s in 1:(nsp - 1)
-                off_s = off + s * stride_v
-                row_s = SVector{Pv, FT}(ntuple(β -> @inbounds(f[off_s + β]), vpv))
-                f_min_v = min.(f_min_v, row_s)
-            end
-            has_neg = false
-            for β in 1:Pv
-                has_neg |= (f_min_v[β] < zero(FT))
-            end
-            !has_neg && continue
+        _spatial_fiber_zhang_shu_block!(f, w, base_b, nsp, stride_z, stride_v, vp, vpv, vnd) || return nothing
 
-            s_w_v = zero(SVector{Pv, FT})
-            for s in 0:(nsp - 1)
-                ws = _sp_weight_flat(w, s, vp, vnd)
-                off_s = off + s * stride_v
-                row_s = SVector{Pv, FT}(ntuple(β -> @inbounds(f[off_s + β]), vpv))
-                s_w_v = s_w_v .+ row_s .* ws
-            end
-            f_bar_v = s_w_v .* inv_sp
-
-            for β in 1:Pv
-                f_min_sp = f_min_v[β]
-                f_min_sp >= zero(FT) && continue
-                f_bar_sp = f_bar_v[β]
-                if f_bar_sp > zero(FT)
-                    denom = f_bar_sp - f_min_sp
-                    theta = denom > zero(FT) ? min(one(FT), f_bar_sp / denom) : one(FT)
-                    for s in 0:(nsp - 1)
-                        i = off + s * stride_v + β
-                        val = f[i]
-                        f[i] = max(zero(FT), theta * (val - f_bar_sp) + f_bar_sp)
-                    end
-                else
-                    any_neg_after_sp = true
-                end
-            end
-        end
-        !any_neg_after_sp && return nothing
-
-        # Stage 2: L²_w-optimal moment-preserving velocity-slice projection.
         still_neg = false
         for idx in 0:(nsp - 1)
             still_neg |= _moment_preserving_velocity_slice!(f, base_b + idx * stride_v, ξv, wv, s_dv, c0, eps_tiny, vpv)
         end
         !still_neg && return nothing
 
-        # Stage 3: rare block-wide fallback if an entire velocity slice had negative mass.
-        sum_w = zero(FT)
-        f_min = f[base_b + 1]
-        for s in 0:(nsp - 1)
-            ws = _sp_weight_flat(w, s, vp, vnd)
-            off_s = base_b + s * stride_v
-            for δ in 1:Pv
-                wd = wv[δ] * ws
-                off_d = off_s + (δ - 1) * stride_z
-                for γ in 1:Pv
-                    wgd = wv[γ] * wd
-                    off_gd = off_d + (γ - 1) * Pv
-                    for β in 1:Pv
-                        val = f[off_gd + β]
-                        sum_w = sum_w + val * (wv[β] * wgd)
-                        f_min = min(f_min, val)
-                    end
-                end
-            end
-        end
-        f_bar = sum_w * FT(1 / 2^(3 + ND))
-        theta = (f_min < zero(FT) && f_bar > zero(FT)) ?
-            min(one(FT), f_bar / (f_bar - f_min + eps_tiny)) :
-            (f_bar <= zero(FT) ? zero(FT) : one(FT))
-        @simd for k in 1:n_blk
-            val = f[base_b + k]
-            f[base_b + k] = max(zero(FT), theta * (val - f_bar) + f_bar)
-        end
+        _blockwise_zhang_shu_fallback!(f, w, wv, base_b, nsp, n_blk, stride_z, stride_v, eps_tiny, vp, vpv, vnd)
     end
     return nothing
 end
@@ -2323,54 +1919,9 @@ end
         end
         (f_min_ext >= zero(FT) || w_sp_ext <= zero(FT)) && return nothing
 
-        any_neg_after_sp = false
-        for gd in 0:(stride_z - 1)
-            off = base_b + gd * Pv
-            f_min_v = fill(typemax(FT), SVector{Pv, FT})
-            for s in 0:(nsp - 1)
-                if _ext_mask_at(ext_mask, s, ix, iy, iz, vp, vnd)
-                    off_s = off + s * stride_v
-                    row_s = SVector{Pv, FT}(ntuple(β -> @inbounds(f[off_s + β]), vpv))
-                    f_min_v = min.(f_min_v, row_s)
-                end
-            end
-            has_neg = false
-            for β in 1:Pv
-                has_neg |= (f_min_v[β] < zero(FT))
-            end
-            !has_neg && continue
-
-            s_w_v = zero(SVector{Pv, FT})
-            for s in 0:(nsp - 1)
-                if _ext_mask_at(ext_mask, s, ix, iy, iz, vp, vnd)
-                    ws = _sp_weight_flat(w, s, vp, vnd)
-                    off_s = off + s * stride_v
-                    row_s = SVector{Pv, FT}(ntuple(β -> @inbounds(f[off_s + β]), vpv))
-                    s_w_v = s_w_v .+ row_s .* ws
-                end
-            end
-            f_bar_v = s_w_v ./ w_sp_ext
-
-            for β in 1:Pv
-                f_min_sp = f_min_v[β]
-                f_min_sp >= zero(FT) && continue
-                f_bar_sp = f_bar_v[β]
-                if f_bar_sp > zero(FT)
-                    denom = f_bar_sp - f_min_sp
-                    theta = denom > zero(FT) ? min(one(FT), f_bar_sp / denom) : one(FT)
-                    for s in 0:(nsp - 1)
-                        if _ext_mask_at(ext_mask, s, ix, iy, iz, vp, vnd)
-                            i = off + s * stride_v + β
-                            val = f[i]
-                            f[i] = max(zero(FT), theta * (val - f_bar_sp) + f_bar_sp)
-                        end
-                    end
-                else
-                    any_neg_after_sp = true
-                end
-            end
-        end
-        !any_neg_after_sp && return nothing
+        _spatial_fiber_zhang_shu_block_masked!(
+            f, w, ext_mask, ix, iy, iz, base_b, nsp, stride_z, stride_v, w_sp_ext, vp, vpv, vnd
+        ) || return nothing
 
         still_neg = false
         for idx in 0:(nsp - 1)
@@ -2380,43 +1931,9 @@ end
         end
         !still_neg && return nothing
 
-        sum_f = zero(FT)
-        sum_w = zero(FT)
-        f_min = typemax(FT)
-        for s in 0:(nsp - 1)
-            if _ext_mask_at(ext_mask, s, ix, iy, iz, vp, vnd)
-                ws = _sp_weight_flat(w, s, vp, vnd)
-                off_s = base_b + s * stride_v
-                for δ in 1:Pv
-                    wd = wv[δ] * ws
-                    off_d = off_s + (δ - 1) * stride_z
-                    for γ in 1:Pv
-                        wgd = wv[γ] * wd
-                        off_gd = off_d + (γ - 1) * Pv
-                        for β in 1:Pv
-                            wt = wv[β] * wgd
-                            val = f[off_gd + β]
-                            sum_f = sum_f + val * wt
-                            sum_w = sum_w + wt
-                            f_min = min(f_min, val)
-                        end
-                    end
-                end
-            end
-        end
-        f_bar = sum_w > zero(FT) ? (sum_f / sum_w) : zero(FT)
-        theta = (f_min < zero(FT) && f_bar > zero(FT)) ?
-            min(one(FT), f_bar / (f_bar - f_min + eps_tiny)) :
-            (f_bar <= zero(FT) ? zero(FT) : one(FT))
-        for s in 0:(nsp - 1)
-            if _ext_mask_at(ext_mask, s, ix, iy, iz, vp, vnd)
-                off_s = base_b + s * stride_v
-                @simd for k in 1:stride_v
-                    val = f[off_s + k]
-                    f[off_s + k] = max(zero(FT), theta * (val - f_bar) + f_bar)
-                end
-            end
-        end
+        _blockwise_zhang_shu_fallback_masked!(
+            f, w, wv, ext_mask, ix, iy, iz, base_b, nsp, stride_z, stride_v, eps_tiny, vp, vpv, vnd
+        )
     end
     return nothing
 end
@@ -2459,9 +1976,23 @@ end
         end
         return nothing
     end
+    return _dispatch_device_or_ka_cpu(
+        _launch_mp_ka!, (f_array,),
+        f_array, w, ξv, wv, s_dv, c0, n_active, eps_ft, Val(P), Val(Pv), vnd
+    )
+end
+
+function _launch_mp_ka!(f_array, w, ξv, wv, s_dv, c0, n_active::Int, eps_ft, vp::Val, vpv::Val, vnd::Val)
     backend = get_backend(f_array)
     kernel! = _mp_limiter_kernel!(backend, 64)
-    kernel!(f_array, w, ξv, wv, s_dv, c0, n_active, eps_ft, Val(P), Val(Pv), vnd; ndrange = n_active)
+    kernel!(f_array, w, ξv, wv, s_dv, c0, n_active, eps_ft, vp, vpv, vnd; ndrange = n_active)
+    return nothing
+end
+
+function _launch_mp_masked_ka!(f_array, w, ξv, wv, s_dv, c0, block_coords, ext_mask, cell_type, n_active::Int, eps_ft, vp::Val, vpv::Val, vnd::Val)
+    backend = get_backend(f_array)
+    kernel! = _mp_limiter_masked_kernel!(backend, 64)
+    kernel!(f_array, w, ξv, wv, s_dv, c0, block_coords, ext_mask, cell_type, n_active, eps_ft, vp, vpv, vnd; ndrange = n_active)
     return nothing
 end
 
@@ -2485,10 +2016,10 @@ end
         end
         return nothing
     end
-    backend = get_backend(f_array)
-    kernel! = _mp_limiter_masked_kernel!(backend, 64)
-    kernel!(f_array, w, ξv, wv, s_dv, c0, block_coords, ext_mask, cell_type, n_active, eps_ft, Val(P), Val(Pv), vnd; ndrange = n_active)
-    return nothing
+    return _dispatch_device_or_ka_cpu(
+        _launch_mp_masked_ka!, (f_array, ext_mask, cell_type, block_coords),
+        f_array, w, ξv, wv, s_dv, c0, block_coords, ext_mask, cell_type, n_active, eps_ft, Val(P), Val(Pv), vnd
+    )
 end
 
 """
@@ -2502,8 +2033,12 @@ kinetic energy (with graceful fallback to 4-moment and subcell redistribution).
 moment_preserving_limiter!(
     f_array::AbstractArray{FT, 5}, basis::GLLBasis{P, FT}, n_active::Int;
     dv = (one(FT), one(FT), one(FT)), eps_tiny::Real = 1.0e-10
-) where {P, FT} =
-    _moment_preserving_limiter!(f_array, basis, basis, n_active, dv, eps_tiny, Val(1))
+) where {P, FT} = _moment_preserving_limiter!(f_array, basis, basis, n_active, dv, eps_tiny, Val(1))
+
+moment_preserving_limiter!(
+    f_array::AbstractArray{FT, 5}, basis::GLLBasis{P, FT}, basis_v::GLLBasis{Pv, FT}, n_active::Int;
+    dv = (one(FT), one(FT), one(FT)), eps_tiny::Real = 1.0e-10
+) where {P, Pv, FT} = _moment_preserving_limiter!(f_array, basis, basis_v, n_active, dv, eps_tiny, Val(1))
 
 """
     moment_preserving_limiter_2d!(f_array_or_pool, basis[, basis_v], n_active; dv=(1,1,1), eps_tiny=1e-10)
@@ -2514,17 +2049,15 @@ equal-degree and decoupled `(Px, Pv)` velocity grids as well as immersed obstacl
 moment_preserving_limiter_2d!(
     f_array::AbstractArray{FT, 6}, basis::GLLBasis{P, FT}, basis_v::GLLBasis{Pv, FT},
     n_active::Int; dv = (one(FT), one(FT), one(FT)), eps_tiny::Real = 1.0e-10
-) where {P, Pv, FT} =
-    _moment_preserving_limiter!(f_array, basis, basis_v, n_active, dv, eps_tiny, Val(2))
+) where {P, Pv, FT} = _moment_preserving_limiter!(f_array, basis, basis_v, n_active, dv, eps_tiny, Val(2))
 
 moment_preserving_limiter_2d!(
     f_array::AbstractArray{FT, 6}, basis::GLLBasis{P, FT}, basis_v::GLLBasis{Pv, FT},
     n_active::Int, ext_mask, cell_type, block_coords;
     dv = (one(FT), one(FT), one(FT)), eps_tiny::Real = 1.0e-10
-) where {P, Pv, FT} =
-    _moment_preserving_limiter!(f_array, basis, basis_v, n_active, dv, eps_tiny, Val(2), ext_mask, cell_type, block_coords)
+) where {P, Pv, FT} = _moment_preserving_limiter!(f_array, basis, basis_v, n_active, dv, eps_tiny, Val(2), ext_mask, cell_type, block_coords)
 
-function moment_preserving_limiter_2d!(
+@noinline function moment_preserving_limiter_2d!(
         f_array::AbstractArray{FT, 6}, basis::GLLBasis{P, FT}, n_active::Int;
         dv = (one(FT), one(FT), one(FT)), eps_tiny::Real = 1.0e-10
     ) where {P, FT}
@@ -2543,7 +2076,7 @@ function moment_preserving_limiter_2d!(
     return _throw_unsupported_pv_lim(Pv)
 end
 
-function moment_preserving_limiter_2d!(
+@noinline function moment_preserving_limiter_2d!(
         f_array::AbstractArray{FT, 6}, basis::GLLBasis{P, FT}, n_active::Int,
         ext_mask, cell_type, block_coords;
         dv = (one(FT), one(FT), one(FT)), eps_tiny::Real = 1.0e-10
@@ -2575,17 +2108,15 @@ equal-degree and decoupled `(Px, Pv)` velocity grids as well as immersed obstacl
 moment_preserving_limiter_3d!(
     f_array::AbstractArray{FT, 7}, basis::GLLBasis{P, FT}, basis_v::GLLBasis{Pv, FT},
     n_active::Int; dv = (one(FT), one(FT), one(FT)), eps_tiny::Real = 1.0e-10
-) where {P, Pv, FT} =
-    _moment_preserving_limiter!(f_array, basis, basis_v, n_active, dv, eps_tiny, Val(3))
+) where {P, Pv, FT} = _moment_preserving_limiter!(f_array, basis, basis_v, n_active, dv, eps_tiny, Val(3))
 
 moment_preserving_limiter_3d!(
     f_array::AbstractArray{FT, 7}, basis::GLLBasis{P, FT}, basis_v::GLLBasis{Pv, FT},
     n_active::Int, ext_mask, cell_type, block_coords;
     dv = (one(FT), one(FT), one(FT)), eps_tiny::Real = 1.0e-10
-) where {P, Pv, FT} =
-    _moment_preserving_limiter!(f_array, basis, basis_v, n_active, dv, eps_tiny, Val(3), ext_mask, cell_type, block_coords)
+) where {P, Pv, FT} = _moment_preserving_limiter!(f_array, basis, basis_v, n_active, dv, eps_tiny, Val(3), ext_mask, cell_type, block_coords)
 
-function moment_preserving_limiter_3d!(
+@noinline function moment_preserving_limiter_3d!(
         f_array::AbstractArray{FT, 7}, basis::GLLBasis{P, FT}, n_active::Int;
         dv = (one(FT), one(FT), one(FT)), eps_tiny::Real = 1.0e-10
     ) where {P, FT}
@@ -2604,7 +2135,7 @@ function moment_preserving_limiter_3d!(
     return _throw_unsupported_pv_lim(Pv)
 end
 
-function moment_preserving_limiter_3d!(
+@noinline function moment_preserving_limiter_3d!(
         f_array::AbstractArray{FT, 7}, basis::GLLBasis{P, FT}, n_active::Int,
         ext_mask, cell_type, block_coords;
         dv = (one(FT), one(FT), one(FT)), eps_tiny::Real = 1.0e-10

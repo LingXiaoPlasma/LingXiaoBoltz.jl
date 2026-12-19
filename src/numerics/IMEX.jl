@@ -7,7 +7,7 @@ using Krylov: GmresWorkspace, gmres!
 
 using ..BasisGLL: GLLBasis, gll_basis4
 using ..Grids: PhaseGrid1D3V, HybridFields1D, PhaseSpacePool1D3V, BlockManager, create_dense_grid_1d3v
-using ..Grids: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V, create_dense_grid_2d3v
+using ..Grids: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V
 using ..TimeIntegration: ssp_rk3_vlasov_step!, _strang_hybrid_step!, _hs_refresh_E!, _hs_limit!
 using ..FieldKernels: foreach_node!, _Conv
 using ..TimerUtils: @_cpu_batch, @_fma, _host_array

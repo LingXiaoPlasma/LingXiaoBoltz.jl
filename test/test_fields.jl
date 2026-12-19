@@ -704,5 +704,60 @@ using LingXiaoBoltz
             species = [IonSpecies(:p, 1.0, 1.0, 1.0), IonSpecies(:a, 0.5, 2.0, 4.0)],
         )
         @test s2_ms.config.multispecies !== nothing
+
+        # 6. Val-tagged field_solver and electron_model validation & parity
+        @test LingXiaoBoltz.Workspace.validate_field_solver(Val(:explicit_rk3)) === nothing
+        @test LingXiaoBoltz.Workspace.validate_field_solver(Val(:implicit_midpoint)) === nothing
+        @test LingXiaoBoltz.Workspace.validate_electron_model(Val(:isothermal)) === nothing
+        @test_throws ArgumentError LingXiaoBoltz.Workspace.validate_field_solver(Val(:bogus))
+        @test_throws ArgumentError LingXiaoBoltz.Workspace.validate_electron_model(Val(:bogus))
+
+        g1v, _, f1v_sym, _ = create_dense_grid_1d3v(
+            backend; Nx = 4, Nv = (1, 1, 1),
+            x_bounds = (0.0, 2π), v_bounds = (-1.0, 1.0),
+            FT = FT, FTF = FT, Bx = 1.0, periodic_x = true,
+        )
+        f1v_sym.n .= 1.0
+        f1v_sym.By .= 0.1
+        f1v_sym.Bz .= -0.05
+        f1v_val = deepcopy(f1v_sym)
+        solve_fields_subcycled!(
+            f1v_sym, basis, g1v.dx_inv, 0.01;
+            n_sub = 4, field_solver = :explicit_rk3, electron_model = :isothermal, Te = 0.2,
+        )
+        solve_fields_subcycled!(
+            f1v_val, basis, g1v.dx_inv, 0.01;
+            n_sub = 4, field_solver = Val(:explicit_rk3), electron_model = Val(:isothermal), Te = 0.2,
+        )
+        @test f1v_val.By == f1v_sym.By
+        @test f1v_val.Bz == f1v_sym.Bz
+        @test f1v_val.Ex == f1v_sym.Ex
+        @test_throws ArgumentError solve_fields_subcycled!(
+            f1v_val, basis, g1v.dx_inv, 0.01;
+            n_sub = 2, field_solver = Val(:bogus),
+        )
+        @test_throws ArgumentError solve_fields_subcycled!(
+            f1v_val, basis, g1v.dx_inv, 0.01;
+            n_sub = 2, electron_model = Val(:bogus),
+        )
+        @test_throws ArgumentError solve_fields_subcycled!(
+            f1v_val, basis, g1v.dx_inv, 0.01;
+            n_sub = 2, electron_model = Val(:inertial), electron_mass = 0.0,
+        )
+        f1v_zero = deepcopy(f1v_sym)
+        solve_fields_subcycled!(
+            f1v_zero, basis, g1v.dx_inv, 0.01;
+            n_sub = 4, field_solver = Val(:explicit_rk3), electron_model = Val(:isothermal),
+            Te = 0.2, eta_h = 0.0, nu_en = 0.0,
+        )
+        f1v_def = deepcopy(f1v_sym)
+        solve_fields_subcycled!(
+            f1v_def, basis, g1v.dx_inv, 0.01;
+            n_sub = 4, field_solver = Val(:explicit_rk3), electron_model = Val(:isothermal),
+            Te = 0.2,
+        )
+        @test f1v_def.By == f1v_zero.By
+        @test f1v_def.Bz == f1v_zero.Bz
+        @test f1v_def.Ex == f1v_zero.Ex
     end
 end

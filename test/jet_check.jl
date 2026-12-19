@@ -93,6 +93,12 @@ function main()
     JET.@test_opt target_modules = (LingXiaoBoltz,) bgk_collision_step!(sim3.pool, sim3.basis, sim3.grid, sim3.mgr, 1.0e-4; op = bop, work = sim3.work)
     JET.@test_opt target_modules = (LingXiaoBoltz,) boris_strang_step_1d!(sim1.pool, sim1.fields, sim1.basis, sim1.grid, sim1.mgr; dt = 1.0e-4, work = sim1.work)
 
+    sim2_boris = Simulation(KernelAbstractions.CPU(); dim = 2, Nx = 2, Ny = 2, Nv = 2, FT = Float64, FTF = Float64, P = 4, stepper = :boris_strang)
+    JET.@test_opt target_modules = (LingXiaoBoltz,) _check_step(sim2_boris)
+
+    sim2_iner = Simulation(KernelAbstractions.CPU(); dim = 2, Nx = 2, Ny = 2, Nv = 2, FT = Float64, FTF = Float64, P = 4, Te = 0.5, electron_model = :inertial, electron_mass = 0.01)
+    JET.@test_opt target_modules = (LingXiaoBoltz,) _check_step(sim2_iner)
+
     ws_imex1 = create_imex_workspace(sim1.pool, sim1.fields, sim1.basis)
     JET.@test_opt target_modules = (LingXiaoBoltz,) imex_ark2_vlasov_step_1d!(sim1.pool, sim1.fields, sim1.basis, sim1.grid, sim1.mgr; dt = 1.0e-4, ws = ws_imex1)
 

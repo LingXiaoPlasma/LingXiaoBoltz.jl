@@ -200,4 +200,24 @@ end
     v3d = load_vtk_vdf(vtk3v[1])
     @test size(v3d.f) == (1 + (P - 1) * Nv[1], 1 + (P - 1) * Nv[2], 1 + (P - 1) * Nv[3])
     foreach(p -> rm(p; force = true), (f3, vtk3f[1], vtk3v[1]))
+
+    # Checkpoint reload preserves concrete basis_v and Simulation type (equal-degree & decoupled Pv)
+    for (P_chk, Pv_chk) in ((4, 4), (4, 2))
+        sim_c = Simulation(
+            backend; dim = 2, Nx = 2, Ny = 2, Nv = (1, 1, 1),
+            x_bounds = (0.0, 2.0), y_bounds = (0.0, 2.0), v_bounds = vb,
+            P = P_chk, Pv = Pv_chk
+        )
+        sim_c.pool.f .= 0.1
+        sim_c.fields.Bz .= 0.25
+        step!(sim_c; dt = 1.0e-3, apply_limiter = false)
+        fc = tempname() * ".jld2"
+        save_checkpoint(fc, sim_c)
+        sim_r = Simulation(load_checkpoint(fc; backend = backend), backend)
+        @test typeof(sim_r.config.basis_v) === typeof(sim_c.config.basis_v)
+        @test typeof(sim_r) === typeof(sim_c)
+        step!(sim_r; dt = 1.0e-3, apply_limiter = false)
+        @test all(isfinite, sim_r.pool.f)
+        rm(fc; force = true)
+    end
 end

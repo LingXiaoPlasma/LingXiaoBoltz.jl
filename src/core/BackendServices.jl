@@ -97,7 +97,8 @@ function device_block_extents(pool::PhaseSpacePool{ND}, n_active::Int, ::Val{ND}
         req_n = n_active > 0 ? n_active : size(pool.block_coords, 2)
         if entry !== nothing && entry.ext_epoch == epoch &&
                 (entry.ext_n_active == req_n || (n_active <= 0 && entry.ext_n_active > 0))
-            return ntuple(d -> entry.ext_ncells[d], Val(ND)), entry.ext_nv
+            enc = entry.ext_ncells
+            return ntuple(d -> enc[d], Val(ND)), entry.ext_nv
         end
         coords_h = Matrix{Int32}(undef, ND + 3, req_n)
         if req_n > 0
@@ -105,8 +106,7 @@ function device_block_extents(pool::PhaseSpacePool{ND}, n_active::Int, ::Val{ND}
         end
         nc3, nv3 = _compute_coords_extents(coords_h, req_n, Val(ND))
         if entry === nothing
-            entry = _DeviceTopologyEntry(-1, -1, (0, 0, 0), nothing, nothing, req_n, epoch, nc3, nv3)
-            _TOPOLOGY_CACHE[key] = entry
+            _TOPOLOGY_CACHE[key] = _DeviceTopologyEntry(-1, -1, (0, 0, 0), nothing, nothing, req_n, epoch, nc3, nv3)
         else
             entry.ext_n_active = req_n
             entry.ext_epoch = epoch
@@ -136,6 +136,9 @@ function device_spatial_csr(
         if entry !== nothing && entry.csr_epoch == epoch &&
                 entry.csr_n_active == n_active && entry.csr_ncells == nc_pad &&
                 entry.csr_offsets !== nothing && entry.csr_blocks !== nothing
+            if pool.block_coords isa Matrix{Int32}
+                return (entry.csr_offsets::Vector{Int32}, entry.csr_blocks::Vector{Int32}, entry.ext_nv)
+            end
             return (entry.csr_offsets, entry.csr_blocks, entry.ext_nv)
         end
 
@@ -183,8 +186,7 @@ function device_spatial_csr(
         end
 
         if entry === nothing
-            entry = _DeviceTopologyEntry(n_active, epoch, nc_pad, offsets_d, blocks_d, n_active, epoch, nc3_est, nv3)
-            _TOPOLOGY_CACHE[key] = entry
+            _TOPOLOGY_CACHE[key] = _DeviceTopologyEntry(n_active, epoch, nc_pad, offsets_d, blocks_d, n_active, epoch, nc3_est, nv3)
         else
             entry.csr_n_active = n_active
             entry.csr_epoch = epoch

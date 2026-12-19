@@ -13,14 +13,14 @@ using ..Grids: PhaseGrid3D3V, HybridFields3D, PhaseSpacePool3D3V
 using ..Grids: BlockManager
 using ..TimerUtils: @optional_timeit, @_cpu_batch, @_fma
 using ..KernelsMoments: compute_moments_2d!, compute_moments_3d!
-using ..KernelsVlasovCPU: _use_native_cpu
+using ..KernelsVlasovCPU: _use_native_cpu, _dispatch_device_or_ka_cpu
 using ..KernelsVlasov2D: vlasov_dg_stage_update_2d!
 using ..KernelsVlasov3D: vlasov_dg_stage_update_3d!
 using ..KernelsLimiter: zhang_shu_limiter_2d!, zhang_shu_limiter_3d!,
     subcell_limiter_2d!, subcell_limiter_3d!,
     moment_preserving_limiter_2d!, moment_preserving_limiter_3d!
 using ..NeutralBGK: electron_mobility_tensor
-using ..Workspace: StepWorkspace, refresh_adiabatic_pressure!
+using ..Workspace: refresh_adiabatic_pressure!, validate_limiter_mode, _unwrap_val
 using ..FieldKernels: _sbp_at
 using ..BackendServices: _sync_cpu_ka!
 
@@ -213,11 +213,6 @@ end
             Atomix.@atomic B_glob[gx, gy, gz] += wt * rho_val
         end
     end
-end
-
-@inline function _copy_active!(dst, src, n_active::Int)
-    selectdim(dst, ndims(dst), 1:n_active) .= selectdim(src, ndims(src), 1:n_active)
-    return nothing
 end
 
 # ==============================================================================
@@ -504,7 +499,8 @@ function solve_poisson_2d!(
         n0::Real = 1.0
     ) where {FTF, P}
     if !_use_native_cpu(fields.Ex, fields.Ey, fields.n)
-        return _solve_poisson_2d_dev!(
+        return _dispatch_device_or_ka_cpu(
+            _solve_poisson_2d_dev!, (fields.Ex, fields.Ey, fields.n),
             fields.Ex, fields.Ey, fields.Ez, nothing, fields.n,
             solver, basis, grid.dx, grid.dy, Float64(q), Float64(n0), true, true
         )
@@ -624,7 +620,8 @@ function solve_poisson_2d!(
         subtract_mean::Bool = true
     ) where {FT, P}
     if !_use_native_cpu(Ex, Ey, Phi, rho)
-        return _solve_poisson_2d_dev!(
+        return _dispatch_device_or_ka_cpu(
+            _solve_poisson_2d_dev!, (Ex, Ey, Phi, rho),
             Ex, Ey, nothing, Phi, rho,
             solver, basis, dx, dy, 1.0, 0.0, subtract_mean, false
         )
@@ -1009,7 +1006,8 @@ function solve_poisson_3d!(
         n0::Real = 1.0
     ) where {FTF, P}
     if !_use_native_cpu(fields.Ex, fields.Ey, fields.Ez, fields.n)
-        return _solve_poisson_3d_dev!(
+        return _dispatch_device_or_ka_cpu(
+            _solve_poisson_3d_dev!, (fields.Ex, fields.Ey, fields.Ez, fields.n),
             fields.Ex, fields.Ey, fields.Ez, nothing, fields.n,
             solver, basis, grid.dx, grid.dy, grid.dz, Float64(q), Float64(n0), true
         )
@@ -1145,7 +1143,8 @@ function solve_poisson_3d!(
         subtract_mean::Bool = true
     ) where {FT, P}
     if !_use_native_cpu(Ex, Ey, Ez, Phi, rho)
-        return _solve_poisson_3d_dev!(
+        return _dispatch_device_or_ka_cpu(
+            _solve_poisson_3d_dev!, (Ex, Ey, Ez, Phi, rho),
             Ex, Ey, Ez, Phi, rho,
             solver, basis, dx, dy, dz, 1.0, 0.0, subtract_mean
         )
@@ -1255,10 +1254,14 @@ end
 # 4. Multidimensional Low-Storage Electrostatic Vlasov-Poisson Steppers
 # ==============================================================================
 
+@inline function _pool_with_f_ps(pool::T, f) where {T}
+    return T(ntuple(i -> fieldname(T, i) === :f ? f : getfield(pool, i), fieldcount(T))...)
+end
+
 """
     ssp_rk2_lowstorage_poisson_step_2d!(pool, fields, basis, grid, mgr, solver; dt, q=grid.qm, n0=1.0, use_limiter=true, timer=nothing, kwargs...)
 
-Low-storage 2-register SSP-RK2 time step coupling 2D3V kinetic particles and 2D electrostatic Poisson electric field.
+Low-storage 2-register SSP-RK2 time step coupling 2D3V kinetic particles and 2D electrostatic Poisson electric field (zero full array copies).
 """
 function ssp_rk2_lowstorage_poisson_step_2d!(
         pool::PhaseSpacePool2D3V,
@@ -1271,50 +1274,58 @@ function ssp_rk2_lowstorage_poisson_step_2d!(
         q::Real = grid.qm,
         n0::Real = 1.0,
         use_limiter::Bool = true,
-        limiter_mode::Symbol = :zhang_shu,
+        limiter_mode::Union{Symbol, Val} = :zhang_shu,
         timer::Union{Nothing, TimerOutput} = nothing,
+        basis_v::Union{Nothing, GLLBasis} = nothing,
         kwargs...
     ) where {P, FTF, FT}
     backend = get_backend(pool.f)
     n_active = mgr.n_active
     Δt = FT(dt)
+    validate_limiter_mode(limiter_mode)
+    lm = _unwrap_val(limiter_mode)
 
-    _copy_active!(pool.f0, pool.f, n_active)
-
+    # Zero-copy 2-register SSP-RK2: f -> f0 -> f
     # Stage 1:
-    @optional_timeit timer "Moment Reductions" compute_moments_2d!(fields, pool, basis, grid, n_active)
+    @optional_timeit timer "Moment Reductions" compute_moments_2d!(fields, pool, basis, grid, n_active; basis_v = basis_v)
     @optional_timeit timer "Poisson Solver" solve_poisson_2d!(fields, solver, basis, grid; q = q, n0 = n0)
 
-    @optional_timeit timer "Vlasov DG RHS" vlasov_dg_stage_update_2d!(pool.f, pool.f0, pool.f0, one(FT), zero(FT), Δt, pool, fields, basis, grid, n_active)
-    if use_limiter && limiter_mode !== :none
-        @optional_timeit timer "Positivity Limiter" if limiter_mode === :moment_preserving
-            moment_preserving_limiter_2d!(pool.f, basis, n_active; dv = grid.dv)
-        elseif limiter_mode === :subcell
-            subcell_limiter_2d!(pool.f, basis, n_active)
+    @optional_timeit timer "Vlasov DG RHS" if basis_v === nothing
+        vlasov_dg_stage_update_2d!(pool.f0, pool.f, pool.f, zero(FT), one(FT), Δt, pool, fields, basis, grid, n_active)
+    else
+        vlasov_dg_stage_update_2d!(pool.f0, pool.f, pool.f, zero(FT), one(FT), Δt, pool, fields, basis, basis_v, grid, n_active)
+    end
+    if use_limiter && lm !== :none
+        @optional_timeit timer "Positivity Limiter" if lm === :moment_preserving
+            basis_v === nothing ? moment_preserving_limiter_2d!(pool.f0, basis, n_active; dv = grid.dv) : moment_preserving_limiter_2d!(pool.f0, basis, basis_v, n_active; dv = grid.dv)
+        elseif lm === :subcell
+            basis_v === nothing ? subcell_limiter_2d!(pool.f0, basis, n_active) : subcell_limiter_2d!(pool.f0, basis, basis_v, n_active)
         else
-            zhang_shu_limiter_2d!(pool.f, basis, n_active)
+            basis_v === nothing ? zhang_shu_limiter_2d!(pool.f0, basis, n_active) : zhang_shu_limiter_2d!(pool.f0, basis, basis_v, n_active)
         end
     end
 
     # Stage 2:
-    @optional_timeit timer "Moment Reductions" compute_moments_2d!(fields, pool, basis, grid, n_active)
+    @optional_timeit timer "Moment Reductions" compute_moments_2d!(fields, _pool_with_f_ps(pool, pool.f0), basis, grid, n_active; basis_v = basis_v)
     @optional_timeit timer "Poisson Solver" solve_poisson_2d!(fields, solver, basis, grid; q = q, n0 = n0)
 
-    @optional_timeit timer "Vlasov DG RHS" vlasov_dg_stage_update_2d!(pool.f0, pool.f, pool.f0, FT(0.5), FT(0.5), FT(0.5) * Δt, pool, fields, basis, grid, n_active)
-    if use_limiter && limiter_mode !== :none
-        @optional_timeit timer "Positivity Limiter" if limiter_mode === :moment_preserving
-            moment_preserving_limiter_2d!(pool.f0, basis, n_active; dv = grid.dv)
-        elseif limiter_mode === :subcell
-            subcell_limiter_2d!(pool.f0, basis, n_active)
+    @optional_timeit timer "Vlasov DG RHS" if basis_v === nothing
+        vlasov_dg_stage_update_2d!(pool.f, pool.f0, pool.f, FT(0.5), FT(0.5), FT(0.5) * Δt, pool, fields, basis, grid, n_active)
+    else
+        vlasov_dg_stage_update_2d!(pool.f, pool.f0, pool.f, FT(0.5), FT(0.5), FT(0.5) * Δt, pool, fields, basis, basis_v, grid, n_active)
+    end
+    if use_limiter && lm !== :none
+        @optional_timeit timer "Positivity Limiter" if lm === :moment_preserving
+            basis_v === nothing ? moment_preserving_limiter_2d!(pool.f, basis, n_active; dv = grid.dv) : moment_preserving_limiter_2d!(pool.f, basis, basis_v, n_active; dv = grid.dv)
+        elseif lm === :subcell
+            basis_v === nothing ? subcell_limiter_2d!(pool.f, basis, n_active) : subcell_limiter_2d!(pool.f, basis, basis_v, n_active)
         else
-            zhang_shu_limiter_2d!(pool.f0, basis, n_active)
+            basis_v === nothing ? zhang_shu_limiter_2d!(pool.f, basis, n_active) : zhang_shu_limiter_2d!(pool.f, basis, basis_v, n_active)
         end
     end
 
-    _copy_active!(pool.f, pool.f0, n_active)
-
     # Final moment and field update
-    @optional_timeit timer "Moment Reductions" compute_moments_2d!(fields, pool, basis, grid, n_active)
+    @optional_timeit timer "Moment Reductions" compute_moments_2d!(fields, pool, basis, grid, n_active; basis_v = basis_v)
     @optional_timeit timer "Poisson Solver" solve_poisson_2d!(fields, solver, basis, grid; q = q, n0 = n0)
 
     _sync_cpu_ka!(backend)
@@ -1324,7 +1335,7 @@ end
 """
     ssp_rk2_lowstorage_poisson_step_3d!(pool, fields, basis, grid, mgr, solver; dt, q=grid.qm, n0=1.0, use_limiter=true, timer=nothing, kwargs...)
 
-Low-storage 2-register SSP-RK2 time step coupling 3D3V kinetic particles and 3D electrostatic Poisson electric field.
+Low-storage 2-register SSP-RK2 time step coupling 3D3V kinetic particles and 3D electrostatic Poisson electric field (zero full array copies).
 """
 function ssp_rk2_lowstorage_poisson_step_3d!(
         pool::PhaseSpacePool3D3V,
@@ -1337,49 +1348,57 @@ function ssp_rk2_lowstorage_poisson_step_3d!(
         q::Real = grid.qm,
         n0::Real = 1.0,
         use_limiter::Bool = true,
-        limiter_mode::Symbol = :zhang_shu,
+        limiter_mode::Union{Symbol, Val} = :zhang_shu,
         timer::Union{Nothing, TimerOutput} = nothing,
+        basis_v::Union{Nothing, GLLBasis} = nothing,
         kwargs...
     ) where {P, FTF, FT}
     backend = get_backend(pool.f)
     n_active = mgr.n_active
     Δt = FT(dt)
+    validate_limiter_mode(limiter_mode)
+    lm = _unwrap_val(limiter_mode)
 
-    _copy_active!(pool.f0, pool.f, n_active)
-
+    # Zero-copy 2-register SSP-RK2: f -> f0 -> f
     # Stage 1:
-    @optional_timeit timer "Moment Reductions" compute_moments_3d!(fields, pool, basis, grid, n_active)
+    @optional_timeit timer "Moment Reductions" compute_moments_3d!(fields, pool, basis, grid, n_active; basis_v = basis_v)
     @optional_timeit timer "Poisson Solver" solve_poisson_3d!(fields, solver, basis, grid; q = q, n0 = n0)
 
-    @optional_timeit timer "Vlasov DG RHS" vlasov_dg_stage_update_3d!(pool.f, pool.f0, pool.f0, one(FT), zero(FT), Δt, pool, fields, basis, grid, n_active)
-    if use_limiter && limiter_mode !== :none
-        @optional_timeit timer "Positivity Limiter" if limiter_mode === :moment_preserving
-            moment_preserving_limiter_3d!(pool.f, basis, n_active; dv = grid.dv)
-        elseif limiter_mode === :subcell
-            subcell_limiter_3d!(pool.f, basis, n_active)
+    @optional_timeit timer "Vlasov DG RHS" if basis_v === nothing
+        vlasov_dg_stage_update_3d!(pool.f0, pool.f, pool.f, zero(FT), one(FT), Δt, pool, fields, basis, grid, n_active)
+    else
+        vlasov_dg_stage_update_3d!(pool.f0, pool.f, pool.f, zero(FT), one(FT), Δt, pool, fields, basis, basis_v, grid, n_active)
+    end
+    if use_limiter && lm !== :none
+        @optional_timeit timer "Positivity Limiter" if lm === :moment_preserving
+            basis_v === nothing ? moment_preserving_limiter_3d!(pool.f0, basis, n_active; dv = grid.dv) : moment_preserving_limiter_3d!(pool.f0, basis, basis_v, n_active; dv = grid.dv)
+        elseif lm === :subcell
+            basis_v === nothing ? subcell_limiter_3d!(pool.f0, basis, n_active) : subcell_limiter_3d!(pool.f0, basis, basis_v, n_active)
         else
-            zhang_shu_limiter_3d!(pool.f, basis, n_active)
+            basis_v === nothing ? zhang_shu_limiter_3d!(pool.f0, basis, n_active) : zhang_shu_limiter_3d!(pool.f0, basis, basis_v, n_active)
         end
     end
 
     # Stage 2:
-    @optional_timeit timer "Moment Reductions" compute_moments_3d!(fields, pool, basis, grid, n_active)
+    @optional_timeit timer "Moment Reductions" compute_moments_3d!(fields, _pool_with_f_ps(pool, pool.f0), basis, grid, n_active; basis_v = basis_v)
     @optional_timeit timer "Poisson Solver" solve_poisson_3d!(fields, solver, basis, grid; q = q, n0 = n0)
 
-    @optional_timeit timer "Vlasov DG RHS" vlasov_dg_stage_update_3d!(pool.f0, pool.f, pool.f0, FT(0.5), FT(0.5), FT(0.5) * Δt, pool, fields, basis, grid, n_active)
-    if use_limiter && limiter_mode !== :none
-        @optional_timeit timer "Positivity Limiter" if limiter_mode === :moment_preserving
-            moment_preserving_limiter_3d!(pool.f0, basis, n_active; dv = grid.dv)
-        elseif limiter_mode === :subcell
-            subcell_limiter_3d!(pool.f0, basis, n_active)
+    @optional_timeit timer "Vlasov DG RHS" if basis_v === nothing
+        vlasov_dg_stage_update_3d!(pool.f, pool.f0, pool.f, FT(0.5), FT(0.5), FT(0.5) * Δt, pool, fields, basis, grid, n_active)
+    else
+        vlasov_dg_stage_update_3d!(pool.f, pool.f0, pool.f, FT(0.5), FT(0.5), FT(0.5) * Δt, pool, fields, basis, basis_v, grid, n_active)
+    end
+    if use_limiter && lm !== :none
+        @optional_timeit timer "Positivity Limiter" if lm === :moment_preserving
+            basis_v === nothing ? moment_preserving_limiter_3d!(pool.f, basis, n_active; dv = grid.dv) : moment_preserving_limiter_3d!(pool.f, basis, basis_v, n_active; dv = grid.dv)
+        elseif lm === :subcell
+            basis_v === nothing ? subcell_limiter_3d!(pool.f, basis, n_active) : subcell_limiter_3d!(pool.f, basis, basis_v, n_active)
         else
-            zhang_shu_limiter_3d!(pool.f0, basis, n_active)
+            basis_v === nothing ? zhang_shu_limiter_3d!(pool.f, basis, n_active) : zhang_shu_limiter_3d!(pool.f, basis, basis_v, n_active)
         end
     end
 
-    _copy_active!(pool.f, pool.f0, n_active)
-
-    @optional_timeit timer "Moment Reductions" compute_moments_3d!(fields, pool, basis, grid, n_active)
+    @optional_timeit timer "Moment Reductions" compute_moments_3d!(fields, pool, basis, grid, n_active; basis_v = basis_v)
     @optional_timeit timer "Poisson Solver" solve_poisson_3d!(fields, solver, basis, grid; q = q, n0 = n0)
 
     _sync_cpu_ka!(backend)
@@ -1808,6 +1827,94 @@ function LinearAlgebra.mul!(
     return y
 end
 
+function _solve_quasineutral_2d_dev_cached!(
+        qn_dev::_QN2DDevCache, fields::HybridFields2D{FTF}, ps::PoissonSolver2D, basis::GLLBasis{P},
+        _b0x, _b0y, _b0z, p_src, ubx, uby,
+        hb0x::Bool, hb0y::Bool, hb0z::Bool, has_grad::Bool, pe_model::Bool, per_x::Bool, per_y::Bool,
+        inv_dx2::Float64, inv_dy2::Float64, alpha_e::Float64, floor_val::Float64, Te_val::Float64,
+        e0x::Float64, e0y::Float64, e0z::Float64, unx::Float64, uny::Float64, unz::Float64,
+        itmax::Int, Nx::Int, Ny::Int
+    ) where {FTF, P}
+    be = get_backend(fields.Ex)
+    ps_dev = qn_dev.ps_dev
+    _qn2d_setup_kernel!(be)(
+        qn_dev.nmu_xx, qn_dev.nmu_xy, qn_dev.nmu_yx, qn_dev.nmu_yy,
+        qn_dev.qx_buf, qn_dev.qy_buf,
+        fields.n, fields.Bx, fields.By, fields.Bz,
+        _b0x, _b0y, _b0z, p_src, ubx, uby, basis,
+        hb0x, hb0y, hb0z, has_grad, pe_model, per_x, per_y,
+        inv_dx2, inv_dy2, alpha_e, floor_val, Te_val,
+        e0x, e0y, e0z, unx, uny, unz;
+        ndrange = (P, P, Nx, Ny)
+    )
+    _sync_cpu_ka!(be)
+
+    n_nodes = length(qn_dev.nmu_xx)
+    bar_x = max(Float64(sum(qn_dev.nmu_xx)) / n_nodes, 1.0e-30)
+    bar_y = max(Float64(sum(qn_dev.nmu_yy)) / n_nodes, 1.0e-30)
+    max_q = max(Float64(maximum(abs, qn_dev.qx_buf)), Float64(maximum(abs, qn_dev.qy_buf)))
+
+    fill!(ps_dev.B_glob, 0.0)
+    half_dx = 0.5 * ps.dx
+    half_dy = 0.5 * ps.dy
+    _qn2d_div_add_kernel!(be)(
+        ps_dev.B_glob, ps_dev.elem2glob_x, ps_dev.elem2glob_y,
+        qn_dev.qx_buf, qn_dev.qy_buf, basis.D, basis.w, half_dx, half_dy, Val(P);
+        ndrange = (P, P, Nx, Ny)
+    )
+    _sync_cpu_ka!(be)
+
+    rhs_scale = max(half_dx, half_dy) * max_q
+    if Float64(maximum(abs, ps_dev.B_glob)) <= max(1.0e-30, 1.0e-14 * rhs_scale)
+        fill!(fields.Ex, FTF(e0x))
+        fill!(fields.Ey, FTF(e0y))
+        fill!(fields.Ez, FTF(e0z))
+        return nothing
+    end
+
+    _apply_qn_precond_2d_dev!(qn_dev.b_prec, ps_dev, ps, bar_x, bar_y)
+    op_dev = _QuasineutralOp2DDev(ps, ps_dev, qn_dev, basis, length(qn_dev.b_prec), bar_x, bar_y)
+    gws_dev = qn_dev.gmres_ws
+    actual_itmax = itmax > 0 ? itmax : max(1000, 2 * length(qn_dev.b_prec))
+    gmres!(gws_dev, op_dev, qn_dev.b_prec; atol = 0.0, rtol = 1.0e-12, itmax = actual_itmax)
+    gws_dev.stats.solved || error(
+        "Quasineutral 2D GMRES failed to converge in $(gws_dev.stats.niter) iterations " *
+            "(status: $(gws_dev.stats.status)); increase qn_itmax/itmax or check density and magnetic field regularity"
+    )
+
+    x_2d = reshape(gws_dev.x, ps.Ndof_x, ps.Ndof_y)
+    _scatter_2d_kernel!(be)(
+        ps_dev.Phi_elem, x_2d, ps_dev.elem2glob_x, ps_dev.elem2glob_y;
+        ndrange = (P, P, Nx, Ny)
+    )
+    _sync_cpu_ka!(be)
+
+    _grad_2d_kernel!(be)(
+        fields.Ex, fields.Ey, fields.Ez, ps_dev.Phi_elem, basis.D,
+        1.0 / half_dx, 1.0 / half_dy, e0x, e0y, e0z, true, Val(P);
+        ndrange = (P, P, Nx, Ny)
+    )
+    _sync_cpu_ka!(be)
+    return nothing
+end
+
+function _solve_quasineutral_2d_dev!(
+        fields::HybridFields2D, solver::QuasineutralSolver2D, ps::PoissonSolver2D, basis::GLLBasis,
+        _b0x, _b0y, _b0z, p_src, ubx, uby,
+        hb0x::Bool, hb0y::Bool, hb0z::Bool, has_grad::Bool, pe_model::Bool, per_x::Bool, per_y::Bool,
+        inv_dx2::Float64, inv_dy2::Float64, alpha_e::Float64, floor_val::Float64, Te_val::Float64,
+        e0x::Float64, e0y::Float64, e0z::Float64, unx::Float64, uny::Float64, unz::Float64,
+        itmax::Int, Nx::Int, Ny::Int
+    )
+    qn_dev = _get_qn2d_dev(solver, fields.Ex)
+    return _solve_quasineutral_2d_dev_cached!(
+        qn_dev, fields, ps, basis, _b0x, _b0y, _b0z, p_src, ubx, uby,
+        hb0x, hb0y, hb0z, has_grad, pe_model, per_x, per_y,
+        inv_dx2, inv_dy2, alpha_e, floor_val, Te_val,
+        e0x, e0y, e0z, unx, uny, unz, itmax, Nx, Ny
+    )
+end
+
 """
     solve_quasineutral_2d!(fields, solver, basis, grid; Te=0.0, gamma_e=5/3,
                            electron_model=:isothermal, electron_mass=0.0, nu_en=0.0,
@@ -1881,68 +1988,13 @@ function solve_quasineutral_2d!(
     _b0z = hb0z ? B0z : fields.n
 
     if !_use_native_cpu(fields.Ex, fields.n, ubx, uby)
-        be = get_backend(fields.Ex)
-        qn_dev = _get_qn2d_dev(solver, fields.Ex)
-        ps_dev = qn_dev.ps_dev
-        _qn2d_setup_kernel!(be)(
-            qn_dev.nmu_xx, qn_dev.nmu_xy, qn_dev.nmu_yx, qn_dev.nmu_yy,
-            qn_dev.qx_buf, qn_dev.qy_buf,
-            fields.n, fields.Bx, fields.By, fields.Bz,
-            _b0x, _b0y, _b0z, p_src, ubx, uby, basis,
+        return _dispatch_device_or_ka_cpu(
+            _solve_quasineutral_2d_dev!, (fields.Ex, fields.n, ubx, uby),
+            fields, solver, ps, basis, _b0x, _b0y, _b0z, p_src, ubx, uby,
             hb0x, hb0y, hb0z, has_grad, pe_model, per_x, per_y,
             inv_dx2, inv_dy2, alpha_e, floor_val, Te_val,
-            e0x, e0y, e0z, unx, uny, unz;
-            ndrange = (P, P, Nx, Ny)
+            e0x, e0y, e0z, unx, uny, unz, itmax, Nx, Ny
         )
-        _sync_cpu_ka!(be)
-
-        n_nodes = length(qn_dev.nmu_xx)
-        bar_x = max(Float64(sum(qn_dev.nmu_xx)) / n_nodes, 1.0e-30)
-        bar_y = max(Float64(sum(qn_dev.nmu_yy)) / n_nodes, 1.0e-30)
-        max_q = max(Float64(maximum(abs, qn_dev.qx_buf)), Float64(maximum(abs, qn_dev.qy_buf)))
-
-        fill!(ps_dev.B_glob, 0.0)
-        half_dx = 0.5 * ps.dx
-        half_dy = 0.5 * ps.dy
-        _qn2d_div_add_kernel!(be)(
-            ps_dev.B_glob, ps_dev.elem2glob_x, ps_dev.elem2glob_y,
-            qn_dev.qx_buf, qn_dev.qy_buf, basis.D, basis.w, half_dx, half_dy, Val(P);
-            ndrange = (P, P, Nx, Ny)
-        )
-        _sync_cpu_ka!(be)
-
-        rhs_scale = max(half_dx, half_dy) * max_q
-        if Float64(maximum(abs, ps_dev.B_glob)) <= max(1.0e-30, 1.0e-14 * rhs_scale)
-            fill!(fields.Ex, FTF(e0x))
-            fill!(fields.Ey, FTF(e0y))
-            fill!(fields.Ez, FTF(e0z))
-            return nothing
-        end
-
-        _apply_qn_precond_2d_dev!(qn_dev.b_prec, ps_dev, ps, bar_x, bar_y)
-        op_dev = _QuasineutralOp2DDev(ps, ps_dev, qn_dev, basis, length(qn_dev.b_prec), bar_x, bar_y)
-        gws_dev = qn_dev.gmres_ws
-        actual_itmax = itmax > 0 ? itmax : max(1000, 2 * length(qn_dev.b_prec))
-        gmres!(gws_dev, op_dev, qn_dev.b_prec; atol = 0.0, rtol = 1.0e-12, itmax = actual_itmax)
-        gws_dev.stats.solved || error(
-            "Quasineutral 2D GMRES failed to converge in $(gws_dev.stats.niter) iterations " *
-                "(status: $(gws_dev.stats.status)); increase qn_itmax/itmax or check density and magnetic field regularity"
-        )
-
-        x_2d = reshape(gws_dev.x, ps.Ndof_x, ps.Ndof_y)
-        _scatter_2d_kernel!(be)(
-            ps_dev.Phi_elem, x_2d, ps_dev.elem2glob_x, ps_dev.elem2glob_y;
-            ndrange = (P, P, Nx, Ny)
-        )
-        _sync_cpu_ka!(be)
-
-        _grad_2d_kernel!(be)(
-            fields.Ex, fields.Ey, fields.Ez, ps_dev.Phi_elem, basis.D,
-            1.0 / half_dx, 1.0 / half_dy, e0x, e0y, e0z, true, Val(P);
-            ndrange = (P, P, Nx, Ny)
-        )
-        _sync_cpu_ka!(be)
-        return nothing
     end
 
     n_arr = fields.n
@@ -2597,6 +2649,105 @@ function LinearAlgebra.mul!(
     return y
 end
 
+function _solve_quasineutral_3d_dev_cached!(
+        qn_dev::_QN3DDevCache, fields::HybridFields3D{FTF}, ps::PoissonSolver3D, basis::GLLBasis{P},
+        _b0x, _b0y, _b0z, p_src, ubx, uby, ubz,
+        hb0x::Bool, hb0y::Bool, hb0z::Bool, has_grad::Bool, pe_model::Bool,
+        per_x::Bool, per_y::Bool, per_z::Bool,
+        inv_dx2::Float64, inv_dy2::Float64, inv_dz2::Float64, alpha_e::Float64, floor_val::Float64, Te_val::Float64,
+        e0x::Float64, e0y::Float64, e0z::Float64, unx::Float64, uny::Float64, unz::Float64,
+        itmax::Int, Nx::Int, Ny::Int, Nz::Int
+    ) where {FTF, P}
+    be = get_backend(fields.Ex)
+    ps_dev = qn_dev.ps_dev
+    _qn3d_setup_kernel!(be)(
+        qn_dev.nmu_xx, qn_dev.nmu_xy, qn_dev.nmu_xz,
+        qn_dev.nmu_yx, qn_dev.nmu_yy, qn_dev.nmu_yz,
+        qn_dev.nmu_zx, qn_dev.nmu_zy, qn_dev.nmu_zz,
+        qn_dev.qx_buf, qn_dev.qy_buf, qn_dev.qz_buf,
+        fields.n, fields.Bx, fields.By, fields.Bz,
+        _b0x, _b0y, _b0z, p_src, ubx, uby, ubz, basis,
+        hb0x, hb0y, hb0z, has_grad, pe_model, per_x, per_y, per_z,
+        inv_dx2, inv_dy2, inv_dz2, alpha_e, floor_val, Te_val,
+        e0x, e0y, e0z, unx, uny, unz;
+        ndrange = (P, P, P, Nx, Ny, Nz)
+    )
+    _sync_cpu_ka!(be)
+
+    n_nodes = length(qn_dev.nmu_xx)
+    bar_x = max(Float64(sum(qn_dev.nmu_xx)) / n_nodes, 1.0e-30)
+    bar_y = max(Float64(sum(qn_dev.nmu_yy)) / n_nodes, 1.0e-30)
+    bar_z = max(Float64(sum(qn_dev.nmu_zz)) / n_nodes, 1.0e-30)
+    max_q = max(
+        Float64(maximum(abs, qn_dev.qx_buf)),
+        Float64(maximum(abs, qn_dev.qy_buf)),
+        Float64(maximum(abs, qn_dev.qz_buf))
+    )
+
+    fill!(ps_dev.B_glob, 0.0)
+    half_dx = 0.5 * ps.dx
+    half_dy = 0.5 * ps.dy
+    half_dz = 0.5 * ps.dz
+    _qn3d_div_add_kernel!(be)(
+        ps_dev.B_glob, ps_dev.elem2glob_x, ps_dev.elem2glob_y, ps_dev.elem2glob_z,
+        qn_dev.qx_buf, qn_dev.qy_buf, qn_dev.qz_buf, basis.D, basis.w,
+        half_dx, half_dy, half_dz, Val(P);
+        ndrange = (P, P, P, Nx, Ny, Nz)
+    )
+    _sync_cpu_ka!(be)
+
+    rhs_scale = max(half_dx * half_dy, half_dx * half_dz, half_dy * half_dz) * max_q
+    if Float64(maximum(abs, ps_dev.B_glob)) <= max(1.0e-30, 1.0e-14 * rhs_scale)
+        fill!(fields.Ex, FTF(e0x))
+        fill!(fields.Ey, FTF(e0y))
+        fill!(fields.Ez, FTF(e0z))
+        return nothing
+    end
+
+    _apply_qn_precond_3d_dev!(qn_dev.b_prec, ps_dev, ps, bar_x, bar_y, bar_z)
+    op_dev = _QuasineutralOp3DDev(ps, ps_dev, qn_dev, basis, length(qn_dev.b_prec), bar_x, bar_y, bar_z)
+    gws_dev = qn_dev.gmres_ws
+    actual_itmax = itmax > 0 ? itmax : max(1000, 2 * length(qn_dev.b_prec))
+    gmres!(gws_dev, op_dev, qn_dev.b_prec; atol = 0.0, rtol = 1.0e-12, itmax = actual_itmax)
+    gws_dev.stats.solved || error(
+        "Quasineutral 3D GMRES failed to converge in $(gws_dev.stats.niter) iterations " *
+            "(status: $(gws_dev.stats.status)); increase qn_itmax/itmax or check density and magnetic field regularity"
+    )
+
+    x_3d = reshape(gws_dev.x, ps.Ndof_x, ps.Ndof_y, ps.Ndof_z)
+    _scatter_3d_kernel!(be)(
+        ps_dev.Phi_elem, x_3d, ps_dev.elem2glob_x, ps_dev.elem2glob_y, ps_dev.elem2glob_z;
+        ndrange = (P, P, P, Nx, Ny, Nz)
+    )
+    _sync_cpu_ka!(be)
+
+    _grad_3d_kernel!(be)(
+        fields.Ex, fields.Ey, fields.Ez, ps_dev.Phi_elem, basis.D,
+        1.0 / half_dx, 1.0 / half_dy, 1.0 / half_dz, e0x, e0y, e0z, Val(P);
+        ndrange = (P, P, P, Nx, Ny, Nz)
+    )
+    _sync_cpu_ka!(be)
+    return nothing
+end
+
+function _solve_quasineutral_3d_dev!(
+        fields::HybridFields3D, solver::QuasineutralSolver3D, ps::PoissonSolver3D, basis::GLLBasis,
+        _b0x, _b0y, _b0z, p_src, ubx, uby, ubz,
+        hb0x::Bool, hb0y::Bool, hb0z::Bool, has_grad::Bool, pe_model::Bool,
+        per_x::Bool, per_y::Bool, per_z::Bool,
+        inv_dx2::Float64, inv_dy2::Float64, inv_dz2::Float64, alpha_e::Float64, floor_val::Float64, Te_val::Float64,
+        e0x::Float64, e0y::Float64, e0z::Float64, unx::Float64, uny::Float64, unz::Float64,
+        itmax::Int, Nx::Int, Ny::Int, Nz::Int
+    )
+    qn_dev = _get_qn3d_dev(solver, fields.Ex)
+    return _solve_quasineutral_3d_dev_cached!(
+        qn_dev, fields, ps, basis, _b0x, _b0y, _b0z, p_src, ubx, uby, ubz,
+        hb0x, hb0y, hb0z, has_grad, pe_model, per_x, per_y, per_z,
+        inv_dx2, inv_dy2, inv_dz2, alpha_e, floor_val, Te_val,
+        e0x, e0y, e0z, unx, uny, unz, itmax, Nx, Ny, Nz
+    )
+end
+
 """
     solve_quasineutral_3d!(fields, solver, basis, grid; Te=0.0, gamma_e=5/3,
                            electron_model=:isothermal, electron_mass=0.0, nu_en=0.0,
@@ -2672,77 +2823,13 @@ function solve_quasineutral_3d!(
     _b0z = hb0z ? B0z : fields.n
 
     if !_use_native_cpu(fields.Ex, fields.n, ubx, uby, ubz)
-        be = get_backend(fields.Ex)
-        qn_dev = _get_qn3d_dev(solver, fields.Ex)
-        ps_dev = qn_dev.ps_dev
-        _qn3d_setup_kernel!(be)(
-            qn_dev.nmu_xx, qn_dev.nmu_xy, qn_dev.nmu_xz,
-            qn_dev.nmu_yx, qn_dev.nmu_yy, qn_dev.nmu_yz,
-            qn_dev.nmu_zx, qn_dev.nmu_zy, qn_dev.nmu_zz,
-            qn_dev.qx_buf, qn_dev.qy_buf, qn_dev.qz_buf,
-            fields.n, fields.Bx, fields.By, fields.Bz,
-            _b0x, _b0y, _b0z, p_src, ubx, uby, ubz, basis,
+        return _dispatch_device_or_ka_cpu(
+            _solve_quasineutral_3d_dev!, (fields.Ex, fields.n, ubx, uby, ubz),
+            fields, solver, ps, basis, _b0x, _b0y, _b0z, p_src, ubx, uby, ubz,
             hb0x, hb0y, hb0z, has_grad, pe_model, per_x, per_y, per_z,
             inv_dx2, inv_dy2, inv_dz2, alpha_e, floor_val, Te_val,
-            e0x, e0y, e0z, unx, uny, unz;
-            ndrange = (P, P, P, Nx, Ny, Nz)
+            e0x, e0y, e0z, unx, uny, unz, itmax, Nx, Ny, Nz
         )
-        _sync_cpu_ka!(be)
-
-        n_nodes = length(qn_dev.nmu_xx)
-        bar_x = max(Float64(sum(qn_dev.nmu_xx)) / n_nodes, 1.0e-30)
-        bar_y = max(Float64(sum(qn_dev.nmu_yy)) / n_nodes, 1.0e-30)
-        bar_z = max(Float64(sum(qn_dev.nmu_zz)) / n_nodes, 1.0e-30)
-        max_q = max(
-            Float64(maximum(abs, qn_dev.qx_buf)),
-            Float64(maximum(abs, qn_dev.qy_buf)),
-            Float64(maximum(abs, qn_dev.qz_buf))
-        )
-
-        fill!(ps_dev.B_glob, 0.0)
-        half_dx = 0.5 * ps.dx
-        half_dy = 0.5 * ps.dy
-        half_dz = 0.5 * ps.dz
-        _qn3d_div_add_kernel!(be)(
-            ps_dev.B_glob, ps_dev.elem2glob_x, ps_dev.elem2glob_y, ps_dev.elem2glob_z,
-            qn_dev.qx_buf, qn_dev.qy_buf, qn_dev.qz_buf, basis.D, basis.w,
-            half_dx, half_dy, half_dz, Val(P);
-            ndrange = (P, P, P, Nx, Ny, Nz)
-        )
-        _sync_cpu_ka!(be)
-
-        rhs_scale = max(half_dx * half_dy, half_dx * half_dz, half_dy * half_dz) * max_q
-        if Float64(maximum(abs, ps_dev.B_glob)) <= max(1.0e-30, 1.0e-14 * rhs_scale)
-            fill!(fields.Ex, FTF(e0x))
-            fill!(fields.Ey, FTF(e0y))
-            fill!(fields.Ez, FTF(e0z))
-            return nothing
-        end
-
-        _apply_qn_precond_3d_dev!(qn_dev.b_prec, ps_dev, ps, bar_x, bar_y, bar_z)
-        op_dev = _QuasineutralOp3DDev(ps, ps_dev, qn_dev, basis, length(qn_dev.b_prec), bar_x, bar_y, bar_z)
-        gws_dev = qn_dev.gmres_ws
-        actual_itmax = itmax > 0 ? itmax : max(1000, 2 * length(qn_dev.b_prec))
-        gmres!(gws_dev, op_dev, qn_dev.b_prec; atol = 0.0, rtol = 1.0e-12, itmax = actual_itmax)
-        gws_dev.stats.solved || error(
-            "Quasineutral 3D GMRES failed to converge in $(gws_dev.stats.niter) iterations " *
-                "(status: $(gws_dev.stats.status)); increase qn_itmax/itmax or check density and magnetic field regularity"
-        )
-
-        x_3d = reshape(gws_dev.x, ps.Ndof_x, ps.Ndof_y, ps.Ndof_z)
-        _scatter_3d_kernel!(be)(
-            ps_dev.Phi_elem, x_3d, ps_dev.elem2glob_x, ps_dev.elem2glob_y, ps_dev.elem2glob_z;
-            ndrange = (P, P, P, Nx, Ny, Nz)
-        )
-        _sync_cpu_ka!(be)
-
-        _grad_3d_kernel!(be)(
-            fields.Ex, fields.Ey, fields.Ez, ps_dev.Phi_elem, basis.D,
-            1.0 / half_dx, 1.0 / half_dy, 1.0 / half_dz, e0x, e0y, e0z, Val(P);
-            ndrange = (P, P, P, Nx, Ny, Nz)
-        )
-        _sync_cpu_ka!(be)
-        return nothing
     end
 
     n_arr = fields.n
