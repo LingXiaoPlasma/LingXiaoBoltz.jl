@@ -1,6 +1,7 @@
 module LingXiaoBoltz
 
 include("core/TimerUtils.jl")
+include("ExtensionHooks.jl")
 
 include("core/Normalization.jl")
 using .Normalization
@@ -72,7 +73,7 @@ export BGKCollisionOperator, bgk_collision_step!, electron_mobility_tensor
 
 include("physics/IonSources.jl")
 using .IonSources
-export IonNeutralSource, ExosphereProfile, exosphere_profile, ion_source_step!
+export IonNeutralSource, ion_source_step!
 
 include("fields/FieldSolver.jl")
 using .FieldSolver
@@ -133,12 +134,8 @@ export AbstractObstacle, SphericalObstacle, CylindricalObstacle, EllipsoidalObst
 
 include("physics/IonosphereCoupling.jl")
 using .IonosphereCoupling
-export AbstractConductanceModel, UniformConductance, SolarEUVConductance,
-    MoenBrekkeEUVConductance, AuroralConductance, CustomConductance,
-    IonosphereConfig, IonosphereSolver, IonosphereCoupler,
-    update_ionosphere!, apply_ionosphere_fields_3d!, apply_ionosphere_particles_3d!,
-    solve_ionosphere!, reset_ionosphere!, ionosphere_field_view,
-    eval_ionosphere_E, eval_ionosphere_u_exb, dipole_B0, cross_polar_cap_potential
+export IonosphereCoupler, update_ionosphere!, apply_ionosphere_fields_3d!,
+    apply_ionosphere_particles_3d!, reset_ionosphere!, cross_polar_cap_potential
 
 include("numerics/TimeIntegration.jl")
 using .TimeIntegration

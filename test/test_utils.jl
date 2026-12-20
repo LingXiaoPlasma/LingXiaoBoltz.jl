@@ -1,6 +1,14 @@
 if !@isdefined(_LINGXIAOBOLTZ_TEST_UTILS_LOADED)
     const _LINGXIAOBOLTZ_TEST_UTILS_LOADED = true
 
+    using Exosphere: Exosphere
+    using FastInterpolations: FastInterpolations
+    using IonosphereElectrodynamics: IonosphereElectrodynamics
+    using JLD2: JLD2
+    using Krylov: Krylov
+    using ReadVTK: ReadVTK
+    using WriteVTK: WriteVTK
+
     """
         include_example(script::AbstractString) -> Module
 

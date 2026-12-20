@@ -3,7 +3,7 @@ module IMEX
 using LinearAlgebra
 using StaticArrays
 using KernelAbstractions
-using Krylov: GmresWorkspace, gmres!
+using ..ExtensionHooks: _krylov_gmres_workspace, _krylov_imex_solve!
 
 using ..BasisGLL: GLLBasis, gll_basis4
 using ..Grids: PhaseGrid1D3V, HybridFields1D, PhaseSpacePool1D3V, BlockManager, create_dense_grid_1d3v
@@ -163,7 +163,7 @@ struct IMEXWorkspace{FT, A, SW <: StepWorkspace}
     x_sol::Vector{FT}
     cell_offsets::Vector{Int32}
     cell_blocks::Vector{Int32}
-    gmres_ws::Dict{Int, GmresWorkspace{FT, FT, Vector{FT}}}
+    gmres_ws::Dict{Int, Any}
     gmres_rhs::Dict{Int, Vector{FT}}
     krylov_memory::Int
 end
@@ -205,7 +205,7 @@ function create_imex_workspace(
     n_cells = nd == 1 ? size(fields.By, 2) : size(fields.By, 3) * size(fields.By, 4)
     cell_offsets = Vector{Int32}(undef, n_cells + 1)
     cell_blocks = Vector{Int32}(undef, max_blocks)
-    gmres_ws = Dict{Int, GmresWorkspace{FT, FT, Vector{FT}}}()
+    gmres_ws = Dict{Int, Any}()
     gmres_rhs = Dict{Int, Vector{FT}}()
 
     max_cell_blocks = max(1, cld(max_blocks, max(n_cells, 1)))
@@ -227,7 +227,7 @@ function create_imex_workspace(
                 cnt > cell_max && (cell_max = cnt)
                 n = N * cnt
                 if !haskey(gmres_ws, n)
-                    gmres_ws[n] = GmresWorkspace(n, n, Vector{FT}; memory = krylov_memory)
+                    gmres_ws[n] = _krylov_gmres_workspace(n, Vector{FT}; memory = krylov_memory)
                     gmres_rhs[n] = zeros(FT, n)
                 end
             end
@@ -1468,11 +1468,6 @@ function _imex_solve_host_gmres!(
         blocks = @view ws.cell_blocks[b_start:b_end]
         n = P3 * length(blocks)
 
-        gws = get(ws.gmres_ws, n, nothing)
-        if gws === nothing
-            gws = GmresWorkspace(n, n, Vector{FT}; memory = ws.krylov_memory)
-            ws.gmres_ws[n] = gws
-        end
         grhs = get(ws.gmres_rhs, n, nothing)
         if grhs === nothing
             grhs = zeros(FT, n)
@@ -1495,9 +1490,11 @@ function _imex_solve_host_gmres!(
                 fields, pool, grid, basis, c_dt, blocks, s, sp, nd_val
             )
             op = _ImexNodeOperator{FT, typeof(T), typeof(ctx)}(T, ctx, n)
-            gmres!(gws, op, grhs; atol = atol_ft, rtol = rtol_ft, itmax = itmax)
-            _imex_scatter!(f_stage, gws.x, blocks, sp, Val(P))
-            gws.stats.solved || (n_failed += 1)
+            solved = _krylov_imex_solve!(
+                ws.gmres_ws, n, FT, ws.krylov_memory,
+                op, grhs, f_stage, blocks, sp, Val(P), _imex_scatter!, atol_ft, rtol_ft, itmax,
+            )
+            solved || (n_failed += 1)
         end
     end
     if n_failed > 0

@@ -2,7 +2,12 @@ using Test
 using LinearAlgebra
 using StaticArrays
 using KernelAbstractions
+using IonosphereElectrodynamics: IonosphereElectrodynamics,
+    CustomConductance, IonosphereConfig, SolarEUVConductance,
+    UniformConductance, dipole_B0, eval_ionosphere_u_exb,
+    ionosphere_field_view, solve_ionosphere!
 using LingXiaoBoltz
+const _IonoExt = Base.get_extension(LingXiaoBoltz, :LingXiaoBoltzIonosphereExt)
 
 @testset "3D3V Magnetosphere–Ionosphere Coupling" begin
     backend = CPU()
@@ -66,8 +71,8 @@ using LingXiaoBoltz
             eps_d = 1.0e-5
             function flux(tq, pq)
                 rh = SVector(sin(tq) * cos(pq), sin(tq) * sin(pq), cos(tq))
-                sp, sh = LingXiaoBoltz.IonosphereCoupling.IonosphereElectrodynamics.evaluate_conductance(cond, tq, pq, rh, 0.0)
-                s_tt, s_tp, s_pp = LingXiaoBoltz.IonosphereCoupling.IonosphereElectrodynamics.dipole_conductance_tensor(
+                sp, sh = IonosphereElectrodynamics.evaluate_conductance(cond, tq, pq, rh, 0.0)
+                s_tt, s_tp, s_pp = IonosphereElectrodynamics.dipole_conductance_tensor(
                     sp, sh, cos(tq), sin(tq), dip_sign;
                     sigma_0_ratio = 1000.0, use_dip_angle = use_dip,
                 )
@@ -162,7 +167,7 @@ using LingXiaoBoltz
             )
             coupler = IonosphereCoupler(cfg)
             sol = coupler.solver
-            cache = LingXiaoBoltz.IonosphereCoupling._get_or_build_cache!(coupler, grid, basis, fields)
+            cache = _IonoExt._get_or_build_cache!(coupler, grid, basis, fields)
 
             # Non-axisymmetric potential check: E . B0 == 0 everywhere (including pole and equatorial gap)
             th_max = sol.theta[sol.i_max_N]
@@ -170,8 +175,8 @@ using LingXiaoBoltz
                 a = sol.theta[i] <= 0.5 * pi ? sol.theta[i] : pi - sol.theta[i]
                 sol.phi_pot[i, j] = a < th_max ? sin(a)^2 * sin(pi * a / th_max) * (cos(sol.phi[j]) + 0.4 * sin(2 * sol.phi[j])) : 0.0
             end
-            LingXiaoBoltz.IonosphereCoupling.IonosphereElectrodynamics._compute_gradients!(sol)
-            LingXiaoBoltz.IonosphereCoupling._map_potential_to_3d!(cache, coupler)
+            IonosphereElectrodynamics._compute_gradients!(sol)
+            _IonoExt._map_potential_to_3d!(cache, coupler)
 
             max_orth_err = 0.0
             n_nonzero = 0
@@ -189,7 +194,7 @@ using LingXiaoBoltz
 
             # Pure corotation check (Phi_conv == 0): ZERO boundary spike across ALL w_core == 1 nodes (even near lat_boundary_rad!)
             reset_ionosphere!(coupler)
-            LingXiaoBoltz.IonosphereCoupling._map_potential_to_3d!(cache, coupler)
+            _IonoExt._map_potential_to_3d!(cache, coupler)
             max_corot_err = 0.0
             n_checked = 0
             for idx in eachindex(cache.ib_nodes)
@@ -215,9 +220,9 @@ using LingXiaoBoltz
         )
         c_eq = IonosphereCoupler(cfg_eq)
         @test c_eq.solver.lat_boundary_rad == 0.0
-        cache_eq = LingXiaoBoltz.IonosphereCoupling._get_or_build_cache!(c_eq, grid, basis, fields)
+        cache_eq = _IonoExt._get_or_build_cache!(c_eq, grid, basis, fields)
         reset_ionosphere!(c_eq)
-        LingXiaoBoltz.IonosphereCoupling._map_potential_to_3d!(cache_eq, c_eq)
+        _IonoExt._map_potential_to_3d!(cache_eq, c_eq)
         @test all(v -> all(isfinite, v), cache_eq.E_ib)
         @test all(v -> all(isfinite, v), cache_eq.u_ib)
         max_eq_corot_err = 0.0
@@ -440,7 +445,7 @@ using LingXiaoBoltz
                     particle_bc = :ionosphere, n_ib = 2.5, T_ib = 0.5, u_max = 1.5,
                 )
             )
-            cache = LingXiaoBoltz.IonosphereCoupling._get_or_build_cache!(coupler, grid, basis, fields)
+            cache = _IonoExt._get_or_build_cache!(coupler, grid, basis, fields)
             u_target = SVector(0.3, -0.2, 0.15)
             fill!(cache.u_ib, u_target)
 

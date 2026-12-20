@@ -1,4 +1,5 @@
 using Test
+using Exosphere: exosphere_profile
 using KernelAbstractions
 using LingXiaoBoltz
 @isdefined(warm_alloc) || include(joinpath(@__DIR__, "test_utils.jl"))

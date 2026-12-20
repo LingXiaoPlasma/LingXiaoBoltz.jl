@@ -1,6 +1,7 @@
 using Test
 using LingXiaoBoltz
 using LingXiaoBoltz.Collisions, LingXiaoBoltz.IMEX, LingXiaoBoltz.MultiSpecies
+using Exosphere: exosphere_profile
 using KernelAbstractions
 
 # ==============================================================================

@@ -3,7 +3,7 @@ module Diagnostics
 using KernelAbstractions
 using StaticArrays
 using Polyester: Polyester
-using FastInterpolations: linear_interp, cubic_interp, pchip_interp
+using ..ExtensionHooks: _fi_cubic_interp, _fi_linear_interp, _fi_pchip_interp
 using ..BasisGLL: GLLBasis, gll_basis, _sv_get
 using ..Grids
 using ..TimerUtils: _host_array, _try_enter_cpu_batch, _exit_cpu_batch, @_fma
@@ -1327,8 +1327,8 @@ function compute_magnetosphere_standoff(
     end
 
     # FastInterpolations high-performance interpolants
-    itp_n = pchip_interp(x_uniq, n_uniq)
-    itp_by = linear_interp(x_uniq, by_uniq)
+    itp_n = _fi_pchip_interp(x_uniq, n_uniq)
+    itp_by = _fi_linear_interp(x_uniq, by_uniq)
 
     # 1. Bow Shock: peak of -dn/dx (sharp compression)
     dn_dx = zeros(Float64, n_pts - 1)
@@ -1512,8 +1512,8 @@ function compute_magnetosphere_standoff(
         return (x_bs = NaN, x_mp = NaN, standoff_distance = NaN, jump_ratio = NaN)
     end
 
-    itp_n = pchip_interp(x_uniq, n_uniq)
-    itp_bz = linear_interp(x_uniq, bz_uniq)
+    itp_n = _fi_pchip_interp(x_uniq, n_uniq)
+    itp_bz = _fi_linear_interp(x_uniq, bz_uniq)
 
     dn_dx = zeros(Float64, n_pts - 1)
     for i in 1:(n_pts - 1)
@@ -1711,9 +1711,9 @@ function extract_field_interpolator_2d(
     field_2d ./= count_map
 
     if method === :cubic
-        return cubic_interp((x_2d, y_2d), field_2d)
+        return _fi_cubic_interp((x_2d, y_2d), field_2d)
     else
-        return linear_interp((x_2d, y_2d), field_2d)
+        return _fi_linear_interp((x_2d, y_2d), field_2d)
     end
 end
 

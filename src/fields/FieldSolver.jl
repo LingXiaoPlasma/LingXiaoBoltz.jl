@@ -1,7 +1,7 @@
 module FieldSolver
 
 using KernelAbstractions
-using Krylov: gmres
+using ..ExtensionHooks: _krylov_gmres
 using LinearAlgebra: LinearAlgebra, norm
 using MuladdMacro: @muladd
 using ..BasisGLL: BasisGLL, GLLBasis, _sv_get
@@ -1579,7 +1579,7 @@ function _implicit_midpoint_jfnk!(
             break
         end
         op = _FaradayJFNKOp(n, eval_rhs!, y_mid, r_mid, y_pert, r_pert, half_dt, norm(y_mid))
-        dy, _ = gmres(op, neg_g; atol = FT(1.0e-14), rtol = g_rtol_f, itmax = itmax_gmres, memory = mem_gmres)
+        dy, _ = _krylov_gmres(op, neg_g; atol = FT(1.0e-14), rtol = g_rtol_f, itmax = itmax_gmres, memory = mem_gmres)
         @. y_mid += dy
     end
 

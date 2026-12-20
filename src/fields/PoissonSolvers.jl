@@ -5,7 +5,7 @@ using StaticArrays
 using KernelAbstractions
 using Atomix
 using TimerOutputs
-using Krylov: GmresWorkspace, gmres!
+using ..ExtensionHooks: _krylov_gmres!, _krylov_gmres_memory, _krylov_gmres_workspace, _krylov_qn_solve!
 
 using ..BasisGLL: GLLBasis, _sv_get, _sm_get
 using ..Grids: PhaseGrid2D3V, HybridFields2D, PhaseSpacePool2D3V
@@ -1429,7 +1429,7 @@ struct QuasineutralSolver2D
     fx_elem::Array{Float64, 4}
     fy_elem::Array{Float64, 4}
     b_prec::Vector{Float64}
-    gmres_ws::GmresWorkspace{Float64, Float64, Vector{Float64}}
+    gmres_ws::Any
     bar_coefs::Vector{Float64}
 end
 
@@ -1459,7 +1459,7 @@ function QuasineutralSolver2D(
         zeros(Float64, P, P, 1, 1),
         zeros(Float64, P, P, 1, 1),
         zeros(Float64, ndof),
-        GmresWorkspace(ndof, ndof, Vector{Float64}; memory = mem),
+        _krylov_gmres_workspace(ndof, Vector{Float64}; memory = mem),
         ones(Float64, 2)
     )
 end
@@ -1488,7 +1488,7 @@ function _get_qn2d_dev(solver::QuasineutralSolver2D, ref_arr::AbstractArray)
         cached !== nothing && return cached
         ps_dev = _get_poisson2d_dev(solver.poisson, ref_arr)
         ndof = length(solver.b_prec)
-        mem = length(solver.gmres_ws.V)
+        mem = _krylov_gmres_memory(solver.gmres_ws)
         sz = size(solver.nmu_xx)
         c = _QN2DDevCache(
             ps_dev,
@@ -1501,7 +1501,7 @@ function _get_qn2d_dev(solver::QuasineutralSolver2D, ref_arr::AbstractArray)
             similar(ref_arr, Float64, sz),
             similar(ref_arr, Float64, sz),
             similar(ref_arr, Float64, ndof),
-            GmresWorkspace(ndof, ndof, dev_key; memory = mem),
+            _krylov_gmres_workspace(ndof, dev_key; memory = mem),
         )
         inner[dev_key] = c
         return c
@@ -1876,7 +1876,7 @@ function _solve_quasineutral_2d_dev_cached!(
     op_dev = _QuasineutralOp2DDev(ps, ps_dev, qn_dev, basis, length(qn_dev.b_prec), bar_x, bar_y)
     gws_dev = qn_dev.gmres_ws
     actual_itmax = itmax > 0 ? itmax : max(1000, 2 * length(qn_dev.b_prec))
-    gmres!(gws_dev, op_dev, qn_dev.b_prec; atol = 0.0, rtol = 1.0e-12, itmax = actual_itmax)
+    _krylov_gmres!(gws_dev, op_dev, qn_dev.b_prec; atol = 0.0, rtol = 1.0e-12, itmax = actual_itmax)
     gws_dev.stats.solved || error(
         "Quasineutral 2D GMRES failed to converge in $(gws_dev.stats.niter) iterations " *
             "(status: $(gws_dev.stats.status)); increase qn_itmax/itmax or check density and magnetic field regularity"
@@ -2076,15 +2076,8 @@ function solve_quasineutral_2d!(
 
     _apply_qn_precond_2d!(solver.b_prec, solver)
     op = _QuasineutralOp2D(solver, basis, length(solver.b_prec))
-    gws = solver.gmres_ws
     actual_itmax = itmax > 0 ? itmax : max(1000, 2 * length(solver.b_prec))
-    gmres!(gws, op, solver.b_prec; atol = 0.0, rtol = 1.0e-12, itmax = actual_itmax)
-    gws.stats.solved || error(
-        "Quasineutral 2D GMRES failed to converge in $(gws.stats.niter) iterations " *
-            "(status: $(gws.stats.status)); increase qn_itmax/itmax or check density and magnetic field regularity"
-    )
-
-    x_sol = gws.x
+    x_sol = _krylov_qn_solve!(solver, op, actual_itmax, "Quasineutral 2D")
     Ndof_x = ps.Ndof_x
     elem2glob_x = ps.elem2glob_x
     elem2glob_y = ps.elem2glob_y
@@ -2140,7 +2133,7 @@ struct QuasineutralSolver3D
     fy_elem::Array{Float64, 6}
     fz_elem::Array{Float64, 6}
     b_prec::Vector{Float64}
-    gmres_ws::GmresWorkspace{Float64, Float64, Vector{Float64}}
+    gmres_ws::Any
     bar_coefs::Vector{Float64}
 end
 
@@ -2179,7 +2172,7 @@ function QuasineutralSolver3D(
         zeros(Float64, P, P, P, 1, 1, 1),
         zeros(Float64, P, P, P, 1, 1, 1),
         zeros(Float64, ndof),
-        GmresWorkspace(ndof, ndof, Vector{Float64}; memory = mem),
+        _krylov_gmres_workspace(ndof, Vector{Float64}; memory = mem),
         ones(Float64, 3)
     )
 end
@@ -2215,7 +2208,7 @@ function _get_qn3d_dev(solver::QuasineutralSolver3D, ref_arr::AbstractArray)
         cached !== nothing && return cached
         ps_dev = _get_poisson3d_dev(solver.poisson, ref_arr)
         ndof = length(solver.b_prec)
-        mem = length(solver.gmres_ws.V)
+        mem = _krylov_gmres_memory(solver.gmres_ws)
         sz = size(solver.nmu_xx)
         c = _QN3DDevCache(
             ps_dev,
@@ -2235,7 +2228,7 @@ function _get_qn3d_dev(solver::QuasineutralSolver3D, ref_arr::AbstractArray)
             similar(ref_arr, Float64, sz),
             similar(ref_arr, Float64, sz),
             similar(ref_arr, Float64, ndof),
-            GmresWorkspace(ndof, ndof, dev_key; memory = mem),
+            _krylov_gmres_workspace(ndof, dev_key; memory = mem),
         )
         inner[dev_key] = c
         return c
@@ -2708,7 +2701,7 @@ function _solve_quasineutral_3d_dev_cached!(
     op_dev = _QuasineutralOp3DDev(ps, ps_dev, qn_dev, basis, length(qn_dev.b_prec), bar_x, bar_y, bar_z)
     gws_dev = qn_dev.gmres_ws
     actual_itmax = itmax > 0 ? itmax : max(1000, 2 * length(qn_dev.b_prec))
-    gmres!(gws_dev, op_dev, qn_dev.b_prec; atol = 0.0, rtol = 1.0e-12, itmax = actual_itmax)
+    _krylov_gmres!(gws_dev, op_dev, qn_dev.b_prec; atol = 0.0, rtol = 1.0e-12, itmax = actual_itmax)
     gws_dev.stats.solved || error(
         "Quasineutral 3D GMRES failed to converge in $(gws_dev.stats.niter) iterations " *
             "(status: $(gws_dev.stats.status)); increase qn_itmax/itmax or check density and magnetic field regularity"
@@ -2922,15 +2915,8 @@ function solve_quasineutral_3d!(
 
     _apply_qn_precond_3d!(solver.b_prec, solver)
     op = _QuasineutralOp3D(solver, basis, length(solver.b_prec))
-    gws = solver.gmres_ws
     actual_itmax = itmax > 0 ? itmax : max(1000, 2 * length(solver.b_prec))
-    gmres!(gws, op, solver.b_prec; atol = 0.0, rtol = 1.0e-12, itmax = actual_itmax)
-    gws.stats.solved || error(
-        "Quasineutral 3D GMRES failed to converge in $(gws.stats.niter) iterations " *
-            "(status: $(gws.stats.status)); increase qn_itmax/itmax or check density and magnetic field regularity"
-    )
-
-    x_sol = gws.x
+    x_sol = _krylov_qn_solve!(solver, op, actual_itmax, "Quasineutral 3D")
     Ndof_x = ps.Ndof_x; Ndof_y = ps.Ndof_y
     elem2glob_x = ps.elem2glob_x; elem2glob_y = ps.elem2glob_y; elem2glob_z = ps.elem2glob_z
     phi_elem = ps.Phi_elem
