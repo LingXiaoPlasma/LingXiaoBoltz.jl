@@ -123,6 +123,37 @@ using ._ExGEM: gem_boundary_conditions, setup_gem_reconnection,
         end
         @test n_yl > 0 && max_err_yl < 1.0e-10
         @test n_yr > 0 && max_err_yr < 1.0e-10
+
+        # Exact discontinuous velocity-element mirror fidelity (preserving sign and cell-interface sides)
+        Nv_cw = (2, 2, 2)
+        for b in 1:mgr.n_active, ay in 1:P, ax in 1:P, δ in 1:P, γ in 1:P, β in 1:P
+            ivy = Int(coords[4, b])
+            # Deliberately discontinuous across velocity-cell boundaries and negative at γ == 1
+            val = (ivy <= (Nv_cw[2] ÷ 2) ? -1.0 : 2.0) * (1.0 + 0.1 * γ + 0.01 * ivy)
+            pool.f[β, γ, δ, ax, ay, b] = val
+        end
+        apply_domain_boundaries_2d!(fields, pool, basis, grid, bcs, mgr.n_active)
+        max_disc_err_yl = 0.0
+        max_disc_err_yr = 0.0
+        for b in 1:mgr.n_active
+            ix, iy = Int(coords[1, b]), Int(coords[2, b])
+            ivx, ivy, ivz = Int(coords[3, b]), Int(coords[4, b]), Int(coords[5, b])
+            m_ivy = Nv_cw[2] + 1 - ivy
+            for ax in 1:P, δ in 1:P, γ in 1:P, β in 1:P
+                vy = grid.vmin[2] + grid.dv[2] * (ivy - 1 + 0.5 * (ξ[γ] + 1.0))
+                if iy == 1 && vy > 0.0
+                    slot_yl = -Int(pool.neighbors[4, b])
+                    b_m = ix + Nx * (0 + Ny * ((ivx - 1) + Nv_cw[1] * ((m_ivy - 1) + Nv_cw[2] * (ivz - 1))))
+                    max_disc_err_yl = max(max_disc_err_yl, abs(pool.f_bc_y_left[β, γ, δ, ax, slot_yl] - pool.f[β, P + 1 - γ, δ, ax, 1, b_m]))
+                elseif iy == Ny && vy < 0.0
+                    slot_yr = -Int(pool.neighbors[3, b])
+                    b_m = ix + Nx * ((Ny - 1) + Ny * ((ivx - 1) + Nv_cw[1] * ((m_ivy - 1) + Nv_cw[2] * (ivz - 1))))
+                    max_disc_err_yr = max(max_disc_err_yr, abs(pool.f_bc_y_right[β, γ, δ, ax, slot_yr] - pool.f[β, P + 1 - γ, δ, ax, P, b_m]))
+                end
+            end
+        end
+        @test max_disc_err_yl == 0.0
+        @test max_disc_err_yr == 0.0
     end
 
     @testset "GEM Coupled step! Advancement, Hall Quadrupole & Reconnection Rate" begin

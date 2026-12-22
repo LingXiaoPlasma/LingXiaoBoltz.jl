@@ -208,24 +208,31 @@ function apply_boundary_conditions!(
                     f_bc_left[β, γ, δ, slot] = pool.f[β, γ, δ, 1, b]
                 end
             elseif bc.left == :reflecting
+                sym_vx = _is_symmetric_vaxis(grid.vmin[1], grid.dv[1], nvx)
                 for δ in 1:P, γ in 1:P, β in 1:P
                     vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
                     if vx > zero(FT)
-                        target_vx = -vx
-                        s = (target_vx - grid.vmin[1]) * grid.dv_inv[1]
-                        if zero(FT) <= s <= FT(nvx)
-                            target_ivx = clamp(floor(Int, s) + 1, 1, nvx)
-                            xi_loc = clamp(FT(2) * (s - FT(target_ivx - 1)) - one(FT), -one(FT), one(FT))
-                            wts = _lagrange_weights(ξ, xi_loc)
-
-                            b_target = 1 + Nx * ((target_ivx - 1) + nvx * ((ivy - 1) + nvy * (ivz - 1)))
-                            f_val = zero(FT)
-                            for k in 1:P
-                                f_val += wts[k] * pool.f[k, γ, δ, 1, b_target]
-                            end
-                            f_bc_left[β, γ, δ, slot] = max(zero(FT), f_val)
+                        if sym_vx
+                            m_ivx = nvx + 1 - ivx
+                            b_target = 1 + Nx * ((m_ivx - 1) + nvx * ((ivy - 1) + nvy * (ivz - 1)))
+                            f_bc_left[β, γ, δ, slot] = pool.f[P + 1 - β, γ, δ, 1, b_target]
                         else
-                            f_bc_left[β, γ, δ, slot] = zero(FT)
+                            target_vx = -vx
+                            s = (target_vx - grid.vmin[1]) * grid.dv_inv[1]
+                            if zero(FT) <= s <= FT(nvx)
+                                target_ivx = clamp(floor(Int, s) + 1, 1, nvx)
+                                xi_loc = clamp(FT(2) * (s - FT(target_ivx - 1)) - one(FT), -one(FT), one(FT))
+                                wts = _lagrange_weights(ξ, xi_loc)
+
+                                b_target = 1 + Nx * ((target_ivx - 1) + nvx * ((ivy - 1) + nvy * (ivz - 1)))
+                                f_val = zero(FT)
+                                for k in 1:P
+                                    f_val += wts[k] * pool.f[k, γ, δ, 1, b_target]
+                                end
+                                f_bc_left[β, γ, δ, slot] = max(zero(FT), f_val)
+                            else
+                                f_bc_left[β, γ, δ, slot] = zero(FT)
+                            end
                         end
                     else
                         f_bc_left[β, γ, δ, slot] = pool.f[β, γ, δ, 1, b]
@@ -255,26 +262,33 @@ function apply_boundary_conditions!(
                     f_bc_right[β, γ, δ, slot] = pool.f[β, γ, δ, P, b]
                 end
             elseif bc.right == :reflecting
+                sym_vx = _is_symmetric_vaxis(grid.vmin[1], grid.dv[1], nvx)
                 for δ in 1:P, γ in 1:P, β in 1:P
                     vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
                     if vx < zero(FT)
-                        # Specular reflection: look up f at -vx
-                        target_vx = -vx
-                        s = (target_vx - grid.vmin[1]) * grid.dv_inv[1]
-                        if zero(FT) <= s <= FT(nvx)
-                            target_ivx = clamp(floor(Int, s) + 1, 1, nvx)
-                            xi_loc = clamp(FT(2) * (s - FT(target_ivx - 1)) - one(FT), -one(FT), one(FT))
-                            wts = _lagrange_weights(ξ, xi_loc)
-
-                            # Linear block index of the reflected state at ix == Nx
-                            b_target = Nx + Nx * ((target_ivx - 1) + nvx * ((ivy - 1) + nvy * (ivz - 1)))
-                            f_val = zero(FT)
-                            for k in 1:P
-                                f_val += wts[k] * pool.f[k, γ, δ, P, b_target]
-                            end
-                            f_bc_right[β, γ, δ, slot] = max(zero(FT), f_val)
+                        if sym_vx
+                            m_ivx = nvx + 1 - ivx
+                            b_target = Nx + Nx * ((m_ivx - 1) + nvx * ((ivy - 1) + nvy * (ivz - 1)))
+                            f_bc_right[β, γ, δ, slot] = pool.f[P + 1 - β, γ, δ, P, b_target]
                         else
-                            f_bc_right[β, γ, δ, slot] = zero(FT)
+                            # Specular reflection: look up f at -vx
+                            target_vx = -vx
+                            s = (target_vx - grid.vmin[1]) * grid.dv_inv[1]
+                            if zero(FT) <= s <= FT(nvx)
+                                target_ivx = clamp(floor(Int, s) + 1, 1, nvx)
+                                xi_loc = clamp(FT(2) * (s - FT(target_ivx - 1)) - one(FT), -one(FT), one(FT))
+                                wts = _lagrange_weights(ξ, xi_loc)
+
+                                # Linear block index of the reflected state at ix == Nx
+                                b_target = Nx + Nx * ((target_ivx - 1) + nvx * ((ivy - 1) + nvy * (ivz - 1)))
+                                f_val = zero(FT)
+                                for k in 1:P
+                                    f_val += wts[k] * pool.f[k, γ, δ, P, b_target]
+                                end
+                                f_bc_right[β, γ, δ, slot] = max(zero(FT), f_val)
+                            else
+                                f_bc_right[β, γ, δ, slot] = zero(FT)
+                            end
                         end
                     else
                         f_bc_right[β, γ, δ, slot] = pool.f[β, γ, δ, P, b]
@@ -673,22 +687,29 @@ function _apply_domain_boundaries_2d_host!(
                     f_bc_x_left[β, γ, δ, ay, slot] = pool.f[β, γ, δ, 1, ay, b]
                 end
             elseif bcs.x_min isa ConductingWallBoundary
+                sym_vx = _is_symmetric_vaxis(grid.vmin[1], grid.dv[1], Nvx)
                 for ay in 1:P, δ in 1:Pv, γ in 1:Pv, β in 1:Pv
                     vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
                     if vx > zero(FT)
-                        s = (-vx - grid.vmin[1]) * grid.dv_inv[1]
-                        if zero(FT) <= s <= FT(Nvx)
-                            t_ivx = clamp(floor(Int, s) + 1, 1, Nvx)
-                            xi_loc = clamp(FT(2) * (s - FT(t_ivx - 1)) - one(FT), -one(FT), one(FT))
-                            wts = _lagrange_weights(ξ, xi_loc)
-                            b_t = 1 + Nx * ((iy - 1) + Ny * ((t_ivx - 1) + Nvx * ((ivy - 1) + Nvy * (ivz - 1))))
-                            f_val = zero(FT)
-                            for k in 1:Pv
-                                f_val += wts[k] * pool.f[k, γ, δ, 1, ay, b_t]
-                            end
-                            f_bc_x_left[β, γ, δ, ay, slot] = max(zero(FT), f_val)
+                        if sym_vx
+                            m_ivx = Nvx + 1 - ivx
+                            b_t = 1 + Nx * ((iy - 1) + Ny * ((m_ivx - 1) + Nvx * ((ivy - 1) + Nvy * (ivz - 1))))
+                            f_bc_x_left[β, γ, δ, ay, slot] = pool.f[Pv + 1 - β, γ, δ, 1, ay, b_t]
                         else
-                            f_bc_x_left[β, γ, δ, ay, slot] = zero(FT)
+                            s = (-vx - grid.vmin[1]) * grid.dv_inv[1]
+                            if zero(FT) <= s <= FT(Nvx)
+                                t_ivx = clamp(floor(Int, s) + 1, 1, Nvx)
+                                xi_loc = clamp(FT(2) * (s - FT(t_ivx - 1)) - one(FT), -one(FT), one(FT))
+                                wts = _lagrange_weights(ξ, xi_loc)
+                                b_t = 1 + Nx * ((iy - 1) + Ny * ((t_ivx - 1) + Nvx * ((ivy - 1) + Nvy * (ivz - 1))))
+                                f_val = zero(FT)
+                                for k in 1:Pv
+                                    f_val += wts[k] * pool.f[k, γ, δ, 1, ay, b_t]
+                                end
+                                f_bc_x_left[β, γ, δ, ay, slot] = max(zero(FT), f_val)
+                            else
+                                f_bc_x_left[β, γ, δ, ay, slot] = zero(FT)
+                            end
                         end
                     else
                         f_bc_x_left[β, γ, δ, ay, slot] = pool.f[β, γ, δ, 1, ay, b]
@@ -720,22 +741,29 @@ function _apply_domain_boundaries_2d_host!(
                     f_bc_x_right[β, γ, δ, ay, slot] = pool.f[β, γ, δ, P, ay, b]
                 end
             elseif bcs.x_max isa ConductingWallBoundary
+                sym_vx = _is_symmetric_vaxis(grid.vmin[1], grid.dv[1], Nvx)
                 for ay in 1:P, δ in 1:Pv, γ in 1:Pv, β in 1:Pv
                     vx = grid.vmin[1] + grid.dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
                     if vx < zero(FT)
-                        s = (-vx - grid.vmin[1]) * grid.dv_inv[1]
-                        if zero(FT) <= s <= FT(Nvx)
-                            t_ivx = clamp(floor(Int, s) + 1, 1, Nvx)
-                            xi_loc = clamp(FT(2) * (s - FT(t_ivx - 1)) - one(FT), -one(FT), one(FT))
-                            wts = _lagrange_weights(ξ, xi_loc)
-                            b_t = Nx + Nx * ((iy - 1) + Ny * ((t_ivx - 1) + Nvx * ((ivy - 1) + Nvy * (ivz - 1))))
-                            f_val = zero(FT)
-                            for k in 1:Pv
-                                f_val += wts[k] * pool.f[k, γ, δ, P, ay, b_t]
-                            end
-                            f_bc_x_right[β, γ, δ, ay, slot] = max(zero(FT), f_val)
+                        if sym_vx
+                            m_ivx = Nvx + 1 - ivx
+                            b_t = Nx + Nx * ((iy - 1) + Ny * ((m_ivx - 1) + Nvx * ((ivy - 1) + Nvy * (ivz - 1))))
+                            f_bc_x_right[β, γ, δ, ay, slot] = pool.f[Pv + 1 - β, γ, δ, P, ay, b_t]
                         else
-                            f_bc_x_right[β, γ, δ, ay, slot] = zero(FT)
+                            s = (-vx - grid.vmin[1]) * grid.dv_inv[1]
+                            if zero(FT) <= s <= FT(Nvx)
+                                t_ivx = clamp(floor(Int, s) + 1, 1, Nvx)
+                                xi_loc = clamp(FT(2) * (s - FT(t_ivx - 1)) - one(FT), -one(FT), one(FT))
+                                wts = _lagrange_weights(ξ, xi_loc)
+                                b_t = Nx + Nx * ((iy - 1) + Ny * ((t_ivx - 1) + Nvx * ((ivy - 1) + Nvy * (ivz - 1))))
+                                f_val = zero(FT)
+                                for k in 1:Pv
+                                    f_val += wts[k] * pool.f[k, γ, δ, P, ay, b_t]
+                                end
+                                f_bc_x_right[β, γ, δ, ay, slot] = max(zero(FT), f_val)
+                            else
+                                f_bc_x_right[β, γ, δ, ay, slot] = zero(FT)
+                            end
                         end
                     else
                         f_bc_x_right[β, γ, δ, ay, slot] = pool.f[β, γ, δ, P, ay, b]
@@ -767,22 +795,29 @@ function _apply_domain_boundaries_2d_host!(
                     f_bc_y_left[β, γ, δ, ax, slot] = pool.f[β, γ, δ, ax, 1, b]
                 end
             elseif bcs.y_min isa ConductingWallBoundary
+                sym_vy = _is_symmetric_vaxis(grid.vmin[2], grid.dv[2], Nvy)
                 for ax in 1:P, δ in 1:Pv, γ in 1:Pv, β in 1:Pv
                     vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
                     if vy > zero(FT)
-                        s = (-vy - grid.vmin[2]) * grid.dv_inv[2]
-                        if zero(FT) <= s <= FT(Nvy)
-                            t_ivy = clamp(floor(Int, s) + 1, 1, Nvy)
-                            xi_loc = clamp(FT(2) * (s - FT(t_ivy - 1)) - one(FT), -one(FT), one(FT))
-                            wts = _lagrange_weights(ξ, xi_loc)
-                            b_t = ix + Nx * (0 + Ny * ((ivx - 1) + Nvx * ((t_ivy - 1) + Nvy * (ivz - 1))))
-                            f_val = zero(FT)
-                            for k in 1:Pv
-                                f_val += wts[k] * pool.f[β, k, δ, ax, 1, b_t]
-                            end
-                            f_bc_y_left[β, γ, δ, ax, slot] = max(zero(FT), f_val)
+                        if sym_vy
+                            m_ivy = Nvy + 1 - ivy
+                            b_t = ix + Nx * (0 + Ny * ((ivx - 1) + Nvx * ((m_ivy - 1) + Nvy * (ivz - 1))))
+                            f_bc_y_left[β, γ, δ, ax, slot] = pool.f[β, Pv + 1 - γ, δ, ax, 1, b_t]
                         else
-                            f_bc_y_left[β, γ, δ, ax, slot] = zero(FT)
+                            s = (-vy - grid.vmin[2]) * grid.dv_inv[2]
+                            if zero(FT) <= s <= FT(Nvy)
+                                t_ivy = clamp(floor(Int, s) + 1, 1, Nvy)
+                                xi_loc = clamp(FT(2) * (s - FT(t_ivy - 1)) - one(FT), -one(FT), one(FT))
+                                wts = _lagrange_weights(ξ, xi_loc)
+                                b_t = ix + Nx * (0 + Ny * ((ivx - 1) + Nvx * ((t_ivy - 1) + Nvy * (ivz - 1))))
+                                f_val = zero(FT)
+                                for k in 1:Pv
+                                    f_val += wts[k] * pool.f[β, k, δ, ax, 1, b_t]
+                                end
+                                f_bc_y_left[β, γ, δ, ax, slot] = max(zero(FT), f_val)
+                            else
+                                f_bc_y_left[β, γ, δ, ax, slot] = zero(FT)
+                            end
                         end
                     else
                         f_bc_y_left[β, γ, δ, ax, slot] = pool.f[β, γ, δ, ax, 1, b]
@@ -814,22 +849,29 @@ function _apply_domain_boundaries_2d_host!(
                     f_bc_y_right[β, γ, δ, ax, slot] = pool.f[β, γ, δ, ax, P, b]
                 end
             elseif bcs.y_max isa ConductingWallBoundary
+                sym_vy = _is_symmetric_vaxis(grid.vmin[2], grid.dv[2], Nvy)
                 for ax in 1:P, δ in 1:Pv, γ in 1:Pv, β in 1:Pv
                     vy = grid.vmin[2] + grid.dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
                     if vy < zero(FT)
-                        s = (-vy - grid.vmin[2]) * grid.dv_inv[2]
-                        if zero(FT) <= s <= FT(Nvy)
-                            t_ivy = clamp(floor(Int, s) + 1, 1, Nvy)
-                            xi_loc = clamp(FT(2) * (s - FT(t_ivy - 1)) - one(FT), -one(FT), one(FT))
-                            wts = _lagrange_weights(ξ, xi_loc)
-                            b_t = ix + Nx * ((Ny - 1) + Ny * ((ivx - 1) + Nvx * ((t_ivy - 1) + Nvy * (ivz - 1))))
-                            f_val = zero(FT)
-                            for k in 1:Pv
-                                f_val += wts[k] * pool.f[β, k, δ, ax, P, b_t]
-                            end
-                            f_bc_y_right[β, γ, δ, ax, slot] = max(zero(FT), f_val)
+                        if sym_vy
+                            m_ivy = Nvy + 1 - ivy
+                            b_t = ix + Nx * ((Ny - 1) + Ny * ((ivx - 1) + Nvx * ((m_ivy - 1) + Nvy * (ivz - 1))))
+                            f_bc_y_right[β, γ, δ, ax, slot] = pool.f[β, Pv + 1 - γ, δ, ax, P, b_t]
                         else
-                            f_bc_y_right[β, γ, δ, ax, slot] = zero(FT)
+                            s = (-vy - grid.vmin[2]) * grid.dv_inv[2]
+                            if zero(FT) <= s <= FT(Nvy)
+                                t_ivy = clamp(floor(Int, s) + 1, 1, Nvy)
+                                xi_loc = clamp(FT(2) * (s - FT(t_ivy - 1)) - one(FT), -one(FT), one(FT))
+                                wts = _lagrange_weights(ξ, xi_loc)
+                                b_t = ix + Nx * ((Ny - 1) + Ny * ((ivx - 1) + Nvx * ((t_ivy - 1) + Nvy * (ivz - 1))))
+                                f_val = zero(FT)
+                                for k in 1:Pv
+                                    f_val += wts[k] * pool.f[β, k, δ, ax, P, b_t]
+                                end
+                                f_bc_y_right[β, γ, δ, ax, slot] = max(zero(FT), f_val)
+                            else
+                                f_bc_y_right[β, γ, δ, ax, slot] = zero(FT)
+                            end
                         end
                     else
                         f_bc_y_right[β, γ, δ, ax, slot] = pool.f[β, γ, δ, ax, P, b]
@@ -898,6 +940,9 @@ end
 Lagrange interpolation weights of the `P` GLL nodes evaluated at `x ∈ [-1, 1]`.
 Used to read the distribution function at the specularly reflected velocity node.
 """
+@inline _is_symmetric_vaxis(vmin::FT, dv::FT, nv::Int) where {FT} =
+    abs(FT(2) * vmin + dv * FT(nv)) <= FT(1.0e-5) * dv
+
 @inline function _lagrange_weights(ξ::SVector{P, FT}, x::FT) where {P, FT}
     return ntuple(Val(P)) do k
         wk = one(FT)
@@ -1118,22 +1163,28 @@ zero to preserve positivity.
     if V === 1
         v0 = grid.vmin[1] + grid.dv[1] * FT(ivx - 1)
         h = FT(0.5) * grid.dv[1]
+        sym_v = _is_symmetric_vaxis(grid.vmin[1], grid.dv[1], nvx)
         for az in 1:P, ay in 1:P, δ in 1:Pv, γ in 1:Pv, β in 1:Pv
             vn = v0 + h * (ξ[β] + one(FT))
             incoming = hi ? vn < zero(FT) : vn > zero(FT)
             if incoming
-                val = zero(FT)
-                ivt, xl = _mirror_cell(-vn, grid.vmin[1], grid.dv_inv[1], nvx)
-                if ivt != 0
-                    bt = _lookup_block_3d(coords, nblocks, Nx, Ny, Nz, nvx, nvy, nvz, ix, iy, iz, ivt, ivy, ivz)
-                    if bt != 0
-                        wts = _lagrange_weights(ξ, xl)
-                        for k in 1:Pv
-                            val += wts[k] * f[k, γ, δ, face, ay, az, bt]
+                if sym_v
+                    bt = _lookup_block_3d(coords, nblocks, Nx, Ny, Nz, nvx, nvy, nvz, ix, iy, iz, nvx + 1 - ivx, ivy, ivz)
+                    buf[β, γ, δ, ay, az, slot] = bt != 0 ? f[Pv + 1 - β, γ, δ, face, ay, az, bt] : zero(FT)
+                else
+                    val = zero(FT)
+                    ivt, xl = _mirror_cell(-vn, grid.vmin[1], grid.dv_inv[1], nvx)
+                    if ivt != 0
+                        bt = _lookup_block_3d(coords, nblocks, Nx, Ny, Nz, nvx, nvy, nvz, ix, iy, iz, ivt, ivy, ivz)
+                        if bt != 0
+                            wts = _lagrange_weights(ξ, xl)
+                            for k in 1:Pv
+                                val += wts[k] * f[k, γ, δ, face, ay, az, bt]
+                            end
                         end
                     end
+                    buf[β, γ, δ, ay, az, slot] = max(zero(FT), val)
                 end
-                buf[β, γ, δ, ay, az, slot] = max(zero(FT), val)
             else
                 buf[β, γ, δ, ay, az, slot] = f[β, γ, δ, face, ay, az, b]
             end
@@ -1141,22 +1192,28 @@ zero to preserve positivity.
     elseif V === 2
         v0 = grid.vmin[2] + grid.dv[2] * FT(ivy - 1)
         h = FT(0.5) * grid.dv[2]
+        sym_v = _is_symmetric_vaxis(grid.vmin[2], grid.dv[2], nvy)
         for az in 1:P, ax in 1:P, δ in 1:Pv, γ in 1:Pv, β in 1:Pv
             vn = v0 + h * (ξ[γ] + one(FT))
             incoming = hi ? vn < zero(FT) : vn > zero(FT)
             if incoming
-                val = zero(FT)
-                ivt, xl = _mirror_cell(-vn, grid.vmin[2], grid.dv_inv[2], nvy)
-                if ivt != 0
-                    bt = _lookup_block_3d(coords, nblocks, Nx, Ny, Nz, nvx, nvy, nvz, ix, iy, iz, ivx, ivt, ivz)
-                    if bt != 0
-                        wts = _lagrange_weights(ξ, xl)
-                        for k in 1:Pv
-                            val += wts[k] * f[β, k, δ, ax, face, az, bt]
+                if sym_v
+                    bt = _lookup_block_3d(coords, nblocks, Nx, Ny, Nz, nvx, nvy, nvz, ix, iy, iz, ivx, nvy + 1 - ivy, ivz)
+                    buf[β, γ, δ, ax, az, slot] = bt != 0 ? f[β, Pv + 1 - γ, δ, ax, face, az, bt] : zero(FT)
+                else
+                    val = zero(FT)
+                    ivt, xl = _mirror_cell(-vn, grid.vmin[2], grid.dv_inv[2], nvy)
+                    if ivt != 0
+                        bt = _lookup_block_3d(coords, nblocks, Nx, Ny, Nz, nvx, nvy, nvz, ix, iy, iz, ivx, ivt, ivz)
+                        if bt != 0
+                            wts = _lagrange_weights(ξ, xl)
+                            for k in 1:Pv
+                                val += wts[k] * f[β, k, δ, ax, face, az, bt]
+                            end
                         end
                     end
+                    buf[β, γ, δ, ax, az, slot] = max(zero(FT), val)
                 end
-                buf[β, γ, δ, ax, az, slot] = max(zero(FT), val)
             else
                 buf[β, γ, δ, ax, az, slot] = f[β, γ, δ, ax, face, az, b]
             end
@@ -1164,22 +1221,28 @@ zero to preserve positivity.
     else
         v0 = grid.vmin[3] + grid.dv[3] * FT(ivz - 1)
         h = FT(0.5) * grid.dv[3]
+        sym_v = _is_symmetric_vaxis(grid.vmin[3], grid.dv[3], nvz)
         for ay in 1:P, ax in 1:P, δ in 1:Pv, γ in 1:Pv, β in 1:Pv
             vn = v0 + h * (ξ[δ] + one(FT))
             incoming = hi ? vn < zero(FT) : vn > zero(FT)
             if incoming
-                val = zero(FT)
-                ivt, xl = _mirror_cell(-vn, grid.vmin[3], grid.dv_inv[3], nvz)
-                if ivt != 0
-                    bt = _lookup_block_3d(coords, nblocks, Nx, Ny, Nz, nvx, nvy, nvz, ix, iy, iz, ivx, ivy, ivt)
-                    if bt != 0
-                        wts = _lagrange_weights(ξ, xl)
-                        for k in 1:Pv
-                            val += wts[k] * f[β, γ, k, ax, ay, face, bt]
+                if sym_v
+                    bt = _lookup_block_3d(coords, nblocks, Nx, Ny, Nz, nvx, nvy, nvz, ix, iy, iz, ivx, ivy, nvz + 1 - ivz)
+                    buf[β, γ, δ, ax, ay, slot] = bt != 0 ? f[β, γ, Pv + 1 - δ, ax, ay, face, bt] : zero(FT)
+                else
+                    val = zero(FT)
+                    ivt, xl = _mirror_cell(-vn, grid.vmin[3], grid.dv_inv[3], nvz)
+                    if ivt != 0
+                        bt = _lookup_block_3d(coords, nblocks, Nx, Ny, Nz, nvx, nvy, nvz, ix, iy, iz, ivx, ivy, ivt)
+                        if bt != 0
+                            wts = _lagrange_weights(ξ, xl)
+                            for k in 1:Pv
+                                val += wts[k] * f[β, γ, k, ax, ay, face, bt]
+                            end
                         end
                     end
+                    buf[β, γ, δ, ax, ay, slot] = max(zero(FT), val)
                 end
-                buf[β, γ, δ, ax, ay, slot] = max(zero(FT), val)
             else
                 buf[β, γ, δ, ax, ay, slot] = f[β, γ, δ, ax, ay, face, b]
             end
@@ -1651,20 +1714,26 @@ end
             elseif left == 3
                 vx = vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
                 if vx > zero(FT)
-                    target_vx = -vx
-                    s = (target_vx - vmin[1]) * dv_inv[1]
-                    if zero(FT) <= s <= FT(nvx)
-                        target_ivx = clamp(floor(Int, s) + 1, 1, nvx)
-                        xi_loc = clamp(FT(2) * (s - FT(target_ivx - 1)) - one(FT), -one(FT), one(FT))
-                        wts = _lagrange_weights(ξ, xi_loc)
-                        b_target = 1 + Nx * ((target_ivx - 1) + nvx * ((ivy - 1) + nvy * (ivz - 1)))
-                        f_val = zero(FT)
-                        for k in 1:P
-                            f_val += wts[k] * f[k, γ, δ, 1, b_target]
-                        end
-                        f_bc_left[β, γ, δ, slot] = max(zero(FT), f_val)
+                    if _is_symmetric_vaxis(vmin[1], dv[1], nvx)
+                        m_ivx = nvx + 1 - ivx
+                        b_target = 1 + Nx * ((m_ivx - 1) + nvx * ((ivy - 1) + nvy * (ivz - 1)))
+                        f_bc_left[β, γ, δ, slot] = f[P + 1 - β, γ, δ, 1, b_target]
                     else
-                        f_bc_left[β, γ, δ, slot] = zero(FT)
+                        target_vx = -vx
+                        s = (target_vx - vmin[1]) * dv_inv[1]
+                        if zero(FT) <= s <= FT(nvx)
+                            target_ivx = clamp(floor(Int, s) + 1, 1, nvx)
+                            xi_loc = clamp(FT(2) * (s - FT(target_ivx - 1)) - one(FT), -one(FT), one(FT))
+                            wts = _lagrange_weights(ξ, xi_loc)
+                            b_target = 1 + Nx * ((target_ivx - 1) + nvx * ((ivy - 1) + nvy * (ivz - 1)))
+                            f_val = zero(FT)
+                            for k in 1:P
+                                f_val += wts[k] * f[k, γ, δ, 1, b_target]
+                            end
+                            f_bc_left[β, γ, δ, slot] = max(zero(FT), f_val)
+                        else
+                            f_bc_left[β, γ, δ, slot] = zero(FT)
+                        end
                     end
                 else
                     f_bc_left[β, γ, δ, slot] = f[β, γ, δ, 1, b]
@@ -1688,20 +1757,26 @@ end
             elseif right == 3
                 vx = vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
                 if vx < zero(FT)
-                    target_vx = -vx
-                    s = (target_vx - vmin[1]) * dv_inv[1]
-                    if zero(FT) <= s <= FT(nvx)
-                        target_ivx = clamp(floor(Int, s) + 1, 1, nvx)
-                        xi_loc = clamp(FT(2) * (s - FT(target_ivx - 1)) - one(FT), -one(FT), one(FT))
-                        wts = _lagrange_weights(ξ, xi_loc)
-                        b_target = Nx + Nx * ((target_ivx - 1) + nvx * ((ivy - 1) + nvy * (ivz - 1)))
-                        f_val = zero(FT)
-                        for k in 1:P
-                            f_val += wts[k] * f[k, γ, δ, P, b_target]
-                        end
-                        f_bc_right[β, γ, δ, slot] = max(zero(FT), f_val)
+                    if _is_symmetric_vaxis(vmin[1], dv[1], nvx)
+                        m_ivx = nvx + 1 - ivx
+                        b_target = Nx + Nx * ((m_ivx - 1) + nvx * ((ivy - 1) + nvy * (ivz - 1)))
+                        f_bc_right[β, γ, δ, slot] = f[P + 1 - β, γ, δ, P, b_target]
                     else
-                        f_bc_right[β, γ, δ, slot] = zero(FT)
+                        target_vx = -vx
+                        s = (target_vx - vmin[1]) * dv_inv[1]
+                        if zero(FT) <= s <= FT(nvx)
+                            target_ivx = clamp(floor(Int, s) + 1, 1, nvx)
+                            xi_loc = clamp(FT(2) * (s - FT(target_ivx - 1)) - one(FT), -one(FT), one(FT))
+                            wts = _lagrange_weights(ξ, xi_loc)
+                            b_target = Nx + Nx * ((target_ivx - 1) + nvx * ((ivy - 1) + nvy * (ivz - 1)))
+                            f_val = zero(FT)
+                            for k in 1:P
+                                f_val += wts[k] * f[k, γ, δ, P, b_target]
+                            end
+                            f_bc_right[β, γ, δ, slot] = max(zero(FT), f_val)
+                        else
+                            f_bc_right[β, γ, δ, slot] = zero(FT)
+                        end
                     end
                 else
                     f_bc_right[β, γ, δ, slot] = f[β, γ, δ, P, b]
@@ -1882,19 +1957,25 @@ end
             elseif codes[1] == 3
                 vx = vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
                 if vx > zero(FT)
-                    s = (-vx - vmin[1]) * dv_inv[1]
-                    if zero(FT) <= s <= FT(Nvx)
-                        t_ivx = clamp(floor(Int, s) + 1, 1, Nvx)
-                        xi_loc = clamp(FT(2) * (s - FT(t_ivx - 1)) - one(FT), -one(FT), one(FT))
-                        wts = _lagrange_weights(ξ, xi_loc)
-                        b_t = 1 + Nx * ((iy - 1) + Ny * ((t_ivx - 1) + Nvx * ((ivy - 1) + Nvy * (ivz - 1))))
-                        f_val = zero(FT)
-                        for k in 1:Pv
-                            f_val += wts[k] * f[k, γ, δ, 1, a, b_t]
-                        end
-                        fxl[β, γ, δ, a, slot] = max(zero(FT), f_val)
+                    if _is_symmetric_vaxis(vmin[1], dv[1], Nvx)
+                        m_ivx = Nvx + 1 - ivx
+                        b_t = 1 + Nx * ((iy - 1) + Ny * ((m_ivx - 1) + Nvx * ((ivy - 1) + Nvy * (ivz - 1))))
+                        fxl[β, γ, δ, a, slot] = f[Pv + 1 - β, γ, δ, 1, a, b_t]
                     else
-                        fxl[β, γ, δ, a, slot] = zero(FT)
+                        s = (-vx - vmin[1]) * dv_inv[1]
+                        if zero(FT) <= s <= FT(Nvx)
+                            t_ivx = clamp(floor(Int, s) + 1, 1, Nvx)
+                            xi_loc = clamp(FT(2) * (s - FT(t_ivx - 1)) - one(FT), -one(FT), one(FT))
+                            wts = _lagrange_weights(ξ, xi_loc)
+                            b_t = 1 + Nx * ((iy - 1) + Ny * ((t_ivx - 1) + Nvx * ((ivy - 1) + Nvy * (ivz - 1))))
+                            f_val = zero(FT)
+                            for k in 1:Pv
+                                f_val += wts[k] * f[k, γ, δ, 1, a, b_t]
+                            end
+                            fxl[β, γ, δ, a, slot] = max(zero(FT), f_val)
+                        else
+                            fxl[β, γ, δ, a, slot] = zero(FT)
+                        end
                     end
                 else
                     fxl[β, γ, δ, a, slot] = f[β, γ, δ, 1, a, b]
@@ -1919,19 +2000,25 @@ end
             elseif codes[2] == 3
                 vx = vmin[1] + dv[1] * (FT(ivx - 1) + (ξ[β] + one(FT)) * FT(0.5))
                 if vx < zero(FT)
-                    s = (-vx - vmin[1]) * dv_inv[1]
-                    if zero(FT) <= s <= FT(Nvx)
-                        t_ivx = clamp(floor(Int, s) + 1, 1, Nvx)
-                        xi_loc = clamp(FT(2) * (s - FT(t_ivx - 1)) - one(FT), -one(FT), one(FT))
-                        wts = _lagrange_weights(ξ, xi_loc)
-                        b_t = Nx + Nx * ((iy - 1) + Ny * ((t_ivx - 1) + Nvx * ((ivy - 1) + Nvy * (ivz - 1))))
-                        f_val = zero(FT)
-                        for k in 1:Pv
-                            f_val += wts[k] * f[k, γ, δ, P, a, b_t]
-                        end
-                        fxr[β, γ, δ, a, slot] = max(zero(FT), f_val)
+                    if _is_symmetric_vaxis(vmin[1], dv[1], Nvx)
+                        m_ivx = Nvx + 1 - ivx
+                        b_t = Nx + Nx * ((iy - 1) + Ny * ((m_ivx - 1) + Nvx * ((ivy - 1) + Nvy * (ivz - 1))))
+                        fxr[β, γ, δ, a, slot] = f[Pv + 1 - β, γ, δ, P, a, b_t]
                     else
-                        fxr[β, γ, δ, a, slot] = zero(FT)
+                        s = (-vx - vmin[1]) * dv_inv[1]
+                        if zero(FT) <= s <= FT(Nvx)
+                            t_ivx = clamp(floor(Int, s) + 1, 1, Nvx)
+                            xi_loc = clamp(FT(2) * (s - FT(t_ivx - 1)) - one(FT), -one(FT), one(FT))
+                            wts = _lagrange_weights(ξ, xi_loc)
+                            b_t = Nx + Nx * ((iy - 1) + Ny * ((t_ivx - 1) + Nvx * ((ivy - 1) + Nvy * (ivz - 1))))
+                            f_val = zero(FT)
+                            for k in 1:Pv
+                                f_val += wts[k] * f[k, γ, δ, P, a, b_t]
+                            end
+                            fxr[β, γ, δ, a, slot] = max(zero(FT), f_val)
+                        else
+                            fxr[β, γ, δ, a, slot] = zero(FT)
+                        end
                     end
                 else
                     fxr[β, γ, δ, a, slot] = f[β, γ, δ, P, a, b]
@@ -1957,19 +2044,25 @@ end
             elseif codes[3] == 3
                 vy = vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
                 if vy > zero(FT)
-                    s = (-vy - vmin[2]) * dv_inv[2]
-                    if zero(FT) <= s <= FT(Nvy)
-                        t_ivy = clamp(floor(Int, s) + 1, 1, Nvy)
-                        xi_loc = clamp(FT(2) * (s - FT(t_ivy - 1)) - one(FT), -one(FT), one(FT))
-                        wts = _lagrange_weights(ξ, xi_loc)
-                        b_t = ix + Nx * (0 + Ny * ((ivx - 1) + Nvx * ((t_ivy - 1) + Nvy * (ivz - 1))))
-                        f_val = zero(FT)
-                        for k in 1:Pv
-                            f_val += wts[k] * f[β, k, δ, a, 1, b_t]
-                        end
-                        fyl[β, γ, δ, a, slot] = max(zero(FT), f_val)
+                    if _is_symmetric_vaxis(vmin[2], dv[2], Nvy)
+                        m_ivy = Nvy + 1 - ivy
+                        b_t = ix + Nx * (0 + Ny * ((ivx - 1) + Nvx * ((m_ivy - 1) + Nvy * (ivz - 1))))
+                        fyl[β, γ, δ, a, slot] = f[β, Pv + 1 - γ, δ, a, 1, b_t]
                     else
-                        fyl[β, γ, δ, a, slot] = zero(FT)
+                        s = (-vy - vmin[2]) * dv_inv[2]
+                        if zero(FT) <= s <= FT(Nvy)
+                            t_ivy = clamp(floor(Int, s) + 1, 1, Nvy)
+                            xi_loc = clamp(FT(2) * (s - FT(t_ivy - 1)) - one(FT), -one(FT), one(FT))
+                            wts = _lagrange_weights(ξ, xi_loc)
+                            b_t = ix + Nx * (0 + Ny * ((ivx - 1) + Nvx * ((t_ivy - 1) + Nvy * (ivz - 1))))
+                            f_val = zero(FT)
+                            for k in 1:Pv
+                                f_val += wts[k] * f[β, k, δ, a, 1, b_t]
+                            end
+                            fyl[β, γ, δ, a, slot] = max(zero(FT), f_val)
+                        else
+                            fyl[β, γ, δ, a, slot] = zero(FT)
+                        end
                     end
                 else
                     fyl[β, γ, δ, a, slot] = f[β, γ, δ, a, 1, b]
@@ -1994,19 +2087,25 @@ end
             elseif codes[4] == 3
                 vy = vmin[2] + dv[2] * (FT(ivy - 1) + (ξ[γ] + one(FT)) * FT(0.5))
                 if vy < zero(FT)
-                    s = (-vy - vmin[2]) * dv_inv[2]
-                    if zero(FT) <= s <= FT(Nvy)
-                        t_ivy = clamp(floor(Int, s) + 1, 1, Nvy)
-                        xi_loc = clamp(FT(2) * (s - FT(t_ivy - 1)) - one(FT), -one(FT), one(FT))
-                        wts = _lagrange_weights(ξ, xi_loc)
-                        b_t = ix + Nx * ((Ny - 1) + Ny * ((ivx - 1) + Nvx * ((t_ivy - 1) + Nvy * (ivz - 1))))
-                        f_val = zero(FT)
-                        for k in 1:Pv
-                            f_val += wts[k] * f[β, k, δ, a, P, b_t]
-                        end
-                        fyr[β, γ, δ, a, slot] = max(zero(FT), f_val)
+                    if _is_symmetric_vaxis(vmin[2], dv[2], Nvy)
+                        m_ivy = Nvy + 1 - ivy
+                        b_t = ix + Nx * ((Ny - 1) + Ny * ((ivx - 1) + Nvx * ((m_ivy - 1) + Nvy * (ivz - 1))))
+                        fyr[β, γ, δ, a, slot] = f[β, Pv + 1 - γ, δ, a, P, b_t]
                     else
-                        fyr[β, γ, δ, a, slot] = zero(FT)
+                        s = (-vy - vmin[2]) * dv_inv[2]
+                        if zero(FT) <= s <= FT(Nvy)
+                            t_ivy = clamp(floor(Int, s) + 1, 1, Nvy)
+                            xi_loc = clamp(FT(2) * (s - FT(t_ivy - 1)) - one(FT), -one(FT), one(FT))
+                            wts = _lagrange_weights(ξ, xi_loc)
+                            b_t = ix + Nx * ((Ny - 1) + Ny * ((ivx - 1) + Nvx * ((t_ivy - 1) + Nvy * (ivz - 1))))
+                            f_val = zero(FT)
+                            for k in 1:Pv
+                                f_val += wts[k] * f[β, k, δ, a, P, b_t]
+                            end
+                            fyr[β, γ, δ, a, slot] = max(zero(FT), f_val)
+                        else
+                            fyr[β, γ, δ, a, slot] = zero(FT)
+                        end
                     end
                 else
                     fyr[β, γ, δ, a, slot] = f[β, γ, δ, a, P, b]
@@ -2214,20 +2313,27 @@ end
                 vnn = v0n + hn * (ξ[vn_node] + one(FT))
                 incoming = hi ? vnn < zero(FT) : vnn > zero(FT)
                 if incoming
-                    val = zero(FT)
-                    ivt, xl = _mirror_cell(-vnn, vmin[ax], dv_inv[ax], nv[ax])
-                    if ivt != 0
-                        ivr = Base.setindex(iv, ivt, ax)
+                    if _is_symmetric_vaxis(vmin[ax], dv[ax], nv[ax])
+                        ivr = Base.setindex(iv, nv[ax] + 1 - iv[ax], ax)
                         bt = _lookup_block_3d(coords, nblocks, N[1], N[2], N[3], nv[1], nv[2], nv[3], ix, iy, iz, ivr[1], ivr[2], ivr[3])
-                        if bt != 0
-                            wts = _lagrange_weights(ξ, xl)
-                            for kk in 1:Pv
-                                vk = Base.setindex(vidx, kk, ax)
-                                val += wts[kk] * f[vk..., sp..., bt]
+                        vk = Base.setindex(vidx, Pv + 1 - vn_node, ax)
+                        buf[β, γ, δ, p1, p2, slot] = bt != 0 ? f[vk..., sp..., bt] : zero(FT)
+                    else
+                        val = zero(FT)
+                        ivt, xl = _mirror_cell(-vnn, vmin[ax], dv_inv[ax], nv[ax])
+                        if ivt != 0
+                            ivr = Base.setindex(iv, ivt, ax)
+                            bt = _lookup_block_3d(coords, nblocks, N[1], N[2], N[3], nv[1], nv[2], nv[3], ix, iy, iz, ivr[1], ivr[2], ivr[3])
+                            if bt != 0
+                                wts = _lagrange_weights(ξ, xl)
+                                for kk in 1:Pv
+                                    vk = Base.setindex(vidx, kk, ax)
+                                    val += wts[kk] * f[vk..., sp..., bt]
+                                end
                             end
                         end
+                        buf[β, γ, δ, p1, p2, slot] = max(zero(FT), val)
                     end
-                    buf[β, γ, δ, p1, p2, slot] = max(zero(FT), val)
                 else
                     buf[β, γ, δ, p1, p2, slot] = f[β, γ, δ, sp..., b]
                 end
