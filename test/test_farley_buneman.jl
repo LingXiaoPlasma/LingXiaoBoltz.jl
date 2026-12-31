@@ -1,6 +1,7 @@
 using Test
 using LingXiaoBase: gll_nodes_weights
 using LingXiaoBoltz
+using LingXiaoBoltz: electron_mobility_tensor
 using KernelAbstractions
 using LinearAlgebra
 
