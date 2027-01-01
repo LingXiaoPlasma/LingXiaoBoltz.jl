@@ -36,6 +36,7 @@ LingXiaoBoltzReadVTKExt = "ReadVTK"
 [compat]
 Adapt = "4"
 Atomix = "1"
+ErrorFunctions = "1"
 Exosphere = "0.1"
 FastGaussQuadrature = "1"
 FastInterpolations = "0.4"
@@ -61,6 +62,7 @@ julia = "1.13"
 
 [extras]
 Aqua = "4c88cf16-eb10-579e-8560-4a9242c79595"
+ErrorFunctions = "2c39ee0e-4d4b-4c01-b2d1-d0afa8f63b50"
 Exosphere = "47cd2838-a960-420f-862c-bf8cfebb7396"
 ExplicitImports = "7d51a73a-1435-4ff3-83d9-f097790105c7"
 FastGaussQuadrature = "442a2c76-b920-505d-bb47-c5924d526838"
@@ -83,4 +85,4 @@ Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 WriteVTK = "64499a7a-5c06-52f2-abe2-ccb03c286192"
 
 [targets]
-test = ["Test", "Aqua", "JET", "ExplicitImports", "Exosphere", "FastGaussQuadrature", "FastInterpolations", "IonosphereElectrodynamics", "JLD2", "Krylov", "LingXiaoTest", "MPI", "ReadVTK", "SummationByPartsOperators", "PlasmaBO", "Random", "Printf", "REPL", "SHA", "TOML", "WriteVTK"]
+test = ["Test", "Aqua", "ErrorFunctions", "JET", "ExplicitImports", "Exosphere", "FastGaussQuadrature", "FastInterpolations", "IonosphereElectrodynamics", "JLD2", "Krylov", "LingXiaoTest", "MPI", "ReadVTK", "SummationByPartsOperators", "PlasmaBO", "Random", "Printf", "REPL", "SHA", "TOML", "WriteVTK"]

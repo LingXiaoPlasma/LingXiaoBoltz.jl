@@ -1,4 +1,5 @@
 using Test
+using ErrorFunctions: faddeeva
 using LingXiaoBase: gll_nodes_weights
 using LingXiaoBoltz
 using KernelAbstractions
@@ -6,44 +7,10 @@ using LinearAlgebra
 
 # ---------------------------------------------------------------------------
 # Self-contained exact kinetic-BGK + fluid-electron Farley-Buneman dispersion
-# solver via shifted-contour integration + Jacobi continued fraction for plasma_Z(ζ).
+# solver using ErrorFunctions.faddeeva for the plasma dispersion function Z(ζ).
 # ---------------------------------------------------------------------------
 
-function _faddeeva_w_upper(z::ComplexF64)
-    # Exact continued fraction for |z| >= 4 and Taylor/Gauss-Hermite shifted contour for Im(z) >= 0:
-    # Here we use direct Jacobi continued fraction for Z(z):
-    # w(z) = (i / sqrt(pi)) / (z - 0.5 / (z - 1.0 / (z - 1.5 / (z - ...))))
-    if imag(z) >= 1.2 || abs(z) >= 4.5
-        cf = zero(ComplexF64)
-        for k in 80:-1:1
-            cf = (0.5 * k) / (z - cf)
-        end
-        return (im / sqrt(π)) / (z - cf)
-    end
-    # Shift contour in t to t - i * c where c = 2.0 (> Im(z)), no pole crossed:
-    # i * sqrt(pi) * w(z) = (1/sqrt(pi)) * int_{-inf}^{inf} exp(-(t - i c)^2) / ((t - i c) - z) dt
-    c = 2.5
-    h = 0.25
-    acc = zero(ComplexF64)
-    for k in -45:45
-        u = k * h
-        t = u - im * c
-        acc += h * exp(-t * t) / (t - z)
-    end
-    # Return w(z) = Z(z) / (i * sqrt(pi))
-    return (acc / sqrt(π)) / (im * sqrt(π))
-end
-
-function _faddeeva_w(z::ComplexF64)
-    if imag(z) >= 0.0
-        return _faddeeva_w_upper(z)
-    else
-        # Exact reflection identity: w(-z) = 2 exp(-z^2) - w(z), with Im(-z) > 0
-        return 2.0 * exp(-z * z) - _faddeeva_w_upper(-z)
-    end
-end
-
-plasma_Z(z::ComplexF64) = im * sqrt(π) * _faddeeva_w(z)
+plasma_Z(z::ComplexF64) = im * sqrt(π) * faddeeva(z)
 
 function _electron_and_ion_drifts(E0::NTuple{3, Float64}, B0z::Float64, nu_in::Float64, alpha_e::Float64, un::NTuple{3, Float64})
     # u_e0 = u_n - μ_e(B, alpha_e) * (E_0 + u_n × B)
