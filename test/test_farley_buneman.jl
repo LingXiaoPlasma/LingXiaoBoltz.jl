@@ -2,6 +2,7 @@ using Test
 using ErrorFunctions: faddeeva
 using LingXiaoBase: gll_nodes_weights
 using LingXiaoBoltz
+using LingXiaoBoltz: electron_mobility_tensor
 using KernelAbstractions
 using LinearAlgebra
 

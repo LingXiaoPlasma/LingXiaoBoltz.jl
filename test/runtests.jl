@@ -1,11 +1,11 @@
 using Test
-using Exosphere
-using FastInterpolations
-using IonosphereElectrodynamics
-using JLD2
-using Krylov
-using ReadVTK
-using WriteVTK
+using Exosphere: Exosphere
+using FastInterpolations: FastInterpolations
+using IonosphereElectrodynamics: IonosphereElectrodynamics
+using JLD2: JLD2
+using Krylov: Krylov
+using ReadVTK: ReadVTK
+using WriteVTK: WriteVTK
 using LingXiaoTest: run_grouped_tests
 
 const BOLTZ_TEST_GROUPS = [
